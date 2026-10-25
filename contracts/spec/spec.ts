@@ -296,6 +296,10 @@ export const OP = {
   layoutOf: 63, //        (id) -> bytes: the node's rounded layout box as four
   //                      LE f32 (x, y relative to the parent, w, h) after
   //                      settling pending layout; empty for a missing node.
+  nodeRect: 64, //        (id) -> bytes: the node's border box as four LE f32
+  //                      (x, y, w, h) summed up the parent chain, so the
+  //                      caller reads root-space pixels; empty for a missing
+  //                      node. Untransformed: it reports layout, not paint.
 } as const;
 
 // ---------------------------------------------------------------------------
