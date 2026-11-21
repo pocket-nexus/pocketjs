@@ -1,7 +1,7 @@
 [package]
 name = "pocket-trimui-brick"
 edition = "2021"
-description = "PocketJS TrimUI Brick program (fbdev + evdev)"
+description = "PocketJS TrimUI Brick program (SDL2 GLES2 or fbdev, evdev)"
 
 version.workspace = true
 repository.workspace = true
@@ -20,6 +20,10 @@ pocket-linux-hooks = { workspace = true, default-features = true }
 pocket-linux-fbdev = { workspace = true, default-features = true }
 pocket-linux-evdev = { workspace = true, default-features = true }
 libc = "0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pocket-gles = { workspace = true, default-features = true }
+pocket-gles2 = { workspace = true, default-features = true }
 
 [build-dependencies]
 pocket-profile-build.workspace = true

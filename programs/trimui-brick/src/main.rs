@@ -1,4 +1,5 @@
-//! TrimUI Brick program: one `.pkb` on the Brick's fbdev panel (CPU raster),
+//! TrimUI Brick program: one `.pkb` on the Brick's panel, rendered by the GPU
+//! (GLES 2 in an SDL2 window) or, with `--cpu`, by the CPU raster on fbdev;
 //! the gamepad through evdev with the Brick's key table. Menu quits back to
 //! the launcher (NextUI). Copied from programs/linux-kms; the Brick has no
 //! KMS output (`/dev/dri/card0` is the PowerVR GPU), so DRM is not composed.
@@ -14,6 +15,8 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(target_os = "linux")]
+mod sdl;
 #[allow(dead_code)] // The export defines every fact; the program reads some.
 mod profile {
     include!(concat!(env!("OUT_DIR"), "/pocket_profile.rs"));
@@ -95,18 +98,24 @@ struct Options {
     frames: Option<u64>,
     headless: bool,
     check: bool,
+    cpu: bool,
+    vsync: bool,
 }
-fn options() -> Result<Option<Options>, Box<dyn Error>> {
+fn parse_options(
+    args: impl IntoIterator<Item = String>,
+) -> Result<Option<Options>, Box<dyn Error>> {
     let mut output = Options::default();
-    let mut args = std::env::args().skip(1);
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" => {
-                println!("pocket-trimui-brick [--package app.pkb] [--fb /dev/fb0] [--input /dev/input/eventN]... [--frames N] [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. Menu quits. --headless is an explicit diagnostic output.", profile::ID);
+                println!("pocket-trimui-brick [--package app.pkb] [--fb /dev/fb0] [--input /dev/input/eventN]... [--frames N] [--cpu] [--vsync] [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. Menu quits. Renders with GLES 2 in an SDL2 window; --cpu renders with the CPU on fbdev; --vsync asks SDL for swap interval 1. --headless is an explicit diagnostic output.", profile::ID);
                 return Ok(None);
             }
             "--headless" => output.headless = true,
             "--check" => output.check = true,
+            "--cpu" => output.cpu = true,
+            "--vsync" => output.vsync = true,
             "--package" | "--fb" | "--input" | "--frames" => {
                 let value = args.next().ok_or_else(|| error("missing option value"))?;
                 match arg.as_str() {
@@ -193,10 +202,13 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     if pocket_drivers::PackageSource::length(&source).map_err(error)? > PACKAGE_LIMIT {
         return Err(error("package exceeds 64 MiB").into());
     }
-    let renderer = runtime
-        .add_renderer(pocket_raster::RasterRenderer::new(profile.density).map_err(error)?)
-        .map_err(error)?;
+    let raster = |runtime: &mut Runtime| -> Result<_, Box<dyn Error>> {
+        Ok(runtime
+            .add_renderer(pocket_raster::RasterRenderer::new(profile.density).map_err(error)?)
+            .map_err(error)?)
+    };
     if options.headless {
+        let renderer = raster(&mut runtime)?;
         let geometry = pocket_linux_fbdev::Geometry {
             width: size[0],
             height: size[1],
@@ -228,10 +240,17 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     } else {
         #[cfg(target_os = "linux")]
         {
-            let display =
-                pocket_linux_fbdev::open(options.fb.unwrap_or_else(|| "/dev/fb0".into()))?;
-            register(&mut runtime, display, size, renderer)?;
-            eprintln!("display: fbdev (timer pacing)");
+            if options.cpu {
+                let renderer = raster(&mut runtime)?;
+                let display =
+                    pocket_linux_fbdev::open(options.fb.unwrap_or_else(|| "/dev/fb0".into()))?;
+                register(&mut runtime, display, size, renderer)?;
+                eprintln!("display: fbdev (timer pacing)");
+            } else {
+                let (renderer, display) = sdl::open(size, options.vsync)?;
+                let renderer = runtime.add_renderer(renderer).map_err(error)?;
+                register(&mut runtime, display, size, renderer)?;
+            }
             let mut inputs = options.inputs;
             if inputs.is_empty() {
                 if let Ok(entries) = std::fs::read_dir("/dev/input") {
@@ -299,7 +318,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 fn main() {
-    match options().and_then(|options| match options {
+    match parse_options(std::env::args().skip(1)).and_then(|options| match options {
         Some(options) => run(options),
         None => Ok(()),
     }) {
@@ -387,5 +406,24 @@ mod tests {
         assert!(!m.update(&mut report(&mut d)));
         d.event(1, 316, 0);
         assert!(m.update(&mut report(&mut d)));
+    }
+    use pocket_drivers::{DisplayRole, PixelFormat, TargetOwnership};
+    #[test]
+    fn gpu_is_default_and_flags_select_cpu_or_vsync() {
+        let o = parse_options(Vec::<String>::new()).unwrap().unwrap();
+        assert!(!o.cpu && !o.vsync);
+        let o = parse_options(["--cpu".to_string()]).unwrap().unwrap();
+        assert!(o.cpu);
+        let o = parse_options(["--vsync".to_string()]).unwrap().unwrap();
+        assert!(o.vsync);
+    }
+    #[test]
+    fn sdl_display_is_a_device_owned_rgba_primary_panel() {
+        let d = sdl::descriptor([1024, 768]);
+        assert_eq!((d.width, d.height, d.stride_bytes), (1024, 768, 4096));
+        assert_eq!(d.format, PixelFormat::Rgba8888);
+        assert_eq!(d.target_ownership, TargetOwnership::DeviceOwned);
+        assert_eq!(d.role, DisplayRole::Primary);
+        assert!(d.double_buffered);
     }
 }

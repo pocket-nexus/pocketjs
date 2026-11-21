@@ -2477,6 +2477,8 @@ version = "0.17.0"
 dependencies = [
  "libc",
  "pocket-drivers",
+ "pocket-gles",
+ "pocket-gles2",
  "pocket-guest-rquickjs",
  "pocket-linux-evdev",
  "pocket-linux-fbdev",
