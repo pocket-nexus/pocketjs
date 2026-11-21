@@ -16,7 +16,7 @@ export default function App() {
   // onFrame gets the held mask every frame, so a label clears on release.
   onFrame((buttons) => setHeld(buttons));
   return (
-    <View class="w-full h-full bg-slate-950 items-center justify-center gap-4">
+    <View class="w-full h-full flex-col bg-slate-950 items-center justify-center gap-4">
       <Text class="text-lg text-white font-bold">PocketJS on the Brick</Text>
       <Text class="text-sm text-slate-400">Hold a button. Menu quits.</Text>
       <For each={ROWS}>
