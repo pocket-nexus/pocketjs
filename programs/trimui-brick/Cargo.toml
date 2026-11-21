@@ -33,6 +33,7 @@ aot = ["dep:microts"]
 pocket-gles = { workspace = true, default-features = true }
 pocket-gles2 = { workspace = true, default-features = true }
 pocket-linux-worker = { workspace = true, default-features = true }
+pocket-linux-alsa = { workspace = true, default-features = true }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [build-dependencies]

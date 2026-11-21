@@ -274,136 +274,99 @@ pub fn mount<D: 'static>(ctx: &Ctx<'_>, state: std::rc::Rc<Audio<D>>) -> rquickj
     ctx.globals().set("audio", audio)
 }
 
-/// SDL2 audio output: 44.1 kHz s16 stereo; SDL converts to the device's format.
+/// ALSA output on its own thread: 44.1 kHz s16 stereo to the `default`
+/// device (on the Brick: plug, softvol = the system volume, dmix at 48 kHz).
 #[cfg(target_os = "linux")]
 pub use device::open;
 #[cfg(target_os = "linux")]
 mod device {
     use super::Mixer;
+    use pocket_linux_alsa::{Format, Pcm};
     use std::{
-        ffi::{c_char, c_int, c_void, CStr},
-        io, ptr,
-        sync::{Arc, Mutex},
+        io,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc, Mutex,
+        },
+        thread::JoinHandle,
+        time::Duration,
     };
-    const SDL_INIT_AUDIO: u32 = 0x10;
-    const AUDIO_S16LSB: u16 = 0x8010;
-    type Callback = unsafe extern "C" fn(*mut c_void, *mut u8, c_int);
-    #[repr(C)]
-    struct AudioSpec {
-        freq: c_int,
-        format: u16,
-        channels: u8,
-        silence: u8,
-        samples: u16,
-        padding: u16,
-        size: u32,
-        callback: Option<Callback>,
-        userdata: *mut c_void,
-    }
-    // Linked by build.rs.
-    unsafe extern "C" {
-        fn SDL_InitSubSystem(flags: u32) -> c_int;
-        fn SDL_QuitSubSystem(flags: u32);
-        fn SDL_GetError() -> *const c_char;
-        fn SDL_GetCurrentAudioDriver() -> *const c_char;
-        fn SDL_OpenAudioDevice(
-            device: *const c_char,
-            iscapture: c_int,
-            desired: *const AudioSpec,
-            obtained: *mut AudioSpec,
-            allowed_changes: c_int,
-        ) -> u32;
-        fn SDL_PauseAudioDevice(device: u32, pause_on: c_int);
-        fn SDL_CloseAudioDevice(device: u32);
-    }
-    fn text(raw: *const c_char) -> String {
-        if raw.is_null() {
-            return "?".into();
-        }
-        unsafe { CStr::from_ptr(raw) }
-            .to_string_lossy()
-            .into_owned()
-    }
-    /// SDL's audio thread: mix into the device buffer; silence if a panic
-    /// poisoned the mixer.
-    /// SDL's audio thread, once: real-time round robin. TrimUI's SDL leaves it
-    /// at nice 0 under the normal scheduler (it sets neither nice -20 nor
-    /// SCHED_RR, hint or not), and the program's busy main thread then delays
-    /// it past the ALSA buffer: underruns. It blocks in ALSA writes between
-    /// buffers, so it cannot starve the other threads.
+    /// About 100 ms of sound queued in ALSA: the thread tops it up every
+    /// block, so it rides out stalls almost that long. SDL's ALSA output
+    /// refilled only after a whole period had played, and underran on the
+    /// Brick when dmix's 21 ms wake-ups ran late under GPU load.
+    const LATENCY: Duration = Duration::from_millis(100);
+    /// Frames mixed per write: 11.6 ms at 44.1 kHz.
+    const BLOCK: usize = 512;
+    /// Real-time round robin for the audio thread. It blocks in ALSA between
+    /// blocks, so it cannot starve the other threads.
     fn realtime() {
-        static DONE: std::sync::Once = std::sync::Once::new();
-        DONE.call_once(|| {
-            let param = libc::sched_param { sched_priority: 5 };
-            if unsafe { libc::sched_setscheduler(0, libc::SCHED_RR, &param) } != 0 {
-                eprintln!(
-                    "audio: thread stays at normal priority: {}",
-                    io::Error::last_os_error()
-                );
-            }
-        });
-    }
-    unsafe extern "C" fn fill(mixer: *mut c_void, stream: *mut u8, len: c_int) {
-        realtime();
-        let mixer = unsafe { &*(mixer as *const Mutex<Mixer>) };
-        let out = unsafe { std::slice::from_raw_parts_mut(stream.cast::<i16>(), len as usize / 2) };
-        match mixer.lock() {
-            Ok(mut mixer) => mixer.mix(out),
-            Err(_) => out.fill(0),
+        let param = libc::sched_param { sched_priority: 5 };
+        if unsafe { libc::sched_setscheduler(0, libc::SCHED_RR, &param) } != 0 {
+            eprintln!(
+                "audio: thread stays at normal priority: {}",
+                io::Error::last_os_error()
+            );
         }
     }
-    /// The open device. Dropping it closes the device (SDL stops the audio
-    /// thread) before the mixer reference it lent SDL goes.
+    /// The open output. Dropping it stops the thread, which closes ALSA.
     pub struct Device {
-        id: u32,
-        _mixer: Arc<Mutex<Mixer>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
     }
     impl Drop for Device {
         fn drop(&mut self) {
-            unsafe {
-                SDL_CloseAudioDevice(self.id);
-                SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
             }
         }
     }
     pub fn open(mixer: Arc<Mutex<Mixer>>) -> io::Result<Device> {
-        let error = || io::Error::other(text(unsafe { SDL_GetError() }));
-        if unsafe { SDL_InitSubSystem(SDL_INIT_AUDIO) } != 0 {
-            return Err(error());
-        }
-        let want = AudioSpec {
-            freq: 44100,
-            format: AUDIO_S16LSB,
-            channels: 2,
-            silence: 0,
-            // 1024 frames (46 ms of ALSA buffer) underran under load on the
-            // Brick: SDL's callbacks already arrive up to 44 ms apart when idle
-            samples: 2048,
-            padding: 0,
-            size: 0,
-            callback: Some(fill),
-            userdata: Arc::as_ptr(&mixer) as *mut c_void,
-        };
-        let mut have = AudioSpec {
-            callback: None,
-            userdata: ptr::null_mut(),
-            ..want
-        };
-        let id = unsafe { SDL_OpenAudioDevice(ptr::null(), 0, &want, &mut have, 0) };
-        if id == 0 {
-            let error = error();
-            unsafe { SDL_QuitSubSystem(SDL_INIT_AUDIO) };
-            return Err(error);
-        }
-        unsafe { SDL_PauseAudioDevice(id, 0) };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (opened, result) = mpsc::sync_channel(1);
+        let running = stop.clone();
+        // ALSA is opened on the thread that writes to it; open errors come back here.
+        let thread = std::thread::Builder::new()
+            .name("pocket-audio".into())
+            .spawn(move || {
+                let format = Format {
+                    sample_rate: 44100,
+                    channels: 2,
+                };
+                let mut pcm = match Pcm::open_latency("default", format, LATENCY) {
+                    Ok(pcm) => pcm,
+                    Err(e) => {
+                        let _ = opened.send(Err(e));
+                        return;
+                    }
+                };
+                let _ = opened.send(Ok(()));
+                realtime();
+                let mut block = [0i16; BLOCK * 2];
+                while !running.load(Ordering::Relaxed) {
+                    match mixer.lock() {
+                        Ok(mut mixer) => mixer.mix(&mut block),
+                        Err(_) => block.fill(0),
+                    }
+                    if let Err(e) = pcm.write(&block) {
+                        eprintln!("audio: output stopped: {e}");
+                        break;
+                    }
+                }
+                eprintln!("audio: closed, {} underruns", pcm.underruns());
+            })?;
+        result
+            .recv()
+            .unwrap_or_else(|_| Err(io::Error::other("audio thread ended")))?;
         eprintln!(
-            "audio: SDL {} {} Hz {} ch, {} frames per buffer",
-            text(unsafe { SDL_GetCurrentAudioDriver() }),
-            have.freq,
-            have.channels,
-            have.samples
+            "audio: ALSA default 44100 Hz 2 ch, {} ms buffer, {BLOCK}-frame blocks",
+            LATENCY.as_millis()
         );
-        Ok(Device { id, _mixer: mixer })
+        Ok(Device {
+            stop,
+            thread: Some(thread),
+        })
     }
 }
 
