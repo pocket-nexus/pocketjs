@@ -326,7 +326,25 @@ mod device {
     }
     /// SDL's audio thread: mix into the device buffer; silence if a panic
     /// poisoned the mixer.
+    /// SDL's audio thread, once: real-time round robin. TrimUI's SDL leaves it
+    /// at nice 0 under the normal scheduler (it sets neither nice -20 nor
+    /// SCHED_RR, hint or not), and the program's busy main thread then delays
+    /// it past the ALSA buffer: underruns. It blocks in ALSA writes between
+    /// buffers, so it cannot starve the other threads.
+    fn realtime() {
+        static DONE: std::sync::Once = std::sync::Once::new();
+        DONE.call_once(|| {
+            let param = libc::sched_param { sched_priority: 5 };
+            if unsafe { libc::sched_setscheduler(0, libc::SCHED_RR, &param) } != 0 {
+                eprintln!(
+                    "audio: thread stays at normal priority: {}",
+                    io::Error::last_os_error()
+                );
+            }
+        });
+    }
     unsafe extern "C" fn fill(mixer: *mut c_void, stream: *mut u8, len: c_int) {
+        realtime();
         let mixer = unsafe { &*(mixer as *const Mutex<Mixer>) };
         let out = unsafe { std::slice::from_raw_parts_mut(stream.cast::<i16>(), len as usize / 2) };
         match mixer.lock() {
