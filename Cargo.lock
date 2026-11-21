@@ -2472,6 +2472,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket-trimui-brick"
+version = "0.17.0"
+dependencies = [
+ "libc",
+ "pocket-drivers",
+ "pocket-guest-rquickjs",
+ "pocket-linux-evdev",
+ "pocket-linux-fbdev",
+ "pocket-linux-hooks",
+ "pocket-package",
+ "pocket-profile-build",
+ "pocket-raster",
+ "pocket-runtime",
+ "pocket-spec",
+]
+
+[[package]]
 name = "pocket-ui-surface"
 version = "0.17.0"
 dependencies = [
