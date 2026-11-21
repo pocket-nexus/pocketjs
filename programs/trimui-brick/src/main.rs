@@ -26,6 +26,8 @@ use {
 };
 #[cfg(feature = "aot")]
 mod aot;
+// A MicroTS build mounts no `audio` namespace, so the guest ops go unused.
+#[cfg_attr(feature = "aot", allow(dead_code))]
 mod audio;
 #[cfg(target_os = "linux")]
 mod net;
