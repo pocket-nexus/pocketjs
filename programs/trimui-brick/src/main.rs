@@ -497,6 +497,18 @@ mod tests {
         assert!(o.vsync);
     }
     #[test]
+    fn letterbox_centres_the_panel_in_the_window() {
+        use pocket_gles::Viewport;
+        assert_eq!(
+            sdl::letterbox([1024, 768], [960, 544]),
+            Viewport::new(32, 112, 960, 544)
+        );
+        assert_eq!(
+            sdl::letterbox([1024, 768], [1024, 768]),
+            Viewport::new(0, 0, 1024, 768)
+        );
+    }
+    #[test]
     fn sdl_display_is_a_device_owned_rgba_primary_panel() {
         let d = sdl::descriptor([1024, 768]);
         assert_eq!((d.width, d.height, d.stride_bytes), (1024, 768, 4096));

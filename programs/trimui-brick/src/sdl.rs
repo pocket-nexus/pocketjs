@@ -2,6 +2,8 @@
 //! context (SDL's `mali` driver sets up PowerVR's EGL on the panel), GLES 2
 //! rendering through pocket-gles2, and a flush that swaps the window. Pacing
 //! stays with the program's tick schedule, so the descriptor reports a timer.
+//! A panel smaller than the display (the applet contract's 960x544) is drawn
+//! centred, with the rest of the window cleared to black.
 use pocket_drivers::*;
 use pocket_gles::{ContextAccess, TargetConfig, Viewport};
 use std::{
@@ -16,6 +18,16 @@ mod ffi {
     use super::*;
     pub enum SDL_Window {}
     pub type SDL_GLContext = *mut c_void;
+    #[repr(C)]
+    pub struct SDL_DisplayMode {
+        pub format: u32,
+        pub w: c_int,
+        pub h: c_int,
+        pub refresh_rate: c_int,
+        pub driverdata: *mut c_void,
+    }
+    pub const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+    pub const GL_SCISSOR_TEST: u32 = 0x0C11;
     pub const SDL_INIT_VIDEO: u32 = 0x20;
     pub const SDL_WINDOW_FULLSCREEN: u32 = 0x1;
     pub const SDL_WINDOW_OPENGL: u32 = 0x2;
@@ -45,6 +57,10 @@ mod ffi {
         pub fn SDL_GL_GetCurrentContext() -> SDL_GLContext;
         pub fn SDL_GL_SetSwapInterval(interval: c_int) -> c_int;
         pub fn SDL_GL_SwapWindow(window: *mut SDL_Window);
+        pub fn SDL_GetDesktopDisplayMode(display: c_int, mode: *mut SDL_DisplayMode) -> c_int;
+        pub fn glDisable(capability: u32);
+        pub fn glClearColor(red: f32, green: f32, blue: f32, alpha: f32);
+        pub fn glClear(mask: u32);
     }
 }
 use ffi::*;
@@ -128,8 +144,21 @@ pub struct Display {
     driver: Rc<RefCell<Driver>>,
     sdl: Rc<Sdl>,
     size: [u32; 2],
+    /// Set when the panel is smaller than the window: the borders to clear.
+    letterboxed: bool,
     target: u64,
     sequence: u64,
+}
+
+/// The panel's place in the window: centred, or the whole window when the
+/// panel does not fit.
+pub fn letterbox(window: [u32; 2], panel: [u32; 2]) -> Viewport {
+    if panel[0] > window[0] || panel[1] > window[1] {
+        return Viewport::new(0, 0, window[0], window[1]);
+    }
+    let x = (window[0] - panel[0]) / 2;
+    let y = (window[1] - panel[1]) / 2;
+    Viewport::new(x as i32, y as i32, panel[0], panel[1])
 }
 
 /// The panel as the runtime sees it: GPU-owned RGBA, double buffered.
@@ -156,6 +185,14 @@ impl DisplayOutput for Display {
         if region != Rect::new(0, 0, self.size[0], self.size[1]) {
             return Err(DisplayError::InvalidTarget);
         }
+        if self.letterboxed {
+            // pocket-gles clears only the damaged region inside its viewport
+            unsafe {
+                glDisable(GL_SCISSOR_TEST);
+                glClearColor(0.0, 0.0, 0.0, 1.0);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+        }
         self.driver
             .borrow()
             .target(self.target)
@@ -179,8 +216,9 @@ impl DisplayOutput for Display {
     }
 }
 
-/// A fullscreen GLES 2.0 window of `size` and a GLES 2 renderer drawing to
-/// it. `vsync` asks SDL for swap interval 1; otherwise 0.
+/// A fullscreen GLES 2.0 window the size of the display and a GLES 2 renderer
+/// drawing the `size` panel centred in it. `vsync` asks SDL for swap
+/// interval 1; otherwise 0.
 pub fn open(size: [u32; 2], vsync: bool) -> io::Result<(Renderer, Display)> {
     if unsafe { SDL_Init(SDL_INIT_VIDEO) } != 0 {
         let error = sdl_error("SDL_Init");
@@ -192,6 +230,19 @@ pub fn open(size: [u32; 2], vsync: bool) -> io::Result<(Renderer, Display)> {
         window: ptr::null_mut(),
         context: ptr::null_mut(),
     };
+    let mut mode = SDL_DisplayMode {
+        format: 0,
+        w: 0,
+        h: 0,
+        refresh_rate: 0,
+        driverdata: ptr::null_mut(),
+    };
+    let window =
+        if unsafe { SDL_GetDesktopDisplayMode(0, &mut mode) } == 0 && mode.w > 0 && mode.h > 0 {
+            [mode.w as u32, mode.h as u32]
+        } else {
+            size
+        };
     unsafe {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
@@ -200,8 +251,8 @@ pub fn open(size: [u32; 2], vsync: bool) -> io::Result<(Renderer, Display)> {
             c"PocketJS".as_ptr(),
             SDL_WINDOWPOS_UNDEFINED,
             SDL_WINDOWPOS_UNDEFINED,
-            size[0] as c_int,
-            size[1] as c_int,
+            window[0] as c_int,
+            window[1] as c_int,
             SDL_WINDOW_FULLSCREEN | SDL_WINDOW_OPENGL,
         );
     }
@@ -227,12 +278,15 @@ pub fn open(size: [u32; 2], vsync: bool) -> io::Result<(Renderer, Display)> {
     let target = driver
         .register_target(TargetConfig::new(
             (),
-            size,
-            Viewport::new(0, 0, size[0], size[1]),
+            window,
+            letterbox(window, size),
             PixelFormat::Rgba8888,
         ))
         .map_err(|e| io::Error::other(format!("GLES target: {e:?}")))?;
-    eprintln!("display: SDL2 GLES2 (swap interval {interval}{refused})");
+    eprintln!(
+        "display: SDL2 GLES2 (swap interval {interval}{refused}), panel {}x{} in window {}x{}",
+        size[0], size[1], window[0], window[1]
+    );
     let driver = Rc::new(RefCell::new(driver));
     let sdl = Rc::new(sdl);
     Ok((
@@ -244,6 +298,7 @@ pub fn open(size: [u32; 2], vsync: bool) -> io::Result<(Renderer, Display)> {
             driver,
             sdl,
             size,
+            letterboxed: window != size,
             target,
             sequence: 0,
         },
