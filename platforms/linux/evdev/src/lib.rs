@@ -50,6 +50,8 @@ struct State {
     hat: [i32; 2],
     /// The sticks' raw values, by Pocket axis (left x, left y, right x, right y).
     sticks: [i32; 4],
+    /// Buttons that absolute axes press (see Decoder::set_axis_buttons).
+    axis_buttons: u32,
 }
 impl Default for State {
     fn default() -> Self {
@@ -60,6 +62,7 @@ impl Default for State {
             pointer_buttons: 0,
             hat: [0; 2],
             sticks: [0; 4],
+            axis_buttons: 0,
         }
     }
 }
@@ -83,6 +86,9 @@ pub struct Decoder {
     /// Absolute axes read as sticks: the evdev code, the Pocket axis it
     /// reports (0..=3) and the code's range.
     sticks: Vec<(u16, u32, AxisRange)>,
+    /// Absolute axes read as buttons: the evdev code, the button mask it
+    /// presses and the code's range.
+    axis_buttons: Vec<(u16, u32, AxisRange)>,
 }
 impl Decoder {
     /// Contact IDs are reserved per device. Distinct devices must use disjoint
@@ -120,6 +126,7 @@ impl Decoder {
             pointer_enabled: false,
             keymap: None,
             sticks: Vec::new(),
+            axis_buttons: Vec::new(),
         })
     }
     fn release(&mut self, slot: usize, cancel: bool) {
@@ -163,6 +170,14 @@ impl Decoder {
         if kind == 3 {
             if let Some(&(_, axis, _)) = self.sticks.iter().find(|s| s.0 == code) {
                 self.current.sticks[axis as usize] = value;
+                return;
+            }
+            if let Some(&(_, mask, range)) = self.axis_buttons.iter().find(|b| b.0 == code) {
+                if value > range.middle() {
+                    self.current.axis_buttons |= mask;
+                } else {
+                    self.current.axis_buttons &= !mask;
+                }
                 return;
             }
         }
@@ -247,6 +262,12 @@ impl Decoder {
             self.published.sticks[axis as usize] = range.middle();
         }
     }
+    /// Reads these absolute axes as buttons: each evdev code presses its
+    /// button mask while its value is past the middle of its range. A gamepad
+    /// whose digital triggers report as axes (ABS_Z, ABS_RZ) maps them here.
+    pub fn set_axis_buttons(&mut self, buttons: &[(u16, u32, AxisRange)]) {
+        self.axis_buttons = buttons.to_vec();
+    }
     /// The surface this device's contacts and pointer land on (0 primary,
     /// 1 auxiliary) and that surface's logical extent.
     pub fn set_surface(&mut self, surface: u32, extent: [u32; 2]) -> io::Result<()> {
@@ -277,6 +298,7 @@ impl Decoder {
         self.current.keys.fill(false);
         self.current.pointer_buttons = 0;
         self.current.hat = [0; 2];
+        self.current.axis_buttons = 0;
         for &(_, axis, range) in &self.sticks {
             self.current.sticks[axis as usize] = range.middle();
         }
@@ -336,6 +358,7 @@ impl Decoder {
         } else {
             Self::default_buttons(keys, frame);
         }
+        frame.buttons |= self.published.axis_buttons;
         let hat = self.published.hat;
         for (on, mask) in [
             (hat[0] < 0, btn::LEFT),
@@ -506,6 +529,27 @@ mod tests {
             values(&report(&mut d)),
             [(0, 128.0), (1, 128.0), (2, 128.0)]
         );
+    }
+    #[test]
+    fn axis_buttons_press_past_the_middle_of_their_range() {
+        let mut d = decoder();
+        let range = AxisRange {
+            min: -32768,
+            max: 32767,
+        };
+        d.set_axis_buttons(&[(2, btn::ZL, range), (5, btn::ZR, range)]);
+        d.event(3, 2, 32767);
+        assert_eq!(report(&mut d).buttons, btn::ZL);
+        d.event(3, 2, -32768);
+        d.event(3, 5, 32767);
+        assert_eq!(report(&mut d).buttons, btn::ZR);
+        // a partial report stays private until its SYN_REPORT
+        d.event(3, 5, -32768);
+        let mut f = InputFrameBuilder::new();
+        d.append(&mut f);
+        assert_eq!(f.buttons, btn::ZR);
+        d.disconnect();
+        assert_eq!(report(&mut d).buttons, 0);
     }
     #[test]
     fn contacts_land_on_the_surface_the_device_is_routed_to() {
