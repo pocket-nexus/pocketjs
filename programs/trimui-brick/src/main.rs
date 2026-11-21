@@ -3,11 +3,11 @@
 //! the launcher (NextUI). Copied from programs/linux-kms; the Brick has no
 //! KMS output (`/dev/dri/card0` is the PowerVR GPU), so DRM is not composed.
 use pocket_drivers::{Clock, DisplayOutput, InputClasses, InputFrameBuilder, InputSource};
-use pocket_spec::btn;
 use pocket_guest_rquickjs::RquickjsGuest;
 use pocket_linux_hooks::{FileSource, MonotonicClock};
 use pocket_package::source::LoadedPackage;
 use pocket_runtime::{timing::TickSchedule, Profile, Runtime, RuntimeConfig};
+use pocket_spec::btn;
 use std::{
     error::Error,
     io,
@@ -36,27 +36,42 @@ const BRICK_KEYMAP: &[(u16, u32)] = &[
     (317, btn::SELECT),
     (318, btn::START),
 ];
-/// Menu (BTN_MODE, 316) maps to this bit, outside every `btn::*` value. The
-/// program consumes it; the guest never sees it.
+/// Menu (BTN_MODE, 316) and Vol-/Vol+ (114/115) map to these bits, outside
+/// every `btn::*` value. The program consumes them; the guest never sees them.
 const QUIT: u32 = 1 << 31;
+const VOLUME: u32 = 1 << 30;
 fn keymap_with_quit() -> Vec<(u16, u32)> {
     let mut keymap = BRICK_KEYMAP.to_vec();
-    keymap.push((316, QUIT));
+    keymap.extend([(316, QUIT), (114, VOLUME), (115, VOLUME)]);
     keymap
 }
-/// Removes the quit bit from a frame; true when Menu was held.
-fn take_quit(frame: &mut InputFrameBuilder) -> bool {
-    let quit = frame.buttons & QUIT != 0;
-    frame.buttons &= !QUIT;
-    quit
+/// Menu quits on release, unless a volume key went down while it was held:
+/// NextUI's keymon runs in the background and uses Menu+Vol for brightness.
+#[derive(Default)]
+struct MenuQuit {
+    held: bool,
+    chord: bool,
+}
+impl MenuQuit {
+    /// Strips the private bits from `frame`; true when Menu was released alone.
+    fn update(&mut self, frame: &mut InputFrameBuilder) -> bool {
+        let menu = frame.buttons & QUIT != 0;
+        let volume = frame.buttons & VOLUME != 0;
+        frame.buttons &= !(QUIT | VOLUME);
+        let quit = self.held && !menu && !self.chord;
+        self.chord = menu && (self.chord || volume);
+        self.held = menu;
+        quit
+    }
 }
 static STOP: AtomicBool = AtomicBool::new(false);
 extern "C" fn stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
-/// An evdev device whose Menu press stops the main loop, like SIGTERM.
+/// An evdev device whose lone Menu press-and-release stops the main loop,
+/// like SIGTERM.
 #[cfg(target_os = "linux")]
-struct MenuQuits(pocket_linux_evdev::Evdev);
+struct MenuQuits(pocket_linux_evdev::Evdev, MenuQuit);
 #[cfg(target_os = "linux")]
 impl InputSource for MenuQuits {
     fn classes(&self) -> InputClasses {
@@ -64,7 +79,7 @@ impl InputSource for MenuQuits {
     }
     fn poll(&mut self, frame: &mut InputFrameBuilder) {
         self.0.poll(frame);
-        if take_quit(frame) {
+        if self.1.update(frame) {
             STOP.store(true, Ordering::Relaxed);
         }
     }
@@ -244,7 +259,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 )?;
                 device.set_keymap(&keymap);
                 runtime
-                    .add_input_source(Box::new(MenuQuits(device)))
+                    .add_input_source(Box::new(MenuQuits(device, MenuQuit::default())))
                     .map_err(error)?;
             }
         }
@@ -322,13 +337,9 @@ mod tests {
         f
     }
     fn brick() -> pocket_linux_evdev::Decoder {
-        let mut d = pocket_linux_evdev::Decoder::new(
-            [512, 384],
-            [AxisRange { min: 0, max: 1 }; 2],
-            0,
-            16,
-        )
-        .unwrap();
+        let mut d =
+            pocket_linux_evdev::Decoder::new([512, 384], [AxisRange { min: 0, max: 1 }; 2], 0, 16)
+                .unwrap();
         d.set_keymap(&keymap_with_quit());
         d
     }
@@ -344,13 +355,37 @@ mod tests {
         );
     }
     #[test]
-    fn menu_sets_quit_and_never_reaches_the_guest() {
+    fn private_menu_and_volume_bits_never_reach_the_guest() {
         let mut d = brick();
-        d.event(1, 316, 1);
-        d.event(1, 305, 1);
+        let mut m = MenuQuit::default();
+        for code in [316, 114, 305] {
+            d.event(1, code, 1);
+        }
         let mut f = report(&mut d);
-        assert!(take_quit(&mut f));
+        assert!(!m.update(&mut f));
         assert_eq!(f.buttons, btn::CIRCLE);
-        assert!(!take_quit(&mut f));
+    }
+    #[test]
+    fn menu_quits_on_release_not_on_press() {
+        let mut d = brick();
+        let mut m = MenuQuit::default();
+        d.event(1, 316, 1);
+        assert!(!m.update(&mut report(&mut d)));
+        d.event(1, 316, 0);
+        assert!(m.update(&mut report(&mut d)));
+    }
+    #[test]
+    fn menu_with_volume_is_nextui_brightness_not_quit() {
+        let mut d = brick();
+        let mut m = MenuQuit::default();
+        for (code, value) in [(316, 1), (115, 1), (115, 0), (316, 0)] {
+            d.event(1, code, value);
+            assert!(!m.update(&mut report(&mut d)));
+        }
+        // the chord is over: the next lone Menu tap quits again
+        d.event(1, 316, 1);
+        assert!(!m.update(&mut report(&mut d)));
+        d.event(1, 316, 0);
+        assert!(m.update(&mut report(&mut d)));
     }
 }
