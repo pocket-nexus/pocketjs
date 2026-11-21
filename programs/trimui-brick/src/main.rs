@@ -15,6 +15,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
+mod audio;
 #[cfg(target_os = "linux")]
 mod sdl;
 #[allow(dead_code)] // The export defines every fact; the program reads some.
