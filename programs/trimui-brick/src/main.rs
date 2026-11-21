@@ -4,13 +4,9 @@
 //! through SDL2 audio. Menu quits back to the launcher (NextUI). Copied from programs/linux-kms; the Brick has no
 //! KMS output (`/dev/dri/card0` is the PowerVR GPU), so DRM is not composed.
 use pocket_drivers::{Clock, DisplayOutput, InputClasses, InputFrameBuilder, InputSource};
-use pocket_guest_rquickjs::RquickjsGuest;
-use pocket_linux_hooks::{FileSource, MonotonicClock};
-use pocket_package::source::LoadedPackage;
-use pocket_runtime::{
-    timing::TickSchedule, Guest, GuestEnvironment, GuestFrame, OpContext, Profile, Runtime,
-    RuntimeConfig, RuntimeError,
-};
+use pocket_linux_hooks::MonotonicClock;
+use pocket_runtime::{timing::TickSchedule, Profile, Runtime, RuntimeConfig};
+// The JavaScript guest and its package; a MicroTS build (--features aot) links its app.
 use pocket_spec::btn;
 use std::{
     error::Error,
@@ -21,6 +17,15 @@ use std::{
         Arc, Mutex,
     },
 };
+#[cfg(not(feature = "aot"))]
+use {
+    pocket_guest_rquickjs::RquickjsGuest,
+    pocket_linux_hooks::FileSource,
+    pocket_package::source::LoadedPackage,
+    pocket_runtime::{Guest, GuestEnvironment, GuestFrame, OpContext, RuntimeError},
+};
+#[cfg(feature = "aot")]
+mod aot;
 mod audio;
 #[cfg(target_os = "linux")]
 mod net;
@@ -30,6 +35,7 @@ mod sdl;
 mod profile {
     include!(concat!(env!("OUT_DIR"), "/pocket_profile.rs"));
 }
+#[cfg(not(feature = "aot"))]
 const PACKAGE_LIMIT: usize = 64 * 1024 * 1024;
 /// The Brick has buttons only: no pointer, no touch panel.
 const INPUT_CLASSES: InputClasses = InputClasses::BUTTONS;
@@ -167,16 +173,19 @@ impl InputSource for DiagnosticInput {
 /// The rquickjs guest with `globalThis.audio` mounted on every new context
 /// when the program has an audio device, and the package's worker domain
 /// (started after the UI realm, latched before each frame).
+#[cfg(not(feature = "aot"))]
 struct BrickGuest {
     inner: RquickjsGuest,
     mixer: Option<Arc<Mutex<audio::Mixer>>>,
     #[cfg(target_os = "linux")]
     worker: Option<pocket_linux_worker::WorkerDomain>,
 }
+#[cfg(not(feature = "aot"))]
 fn worker_failed(message: String) -> RuntimeError {
     eprintln!("pocket-trimui-brick: worker: {message}");
     RuntimeError::Guest
 }
+#[cfg(not(feature = "aot"))]
 impl Guest for BrickGuest {
     fn initialize(
         &mut self,
@@ -241,6 +250,38 @@ fn register<D: DisplayOutput + 'static>(
     runtime.add_display(display, renderer).map_err(error)?;
     Ok(())
 }
+/// The package to boot, past the size guard; `--check` admits it, prints the
+/// result and answers None.
+#[cfg(not(feature = "aot"))]
+fn open_package(
+    package: Option<PathBuf>,
+    check: bool,
+    profile: &Profile,
+) -> Result<Option<FileSource>, Box<dyn Error>> {
+    let path = package.unwrap_or_else(|| "/usr/share/pocketjs/app.pkb".into());
+    let mut source = FileSource::open(&path)?;
+    if check {
+        let package = LoadedPackage::load(
+            &mut source,
+            &profile.host_facts(profile::HOST_ABI, profile::PROFILE_HASH),
+            PACKAGE_LIMIT,
+        )
+        .map_err(error)?;
+        println!(
+            "package admitted: {} ({}, {} Hz at {} Hz)",
+            path.display(),
+            profile.id,
+            package.timing.tick_hz,
+            package.timing.cadence_hz
+        );
+        return Ok(None);
+    }
+    // Guard resource allocation before the runtime copies the file.
+    if pocket_drivers::PackageSource::length(&source).map_err(error)? > PACKAGE_LIMIT {
+        return Err(error("package exceeds 64 MiB").into());
+    }
+    Ok(Some(source))
+}
 fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let profile = supported(profile::profile().ok_or_else(|| error("missing exported profile"))?)?;
     let size = profile.viewport;
@@ -257,30 +298,12 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         profile: profile.clone(),
     })
     .map_err(error)?;
-    let path = options
-        .package
-        .unwrap_or_else(|| "/usr/share/pocketjs/app.pkb".into());
-    let mut source = FileSource::open(&path)?;
-    if options.check {
-        let package = LoadedPackage::load(
-            &mut source,
-            &profile.host_facts(profile::HOST_ABI, profile::PROFILE_HASH),
-            PACKAGE_LIMIT,
-        )
-        .map_err(error)?;
-        println!(
-            "package admitted: {} ({}, {} Hz at {} Hz)",
-            path.display(),
-            profile.id,
-            package.timing.tick_hz,
-            package.timing.cadence_hz
-        );
+    // A MicroTS build links its app: no package to open or check.
+    #[cfg(not(feature = "aot"))]
+    let Some(source) = open_package(options.package.clone(), options.check, &profile)?
+    else {
         return Ok(());
-    }
-    // Guard resource allocation before the runtime copies the file.
-    if pocket_drivers::PackageSource::length(&source).map_err(error)? > PACKAGE_LIMIT {
-        return Err(error("package exceeds 64 MiB").into());
-    }
+    };
     let raster = |runtime: &mut Runtime| -> Result<_, Box<dyn Error>> {
         Ok(runtime
             .add_renderer(pocket_raster::RasterRenderer::new(profile.density).map_err(error)?)
@@ -380,18 +403,29 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         #[cfg(not(target_os = "linux"))]
         return Err(error("fbdev requires Linux; use --headless for diagnostics").into());
     }
-    runtime
-        .set_package_source(Box::new(source))
-        .map_err(error)?;
-    runtime
-        .set_guest(Box::new(BrickGuest {
-            inner: RquickjsGuest::default(),
-            mixer,
-            #[cfg(target_os = "linux")]
-            worker,
-        }))
-        .map_err(error)?;
-    runtime.boot().map_err(error)?;
+    #[cfg(not(feature = "aot"))]
+    {
+        runtime
+            .set_package_source(Box::new(source))
+            .map_err(error)?;
+        runtime
+            .set_guest(Box::new(BrickGuest {
+                inner: RquickjsGuest::default(),
+                mixer,
+                #[cfg(target_os = "linux")]
+                worker,
+            }))
+            .map_err(error)?;
+        runtime.boot().map_err(error)?;
+    }
+    #[cfg(feature = "aot")]
+    {
+        // ponytail: the compiled app gets neither audio nor a worker yet
+        #[cfg(target_os = "linux")]
+        drop(worker);
+        drop(mixer);
+        aot::boot(&mut runtime, profile.logical_viewports[0]).map_err(error)?;
+    }
     unsafe {
         libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
@@ -526,6 +560,12 @@ mod tests {
         assert!(m.update(&mut report(&mut d)));
     }
     use pocket_drivers::{DisplayRole, PixelFormat, TargetOwnership};
+    #[cfg(feature = "aot")]
+    #[test]
+    fn the_compiled_app_boots_and_ticks_headless() {
+        let options = parse_options(["--headless", "--frames", "30"].map(String::from));
+        run(options.unwrap().unwrap()).unwrap();
+    }
     #[test]
     fn allow_host_options_collect_the_hosts() {
         let args = ["--allow-host", "a.example", "--allow-host", "b.example"];

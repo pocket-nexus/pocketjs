@@ -2617,6 +2617,7 @@ name = "pocket-trimui-brick"
 version = "0.17.0"
 dependencies = [
  "libc",
+ "microts",
  "pocket-drivers",
  "pocket-gles",
  "pocket-gles2",
