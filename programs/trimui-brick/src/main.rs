@@ -12,10 +12,7 @@ use std::{
     error::Error,
     io,
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::atomic::{AtomicBool, Ordering},
 };
 #[cfg(not(feature = "aot"))]
 use {
@@ -178,10 +175,13 @@ impl InputSource for DiagnosticInput {
 #[cfg(not(feature = "aot"))]
 struct BrickGuest {
     inner: RquickjsGuest,
-    mixer: Option<Arc<Mutex<audio::Mixer>>>,
+    /// Mounts `globalThis.audio` on a new context.
+    audio: Option<MountAudio>,
     #[cfg(target_os = "linux")]
     worker: Option<pocket_linux_worker::WorkerDomain>,
 }
+#[cfg(not(feature = "aot"))]
+type MountAudio = Box<dyn for<'js> Fn(&rquickjs::Ctx<'js>) -> rquickjs::Result<()>>;
 #[cfg(not(feature = "aot"))]
 fn worker_failed(message: String) -> RuntimeError {
     eprintln!("pocket-trimui-brick: worker: {message}");
@@ -199,11 +199,8 @@ impl Guest for BrickGuest {
             worker.stop(&self.inner);
         }
         self.inner.initialize(ops, environment)?;
-        if let Some(mixer) = self.mixer.clone() {
-            if !matches!(
-                self.inner.with(|ctx| audio::mount(&ctx, mixer)),
-                Some(Ok(()))
-            ) {
+        if let Some(mount) = &self.audio {
+            if !matches!(self.inner.with(|ctx| mount(&ctx)), Some(Ok(()))) {
                 return Err(RuntimeError::Guest);
             }
         }
@@ -311,12 +308,11 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
             .add_renderer(pocket_raster::RasterRenderer::new(profile.density).map_err(error)?)
             .map_err(error)?)
     };
-    // Declared after `runtime`, so it drops first: the audio thread stops
-    // before SDL goes with the display.
-    #[cfg(target_os = "linux")]
-    let mut _audio = None;
-    let mut mixer = None;
-    #[cfg(target_os = "linux")]
+    // The JavaScript guest's services: audio.pcm (the device opens with the
+    // first stream) and the package's worker. A MicroTS build mounts neither.
+    #[cfg(not(feature = "aot"))]
+    let mut mount_audio: Option<MountAudio> = None;
+    #[cfg(all(target_os = "linux", not(feature = "aot")))]
     let mut worker = None;
     if options.headless {
         let renderer = raster(&mut runtime)?;
@@ -362,14 +358,16 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 let renderer = runtime.add_renderer(renderer).map_err(error)?;
                 register(&mut runtime, display, size, renderer)?;
             }
-            let shared = Arc::new(Mutex::new(audio::Mixer::new()));
-            match audio::open(shared.clone()) {
-                Ok(device) => (_audio, mixer) = (Some(device), Some(shared)),
-                Err(e) => eprintln!("audio: unavailable: {e}"),
+            #[cfg(not(feature = "aot"))]
+            {
+                let state = std::rc::Rc::new(audio::Audio::new(Box::new(audio::open)));
+                mount_audio = Some(Box::new(move |ctx: &rquickjs::Ctx<'_>| {
+                    audio::mount(ctx, state.clone())
+                }));
+                worker = Some(pocket_linux_worker::WorkerDomain::new(Box::new(
+                    net::Https::new(options.hosts.clone()),
+                )));
             }
-            worker = Some(pocket_linux_worker::WorkerDomain::new(Box::new(
-                net::Https::new(options.hosts.clone()),
-            )));
             let mut inputs = options.inputs;
             if inputs.is_empty() {
                 if let Ok(entries) = std::fs::read_dir("/dev/input") {
@@ -413,7 +411,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         runtime
             .set_guest(Box::new(BrickGuest {
                 inner: RquickjsGuest::default(),
-                mixer,
+                audio: mount_audio,
                 #[cfg(target_os = "linux")]
                 worker,
             }))
@@ -422,10 +420,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     }
     #[cfg(feature = "aot")]
     {
-        // ponytail: the compiled app gets neither audio nor a worker yet
-        #[cfg(target_os = "linux")]
-        drop(worker);
-        drop(mixer);
+        // ponytail: a compiled app gets neither audio nor a worker yet
         aot::boot(&mut runtime, profile.logical_viewports[0]).map_err(error)?;
     }
     unsafe {

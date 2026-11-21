@@ -201,12 +201,50 @@ fn lock(mixer: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Sets `globalThis.audio`: the contract's playback ops over `mixer`.
-pub fn mount(ctx: &Ctx<'_>, mixer: Arc<Mutex<Mixer>>) -> rquickjs::Result<()> {
+/// Opens the output device for a mixer.
+pub type Opener<D> = Box<dyn Fn(Arc<Mutex<Mixer>>) -> std::io::Result<D>>;
+
+/// The `audio` namespace's state: the mixer, and the output device that the
+/// first createStream opens. An app that never makes a stream opens none.
+pub struct Audio<D> {
+    mixer: Arc<Mutex<Mixer>>,
+    open: Opener<D>,
+    /// Unset until the first createStream; then the device, or None when it
+    /// failed to open (not retried).
+    device: std::cell::OnceCell<Option<D>>,
+}
+impl<D> Audio<D> {
+    pub fn new(open: Opener<D>) -> Self {
+        Self {
+            mixer: Arc::new(Mutex::new(Mixer::new())),
+            open,
+            device: std::cell::OnceCell::new(),
+        }
+    }
+    /// Whether the device is open, opening it on the first call.
+    fn ready(&self) -> bool {
+        self.device
+            .get_or_init(|| match (self.open)(self.mixer.clone()) {
+                Ok(device) => Some(device),
+                Err(e) => {
+                    eprintln!("audio: unavailable: {e}");
+                    None
+                }
+            })
+            .is_some()
+    }
+}
+
+/// Sets `globalThis.audio`: the contract's playback ops over `audio`'s mixer.
+pub fn mount<D: 'static>(ctx: &Ctx<'_>, state: std::rc::Rc<Audio<D>>) -> rquickjs::Result<()> {
     let audio = Object::new(ctx.clone())?;
-    let m = mixer.clone();
-    let create =
-        move |rate: f64, channels: f64| lock(&m).create_stream(rate as u32, channels as u32);
+    let mixer = state.mixer.clone();
+    let create = move |rate: f64, channels: f64| {
+        if !state.ready() {
+            return -1;
+        }
+        lock(&state.mixer).create_stream(rate as u32, channels as u32)
+    };
     audio.set("createStream", Function::new(ctx.clone(), create)?)?;
     let m = mixer.clone();
     let write = move |handle: i32, pcm: ArrayBuffer<'_>| {
@@ -320,7 +358,9 @@ mod device {
             format: AUDIO_S16LSB,
             channels: 2,
             silence: 0,
-            samples: 1024,
+            // 1024 frames (46 ms of ALSA buffer) underran under load on the
+            // Brick: SDL's callbacks already arrive up to 44 ms apart when idle
+            samples: 2048,
             padding: 0,
             size: 0,
             callback: Some(fill),
@@ -422,12 +462,11 @@ mod tests {
     }
     #[test]
     fn js_ops_drive_the_mixer() {
-        use std::sync::{Arc, Mutex};
         let runtime = rquickjs::Runtime::new().unwrap();
         let context = rquickjs::Context::full(&runtime).unwrap();
-        let mixer = Arc::new(Mutex::new(Mixer::new()));
+        let audio = Rc::new(Audio::new(Box::new(|_| Ok(()))));
         context.with(|ctx| {
-            mount(&ctx, mixer.clone()).unwrap();
+            mount(&ctx, audio).unwrap();
             let accepted: i32 = ctx
                 .eval("globalThis.h=audio.createStream(22050,1);audio.writePcm(h,new Int16Array(64).buffer)")
                 .unwrap();
@@ -437,6 +476,57 @@ mod tests {
             assert_eq!(event, format!(r#"{{"t":"credit","h":{h},"free":{}}}"#, 16384 - 64));
             let rest = "audio.poll()===undefined&&['destroyStream','play','pause','stop','setVolume','endStream'].every(n=>typeof audio[n]==='function')";
             assert!(ctx.eval::<bool, _>(rest).unwrap());
+        });
+    }
+    use std::{cell::Cell, rc::Rc};
+    /// An `audio` namespace whose output opener counts its calls.
+    fn counted(works: bool) -> (Rc<Cell<u32>>, Rc<Audio<()>>) {
+        let opens = Rc::new(Cell::new(0));
+        let counter = opens.clone();
+        let open = move |_| {
+            counter.set(counter.get() + 1);
+            if works {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("no device"))
+            }
+        };
+        (opens, Rc::new(Audio::new(Box::new(open))))
+    }
+    #[test]
+    fn the_output_opens_with_the_first_stream_only() {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        let (opens, audio) = counted(true);
+        context.with(|ctx| {
+            mount(&ctx, audio).unwrap();
+            ctx.eval::<(), _>("audio.poll()").unwrap();
+            assert_eq!(
+                opens.get(),
+                0,
+                "an app that never makes a stream opens no device"
+            );
+            assert!(ctx.eval::<i32, _>("audio.createStream(22050,1)").unwrap() >= 0);
+            assert!(ctx.eval::<i32, _>("audio.createStream(44100,2)").unwrap() >= 0);
+            assert_eq!(opens.get(), 1);
+        });
+    }
+    #[test]
+    fn a_device_that_fails_to_open_refuses_streams_once() {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        let (opens, audio) = counted(false);
+        context.with(|ctx| {
+            mount(&ctx, audio).unwrap();
+            assert_eq!(
+                ctx.eval::<i32, _>("audio.createStream(22050,1)").unwrap(),
+                -1
+            );
+            assert_eq!(
+                ctx.eval::<i32, _>("audio.createStream(22050,1)").unwrap(),
+                -1
+            );
+            assert_eq!(opens.get(), 1, "not retried every stream");
         });
     }
     #[test]
