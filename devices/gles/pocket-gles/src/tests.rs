@@ -436,6 +436,7 @@ fn config() -> TargetConfig<()> {
         },
         format: PixelFormat::Rgba8888,
         clear: ClearMode::OpaqueBlack,
+        viewport_regions: false,
     }
 }
 struct Resources {
@@ -511,6 +512,39 @@ fn submit(
     ))
 }
 
+#[test]
+fn viewport_regions_place_a_letterboxed_panel_in_window_space() {
+    let mut renderer = fresh();
+    let mut letterboxed = config();
+    (letterboxed.window_width, letterboxed.window_height) = (200, 100);
+    letterboxed.viewport = Viewport::new(50, 25, 100, 50);
+    letterboxed.viewport_regions = true;
+    let handle = renderer.register_target(letterboxed).unwrap();
+    // the display's region is the panel, counted from the viewport's corner
+    assert_eq!(
+        renderer.target(handle).unwrap().region,
+        Rect::new(0, 0, 100, 50)
+    );
+    submit(&mut renderer, handle, &image_list(), &Resources::new()).unwrap();
+    let calls = mock::calls();
+    // GL counts from the bottom left: 100 - 25 - 50 = 25
+    assert!(
+        calls.contains(&Call::Viewport([50, 25, 100, 50])),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&Call::Scissor([50, 25, 100, 50])),
+        "the clear covers the panel: {calls:?}"
+    );
+    let outside = DeviceTarget::new(handle, Rect::new(10, 0, 100, 50), PixelFormat::Rgba8888);
+    let list = image_list();
+    let resources = Resources::new();
+    let mut frame = FrameInput::new(&list, &resources, &[], Target::DeviceOwned(outside));
+    assert_eq!(
+        renderer.render(&mut frame).unwrap_err(),
+        RenderError::InvalidFrame
+    );
+}
 #[test]
 fn resources_are_copied_and_versions_live_until_reverse_retirement() {
     let mut renderer = fresh();
