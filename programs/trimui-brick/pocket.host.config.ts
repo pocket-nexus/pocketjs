@@ -4,9 +4,9 @@ import { parsePocketProfile } from "../../framework/src/profile.ts";
 import { cargo, defineHostConfig } from "../../framework/src/host-config.ts";
 import profile from "./pocket.host.json" with { type: "json" };
 
-/** Services this program composes: evdev buttons and baked glyphs on the
- * Brick's one fixed framebuffer display. */
-export const TRIMUI_BRICK_CAPABILITIES: readonly string[] = ["input.buttons", "text.glyphs.baked"];
+/** Services this program composes: evdev buttons, baked glyphs and
+ * audio.pcm streams (SDL2 audio) on the Brick's one fixed display. */
+export const TRIMUI_BRICK_CAPABILITIES: readonly string[] = ["input.buttons", "text.glyphs.baked", "audio.pcm"];
 
 const selected = parsePocketProfile(profile);
 const absent = selected.capabilities.filter(capability => !TRIMUI_BRICK_CAPABILITIES.includes(capability));

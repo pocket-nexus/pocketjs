@@ -13,5 +13,5 @@
   "panel": {
     "primary": [1024, 768]
   },
-  "capabilities": ["input.buttons", "text.glyphs.baked"]
+  "capabilities": ["input.buttons", "text.glyphs.baked", "audio.pcm"]
 }

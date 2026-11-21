@@ -6,7 +6,11 @@
 //! slot: ended, underrun, then credit when the free space changed. Same
 //! scheme as platforms/psp/audio/src/streams.rs.
 use pocket_spec::audio as spec;
-use std::collections::VecDeque;
+use rquickjs::{ArrayBuffer, Ctx, Function, Object};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 struct Stream {
     generation: u32,
@@ -188,6 +192,163 @@ impl Mixer {
     }
 }
 
+type HandleOp = fn(&mut Mixer, i32);
+
+fn lock(mixer: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
+    // ponytail: a panic mid-op poisons the lock; the ops keep the state as it is
+    mixer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Sets `globalThis.audio`: the contract's playback ops over `mixer`.
+pub fn mount(ctx: &Ctx<'_>, mixer: Arc<Mutex<Mixer>>) -> rquickjs::Result<()> {
+    let audio = Object::new(ctx.clone())?;
+    let m = mixer.clone();
+    let create =
+        move |rate: f64, channels: f64| lock(&m).create_stream(rate as u32, channels as u32);
+    audio.set("createStream", Function::new(ctx.clone(), create)?)?;
+    let m = mixer.clone();
+    let write = move |handle: i32, pcm: ArrayBuffer<'_>| {
+        // SAFETY: no JavaScript runs while the borrowed bytes are copied.
+        unsafe { pcm.as_bytes() }.map_or(0, |bytes| lock(&m).write_pcm_le(handle, bytes))
+    };
+    audio.set("writePcm", Function::new(ctx.clone(), write)?)?;
+    let m = mixer.clone();
+    let volume = move |handle: i32, volume: f64| lock(&m).set_volume(handle, volume);
+    audio.set("setVolume", Function::new(ctx.clone(), volume)?)?;
+    let m = mixer.clone();
+    audio.set("poll", Function::new(ctx.clone(), move || lock(&m).poll())?)?;
+    let ops: [(&str, HandleOp); 5] = [
+        ("destroyStream", Mixer::destroy_stream),
+        ("play", Mixer::play),
+        ("pause", Mixer::pause),
+        ("stop", Mixer::stop),
+        ("endStream", Mixer::end_stream),
+    ];
+    for (name, op) in ops {
+        let m = mixer.clone();
+        audio.set(
+            name,
+            Function::new(ctx.clone(), move |handle: i32| op(&mut lock(&m), handle))?,
+        )?;
+    }
+    ctx.globals().set("audio", audio)
+}
+
+/// SDL2 audio output: 44.1 kHz s16 stereo; SDL converts to the device's format.
+#[cfg(target_os = "linux")]
+pub use device::open;
+#[cfg(target_os = "linux")]
+mod device {
+    use super::Mixer;
+    use std::{
+        ffi::{c_char, c_int, c_void, CStr},
+        io, ptr,
+        sync::{Arc, Mutex},
+    };
+    const SDL_INIT_AUDIO: u32 = 0x10;
+    const AUDIO_S16LSB: u16 = 0x8010;
+    type Callback = unsafe extern "C" fn(*mut c_void, *mut u8, c_int);
+    #[repr(C)]
+    struct AudioSpec {
+        freq: c_int,
+        format: u16,
+        channels: u8,
+        silence: u8,
+        samples: u16,
+        padding: u16,
+        size: u32,
+        callback: Option<Callback>,
+        userdata: *mut c_void,
+    }
+    // Linked by build.rs.
+    unsafe extern "C" {
+        fn SDL_InitSubSystem(flags: u32) -> c_int;
+        fn SDL_QuitSubSystem(flags: u32);
+        fn SDL_GetError() -> *const c_char;
+        fn SDL_GetCurrentAudioDriver() -> *const c_char;
+        fn SDL_OpenAudioDevice(
+            device: *const c_char,
+            iscapture: c_int,
+            desired: *const AudioSpec,
+            obtained: *mut AudioSpec,
+            allowed_changes: c_int,
+        ) -> u32;
+        fn SDL_PauseAudioDevice(device: u32, pause_on: c_int);
+        fn SDL_CloseAudioDevice(device: u32);
+    }
+    fn text(raw: *const c_char) -> String {
+        if raw.is_null() {
+            return "?".into();
+        }
+        unsafe { CStr::from_ptr(raw) }
+            .to_string_lossy()
+            .into_owned()
+    }
+    /// SDL's audio thread: mix into the device buffer; silence if a panic
+    /// poisoned the mixer.
+    unsafe extern "C" fn fill(mixer: *mut c_void, stream: *mut u8, len: c_int) {
+        let mixer = unsafe { &*(mixer as *const Mutex<Mixer>) };
+        let out = unsafe { std::slice::from_raw_parts_mut(stream.cast::<i16>(), len as usize / 2) };
+        match mixer.lock() {
+            Ok(mut mixer) => mixer.mix(out),
+            Err(_) => out.fill(0),
+        }
+    }
+    /// The open device. Dropping it closes the device (SDL stops the audio
+    /// thread) before the mixer reference it lent SDL goes.
+    pub struct Device {
+        id: u32,
+        _mixer: Arc<Mutex<Mixer>>,
+    }
+    impl Drop for Device {
+        fn drop(&mut self) {
+            unsafe {
+                SDL_CloseAudioDevice(self.id);
+                SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            }
+        }
+    }
+    pub fn open(mixer: Arc<Mutex<Mixer>>) -> io::Result<Device> {
+        let error = || io::Error::other(text(unsafe { SDL_GetError() }));
+        if unsafe { SDL_InitSubSystem(SDL_INIT_AUDIO) } != 0 {
+            return Err(error());
+        }
+        let want = AudioSpec {
+            freq: 44100,
+            format: AUDIO_S16LSB,
+            channels: 2,
+            silence: 0,
+            samples: 1024,
+            padding: 0,
+            size: 0,
+            callback: Some(fill),
+            userdata: Arc::as_ptr(&mixer) as *mut c_void,
+        };
+        let mut have = AudioSpec {
+            callback: None,
+            userdata: ptr::null_mut(),
+            ..want
+        };
+        let id = unsafe { SDL_OpenAudioDevice(ptr::null(), 0, &want, &mut have, 0) };
+        if id == 0 {
+            let error = error();
+            unsafe { SDL_QuitSubSystem(SDL_INIT_AUDIO) };
+            return Err(error);
+        }
+        unsafe { SDL_PauseAudioDevice(id, 0) };
+        eprintln!(
+            "audio: SDL {} {} Hz {} ch, {} frames per buffer",
+            text(unsafe { SDL_GetCurrentAudioDriver() }),
+            have.freq,
+            have.channels,
+            have.samples
+        );
+        Ok(Device { id, _mixer: mixer })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +419,25 @@ mod tests {
         m.write_pcm_le(h, &pcm(&[1000; 100]));
         m.mix(&mut out);
         assert!(out.iter().all(|&s| s == 0), "paused after ended");
+    }
+    #[test]
+    fn js_ops_drive_the_mixer() {
+        use std::sync::{Arc, Mutex};
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        let mixer = Arc::new(Mutex::new(Mixer::new()));
+        context.with(|ctx| {
+            mount(&ctx, mixer.clone()).unwrap();
+            let accepted: i32 = ctx
+                .eval("globalThis.h=audio.createStream(22050,1);audio.writePcm(h,new Int16Array(64).buffer)")
+                .unwrap();
+            assert_eq!(accepted, 64);
+            let h: i32 = ctx.eval("h").unwrap();
+            let event: String = ctx.eval("audio.poll()").unwrap();
+            assert_eq!(event, format!(r#"{{"t":"credit","h":{h},"free":{}}}"#, 16384 - 64));
+            let rest = "audio.poll()===undefined&&['destroyStream','play','pause','stop','setVolume','endStream'].every(n=>typeof audio[n]==='function')";
+            assert!(ctx.eval::<bool, _>(rest).unwrap());
+        });
     }
     #[test]
     fn stale_handle_is_ignored_after_destroy() {

@@ -20,6 +20,7 @@ pocket-linux-hooks = { workspace = true, default-features = true }
 pocket-linux-fbdev = { workspace = true, default-features = true }
 pocket-linux-evdev = { workspace = true, default-features = true }
 libc = "0.2.191"
+rquickjs = { version = "0.14", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pocket-gles = { workspace = true, default-features = true }

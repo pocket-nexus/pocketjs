@@ -1,19 +1,25 @@
 //! TrimUI Brick program: one `.pkb` on the Brick's panel, rendered by the GPU
 //! (GLES 2 in an SDL2 window) or, with `--cpu`, by the CPU raster on fbdev;
-//! the gamepad through evdev with the Brick's key table. Menu quits back to
-//! the launcher (NextUI). Copied from programs/linux-kms; the Brick has no
+//! the gamepad through evdev with the Brick's key table; `audio.pcm` streams
+//! through SDL2 audio. Menu quits back to the launcher (NextUI). Copied from programs/linux-kms; the Brick has no
 //! KMS output (`/dev/dri/card0` is the PowerVR GPU), so DRM is not composed.
 use pocket_drivers::{Clock, DisplayOutput, InputClasses, InputFrameBuilder, InputSource};
 use pocket_guest_rquickjs::RquickjsGuest;
 use pocket_linux_hooks::{FileSource, MonotonicClock};
 use pocket_package::source::LoadedPackage;
-use pocket_runtime::{timing::TickSchedule, Profile, Runtime, RuntimeConfig};
+use pocket_runtime::{
+    timing::TickSchedule, Guest, GuestEnvironment, GuestFrame, OpContext, Profile, Runtime,
+    RuntimeConfig, RuntimeError,
+};
 use pocket_spec::btn;
 use std::{
     error::Error,
     io,
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 mod audio;
 #[cfg(target_os = "linux")]
@@ -110,7 +116,7 @@ fn parse_options(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" => {
-                println!("pocket-trimui-brick [--package app.pkb] [--fb /dev/fb0] [--input /dev/input/eventN]... [--frames N] [--cpu] [--vsync] [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. Menu quits. Renders with GLES 2 in an SDL2 window; --cpu renders with the CPU on fbdev; --vsync asks SDL for swap interval 1. --headless is an explicit diagnostic output.", profile::ID);
+                println!("pocket-trimui-brick [--package app.pkb] [--fb /dev/fb0] [--input /dev/input/eventN]... [--frames N] [--cpu] [--vsync] [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. Menu quits. Renders with GLES 2 in an SDL2 window; --cpu renders with the CPU on fbdev; --vsync asks SDL for swap interval 1. audio.pcm plays through SDL2 audio (not under --headless). --headless is an explicit diagnostic output.", profile::ID);
                 return Ok(None);
             }
             "--headless" => output.headless = true,
@@ -149,6 +155,43 @@ impl InputSource for DiagnosticInput {
         INPUT_CLASSES
     }
     fn poll(&mut self, _: &mut InputFrameBuilder) {}
+}
+/// The rquickjs guest with `globalThis.audio` mounted on every new context
+/// when the program has an audio device.
+struct AudioGuest {
+    inner: RquickjsGuest,
+    mixer: Option<Arc<Mutex<audio::Mixer>>>,
+}
+impl Guest for AudioGuest {
+    fn initialize(
+        &mut self,
+        ops: OpContext,
+        environment: &GuestEnvironment<'_>,
+    ) -> Result<(), RuntimeError> {
+        self.inner.initialize(ops, environment)?;
+        let Some(mixer) = self.mixer.clone() else {
+            return Ok(());
+        };
+        match self.inner.with(|ctx| audio::mount(&ctx, mixer)) {
+            Some(Ok(())) => Ok(()),
+            _ => Err(RuntimeError::Guest),
+        }
+    }
+    fn evaluate(&mut self, code: &[u8]) -> Result<(), RuntimeError> {
+        self.inner.evaluate(code)
+    }
+    fn evaluate_bytecode(&mut self, envelope: &[u8]) -> Result<(), RuntimeError> {
+        self.inner.evaluate_bytecode(envelope)
+    }
+    fn frame(&mut self, frame: &GuestFrame<'_>) -> Result<(), RuntimeError> {
+        self.inner.frame(frame)
+    }
+    fn collect(&mut self) -> Result<(), RuntimeError> {
+        self.inner.collect()
+    }
+    fn shutdown(&mut self) {
+        self.inner.shutdown()
+    }
 }
 fn register<D: DisplayOutput + 'static>(
     runtime: &mut Runtime,
@@ -208,6 +251,11 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
             .add_renderer(pocket_raster::RasterRenderer::new(profile.density).map_err(error)?)
             .map_err(error)?)
     };
+    // Declared after `runtime`, so it drops first: the audio thread stops
+    // before SDL goes with the display.
+    #[cfg(target_os = "linux")]
+    let mut _audio = None;
+    let mut mixer = None;
     if options.headless {
         let renderer = raster(&mut runtime)?;
         let geometry = pocket_linux_fbdev::Geometry {
@@ -252,6 +300,11 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 let renderer = runtime.add_renderer(renderer).map_err(error)?;
                 register(&mut runtime, display, size, renderer)?;
             }
+            let shared = Arc::new(Mutex::new(audio::Mixer::new()));
+            match audio::open(shared.clone()) {
+                Ok(device) => (_audio, mixer) = (Some(device), Some(shared)),
+                Err(e) => eprintln!("audio: unavailable: {e}"),
+            }
             let mut inputs = options.inputs;
             if inputs.is_empty() {
                 if let Ok(entries) = std::fs::read_dir("/dev/input") {
@@ -290,7 +343,10 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         .set_package_source(Box::new(source))
         .map_err(error)?;
     runtime
-        .set_guest(Box::new(RquickjsGuest::default()))
+        .set_guest(Box::new(AudioGuest {
+            inner: RquickjsGuest::default(),
+            mixer,
+        }))
         .map_err(error)?;
     runtime.boot().map_err(error)?;
     unsafe {

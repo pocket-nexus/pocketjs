@@ -10,6 +10,6 @@ export default defineHostConfig({
     output: "brick-hello",
     framework: "solid",
     viewport: { logical: [512, 384], presentation: "native" },
-    features: ["input.buttons", "text.glyphs.baked"],
+    features: ["input.buttons", "text.glyphs.baked", "audio.pcm"],
   },
 });
