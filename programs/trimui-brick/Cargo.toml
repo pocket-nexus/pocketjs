@@ -25,6 +25,8 @@ rquickjs = { version = "0.14", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 pocket-gles = { workspace = true, default-features = true }
 pocket-gles2 = { workspace = true, default-features = true }
+pocket-linux-worker = { workspace = true, default-features = true }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [build-dependencies]
 pocket-profile-build.workspace = true

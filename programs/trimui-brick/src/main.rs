@@ -23,6 +23,8 @@ use std::{
 };
 mod audio;
 #[cfg(target_os = "linux")]
+mod net;
+#[cfg(target_os = "linux")]
 mod sdl;
 #[allow(dead_code)] // The export defines every fact; the program reads some.
 mod profile {
@@ -110,6 +112,8 @@ struct Options {
     check: bool,
     cpu: bool,
     vsync: bool,
+    /// Hosts the package's worker may fetch over HTTPS.
+    hosts: Vec<String>,
 }
 fn parse_options(
     args: impl IntoIterator<Item = String>,
@@ -119,19 +123,20 @@ fn parse_options(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" => {
-                println!("pocket-trimui-brick [--package app.pkb] [--fb /dev/fb0] [--input /dev/input/eventN]... [--frames N] [--cpu] [--vsync] [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. Menu quits. Renders with GLES 2 in an SDL2 window; --cpu renders with the CPU on fbdev; --vsync asks SDL for swap interval 1. audio.pcm plays through SDL2 audio (not under --headless). --headless is an explicit diagnostic output.", profile::ID);
+                println!("pocket-trimui-brick [--package app.pkb] [--fb /dev/fb0] [--input /dev/input/eventN]... [--frames N] [--cpu] [--vsync] [--allow-host HOST]... [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. Menu quits. Renders with GLES 2 in an SDL2 window; --cpu renders with the CPU on fbdev; --vsync asks SDL for swap interval 1. audio.pcm plays through SDL2 audio (not under --headless). A package's worker fetches over HTTPS from the --allow-host hosts only. --headless is an explicit diagnostic output.", profile::ID);
                 return Ok(None);
             }
             "--headless" => output.headless = true,
             "--check" => output.check = true,
             "--cpu" => output.cpu = true,
             "--vsync" => output.vsync = true,
-            "--package" | "--fb" | "--input" | "--frames" => {
+            "--package" | "--fb" | "--input" | "--frames" | "--allow-host" => {
                 let value = args.next().ok_or_else(|| error("missing option value"))?;
                 match arg.as_str() {
                     "--package" => output.package = Some(value.into()),
                     "--fb" => output.fb = Some(value.into()),
                     "--input" => output.inputs.push(value.into()),
+                    "--allow-host" => output.hosts.push(value),
                     _ => output.frames = Some(value.parse()?),
                 }
             }
@@ -160,25 +165,44 @@ impl InputSource for DiagnosticInput {
     fn poll(&mut self, _: &mut InputFrameBuilder) {}
 }
 /// The rquickjs guest with `globalThis.audio` mounted on every new context
-/// when the program has an audio device.
-struct AudioGuest {
+/// when the program has an audio device, and the package's worker domain
+/// (started after the UI realm, latched before each frame).
+struct BrickGuest {
     inner: RquickjsGuest,
     mixer: Option<Arc<Mutex<audio::Mixer>>>,
+    #[cfg(target_os = "linux")]
+    worker: Option<pocket_linux_worker::WorkerDomain>,
 }
-impl Guest for AudioGuest {
+fn worker_failed(message: String) -> RuntimeError {
+    eprintln!("pocket-trimui-brick: worker: {message}");
+    RuntimeError::Guest
+}
+impl Guest for BrickGuest {
     fn initialize(
         &mut self,
         ops: OpContext,
         environment: &GuestEnvironment<'_>,
     ) -> Result<(), RuntimeError> {
-        self.inner.initialize(ops, environment)?;
-        let Some(mixer) = self.mixer.clone() else {
-            return Ok(());
-        };
-        match self.inner.with(|ctx| audio::mount(&ctx, mixer)) {
-            Some(Ok(())) => Ok(()),
-            _ => Err(RuntimeError::Guest),
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = &mut self.worker {
+            worker.stop(&self.inner);
         }
+        self.inner.initialize(ops, environment)?;
+        if let Some(mixer) = self.mixer.clone() {
+            if !matches!(
+                self.inner.with(|ctx| audio::mount(&ctx, mixer)),
+                Some(Ok(()))
+            ) {
+                return Err(RuntimeError::Guest);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = &mut self.worker {
+            worker
+                .start(&self.inner, environment)
+                .map_err(worker_failed)?;
+        }
+        Ok(())
     }
     fn evaluate(&mut self, code: &[u8]) -> Result<(), RuntimeError> {
         self.inner.evaluate(code)
@@ -187,12 +211,20 @@ impl Guest for AudioGuest {
         self.inner.evaluate_bytecode(envelope)
     }
     fn frame(&mut self, frame: &GuestFrame<'_>) -> Result<(), RuntimeError> {
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = &mut self.worker {
+            worker.latch(&self.inner).map_err(worker_failed)?;
+        }
         self.inner.frame(frame)
     }
     fn collect(&mut self) -> Result<(), RuntimeError> {
         self.inner.collect()
     }
     fn shutdown(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = &mut self.worker {
+            worker.stop(&self.inner);
+        }
         self.inner.shutdown()
     }
 }
@@ -259,6 +291,8 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "linux")]
     let mut _audio = None;
     let mut mixer = None;
+    #[cfg(target_os = "linux")]
+    let mut worker = None;
     if options.headless {
         let renderer = raster(&mut runtime)?;
         let geometry = pocket_linux_fbdev::Geometry {
@@ -308,6 +342,9 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 Ok(device) => (_audio, mixer) = (Some(device), Some(shared)),
                 Err(e) => eprintln!("audio: unavailable: {e}"),
             }
+            worker = Some(pocket_linux_worker::WorkerDomain::new(Box::new(
+                net::Https::new(options.hosts.clone()),
+            )));
             let mut inputs = options.inputs;
             if inputs.is_empty() {
                 if let Ok(entries) = std::fs::read_dir("/dev/input") {
@@ -347,9 +384,11 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         .set_package_source(Box::new(source))
         .map_err(error)?;
     runtime
-        .set_guest(Box::new(AudioGuest {
+        .set_guest(Box::new(BrickGuest {
             inner: RquickjsGuest::default(),
             mixer,
+            #[cfg(target_os = "linux")]
+            worker,
         }))
         .map_err(error)?;
     runtime.boot().map_err(error)?;
@@ -487,6 +526,12 @@ mod tests {
         assert!(m.update(&mut report(&mut d)));
     }
     use pocket_drivers::{DisplayRole, PixelFormat, TargetOwnership};
+    #[test]
+    fn allow_host_options_collect_the_hosts() {
+        let args = ["--allow-host", "a.example", "--allow-host", "b.example"];
+        let o = parse_options(args.map(String::from)).unwrap().unwrap();
+        assert_eq!(o.hosts, ["a.example", "b.example"]);
+    }
     #[test]
     fn gpu_is_default_and_flags_select_cpu_or_vsync() {
         let o = parse_options(Vec::<String>::new()).unwrap().unwrap();
