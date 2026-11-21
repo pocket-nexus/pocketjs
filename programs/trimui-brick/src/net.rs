@@ -24,6 +24,20 @@ pub fn admitted(hosts: &[String], url: &str) -> bool {
     hosts.iter().any(|listed| listed.eq_ignore_ascii_case(host))
 }
 
+/// Headers the transport derives itself: a worker setting them could reach
+/// another site on an allowed address (`host`) or desynchronize the framing.
+const TRANSPORT_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "upgrade",
+    "proxy-authorization",
+    "proxy-connection",
+];
+
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().redirects(0).build()
 }
@@ -42,7 +56,9 @@ fn fetch(agent: &ureq::Agent, request: &Request) -> Result<Response, Failure> {
         .request(&request.method, &request.url)
         .timeout(request.timeout);
     for (name, value) in &request.headers {
-        call = call.set(name, value);
+        if !TRANSPORT_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+            call = call.set(name, value);
+        }
     }
     let sent = if request.body.is_empty() {
         call.call()
@@ -145,6 +161,11 @@ mod tests {
     }
     /// One HTTP exchange on a local port: answers `response` to the first request.
     fn serve(response: &'static str) -> String {
+        serve_seen(response).0
+    }
+    /// The same, also handing back the request head the server received.
+    fn serve_seen(response: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -154,9 +175,30 @@ mod tests {
             while !seen.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
                 seen.push(byte[0]);
             }
+            let _ = seen_tx.send(String::from_utf8_lossy(&seen).into_owned());
             stream.write_all(response.as_bytes()).unwrap();
         });
-        format!("http://127.0.0.1:{port}/x")
+        (format!("http://127.0.0.1:{port}/x"), seen_rx)
+    }
+    #[test]
+    fn the_worker_cannot_choose_the_host_header() {
+        let (url, seen) = serve_seen("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let port = url
+            .split(':')
+            .nth(2)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .to_string();
+        let mut request = get(url, 100);
+        request.headers.insert("host".into(), "evil.example".into());
+        request.headers.insert("x-ok".into(), "kept".into());
+        fetch(&agent(), &request).unwrap();
+        let head = seen.recv().unwrap().to_ascii_lowercase();
+        assert!(!head.contains("evil.example"), "{head}");
+        assert!(head.contains(&format!("host: 127.0.0.1:{port}")), "{head}");
+        assert!(head.contains("x-ok: kept"), "{head}");
     }
     fn get(url: String, max_bytes: usize) -> Request {
         Request {
