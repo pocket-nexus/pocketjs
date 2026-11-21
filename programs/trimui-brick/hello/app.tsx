@@ -5,17 +5,18 @@ import { BTN } from "@pocketjs/framework/input";
 import { createWavPlayer, type WavPcm } from "@pocketjs/framework/audio";
 
 // Button labels in the Brick's layout, one row each: D-pad, face buttons
-// (positional, CIRCLE = printed A), shoulders and Select/Start.
+// (positional, CIRCLE = printed A), shoulders (L2/R2 = ZL/ZR) and Select/Start.
 const ROWS: readonly (readonly [string, number])[][] = [
   [["UP", BTN.UP], ["DOWN", BTN.DOWN], ["LEFT", BTN.LEFT], ["RIGHT", BTN.RIGHT]],
   [["CROSS", BTN.CROSS], ["CIRCLE", BTN.CIRCLE], ["SQUARE", BTN.SQUARE], ["TRIANGLE", BTN.TRIANGLE]],
-  [["L1", BTN.LTRIGGER], ["R1", BTN.RTRIGGER], ["SELECT", BTN.SELECT], ["START", BTN.START]],
+  [["L1", BTN.LTRIGGER], ["R1", BTN.RTRIGGER], ["L2", BTN.ZL], ["R2", BTN.ZR]],
+  [["SELECT", BTN.SELECT], ["START", BTN.START]],
 ];
 
 // One tone per label in reading order: a C-major run upward from C5, 120 ms
 // at 22 050 Hz mono, with 5 ms fades so the beeps do not click.
 const RATE = 22050;
-const STEPS = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19];
+const STEPS = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 23];
 function tone(semitones: number): WavPcm {
   const freq = 523.25 * 2 ** (semitones / 12);
   const frames = Math.round(RATE * 0.12);

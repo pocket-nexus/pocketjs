@@ -35,7 +35,7 @@ const INPUT_CLASSES: InputClasses = InputClasses::BUTTONS;
 /// codes: 304 bottom, 305 right, 307 left, 308 top), so the right button
 /// (printed A) is CIRCLE, the framework's confirm, as on rg-ds-plus. Select
 /// and Start arrive as BTN_THUMBL/BTN_THUMBR (317/318), not 314/315. The
-/// D-pad is a hat; L2/R2 are axes and not mapped.
+/// D-pad is a hat; L2/R2 are axes (BRICK_TRIGGERS).
 const BRICK_KEYMAP: &[(u16, u32)] = &[
     (304, btn::CROSS),
     (305, btn::CIRCLE),
@@ -46,6 +46,9 @@ const BRICK_KEYMAP: &[(u16, u32)] = &[
     (317, btn::SELECT),
     (318, btn::START),
 ];
+/// L2/R2 arrive as ABS_Z/ABS_RZ, -32768 at rest and 32767 pressed: the second
+/// shoulder pair, ZL/ZR.
+const BRICK_TRIGGERS: &[(u16, u32)] = &[(2, btn::ZL), (5, btn::ZR)];
 /// Menu (BTN_MODE, 316) and Vol-/Vol+ (114/115) map to these bits, outside
 /// every `btn::*` value. The program consumes them; the guest never sees them.
 const QUIT: u32 = 1 << 31;
@@ -331,6 +334,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     16,
                 )?;
                 device.set_keymap(&keymap);
+                device.set_axis_buttons(BRICK_TRIGGERS);
                 runtime
                     .add_input_source(Box::new(MenuQuits(device, MenuQuit::default())))
                     .map_err(error)?;
@@ -417,7 +421,25 @@ mod tests {
             pocket_linux_evdev::Decoder::new([512, 384], [AxisRange { min: 0, max: 1 }; 2], 0, 16)
                 .unwrap();
         d.set_keymap(&keymap_with_quit());
+        let range = AxisRange {
+            min: -32768,
+            max: 32767,
+        };
+        let triggers: Vec<_> = BRICK_TRIGGERS
+            .iter()
+            .map(|&(code, mask)| (code, mask, range))
+            .collect();
+        d.set_axis_buttons(&triggers);
         d
+    }
+    #[test]
+    fn brick_l2_r2_axes_press_zl_and_zr() {
+        let mut d = brick();
+        d.event(3, 2, 32767);
+        d.event(3, 5, 32767);
+        assert_eq!(report(&mut d).buttons, btn::ZL | btn::ZR);
+        d.event(3, 2, -32768);
+        assert_eq!(report(&mut d).buttons, btn::ZR);
     }
     #[test]
     fn brick_select_start_and_face_buttons_map_by_position() {
