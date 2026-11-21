@@ -275,13 +275,11 @@ pub fn open(size: [u32; 2], vsync: bool) -> io::Result<(Renderer, Display)> {
         context: sdl.context,
     })
     .map_err(|e| io::Error::other(format!("GLES renderer: {e:?}")))?;
+    let mut config = TargetConfig::new((), window, letterbox(window, size), PixelFormat::Rgba8888);
+    // the runtime's regions are the panel's, counted from its corner
+    config.viewport_regions = true;
     let target = driver
-        .register_target(TargetConfig::new(
-            (),
-            window,
-            letterbox(window, size),
-            PixelFormat::Rgba8888,
-        ))
+        .register_target(config)
         .map_err(|e| io::Error::other(format!("GLES target: {e:?}")))?;
     eprintln!(
         "display: SDL2 GLES2 (swap interval {interval}{refused}), panel {}x{} in window {}x{}",
