@@ -2622,6 +2622,7 @@ dependencies = [
  "pocket-gles",
  "pocket-gles2",
  "pocket-guest-rquickjs",
+ "pocket-linux-alsa",
  "pocket-linux-evdev",
  "pocket-linux-fbdev",
  "pocket-linux-hooks",
