@@ -1,0 +1,24 @@
+{
+  "format": "pocket-host/2",
+  "id": "ps3-runtime",
+  "platform": "ps3",
+  "form": "takeover",
+  "cadences": [60],
+  "display": {
+    "logicalViewports": [[640, 360], [480, 272]],
+    "presentations": ["native", "integer-fit"],
+    "rasterDensity": 1,
+    "animation": "composited"
+  },
+  "panel": {
+    "primary": [640, 360]
+  },
+  "capabilities": [
+    "input.analog.left",
+    "input.analog.right",
+    "input.buttons",
+    "input.cursor",
+    "text.glyphs.baked",
+    "ui.physics"
+  ]
+}

@@ -8,6 +8,7 @@ export const RUST_TOOLCHAINS = {
   psp: BUILD_STD_NIGHTLY,
   vita: BUILD_STD_NIGHTLY,
   threeDs: BUILD_STD_NIGHTLY,
+  ps3: BUILD_STD_NIGHTLY,
   gba: BUILD_STD_NIGHTLY,
   ipodNano: BUILD_STD_NIGHTLY,
   idfDataSmoke: BUILD_STD_NIGHTLY,

@@ -29,6 +29,11 @@ const THREE_DS_RUNTIME_CONTRACTS = definePlatformContractRegistry(
   POCKET_CAPABILITIES,
   defineTargetRegistry({ [THREE_DS_RUNTIME.id]: targetProfile(THREE_DS_RUNTIME) }),
 );
+const PS3_RUNTIME = POCKET_PROFILES["ps3-runtime"];
+const PS3_RUNTIME_CONTRACTS = definePlatformContractRegistry(
+  POCKET_CAPABILITIES,
+  defineTargetRegistry({ [PS3_RUNTIME.id]: targetProfile(PS3_RUNTIME) }),
+);
 
 function registered(
   id: string,
@@ -69,6 +74,7 @@ export const CATALOG: readonly TargetDescriptor[] = [
   registered("psp", "PlayStation Portable", HOST_IDS, pspToolchain as ToolchainManifest),
   registered("vita", "PlayStation Vita"),
   profile("3ds", "Nintendo 3DS", THREE_DS_RUNTIME.id, THREE_DS_RUNTIME_CONTRACTS, HOST_IDS),
+  profile("ps3", "PlayStation 3", PS3_RUNTIME.id, PS3_RUNTIME_CONTRACTS, HOST_IDS),
   registered("web-app", "Browser", HOST_IDS, compilerOnly("web-app")),
   registered("macos-widget", "macOS widget", MACOS, compilerOnly("macos-widget")),
 ];
