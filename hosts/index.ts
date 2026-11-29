@@ -3,6 +3,7 @@ import { builtinProfile, type PocketProfile } from "../framework/src/profile.ts"
 import profilePspDocument from "./psp/pocket.host.json" with { type: "json" };
 import profilePspRuntimeDocument from "./psp-runtime/pocket.host.json" with { type: "json" };
 import profileP3dsRuntimeDocument from "./3ds-runtime/pocket.host.json" with { type: "json" };
+import profilePs3RuntimeDocument from "./ps3-runtime/pocket.host.json" with { type: "json" };
 import profileVitaDocument from "./vita/pocket.host.json" with { type: "json" };
 import profileWebAppDocument from "./web-app/pocket.host.json" with { type: "json" };
 import profileMacosWidgetDocument from "./macos-widget/pocket.host.json" with { type: "json" };
@@ -19,6 +20,7 @@ export const POCKET_PROFILES = {
   "psp": builtinProfile(profilePspDocument),
   "psp-runtime": builtinProfile(profilePspRuntimeDocument),
   "3ds-runtime": builtinProfile(profileP3dsRuntimeDocument),
+  "ps3-runtime": builtinProfile(profilePs3RuntimeDocument),
   "vita": builtinProfile(profileVitaDocument),
   "web-app": builtinProfile(profileWebAppDocument),
   "macos-widget": builtinProfile(profileMacosWidgetDocument),

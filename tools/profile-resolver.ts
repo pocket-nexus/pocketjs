@@ -185,6 +185,10 @@ async function evaluateModule(path: string): Promise<{ value: unknown; dependenc
   writeFileSync(tmpFile, code, "utf8");
   try {
     module = await import(pathToFileURL(tmpFile).href) as Record<string, unknown>;
+  } catch {
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    try { module = await import(url) as Record<string, unknown>; }
+    finally { URL.revokeObjectURL(url); }
   } finally {
     try { unlinkSync(tmpFile); } catch {}
   }
