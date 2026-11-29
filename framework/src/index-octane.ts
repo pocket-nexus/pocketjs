@@ -30,8 +30,10 @@ import {
 import { setOverlayRoot } from "./overlay.ts";
 import { mountAuxiliarySurface, unmountAuxiliarySurface } from "./display.ts";
 import { registerStyles, resolveStyle } from "./styles.ts";
-import { handleFrame, setAuxiliaryHitRoot, setHitRoot, setInputRoot } from "./input.ts";
+import { handleFrame, setAuxiliaryHitRoot, setHitRoot, setInputRoot, withDeferredPress, type DeferredPress } from "./input.ts";
 import { __setAnalog, resetFrameHooks, runFrameHooks } from "./frame-octane.tsx";
+import { __runGestures, resetGestures } from "./gesture-core.ts";
+import { installTouchActivation } from "./touch-activation.ts";
 import { __resetTouches, __setTouches } from "./touch.ts";
 import { __dispatchScroll, __resetPointer, __setPointer, type PointerRecord } from "./pointer.ts";
 import { __advanceClock, resetClock } from "./clock.ts";
@@ -206,9 +208,12 @@ export function render(code: OctaneRenderRoot, opts: RenderOptions = {}): () => 
   setHitRoot(rootMirror);
   setAuxiliaryHitRoot(auxiliary?.native ?? null);
   resetFrameHooks();
+  resetGestures();
+  installTouchActivation();
   resetClock(); // clock policy + effect shell (docs/DETERMINISM.md), same as Solid
   resetEffects();
   initDevtools(host.ops); // DevTools shim (docs/DEVTOOLS.md), same as the Solid path.
+  const runDeferredGestures = (defer: DeferredPress): void => withDeferredPress(defer, __runGestures);
   installFrameHandler(
     wrapFrameHandler((
       buttons: number,
@@ -233,8 +238,12 @@ export function render(code: OctaneRenderRoot, opts: RenderOptions = {}): () => 
       // Octane schedules re-renders on the microtask queue; the sync boundary
       // drains them before the sweep so a frame's commits land in that frame.
       flushUniversalSync(() => {
+        const deferredPresses: Array<() => void> = [];
+        const defer: DeferredPress = (_node, invoke) => deferredPresses.push(invoke);
+        runDeferredGestures(defer);
         runFrameHooks(buttons);
-        handleFrame(buttons);
+        handleFrame(buttons, defer);
+        for (const fn of deferredPresses) fn();
       });
       runSweep();
     }),
@@ -246,6 +255,7 @@ export function render(code: OctaneRenderRoot, opts: RenderOptions = {}): () => 
     removeResizeViewportHook();
     __resetTouches();
     __resetPointer();
+    resetGestures();
     dispose();
     setInputRoot(null);
     setHitRoot(null);

@@ -268,7 +268,7 @@ function createPocketDriver(): UniversalHostDriver<PocketContainer, NodeMirror> 
 // Root
 // ---------------------------------------------------------------------------
 
-export type OctaneRenderRoot = UniversalComponent<Record<string, never>>;
+export type OctaneRenderRoot = UniversalComponent<Record<string, never>> | (() => unknown);
 
 let activeRoot: UniversalRoot | null = null;
 
@@ -295,7 +295,7 @@ export function render(code: OctaneRenderRoot, root: NodeMirror): () => void {
     createPocketDriver(),
   );
   activeRoot = universalRoot;
-  const attempt = universalRoot.render(code, {});
+  const attempt = universalRoot.render(code as UniversalComponent<Record<string, never>>, {});
   if (attempt.status === "suspended") {
     attempt.abort();
     throw new Error("PocketJS: octane render() suspended at mount — Suspense-on-boot is not supported");
