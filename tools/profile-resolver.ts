@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
@@ -179,7 +180,14 @@ async function evaluateModule(path: string): Promise<{ value: unknown; dependenc
   // Package resolution may change without a source edit.
   packageResolutionInputs(inputs, dirname(path), tracking);
   const code = await bundle.outputs[0]!.text();
-  const module = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+  let module: Record<string, unknown>;
+  const tmpFile = join(tmpdir(), `pocket-config-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
+  writeFileSync(tmpFile, code, "utf8");
+  try {
+    module = await import(pathToFileURL(tmpFile).href) as Record<string, unknown>;
+  } finally {
+    try { unlinkSync(tmpFile); } catch {}
+  }
   if (!("default" in module)) throw new TypeError(`${path} must export a default value`);
   return { value: module.default, dependencies: inputs.paths(),
     resolutionDirectories: [...tracking.directories].filter(path => !tracking.packageDirectories.has(path)).sort(),
