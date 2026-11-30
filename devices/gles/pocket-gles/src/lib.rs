@@ -102,10 +102,6 @@ pub struct TargetConfig<T> {
     pub viewport: Viewport,
     pub format: PixelFormat,
     pub clear: ClearMode,
-    /// The display's regions count from the viewport's corner instead of the
-    /// window's: a panel letterboxed in a larger window. `target` then
-    /// reports the viewport's size, and a region outside it is invalid.
-    pub viewport_regions: bool,
 }
 
 impl<T> TargetConfig<T> {
@@ -117,7 +113,6 @@ impl<T> TargetConfig<T> {
             viewport,
             format,
             clear: ClearMode::OpaqueBlack,
-            viewport_regions: false,
         }
     }
 }
@@ -357,14 +352,9 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
             .find(|target| target.handle == handle)
             .ok_or(RenderError::InvalidFrame)?
             .config;
-        let size = if target.viewport_regions {
-            [target.viewport.width, target.viewport.height]
-        } else {
-            [target.window_width, target.window_height]
-        };
         Ok(DeviceTarget::new(
             handle,
-            Rect::new(0, 0, size[0], size[1]),
+            Rect::new(0, 0, target.window_width, target.window_height),
             target.format,
         ))
     }
@@ -473,11 +463,7 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
             return Ok(());
         }
         if let Some(&(_, name)) = self.external.iter().find(|(bound, _)| *bound == handle) {
-            self.images.push(ImageTexture {
-                handle,
-                name,
-                white_uv: None,
-            });
+            self.images.push(ImageTexture { handle, name, white_uv: None });
             return Ok(());
         }
         let Some(view) = resources.texture(handle) else {
@@ -790,28 +776,6 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
             .position(|registered| registered.handle == handle)
             .ok_or(RenderError::InvalidFrame)?;
         let config = &self.targets[index].config;
-        let region = if config.viewport_regions {
-            let viewport = config.viewport;
-            let inside = region
-                .x
-                .checked_add(region.width)
-                .is_some_and(|end| end <= viewport.width)
-                && region
-                    .y
-                    .checked_add(region.height)
-                    .is_some_and(|end| end <= viewport.height);
-            match (u32::try_from(viewport.x), u32::try_from(viewport.y)) {
-                (Ok(x), Ok(y)) if inside => Rect::new(
-                    region.x.saturating_add(x),
-                    region.y.saturating_add(y),
-                    region.width,
-                    region.height,
-                ),
-                _ => return Err(RenderError::InvalidFrame),
-            }
-        } else {
-            region
-        };
         if target.format != config.format
             || region.width == 0
             || region.height == 0

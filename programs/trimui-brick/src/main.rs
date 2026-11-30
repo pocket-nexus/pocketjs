@@ -1,8 +1,9 @@
 //! TrimUI Brick program: one `.pkb` on the Brick's panel, rendered by the GPU
 //! (GLES 2 in an SDL2 window) or, with `--cpu`, by the CPU raster on fbdev;
 //! the gamepad through evdev with the Brick's key table; `audio.pcm` streams
-//! through SDL2 audio. Menu quits back to the launcher (NextUI). Copied from programs/linux-kms; the Brick has no
-//! KMS output (`/dev/dri/card0` is the PowerVR GPU), so DRM is not composed.
+//! through ALSA. Menu quits back to the launcher (NextUI). Copied from
+//! programs/linux-kms; the Brick has no KMS output (`/dev/dri/card0` is the
+//! PowerVR GPU), so DRM is not composed.
 use pocket_drivers::{Clock, DisplayOutput, InputClasses, InputFrameBuilder, InputSource};
 use pocket_linux_hooks::MonotonicClock;
 use pocket_runtime::{timing::TickSchedule, Profile, Runtime, RuntimeConfig};
@@ -23,10 +24,14 @@ use {
 };
 #[cfg(feature = "aot")]
 mod aot;
+// The generated include.rs names `alloc::rc::Rc`.
+#[cfg(feature = "aot")]
+extern crate alloc;
 // A MicroTS build mounts no `audio` namespace, so the guest ops go unused.
-#[cfg_attr(feature = "aot", allow(dead_code))]
+#[cfg_attr(feature = "aot", allow(dead_code, unused_imports))]
 mod audio;
-#[cfg(target_os = "linux")]
+// A MicroTS build runs no worker.
+#[cfg(all(target_os = "linux", not(feature = "aot")))]
 mod net;
 #[cfg(target_os = "linux")]
 mod sdl;
@@ -128,7 +133,7 @@ fn parse_options(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" => {
-                println!("pocket-trimui-brick [--package app.pkb] [--fb /dev/fb0] [--input /dev/input/eventN]... [--frames N] [--cpu] [--vsync] [--allow-host HOST]... [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. Menu quits. Renders with GLES 2 in an SDL2 window; --cpu renders with the CPU on fbdev; --vsync asks SDL for swap interval 1. audio.pcm plays through SDL2 audio (not under --headless). A package's worker fetches over HTTPS from the --allow-host hosts only. --headless is an explicit diagnostic output.", profile::ID);
+                println!("pocket-trimui-brick [--package app.pkb] [--fb /dev/fb0] [--input /dev/input/eventN]... [--frames N] [--cpu] [--vsync] [--allow-host HOST]... [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. Menu quits. Renders with GLES 2 in an SDL2 window; --cpu renders with the CPU on fbdev; --vsync asks SDL for swap interval 1. audio.pcm plays through ALSA (not under --headless). A package's worker fetches over HTTPS from the --allow-host hosts only. --headless is an explicit diagnostic output.", profile::ID);
                 return Ok(None);
             }
             "--headless" => output.headless = true,
@@ -577,18 +582,6 @@ mod tests {
         assert!(o.cpu);
         let o = parse_options(["--vsync".to_string()]).unwrap().unwrap();
         assert!(o.vsync);
-    }
-    #[test]
-    fn letterbox_centres_the_panel_in_the_window() {
-        use pocket_gles::Viewport;
-        assert_eq!(
-            sdl::letterbox([1024, 768], [960, 544]),
-            Viewport::new(32, 112, 960, 544)
-        );
-        assert_eq!(
-            sdl::letterbox([1024, 768], [1024, 768]),
-            Viewport::new(0, 0, 1024, 768)
-        );
     }
     #[test]
     fn sdl_display_is_a_device_owned_rgba_primary_panel() {
