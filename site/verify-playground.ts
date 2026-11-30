@@ -5,7 +5,7 @@
 import { createServer } from "node:net";
 import { join } from "node:path";
 
-type Framework = "solid" | "vue-vapor" | "octane";
+type Framework = "solid";
 
 interface DemoVariant {
   framework: Framework;
@@ -116,38 +116,22 @@ const EXPECTED_TEXT: Record<string, readonly [string, string]> = {
   stats: ["Mission Control", "LIVE TELEMETRY"],
 };
 
-// Vue's static template() text comes from the Vue runtime bundle, while
-// expressions/loops come from the vue-jsx-vapor helper bundle. Assert a
-// dynamic child too so either split artifact regressing fails the matrix.
-const EXPECTED_VUE_DYNAMIC_TEXT: Partial<Record<string, string>> = {
-  cards: "Layout",
-  gallery: "SYNTHWAVE",
-  hero: "Vue Vapor",
-  library: "NEON DRIFT",
-  music: "MIDNIGHT REPLAY",
-  notifications: "UPDATE AVAILABLE",
-  settings: "SOUND EFFECTS",
-  stats: "PLAYERS ONLINE",
-};
-
 const EXPECTED_VARIANTS: Record<string, Framework[]> = {
-  cards: ["solid", "vue-vapor", "octane"],
+  cards: ["solid"],
   chrome: ["solid"],
   cursor: ["solid"],
-  gallery: ["solid", "vue-vapor", "octane"],
-  hero: ["solid", "vue-vapor", "octane"],
-  library: ["solid", "vue-vapor", "octane"],
+  gallery: ["solid"],
+  hero: ["solid"],
+  library: ["solid"],
   motions: ["solid"],
-  music: ["solid", "vue-vapor", "octane"],
-  notifications: ["solid", "vue-vapor", "octane"],
-  settings: ["solid", "vue-vapor", "octane"],
-  stats: ["solid", "vue-vapor", "octane"],
+  music: ["solid"],
+  notifications: ["solid"],
+  settings: ["solid"],
+  stats: ["solid"],
 };
 
 const FRAMEWORK_LABEL: Record<Framework, string> = {
   solid: "Solid",
-  "vue-vapor": "Vue Vapor",
-  octane: "Octane",
 };
 
 function matrixFromManifest(demos: Demo[]) {
@@ -449,10 +433,6 @@ async function verifyVariant(demo: string, framework: Framework) {
     if (!probe.textWrites.some((value) => value.includes(expectedText))) {
       errors.push(`host never rendered expected text ${JSON.stringify(expectedText)}`);
     }
-  }
-  const expectedVueText = framework === "vue-vapor" ? EXPECTED_VUE_DYNAMIC_TEXT[demo] : undefined;
-  if (expectedVueText && !probe.textWrites.some((value) => value.includes(expectedVueText))) {
-    errors.push(`Vue helper never rendered dynamic text ${JSON.stringify(expectedVueText)}`);
   }
   if (!probe.canvas || probe.canvas.w !== 480 || probe.canvas.h !== 272) {
     errors.push("480x272 canvas is missing");

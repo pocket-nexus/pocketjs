@@ -13,7 +13,7 @@ import { workerDeclarationSchema, type WorkerDeclarationSource } from "./worker.
  *  relative or absolute path (`three`, `three/webgpu`, `@scope/pkg/sub`). */
 const PACKAGE_SPECIFIER_PATTERN = "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(?:/[A-Za-z0-9._-]+)*$";
 
-export const POCKET_FRAMEWORKS = ["solid", "vue-vapor", "octane"] as const;
+export const POCKET_FRAMEWORKS = ["solid", "vue-vapor"] as const;
 export type PocketFramework = (typeof POCKET_FRAMEWORKS)[number];
 
 /** The faces the build bakes for each kind of font slot, each a TTF or OTF

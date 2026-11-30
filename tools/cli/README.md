@@ -27,7 +27,9 @@ bun run compile
 Outside a framework checkout this creates a standalone project with
 `pocket.host.config.ts`, `main.tsx`, `app.tsx`, `package.json`, `tsconfig.json`, a
 README and `.gitignore`. Inside a checkout it creates the application files under
-`apps/<name>/`. `--framework` accepts `solid`, `vue-vapor` and `octane`.
+`apps/<name>/`. `pocket create` defaults to SolidJS (`solid`). Other frameworks
+(Vue Vapor, Octane, Svelte, React, Effect UI, Angular) target
+`@pocketjs/framework/adapter`.
 Application scaffold targets are `psp`, `vita`, `web-app` and `esp-idf`.
 
 **The application is the `app` section of `pocket.host.config.ts`.** `host`

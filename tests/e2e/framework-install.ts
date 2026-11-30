@@ -30,8 +30,6 @@ const cliTarball = join(scratch, readdirSync(scratch).find((file) => file.starts
 
 const projects: { name: string; args: string[]; artifact: string }[] = [
   { name: "solid-web", args: ["--target", "web-app"], artifact: "dist/solid-web.pkb" },
-  { name: "vue-web", args: ["--target", "web-app", "--framework", "vue-vapor"], artifact: "dist/vue-web.pkb" },
-  { name: "octane-web", args: ["--target", "web-app", "--framework", "octane"], artifact: "dist/octane-web.pkb" },
   { name: "idf-app", args: ["--target", "esp-idf"], artifact: "dist/idf-app.pkb" },
 ];
 

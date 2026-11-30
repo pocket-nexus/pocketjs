@@ -1,7 +1,0 @@
-# XMB metadata for the PocketJS Gallery (Octane) EBOOT. tools/psp.ts copies this to
-# programs/psp/Psp.toml when building this demo with --framework=octane; cargo-psp packs
-# it into PARAM.SFO / ICON0 / PIC1.
-# Regenerate the art with: bun tools/gen-demo-covers.ts --framework=octane gallery
-title = "PocketJS Gallery (Octane)"
-xmb_icon_png = "icon0.png"
-xmb_background_png = "pic1.png"

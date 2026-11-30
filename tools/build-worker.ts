@@ -44,7 +44,7 @@ export async function buildWorker(options: {
         if (!file) throw new Error(`Worker domain cannot import ${args.path}: ${subpath in SUBPATHS ? "the subpath resolves only in the UI domain (app.entry)" : "no such framework subpath"}`);
         return { path: join(ROOT, file) };
       });
-      builder.onResolve({ filter: /^(solid-js|vue|octane)(\/|$)/ }, args => {
+      builder.onResolve({ filter: /^(solid-js|vue)(\/|$)/ }, args => {
         throw new Error(`Worker domain cannot import UI framework ${args.path}`);
       });
     } }],

@@ -139,7 +139,7 @@ test("the build resolver owns every published framework export", async () => {
       ? "vue-vapor"
       : "solid";
     const key = exported === "." ? "" : exported.slice(2);
-    const row = SUBPATHS[key] ?? SUBPATHS[key.replace(/^(?:solid|vue-vapor|octane)(?:\/|$)/, "")];
+    const row = SUBPATHS[key] ?? SUBPATHS[key.replace(/^(?:solid|vue-vapor)(?:\/|$)/, "")];
     // The UI compiler resolves its own domain's rows and refuses the rest by name.
     if (resolvesIn(row, "ui")) expect(packagePath(spec, framework), spec).not.toBeNull();
     else expect(() => packagePath(spec, framework), spec).toThrow(/worker domain/);

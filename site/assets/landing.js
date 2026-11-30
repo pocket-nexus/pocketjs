@@ -1,5 +1,5 @@
-// The homepage's interactions: the framework tabs, the PocketUI theme
-// buttons, and the community wall (community.js).
+// The homepage's interactions: framework code tabs, UI capability tabs,
+// PocketUI theme switcher, video visibility playback, and community wall.
 import "./community.js";
 
 const select = (buttons, key, value) => {
@@ -10,15 +10,27 @@ const select = (buttons, key, value) => {
   }
 };
 
-// Framework tabs: show one code sample and dim the other frameworks' bars.
-const frameworkTabs = [...document.querySelectorAll("[data-fw]")];
-const showFramework = (fw) => {
-  select(frameworkTabs, "fw", fw);
-  for (const pre of document.querySelectorAll("[data-fw-code]")) pre.classList.toggle("on", pre.dataset.fwCode === fw);
-  for (const bar of document.querySelectorAll("[data-fw-bar]")) bar.classList.toggle("dim", bar.dataset.fwBar !== fw);
+// Framework / Adapter SDK code tabs.
+const codeTabs = [...document.querySelectorAll("[data-bcode]")];
+const showCode = (id) => {
+  select(codeTabs, "bcode", id);
+  for (const pre of document.querySelectorAll("[data-bpre]")) {
+    pre.classList.toggle("on", pre.dataset.bpre === id);
+  }
 };
-for (const tab of frameworkTabs) tab.addEventListener("click", () => showFramework(tab.dataset.fw));
-if (frameworkTabs.length) showFramework("solid");
+for (const tab of codeTabs) tab.addEventListener("click", () => showCode(tab.dataset.bcode));
+if (codeTabs.length) showCode(codeTabs[0].dataset.bcode);
+
+// UI capability tabs.
+const capTabs = [...document.querySelectorAll("[data-cap]")];
+const showCap = (id) => {
+  select(capTabs, "cap", id);
+  for (const pane of document.querySelectorAll("[data-cap-pane]")) {
+    pane.classList.toggle("on", pane.dataset.capPane === id);
+  }
+};
+for (const tab of capTabs) tab.addEventListener("click", () => showCap(tab.dataset.cap));
+if (capTabs.length) showCap(capTabs[0].dataset.cap);
 
 // PocketUI themes: the same gallery screen, captured in each theme.
 const themeButtons = [...document.querySelectorAll(".themes [data-theme]")];

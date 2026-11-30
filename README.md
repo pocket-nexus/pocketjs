@@ -1,8 +1,9 @@
 <h1><img src="./site/assets/favicon.svg" width="40" height="40" alt="" align="absmiddle" /> PocketJS</h1>
 
-**Modern UI. Minimal footprint.** PocketJS brings modern layout, text,
-animation, and input to resource-constrained hardware. Build with a compact
-native engine, then add adaptive components and themes with PocketUI.
+**Bringing modern JavaScript UI everywhere.** PocketJS is an open-source native
+UI runtime that brings modern JavaScript frameworks to devices of all shapes,
+sizes, and capabilities. Build with a compact native engine, then add adaptive
+components and themes with PocketUI.
 
 [![@pocketjs/framework](https://img.shields.io/npm/v/%40pocketjs%2Fframework?label=%40pocketjs%2Fframework)](https://www.npmjs.com/package/@pocketjs/framework)
 [![@pocketjs/cli](https://img.shields.io/npm/v/%40pocketjs%2Fcli?label=%40pocketjs%2Fcli)](https://www.npmjs.com/package/@pocketjs/cli)
@@ -11,14 +12,16 @@ native engine, then add adaptive components and themes with PocketUI.
 
 [Website](https://pocketjs.pocket.nexus) ·
 [Playground](https://pocketjs.pocket.nexus/playground/) ·
+[AX333 Benchmark](https://ax333.pocketjs.dev/) ·
 [Documentation](https://pocketjs.pocket.nexus/docs/overview/) ·
 [Blog](https://pocketjs.pocket.nexus/blog/) ·
 [Changelog](https://pocketjs.pocket.nexus/changelog/) ·
 [Discord](https://discord.gg/cTce4eXzSK) ·
 [X](https://x.com/pocket_js)
 
-Applications are written in TypeScript with Solid, Vue Vapor or Octane
-components, which all render to **one native tree**. A QuickJS guest runs the
+Applications default to TypeScript with **SolidJS**, while external framework
+adapters (Vue Vapor, Octane, Svelte 5, React 19, Effect UI, Angular) target the
+same native tree through `@pocketjs/framework/adapter`. A QuickJS guest runs the
 application, and a Rust core performs flexbox layout and draws every pixel **in
 one thread inside one process**. There is **no DOM, no CSS engine and no
 WebView**. PocketJS is a [Pocket Nexus](https://pocket.nexus) project.
@@ -58,18 +61,16 @@ projects build on:
 
 ## Familiar tools
 
-Three TypeScript framework adapters target the same native tree and run on the
-same QuickJS guest. The choice changes application code and nothing below it.
+**SolidJS** is the built-in default framework in this repository, compiling JSX
+to `@pocketjs/framework/solid` over the native tree. Any other JavaScript
+framework targets the same native tree and QuickJS guest through the external
+adapter SDK (`@pocketjs/framework/adapter`). Reference adapters for **Vue Vapor**,
+**Octane**, **Svelte 5**, **React 19**, **Effect UI**, **Angular**, and
+**Vanilla** live in [`pocket-nexus/ax333/adapters/`](https://github.com/pocket-nexus/ax333/tree/main/adapters).
 
-| Framework | State primitives | Source forms |
-| --- | --- | --- |
-| **Solid** | `solid-js` | TSX |
-| **Vue Vapor** | `vue` | TSX and `<script setup lang="ts">` single-file components |
-| **Octane** | `octane` | Compiled hooks and TSX, with no virtual DOM |
-
-Framework primitives are imported from `solid-js`, `vue` or `octane`. PocketJS
-owns the runtime, host components, lifecycle wiring, input, animation, assets
-and the native boundary.
+Framework primitives are imported from `solid-js` (or the external framework
+package). PocketJS owns the runtime, host components, lifecycle wiring, input,
+animation, assets and the native boundary.
 
 ```tsx
 import { createSignal, Show } from "solid-js";

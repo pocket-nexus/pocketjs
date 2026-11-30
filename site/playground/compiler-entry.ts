@@ -12,7 +12,6 @@
 import { transformAsync, type PluginObj } from "@babel/core";
 import solidPreset from "babel-preset-solid";
 import tsPreset from "@babel/preset-typescript";
-import { transformVueJsxVapor } from "vue-jsx-vapor/api";
 import { parse as parseFont, type Font } from "opentype.js";
 
 import { compileClasses, fontSlotInfo } from "../../framework/compiler/tailwind.ts";
@@ -49,19 +48,7 @@ import { PSM } from "../../contracts/spec/spec.ts";
  *  runtime helpers from. The playground import-map points it at runtime.js. */
 const SOLID_RENDERER_MODULE = "@pocketjs/framework/solid/renderer";
 
-/** Octane universal-renderer descriptor — mirrors framework/compiler/jsx-plugin.ts
- *  OCTANE_RENDERER_DESCRIPTOR; the import map points the module id at
- *  runtime-octane.js. */
-const OCTANE_RENDERER = {
-  id: "pocket",
-  module: "@pocketjs/framework/octane/renderer",
-  target: "universal",
-  server: "unsupported",
-  text: "host",
-  capabilities: ["portal"],
-} as const;
-
-type PlaygroundFramework = "solid" | "vue-vapor" | "octane";
+type PlaygroundFramework = "solid";
 
 interface SpriteMeta {
   cols: number;
@@ -177,72 +164,22 @@ function collectorPlugin(out: Collected, framework: PlaygroundFramework): Plugin
  *  lint/syntax errors (message carries the frame). */
 export async function transformAppSource(
   source: string,
-  framework: PlaygroundFramework,
-  baseUrl = typeof location === "undefined" ? "https://pocketjs.dev/" : location.href,
+  framework: PlaygroundFramework = "solid",
+  _baseUrl = typeof location === "undefined" ? "https://pocketjs.dev/" : location.href,
 ): Promise<{ code: string; collected: Collected }> {
   const collected: Collected = { classStrings: [], codepoints: new Set() };
-  let res;
-  if (framework === "vue-vapor") {
-    await transformAsync(source, {
-      filename: "app.tsx",
-      presets: [[tsPreset, {}]],
-      parserOpts: { plugins: ["jsx"] },
-      plugins: [collectorPlugin(collected, framework)],
-      babelrc: false,
-      configFile: false,
-      sourceMaps: false,
-    });
-    const vapor = transformVueJsxVapor(
-      source,
-      "app.tsx",
-      {
-        compiler: {
-          runtimeModuleName: new URL("/pg/vue-jsx-vapor/vapor.js", baseUrl).href,
-        },
-      },
-      false,
-      false,
-      false,
-    );
-    res = await transformAsync(vapor.code, {
-      filename: "app.tsx",
-      presets: [[tsPreset, {}]],
-      parserOpts: { plugins: ["jsx"] },
-      babelrc: false,
-      configFile: false,
-      sourceMaps: false,
-    });
-  } else if (framework === "octane") {
-    await transformAsync(source, {
-      filename: "app.tsx",
-      presets: [[tsPreset, {}]],
-      parserOpts: { plugins: ["jsx"] },
-      plugins: [collectorPlugin(collected, framework)],
-      babelrc: false,
-      configFile: false,
-      sourceMaps: false,
-    });
-    // Load this branch lazily. Octane marks its package side-effect free; a
-    // static import from 0.1.26 was pruned by Bun while its call site survived,
-    // leaving every Octane demo with an undefined minified binding.
-    const { compile } = await import("octane/compiler");
-    res = compile(source, "app.tsx", { mode: "client", renderer: OCTANE_RENDERER }) as {
-      code: string;
-    };
-  } else {
-    res = await transformAsync(source, {
-      filename: "app.tsx",
-      presets: [
-        [solidPreset, { generate: "universal", moduleName: SOLID_RENDERER_MODULE }],
-        [tsPreset, {}],
-      ],
-      parserOpts: { plugins: ["jsx"] },
-      plugins: [collectorPlugin(collected, framework)],
-      babelrc: false,
-      configFile: false,
-      sourceMaps: false,
-    });
-  }
+  const res = await transformAsync(source, {
+    filename: "app.tsx",
+    presets: [
+      [solidPreset, { generate: "universal", moduleName: SOLID_RENDERER_MODULE }],
+      [tsPreset, {}],
+    ],
+    parserOpts: { plugins: ["jsx"] },
+    plugins: [collectorPlugin(collected, framework)],
+    babelrc: false,
+    configFile: false,
+    sourceMaps: false,
+  });
   if (!res?.code && res?.code !== "") throw new Error("PocketJS: transform produced no output");
   return { code: res.code!, collected };
 }

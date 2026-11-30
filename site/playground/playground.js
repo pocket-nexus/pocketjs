@@ -200,17 +200,12 @@ async function main() {
       globalThis.__pgPak = result.pak;
 
       const appUrl = URL.createObjectURL(new Blob([result.code], { type: "text/javascript" }));
-      const runtime = activeFramework === "vue-vapor"
-        ? "@pocketjs/framework/vue-vapor"
-        : activeFramework === "octane"
-          ? "@pocketjs/framework/octane"
-          : "@pocketjs/framework/solid";
-      const mountExpr = activeFramework === "solid" ? "() => App()" : "App";
+      const runtime = "@pocketjs/framework/solid";
       const boot =
         `import App from ${JSON.stringify(appUrl)};\n` +
         `import { mount, __resetAll } from ${JSON.stringify(runtime)};\n` +
         `__resetAll();\n` +
-        `globalThis.__pgDispose = mount(${mountExpr}, ` +
+        `globalThis.__pgDispose = mount(() => App(), ` +
         `{ styles: globalThis.__pgStyles, pak: globalThis.__pgPak });\n`;
       const bootUrl = URL.createObjectURL(new Blob([boot], { type: "text/javascript" }));
       try {
@@ -220,9 +215,8 @@ async function main() {
         // HUD timing cannot masquerade as an input result.
         if (verifyMode) host.stop();
         const ms = Math.round(performance.now() - t0);
-        const fwLabel = { "vue-vapor": "Vue Vapor", octane: "Octane" }[activeFramework] || "Solid";
         setStatus(
-          `${fwLabel} · ok · ${result.classCount} styles · ${result.slotCount} atlases` +
+          `Solid · ok · ${result.classCount} styles · ${result.slotCount} atlases` +
             (result.imageNames.length ? ` · ${result.imageNames.length} img` : "") +
             ` · ${ms} ms`,
           "ok",
@@ -263,14 +257,7 @@ async function main() {
 
   // boot with the first demo (or a fallback), honoring ?demo=
   const boot = query.get("demo");
-  const bootFramework = query.get("framework");
   if (boot && demos.some((d) => d.name === boot)) demoSel.value = boot;
-  if (
-    (bootFramework === "vue-vapor" || bootFramework === "octane") &&
-    variantFor(currentDemo(), bootFramework)
-  ) {
-    framework = bootFramework;
-  }
   const first = currentDemo();
   updateFrameworkButtons();
   const firstVariant = currentVariant();
