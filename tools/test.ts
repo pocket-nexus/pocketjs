@@ -312,15 +312,6 @@ const SUITE: readonly Stage[] = [
     tests: ["tests/clear.test.ts", "tests/clear-ime-loading.test.ts", "tests/clear-text.test.ts"],
   },
   {
-    name: "octane smoke",
-    prep: [["bun", "tools/build.ts", "hero-main", "--framework=octane"]],
-    browser: true,
-    tests: [
-      "tests/octane-smoke.test.ts",
-      "tests/octane-auxiliary-input.test.ts",
-    ],
-  },
-  {
     name: "cafe sim (determinism)",
     prep: [["bun", "tools/build.ts", "cafe-main"]],
     browser: true,

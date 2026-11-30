@@ -21,16 +21,6 @@ import { pathToFileURL } from "node:url";
 import { marked } from "marked";
 import { createHighlighter } from "shiki";
 import {
-  propsHelperCode,
-  propsHelperId,
-  ssrHelperCode,
-  ssrHelperId,
-  vaporHelperCode,
-  vaporHelperId,
-  vdomHelperCode,
-  vdomHelperId,
-} from "@vue-jsx-vapor/runtime/raw";
-import {
   FONT_LINKS,
   ICON_LINKS,
   OG_IMAGE_URL,
@@ -77,9 +67,6 @@ const shimPlugin: import("bun").BunPlugin = {
   name: "node-shims",
   setup(b) {
     b.onResolve({ filter: /.*/ }, (a) => {
-      if (a.path === "@vue-jsx-vapor/compiler-rs-wasm32-wasi") {
-        return { path: SITE + "playground/vue-vapor-wasi.ts" };
-      }
       if (SHIM_MAP[a.path]) return { path: SHIMS + SHIM_MAP[a.path] };
       if (SHIM_EMPTY.has(a.path)) return { path: SHIMS + "empty.js" };
       return undefined;
@@ -87,12 +74,7 @@ const shimPlugin: import("bun").BunPlugin = {
   },
 };
 
-// octane 0.1.26's package root re-exports compile() from compile.js while the
-// package is marked side-effect free. Bun 1.3.14 can retain the re-export
-// binding but prune its declaration in a browser bundle. Resolve the browser
-// compiler straight to the owning module; normal Bun/Node consumers keep using
-// the public `octane/compiler` subpath in source.
-// The playground runtimes bundle the framework with the hero build's style
+// The playground runtime bundles the framework with the hero build's style
 // table (tools/site-build.ts builds hero before this script) as the default
 // table for applications that pass none.
 const HERO_STYLES = ROOT + "dist/hero.styles.ts";
@@ -109,16 +91,6 @@ const heroStylesPlugin: import("bun").BunPlugin = {
   },
 };
 
-const octaneBrowserCompilerPlugin: import("bun").BunPlugin = {
-  name: "octane-browser-compiler",
-  setup(b) {
-    b.onResolve({ filter: /^octane\/compiler$/ }, () => {
-      const packageDir = dirname(Bun.resolveSync("octane/package.json", ROOT));
-      return { path: join(packageDir, "dist/compiler/compile.js") };
-    });
-  },
-};
-
 // A `process` shim, prepended before any bundled import runs (babel reads the
 // global process.* at module-eval time — a define/import shim is too late).
 const PROCESS_PRELUDE =
@@ -128,14 +100,6 @@ const PROCESS_PRELUDE =
   `Promise.resolve().then(function(){f.apply(null,a)})},on:function(){},once:function(){},off:function(){},` +
   `removeListener:function(){},emit:function(){},emitWarning:function(){},exit:function(){},` +
   `hrtime:function(){return[0,0]},browser:true});globalThis.global||=globalThis;\n`;
-
-// Vue Vapor's DOM helpers must target PocketJS's native-tree facade, not the
-// embedding playground page. Native app builds apply this same define across
-// the whole guest bundle in tools/build.ts; the site's split Vue runtime and
-// JSX helper bundles need it independently.
-const VUE_VAPOR_DOCUMENT_DEFINE = {
-  document: "globalThis.__pocketDocument",
-} as const;
 
 async function bundle(
   entry: string,
@@ -215,72 +179,6 @@ async function bundleSolidUniversal(outfile: string) {
   console.log(`  ${outfile}  (${(code.length / 1024).toFixed(0)} KiB)`);
 }
 
-async function bundleVueVapor(outfile: string) {
-  const entry = Bun.resolveSync("vue/dist/vue.runtime-with-vapor.esm-browser.prod.js", ROOT);
-  const res = await Bun.build({
-    entrypoints: [entry],
-    target: "browser",
-    format: "esm",
-    conditions: ["browser"],
-    define: {
-      "process.env.NODE_ENV": '"production"',
-      ...VUE_VAPOR_DOCUMENT_DEFINE,
-    },
-    minify: true,
-    sourcemap: "none",
-  });
-  if (!res.success) {
-    for (const l of res.logs) console.error(String(l));
-    throw new Error("bundle failed: vue-vapor");
-  }
-  const code = await res.outputs[0].text();
-  if (!code.includes("globalThis.__pocketDocument")) {
-    throw new Error("Vue Vapor browser runtime does not target the PocketJS document facade");
-  }
-  write(outfile, code);
-  console.log(`  ${outfile}  (${(code.length / 1024).toFixed(0)} KiB)`);
-}
-
-function patchVaporHelperCode(code: string): string {
-  const patched = code.replace(
-    `if (i && i.appContext.vapor && p === "__vapor") {
-          return true;
-        }
-        return Reflect.get`,
-    `if (i && i.appContext.vapor && p === "__vapor") {
-          return true;
-        }
-        if (i && i.appContext.vapor && p === "inheritAttrs") {
-          return false;
-        }
-        return Reflect.get`,
-  );
-  return new Bun.Transpiler({
-    loader: "js",
-    define: VUE_VAPOR_DOCUMENT_DEFINE,
-  }).transformSync(patched);
-}
-
-function writeVueVaporHelpers(): void {
-  const helpers = new Map([
-    [propsHelperId, propsHelperCode],
-    [vdomHelperId, vdomHelperCode],
-    [vaporHelperId, vaporHelperCode],
-    [ssrHelperId, ssrHelperCode],
-  ]);
-  for (const [id, code] of helpers) {
-    const name = id.split("/").pop();
-    if (!name) continue;
-    const isVaporHelper = id === vaporHelperId;
-    const output = isVaporHelper ? patchVaporHelperCode(code) : code;
-    if (isVaporHelper && !output.includes("globalThis.__pocketDocument")) {
-      throw new Error("Vue Vapor JSX helper does not target the PocketJS document facade");
-    }
-    write(`pg/vue-jsx-vapor/${name}.js`, output);
-  }
-  console.log("  pg/vue-jsx-vapor/*  (4 helpers)");
-}
-
 function writeStaticHeaders(): void {
   write(
     "_headers",
@@ -310,7 +208,7 @@ function writeStaticRedirects(): void {
 
 // --- editable demos (mostly single-file; gallery inlines generated tile data)
 type SpriteMeta = Record<string, { cols: number; rows: number; frames: number; step: number; psm?: number }>;
-type DemoVariant = { framework: "solid" | "vue-vapor" | "octane"; source: string; spriteMeta?: SpriteMeta };
+type DemoVariant = { framework: "solid"; source: string; spriteMeta?: SpriteMeta };
 type DemoEntry = { name: string; title: string; variants: DemoVariant[] };
 
 function inlinePlaygroundImports(name: string, source: string): string | null {
@@ -337,8 +235,6 @@ async function playgroundDemos() {
   const out: DemoEntry[] = [];
   for (const name of readdirSync(dir).sort()) {
     const app = dir + name + "/app.tsx";
-    const vueApp = dir + name + "/app.vue-vapor.tsx";
-    const octaneApp = dir + name + "/app.octane.tsx";
     const main = dir + name + "/main.tsx";
     if (!existsSync(app)) continue;
     // The playground (and every demo shelf on the site) shows only demos
@@ -357,18 +253,6 @@ async function playgroundDemos() {
     }
     const spriteMeta = demoSpriteMeta(name);
     const variants: DemoVariant[] = [{ framework: "solid", source, spriteMeta }];
-    if (existsSync(vueApp)) {
-      const vueSource = inlinePlaygroundImports(name, readFileSync(vueApp, "utf8"));
-      if (vueSource !== null) {
-        variants.push({ framework: "vue-vapor", source: vueSource, spriteMeta });
-      }
-    }
-    if (existsSync(octaneApp)) {
-      const octaneSource = inlinePlaygroundImports(name, readFileSync(octaneApp, "utf8"));
-      if (octaneSource !== null) {
-        variants.push({ framework: "octane", source: octaneSource, spriteMeta });
-      }
-    }
     out.push({ name, title, variants });
   }
   return out;
@@ -509,33 +393,14 @@ async function main() {
   // 1. bundles
   await bundleSolid("pg/solid.js");
   await bundleSolidUniversal("pg/solid-universal.js");
-  await bundleVueVapor("pg/vue-vapor.js");
-  writeVueVaporHelpers();
   heroStyles();
   await bundle("playground/runtime-entry.ts", "pg/runtime.js", {
     external: ["solid-js", "solid-js/universal"],
     plugins: [heroStylesPlugin],
   });
-  await bundle("playground/runtime-vue-vapor-entry.ts", "pg/runtime-vue-vapor.js", {
-    external: ["vue"],
-    plugins: [heroStylesPlugin],
-  });
   await bundle("playground/compiler-entry.ts", "pg/compiler.js", {
     shims: true,
     prelude: PROCESS_PRELUDE,
-    plugins: [octaneBrowserCompilerPlugin],
-  });
-  // Octane framework modules must pass through the Octane compiler (hook call
-  // sites get slots; JSX lowers to universal plans), so this bundle runs under
-  // the same jsxPlugin the real build uses. Self-contained: the universal
-  // runtime (octane/universal/native) is bundled in, no import-map external.
-  // Imported lazily AFTER pg/compiler.js is bundled: loading jsx-plugin.ts
-  // (vue-jsx-vapor/api and friends) into this process poisons Bun's module
-  // classification for the wasi-shim graph and the compiler bundle then fails
-  // with a require-of-top-level-await error.
-  const { jsxPlugin } = await import("../framework/compiler/jsx-plugin.ts");
-  await bundle("playground/runtime-octane-entry.ts", "pg/runtime-octane.js", {
-    plugins: [jsxPlugin("octane", { generatedStyles: heroStyles() })],
   });
   await bundle("playground/playground.js", "pg/playground.bundle.js");
   // Live docs demos (`:::demo <app>`). Bundled from source so it can import
@@ -799,7 +664,7 @@ const FOR_PAGES = [
   {
     slug: "interfaces",
     title: "PocketJS for user interfaces",
-    desc: "Components, signals and utility classes in Solid, Vue Vapor or Octane become one native tree that runs on every machine in the registry.",
+    desc: "Components, signals and utility classes in SolidJS — or any framework targeting @pocketjs/framework/adapter — become one native tree that runs on every machine in the registry.",
   },
   {
     slug: "agents",
@@ -865,11 +730,6 @@ async function compileCss() {
 const PLAYGROUND_IMPORTS: Record<string, string> = {
   "solid-js": "/pg/solid.js",
   "solid-js/universal": "/pg/solid-universal.js",
-  vue: "/pg/vue-vapor.js",
-  "/vue-jsx-vapor/props": "/pg/vue-jsx-vapor/props.js",
-  "/vue-jsx-vapor/vdom": "/pg/vue-jsx-vapor/vdom.js",
-  "/vue-jsx-vapor/vapor": "/pg/vue-jsx-vapor/vapor.js",
-  "/vue-jsx-vapor/ssr": "/pg/vue-jsx-vapor/ssr.js",
   "@pocketjs/framework": "/pg/runtime.js",
   "@pocketjs/framework/animation": "/pg/runtime.js",
   "@pocketjs/framework/audio": "/pg/runtime.js",
@@ -884,20 +744,6 @@ const PLAYGROUND_IMPORTS: Record<string, string> = {
   "@pocketjs/framework/solid/components": "/pg/runtime.js",
   "@pocketjs/framework/solid/lifecycle": "/pg/runtime.js",
   "@pocketjs/framework/solid/renderer": "/pg/runtime.js",
-  "@pocketjs/framework/vue-vapor": "/pg/runtime-vue-vapor.js",
-  "@pocketjs/framework/vue-vapor/animation": "/pg/runtime-vue-vapor.js",
-  "@pocketjs/framework/vue-vapor/audio": "/pg/runtime-vue-vapor.js",
-  "@pocketjs/framework/vue-vapor/components": "/pg/runtime-vue-vapor.js",
-  "@pocketjs/framework/vue-vapor/input": "/pg/runtime-vue-vapor.js",
-  "@pocketjs/framework/vue-vapor/lifecycle": "/pg/runtime-vue-vapor.js",
-  "@pocketjs/framework/vue-vapor/renderer": "/pg/runtime-vue-vapor.js",
-  "@pocketjs/framework/octane": "/pg/runtime-octane.js",
-  "@pocketjs/framework/octane/animation": "/pg/runtime-octane.js",
-  "@pocketjs/framework/octane/audio": "/pg/runtime-octane.js",
-  "@pocketjs/framework/octane/components": "/pg/runtime-octane.js",
-  "@pocketjs/framework/octane/input": "/pg/runtime-octane.js",
-  "@pocketjs/framework/octane/lifecycle": "/pg/runtime-octane.js",
-  "@pocketjs/framework/octane/renderer": "/pg/runtime-octane.js",
 };
 const IMPORT_MAP = `<script type="importmap">${JSON.stringify({ imports: PLAYGROUND_IMPORTS })}</script>`;
 

@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   FRAMEWORKS,
-  RENDERER_OCTANE_PATH,
   RENDERER_PATH,
   RENDERER_SOLID_PATH,
   RENDERER_VUE_VAPOR_PATH,
@@ -42,12 +41,11 @@ describe("compiler filesystem portability", () => {
       RENDERER_PATH,
       RENDERER_SOLID_PATH,
       RENDERER_VUE_VAPOR_PATH,
-      RENDERER_OCTANE_PATH,
     ]) {
       expectNativeFile(path);
     }
 
-    for (const framework of ["solid", "vue-vapor", "octane"] as const) {
+    for (const framework of ["solid", "vue-vapor"] as const) {
       expectNativeFile(FRAMEWORKS[framework].rootPath);
       expectNativeFile(FRAMEWORKS[framework].rendererPath);
       const components = packagePath("@pocketjs/framework/components", framework);
@@ -124,10 +122,10 @@ describe("compiler filesystem portability", () => {
     const source = process.platform === "win32"
       ? join(moduleDirectory, "entry.ts")
       : join(moduleDirectory, String.raw`C:\repo\node_modules\fixture\entry.ts`);
-    const variant = source.replace(/\.ts$/, ".octane.ts");
+    const variant = source.replace(/\.ts$/, ".vue-vapor.ts");
     await Bun.write(source, "export const selected = 'package';\n");
     await Bun.write(variant, "export const selected = 'variant';\n");
 
-    expect(frameworkVariantPath(source, "octane")).toBe(source);
+    expect(frameworkVariantPath(source, "vue-vapor")).toBe(source);
   });
 });

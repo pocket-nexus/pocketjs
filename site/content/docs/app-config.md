@@ -75,7 +75,7 @@ message lists each broken rule with its JSON Pointer under `/app`
 | Field | Required | Value |
 | --- | --- | --- |
 | `entry` | yes | The mounted module, `.ts` or `.tsx`, **relative to the config file**. No leading slash, no `..` segment, no backslash. |
-| `framework` | yes | `solid`, `vue-vapor` or `octane`. See [Frameworks](/docs/frameworks/). |
+| `framework` | yes | `solid` (default) or `vue-vapor` (internal MicroTS/AOT). External frameworks use `@pocketjs/framework/adapter`. See [Frameworks](/docs/frameworks/). |
 | `viewport` | yes | The primary viewport, below. |
 | `output` | no | The artifact name: lowercase letters, digits and single hyphens, at most 64 characters, starting with a letter. Absent, the entry's file name without its extension; `src/Main.tsx` then fails with `app.outputUnderivable`, so set `output`. |
 | `id` | no | Reverse-domain name, lowercase, at least two dot-separated labels. The device packagers stamp it: the PSP title, the Vita title id (`vitaTitleId`), the bundle id, the SMDH. **Absent, `local.<output>`.** |

@@ -3,10 +3,8 @@
     <div class="pg-tb-left">
       <span class="pg-tb-label">Demo</span>
       <select id="pg-demo" aria-label="Choose a demo"></select>
-      <div class="pg-framework" role="tablist" aria-label="Framework">
+      <div class="pg-framework" role="tablist" aria-label="Framework" hidden>
         <button class="pg-framework-btn is-active" type="button" role="tab" aria-selected="true" data-framework="solid">Solid</button>
-        <button class="pg-framework-btn" type="button" role="tab" aria-selected="false" data-framework="vue-vapor">Vue Vapor</button>
-        <button class="pg-framework-btn" type="button" role="tab" aria-selected="false" data-framework="octane">Octane</button>
       </div>
       <button id="pg-run" class="btn btn-primary">Run</button>
       <button id="pg-reset" class="btn">Reset</button>
@@ -51,7 +49,7 @@
       </div>
       <pre id="pg-error" class="pg-error" hidden></pre>
       <p class="pg-hint" id="pg-hint">
-        Edit the code — the preview recompiles live (Solid, Vue Vapor or Octane + Tailwind + baked fonts → a <code>.pak</code>,
+        Edit the code — the preview recompiles live (Solid + Tailwind + baked fonts → a <code>.pak</code>,
         rendered by the Rust core in WebAssembly). Click the PSP, then use its controls, or the
         keyboard: arrows = d-pad · Z/Enter = ◯ · X = ✕ · A = ▢ · S = △.
       </p>

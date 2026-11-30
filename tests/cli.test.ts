@@ -190,7 +190,7 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
 
   test("standalone create writes a project that depends on the published framework", async () => {
     const cwd = scratch();
-    const result = runCli(cwd, ["create", "counter", "--target", "vita", "--framework", "vue-vapor"]);
+    const result = runCli(cwd, ["create", "counter", "--target", "vita"]);
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(result.stdout.toString()).toContain("bun install");
 
@@ -202,7 +202,7 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
     expect(existsSync(join(app, "pocket.app.json"))).toBe(false);
 
     const pkg = readJson(join(app, "package.json"));
-    expect(pkg.dependencies).toEqual({ "@pocketjs/framework": `^${cliVersion}`, vue: FRAMEWORK_DEPENDENCIES["vue-vapor"].vue });
+    expect(pkg.dependencies).toEqual({ "@pocketjs/framework": `^${cliVersion}`, "solid-js": FRAMEWORK_DEPENDENCIES.solid["solid-js"] });
     expect(pkg.devDependencies).toEqual({ "@pocketjs/cli": `^${cliVersion}` });
     expect(pkg.scripts).toEqual({
       check: "pocket check",
@@ -210,18 +210,17 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
       build: "pocket compile --output dist/counter.pkb",
     });
     expect(existsSync(join(app, "pocket.config.ts"))).toBe(false);
-    expect(readFileSync(join(app, "main.tsx"), "utf8")).toContain('from "@pocketjs/framework/vue-vapor"');
-    expect(readFileSync(join(app, "app.tsx"), "utf8")).toContain('from "@pocketjs/framework/vue-vapor/lifecycle"');
+    expect(readFileSync(join(app, "main.tsx"), "utf8")).toContain('from "@pocketjs/framework/solid"');
+    expect(readFileSync(join(app, "app.tsx"), "utf8")).toContain('from "@pocketjs/framework/solid/lifecycle"');
     expect(readJson(join(app, "tsconfig.json")).include).toEqual([
       "*.ts",
       "*.tsx",
       "node_modules/@pocketjs/framework/framework/src/jsx.d.ts",
-      "node_modules/@pocketjs/framework/framework/src/vue-sfc.d.ts",
     ]);
 
     const config = await scaffoldedConfig(join(app, "pocket.host.config.ts"));
     expect(config.profiles.map(profile => profile.id)).toEqual(["vita"]);
-    expect(config.value.app?.framework).toBe("vue-vapor");
+    expect(config.value.app?.framework).toBe("solid");
     expect(resolveAppPlan(config.value.app, { target: "vita" }).ok).toBe(true);
   });
 
@@ -308,14 +307,12 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
     const cwd = scratch();
     mkdirSync(join(cwd, "node_modules/@pocketjs"), { recursive: true });
     symlinkSync(root, join(cwd, "node_modules/@pocketjs/framework"), "dir");
-    for (const dependency of ["solid-js", "vue", "octane"]) {
-      symlinkSync(join(root, "node_modules", dependency), join(cwd, "node_modules", dependency), "dir");
-    }
+    symlinkSync(join(root, "node_modules/solid-js"), join(cwd, "node_modules/solid-js"), "dir");
 
     const projects = [
       ["solid-psp", "--target", "psp"],
-      ["vue-vita", "--target", "vita", "--framework", "vue-vapor"],
-      ["octane-web", "--target", "web-app", "--framework", "octane"],
+      ["solid-vita", "--target", "vita"],
+      ["solid-web", "--target", "web-app"],
       ["idf-app", "--target", "esp-idf"],
     ];
     for (const [name, ...flags] of projects) {
