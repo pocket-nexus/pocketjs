@@ -1,12 +1,15 @@
-/* PlayStation 3 PocketJS runtime + closed-loop TCP hot-reload debug shell. */
+/* PlayStation 3 PocketJS runtime: RSX hardware GPU backend + closed-loop TCP DevShell. */
 #include <pocket_guest_quickjs.h>
 #include <pocket_native_program.h>
 #include <pocket_qjs_program.h>
 #include "pocket_profile.h"
 #include "package_source.h"
 #include "devshell.h"
-#include "display.h"
 #include "input.h"
+#include "input_source.h"
+#include "rsx_driver.h"
+#include "ui_vp.h"
+#include "ui_fp.h"
 
 #include <sys/process.h>
 #include <sysutil/sysutil.h>
@@ -59,18 +62,19 @@ static void on_js_log(void *ctx, pocket_qjs_log_level level, const uint8_t *msg,
 }
 
 typedef struct {
-  pocket_ps3_display display;
+  pocket_rsx_renderer *renderer;
+  pocket_rsx_display *display;
   pocket_ps3_input input;
+  pocket_ps3_input_source input_source;
   pocket_ps3_devshell devshell;
   pocket_ps3_package_source source;
   JSRuntime *js_runtime;
   JSContext *js_context;
   pocket_guest_quickjs *guest;
   PocketQjsProgram *program;
-  const uint8_t *last_pixels;
+  pocket_runtime *runtime;
   uint32_t view_width;
   uint32_t view_height;
-  uint32_t stride;
   uint32_t frame;
   uint32_t reloads;
   bool app_running;
@@ -78,12 +82,31 @@ typedef struct {
   const char *bundle_path;
 } ps3_host_state;
 
+static int32_t compose_runtime(void *ctx, pocket_runtime *runtime) {
+  ps3_host_state *s = (ps3_host_state *)ctx;
+  pocket_renderer_id rid = pocket_runtime_add_renderer(
+    runtime, pocket_rsx_renderer_vtable(), s->renderer);
+  if (rid == POCKET_RENDERER_INVALID) return -1;
+  if (pocket_runtime_add_display(runtime, pocket_rsx_display_vtable(), s->display, rid)) {
+    return -1;
+  }
+  if (pocket_runtime_add_input_source(runtime, pocket_ps3_input_source_vtable(), &s->input_source)) {
+    return -1;
+  }
+  s->runtime = runtime;
+  return 0;
+}
+
+static void release_runtime(void *ctx) {
+  ps3_host_state *s = (ps3_host_state *)ctx;
+  s->runtime = NULL;
+}
+
 static void teardown_app(ps3_host_state *s) {
   s->app_running = false;
-  s->last_pixels = NULL;
+  s->runtime = NULL;
   s->view_width = 0;
   s->view_height = 0;
-  s->stride = 0;
   if (s->program) {
     pocket_qjs_program_destroy(s->program);
     s->program = NULL;
@@ -100,6 +123,7 @@ static void teardown_app(ps3_host_state *s) {
     JS_FreeRuntime(s->js_runtime);
     s->js_runtime = NULL;
   }
+  pocket_rsx_renderer_reset(s->renderer);
   pocket_ps3_package_source_close(&s->source);
 }
 
@@ -141,6 +165,9 @@ static int boot_current_source(ps3_host_state *s, char *err_buf, size_t err_cap)
     .guest = pocket_guest_quickjs_vtable(),
     .guest_context = s->guest,
     .guest_error = guest_error,
+    .compose = compose_runtime,
+    .release = release_runtime,
+    .context = s,
   };
   s->program = pocket_qjs_program_create_host(&host);
   if (!s->program) {
@@ -148,7 +175,8 @@ static int boot_current_source(ps3_host_state *s, char *err_buf, size_t err_cap)
     return -1;
   }
 
-  size_t fb_budget = (size_t)pkg.view_width * (size_t)pkg.view_height * 4u * 2u;
+  const pocket_profile_display *disp = pocket_profile.facts->display;
+  size_t fb_budget = (size_t)disp->physical[0] * (size_t)disp->physical[1] * 4u * 2u;
   if (!pocket_qjs_program_boot_source(
         s->program, pocket_ps3_package_source_vtable(), &s->source,
         (int)pkg.view_width, (int)pkg.view_height, pkg.raster_density,
@@ -159,15 +187,16 @@ static int boot_current_source(ps3_host_state *s, char *err_buf, size_t err_cap)
     return -1;
   }
 
-  s->view_width = pocket_qjs_program_width(s->program);
-  s->view_height = pocket_qjs_program_height(s->program);
-  s->stride = pocket_qjs_program_stride(s->program);
+  s->view_width = pkg.view_width;
+  s->view_height = pkg.view_height;
   s->frame = 0;
   s->app_running = true;
   s->last_error[0] = '\0';
-  ps3_log("Booted bundle (%lu bytes): %ux%u (stride=%u)",
+  ps3_log("Booted RSX bundle (%lu bytes): %ux%u @%ux -> %ux%u",
           (unsigned long)s->source.length,
-          (unsigned)s->view_width, (unsigned)s->view_height, (unsigned)s->stride);
+          (unsigned)pkg.view_width, (unsigned)pkg.view_height, (unsigned)pkg.raster_density,
+          (unsigned)pocket_rsx_renderer_tv_width(s->renderer),
+          (unsigned)pocket_rsx_renderer_tv_height(s->renderer));
   return 0;
 }
 
@@ -213,7 +242,7 @@ static int handle_reload(void *ctx, uint8_t *bytes, size_t length, bool persist,
     snprintf(s->last_error, sizeof s->last_error, "%s", err_buf);
     ps3_log("RELOAD ERROR: %s", s->last_error);
     teardown_app(s);
-    pocket_ps3_display_fill(&s->display, 0x007F1D1D);
+    pocket_rsx_display_fill(s->display, 0x007F1D1D);
     return -1;
   }
 
@@ -234,17 +263,39 @@ int main(int argc, char **argv) {
   state.bundle_path = (argc > 1 && argv[1] && argv[1][0]) ? argv[1] : POCKET_PS3_DEFAULT_BUNDLE;
 
   remove(POCKET_PS3_LOG_PATH);
-  ps3_log("PocketJS PS3 starting (profile=%s)", pocket_profile.facts->id);
+  ps3_log("PocketJS PS3 (RSX) starting (profile=%s)", (const char *)pocket_profile.facts->id);
 
   sysUtilRegisterCallback(0, sysutil_cb, NULL);
   pocket_ps3_input_init(&state.input);
+  pocket_ps3_input_source_init(&state.input_source);
 
-  if (pocket_ps3_display_init(&state.display) != 0) {
-    ps3_log("ERROR: RSX display init failed");
+  const pocket_rsx_config gpu_cfg = {
+    .vp_data = ui_vp_vpo,
+    .vp_size = sizeof ui_vp_vpo,
+    .fp_data = ui_fp_fpo,
+    .fp_size = sizeof ui_fp_fpo,
+    .texture_budget = 48u * 1024u * 1024u,
+  };
+  state.renderer = pocket_rsx_renderer_create(&gpu_cfg);
+  if (!state.renderer) {
+    ps3_log("ERROR: RSX GPU renderer init failed");
     pocket_ps3_input_shutdown();
     return 1;
   }
-  ps3_log("RSX display ready: %ux%u", (unsigned)state.display.width, (unsigned)state.display.height);
+  const pocket_profile_display *disp = pocket_profile.facts->display;
+  state.display = pocket_rsx_display_create(
+    state.renderer, POCKET_DISPLAY_ROLE_PRIMARY, disp->physical[0], disp->physical[1]);
+  if (!state.display) {
+    ps3_log("ERROR: RSX display init failed");
+    pocket_rsx_renderer_destroy(state.renderer);
+    pocket_ps3_input_shutdown();
+    return 1;
+  }
+  ps3_log("RSX GPU ready: TV %ux%u (profile panel %ux%u @%ux)",
+          (unsigned)pocket_rsx_renderer_tv_width(state.renderer),
+          (unsigned)pocket_rsx_renderer_tv_height(state.renderer),
+          (unsigned)disp->physical[0], (unsigned)disp->physical[1],
+          (unsigned)disp->raster_density);
 
   if (pocket_ps3_devshell_init(&state.devshell, POCKET_PS3_DEVSHELL_PORT) == 0) {
     ps3_log("DevShell listening on TCP port %u", (unsigned)POCKET_PS3_DEVSHELL_PORT);
@@ -253,8 +304,7 @@ int main(int argc, char **argv) {
   }
 
   if (boot_from_file(&state, state.bundle_path) != 0) {
-    /* Stay alive in DevShell standby (slate blue) so `ps3-dev push` can hot-load a bundle. */
-    pocket_ps3_display_fill(&state.display, 0x001E293B);
+    pocket_rsx_display_fill(state.display, 0x001E293B);
   }
 
   const pocket_ps3_devshell_callbacks callbacks = {
@@ -264,19 +314,28 @@ int main(int argc, char **argv) {
   };
 
   while (g_running) {
+    const uint8_t *shot_pixels = NULL;
+    uint32_t shot_w = 0, shot_h = 0, shot_stride = 0;
+    pocket_rsx_display_front_buffer(state.display, &shot_pixels, &shot_w, &shot_h, &shot_stride);
+
     const pocket_ps3_devshell_state ds = {
-      .tv_width = state.display.width,
-      .tv_height = state.display.height,
+      .tv_width = pocket_rsx_renderer_tv_width(state.renderer),
+      .tv_height = pocket_rsx_renderer_tv_height(state.renderer),
       .view_width = state.view_width,
       .view_height = state.view_height,
-      .stride = state.stride,
+      .shot_width = shot_w,
+      .shot_height = shot_h,
+      .shot_stride = shot_stride,
       .frame = state.frame,
       .reloads = state.reloads,
+      .vertices = pocket_rsx_renderer_vertices(state.renderer),
+      .commands = pocket_rsx_renderer_commands(state.renderer),
       .bundle_bytes = state.source.length,
       .app_running = state.app_running,
+      .pixels_argb = true,
       .profile_id = (const char *)pocket_profile.facts->id,
       .last_error = state.last_error,
-      .last_pixels = state.last_pixels,
+      .last_pixels = shot_pixels,
     };
     pocket_ps3_devshell_poll(&state.devshell, &ds, &callbacks);
     if (!g_running) break;
@@ -288,37 +347,28 @@ int main(int argc, char **argv) {
       break;
     }
     pocket_ps3_devshell_consume_input(&state.devshell, &frame);
+    pocket_ps3_input_source_set(&state.input_source, &frame);
 
-    if (state.app_running && state.program) {
-      if (!pocket_qjs_program_advance(state.program, &frame, 1)) {
+    if (state.app_running && state.runtime) {
+      int32_t rc = pocket_runtime_tick(state.runtime);
+      if (rc != POCKET_STATUS_OK) {
+        const char *gerr = state.guest ? pocket_guest_quickjs_error(state.guest) : "";
         snprintf(state.last_error, sizeof state.last_error,
-                 "Advance failed: %s", pocket_qjs_program_error(state.program));
+                 "RSX tick failed (code=%d): %s", (int)rc, (gerr && gerr[0]) ? gerr : "runtime error");
         ps3_log("ERROR: %s", state.last_error);
         teardown_app(&state);
-        pocket_ps3_display_fill(&state.display, 0x007F1D1D);
+        pocket_rsx_display_fill(state.display, 0x007F1D1D);
         continue;
       }
-
-      const uint8_t *pixels = pocket_qjs_program_render(state.program);
-      if (!pixels) {
-        snprintf(state.last_error, sizeof state.last_error,
-                 "Render failed: %s", pocket_qjs_program_error(state.program));
-        ps3_log("ERROR: %s", state.last_error);
-        teardown_app(&state);
-        pocket_ps3_display_fill(&state.display, 0x007F1D1D);
-        continue;
-      }
-
-      state.last_pixels = pixels;
-      pocket_ps3_display_present(
-        &state.display, pixels,
-        state.view_width, state.view_height, state.stride);
 
       if (state.frame == 0 || state.frame == 60) {
-        ps3_log("Rendered frame %u (%ux%u -> %ux%u)",
+        ps3_log("Rendered RSX frame %u (%u verts, %u cmds, %ux%u -> %ux%u)",
                 (unsigned)state.frame,
+                (unsigned)pocket_rsx_renderer_vertices(state.renderer),
+                (unsigned)pocket_rsx_renderer_commands(state.renderer),
                 (unsigned)state.view_width, (unsigned)state.view_height,
-                (unsigned)state.display.width, (unsigned)state.display.height);
+                (unsigned)pocket_rsx_renderer_tv_width(state.renderer),
+                (unsigned)pocket_rsx_renderer_tv_height(state.renderer));
       }
       state.frame++;
     } else {
@@ -332,7 +382,7 @@ int main(int argc, char **argv) {
           (unsigned)state.reloads, (unsigned)state.frame);
   teardown_app(&state);
   pocket_ps3_devshell_shutdown(&state.devshell);
-  pocket_ps3_display_shutdown(&state.display);
+  pocket_rsx_renderer_destroy(state.renderer);
   pocket_ps3_input_shutdown();
   return 0;
 }

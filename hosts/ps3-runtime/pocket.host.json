@@ -7,11 +7,11 @@
   "display": {
     "logicalViewports": [[640, 360], [480, 272]],
     "presentations": ["native", "integer-fit"],
-    "rasterDensity": 1,
+    "rasterDensity": 3,
     "animation": "composited"
   },
   "panel": {
-    "primary": [640, 360]
+    "primary": [1920, 1080]
   },
   "capabilities": [
     "input.analog.left",
