@@ -9,7 +9,6 @@ const X_URL = "https://x.com/pocket_js";
 // The organization PocketJS belongs to; its homepage links back here.
 const NEXUS_URL = "https://pocket.nexus";
 export const APPLETS_URL = "https://applets.pocket.nexus/";
-const AX333_URL = "https://ax333.pocketjs.dev/";
 const MICROTS_URL = "https://microts.pocket.nexus/";
 // The canonical origin: PocketJS lives under the Pocket Nexus homepage.
 // pocketjs.dev serves the same build; its pages point here as canonical.
@@ -94,7 +93,6 @@ export function siteHeader(active = ""): string {
     <nav class="links" aria-label="Main">
       ${link("/docs/overview/", "Docs", "docs")}
       ${link("/#pocketui", "PocketUI", "pocketui", "wide")}
-      <a href="${AX333_URL}" target="_blank" rel="noreferrer" class="nav-ax">AX333 ↗</a>
       ${link(APPLETS_URL, "Applets", "applets", "wide")}
       ${link("/blog/", "Blog", "blog")}
       ${link("/changelog/", "Changelog", "changelog", "wide")}
@@ -114,7 +112,7 @@ export function siteFooter(): string {
   <div class="wrap">
     <a class="brand" href="/">${LOGO}<span>PocketJS</span></a>
     <nav aria-label="Footer">
-      <a href="/docs/overview/">Docs</a><a href="${AX333_URL}" target="_blank" rel="noreferrer">AX333</a><a href="${APPLETS_URL}">Applets</a><a href="/blog/">Blog</a><a href="/changelog/">Changelog</a><a href="/playground/">Playground</a><a href="${MICROTS_URL}">MicroTS</a>
+      <a href="/docs/overview/">Docs</a><a href="${APPLETS_URL}">Applets</a><a href="/blog/">Blog</a><a href="/changelog/">Changelog</a><a href="/playground/">Playground</a><a href="${MICROTS_URL}">MicroTS</a>
       <a href="${GH}" target="_blank" rel="noreferrer">GitHub</a><a href="${X_URL}" target="_blank" rel="noreferrer">X</a><a href="${DISCORD}" target="_blank" rel="noreferrer">Discord</a>
     </nav>
     <span class="legal">© ${YEAR} PocketJS · MIT · a <a href="${NEXUS_URL}">Pocket Nexus</a> project</span>

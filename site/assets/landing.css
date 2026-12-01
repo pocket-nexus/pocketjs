@@ -77,14 +77,14 @@ section.s h2,.start h2{font:700 clamp(38px,5vw,62px)/1.03 var(--disp);letter-spa
 .fwbar.dim{opacity:.38}
 .budget{display:flex;justify-content:space-between;margin:10px 74px 14px 90px;font-size:12px;color:var(--muted);border-top:1px dashed rgba(255,255,255,.18);padding-top:6px}
 
-/* capability ladder cards, code tabs, UI tabs, determinism & AX333 */
+/* capability ladder cards, code tabs, UI tabs, determinism */
 .split2{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:44px}
 .split2>*{min-width:0}
 .vis-card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:26px 28px;min-width:0}
 .vis-card h3{font:700 22px/1.18 var(--disp);letter-spacing:-.02em}
 .vis-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .vis-col{display:flex;flex-direction:column}
-.vis-ax{justify-content:space-between;border-color:rgba(255,210,63,.3)}
+.vis-det{justify-content:space-between;border-color:rgba(255,210,63,.3)}
 .vis-sub{color:var(--ink2);font-size:15px;margin-top:8px}
 .chip-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .chip{display:inline-flex;align-items:center;gap:6px;font:600 12.5px var(--mono);color:var(--ink2);background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:999px;padding:5px 11px;transition:border-color .15s,background .15s}
@@ -108,7 +108,7 @@ a.chip.y:hover{border-color:rgba(255,210,63,.65);background:rgba(255,210,63,.13)
 .cap-grid p{color:var(--ink2);font-size:16px;margin-top:12px}
 .cap-pane{display:none}
 .cap-pane.on{display:grid}
-.ax-metrics{margin-top:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.det-metrics{margin-top:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .dev-spec{background:var(--term);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .dev-spec span{display:block;font:600 11px var(--mono);text-transform:uppercase;color:var(--muted)}
 .dev-spec b{display:block;font:700 14.5px var(--mono);color:var(--ink);margin-top:3px}
@@ -261,7 +261,7 @@ a.chip.y:hover{border-color:rgba(255,210,63,.65);background:rgba(255,210,63,.13)
   .proof div+div{border-left:0;border-top:1px solid var(--line)}
   .track img{height:150px}
   section.s{padding-top:96px}
-  .plat,.made,.ax-metrics{grid-template-columns:1fr}
+  .plat,.made,.det-metrics{grid-template-columns:1fr}
   .vis-card{padding:20px}
   .scale{padding:24px 20px}
   .sbar .lbl{font-size:12px;right:8px}
