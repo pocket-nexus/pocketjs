@@ -83,7 +83,7 @@ const PY_TCP_CLIENT = `
 import socket, sys
 ip, port = sys.argv[1], int(sys.argv[2])
 payload = sys.stdin.buffer.read()
-s = socket.create_connection((ip, port), timeout=10)
+s = socket.create_connection((ip, port), timeout=3)
 s.settimeout(30)
 s.sendall(payload)
 chunks = []
@@ -117,12 +117,16 @@ async function tcpExchange(opts: Options, payload: Uint8Array): Promise<Uint8Arr
 const PY_WEBMAN_HELPER = `
 import ftplib, re, sys, time, urllib.request
 
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def http_get(url, timeout=6):
+    return _opener.open(url, timeout=timeout).read()
+
 cmd, ip, appid = sys.argv[1], sys.argv[2], sys.argv[3]
 arg4 = sys.argv[4] if len(sys.argv) > 4 else ""
 
 def get_proc():
     try:
-        h = urllib.request.urlopen(f"http://{ip}/home.ps3mapi", timeout=6).read().decode("utf-8", "replace")
+        h = http_get(f"http://{ip}/home.ps3mapi", timeout=6).decode("utf-8", "replace")
         m = re.search(r"Process:\\s*(\\S+)", re.sub(r"<[^>]+>", " ", h))
         return m.group(1) if m else ""
     except Exception:
@@ -133,7 +137,7 @@ def ensure_xmb():
     if p and "main_vsh" not in p:
         print(f"Exiting {p} back to XMB...", flush=True)
         try:
-            urllib.request.urlopen(f"http://{ip}/xmb.ps3$exit", timeout=6).read()
+            http_get(f"http://{ip}/xmb.ps3$exit", timeout=6)
         except Exception:
             pass
         for _ in range(20):
@@ -143,14 +147,14 @@ def ensure_xmb():
                 return
 
 if cmd == "status":
-    h = urllib.request.urlopen(f"http://{ip}/cpursx.ps3", timeout=6).read().decode("utf-8", "replace")
+    h = http_get(f"http://{ip}/cpursx.ps3", timeout=6).decode("utf-8", "replace")
     h = re.sub(r"<(script|style).*?</\\1>", " ", h, flags=re.S | re.I)
     t = re.sub(r"\\s+", " ", re.sub(r"<[^>]+>", " ", h))
     m = re.search(r"CPU:.*?Firmware:\\s*[^P]+", t)
     print(m.group(0).strip() if m else t[:200])
     print("Process:", get_proc())
 elif cmd == "log":
-    data = urllib.request.urlopen(f"http://{ip}/dev_hdd0/tmp/pocketjs.log", timeout=6).read().decode("utf-8", "replace")
+    data = http_get(f"http://{ip}/dev_hdd0/tmp/pocketjs.log", timeout=6).decode("utf-8", "replace")
     print(data, end="")
 elif cmd == "exit":
     ensure_xmb()
@@ -165,7 +169,7 @@ elif cmd == "deploy-eboot":
     ftp.quit()
     print(f"Uploaded {remote} ({size} bytes)", flush=True)
     time.sleep(2)
-    urllib.request.urlopen(f"http://{ip}/play.ps3?{appid}", timeout=10).read()
+    http_get(f"http://{ip}/play.ps3?{appid}", timeout=10)
     for _ in range(10):
         time.sleep(1.5)
         p = get_proc()
@@ -212,18 +216,34 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
   return out;
 }
 
-function encodeBgraToPng(width: number, height: number, stride: number, bgra: Uint8Array): Uint8Array {
+function encodePixelsToPng(
+  width: number,
+  height: number,
+  stride: number,
+  pixels: Uint8Array,
+  argb: boolean,
+): Uint8Array {
   const raw = new Uint8Array(height * (1 + width * 3));
   for (let y = 0; y < height; y++) {
     const rowOut = y * (1 + width * 3);
     raw[rowOut] = 0;
     const rowIn = y * stride;
-    for (let x = 0; x < width; x++) {
-      const s = rowIn + x * 4;
-      const d = rowOut + 1 + x * 3;
-      raw[d] = bgra[s + 2]!;
-      raw[d + 1] = bgra[s + 1]!;
-      raw[d + 2] = bgra[s]!;
+    if (argb) {
+      for (let x = 0; x < width; x++) {
+        const s = rowIn + x * 4;
+        const d = rowOut + 1 + x * 3;
+        raw[d] = pixels[s + 1]!;
+        raw[d + 1] = pixels[s + 2]!;
+        raw[d + 2] = pixels[s + 3]!;
+      }
+    } else {
+      for (let x = 0; x < width; x++) {
+        const s = rowIn + x * 4;
+        const d = rowOut + 1 + x * 3;
+        raw[d] = pixels[s + 2]!;
+        raw[d + 1] = pixels[s + 1]!;
+        raw[d + 2] = pixels[s]!;
+      }
     }
   }
   const ihdr = new Uint8Array(13);
@@ -360,7 +380,8 @@ commands:
     const outPath = resolve(process.cwd(), rest[0] ?? join(REPO, ".pocket-build/validation/ps3/shot.png"));
     mkdirSync(dirname(outPath), { recursive: true });
     const raw = await tcpExchange(opts, Buffer.from("SHOT\n"));
-    if (raw.length < 20 || new TextDecoder().decode(raw.subarray(0, 4)) !== "PJSB") {
+    const magic = raw.length >= 20 ? new TextDecoder().decode(raw.subarray(0, 4)) : "";
+    if (magic !== "PJSB" && magic !== "PJSA") {
       throw new Error(`Unexpected SHOT response: ${new TextDecoder().decode(raw.subarray(0, 200))}`);
     }
     const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -371,7 +392,7 @@ commands:
     if (raw.length < 20 + byteLen) {
       throw new Error(`Truncated screenshot (${raw.length - 20}/${byteLen} bytes)`);
     }
-    const png = encodeBgraToPng(width, height, stride, raw.subarray(20, 20 + byteLen));
+    const png = encodePixelsToPng(width, height, stride, raw.subarray(20, 20 + byteLen), magic === "PJSA");
     writeFileSync(outPath, png);
     console.log(`[ps3-dev] saved ${width}x${height} screenshot -> ${outPath} (${png.length} bytes)`);
     return;

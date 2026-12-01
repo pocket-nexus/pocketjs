@@ -125,12 +125,14 @@ static void handle_client(pocket_ps3_devshell *shell,
     json_escape(state->last_error, err_esc, sizeof err_esc);
     int n = snprintf(
       resp, sizeof resp,
-      "{\"ok\":true,\"profile\":\"%s\",\"tv\":[%u,%u],\"viewport\":[%u,%u],"
-      "\"frame\":%u,\"reloads\":%u,\"bundleBytes\":%lu,\"running\":%s,\"error\":\"%s\"}\n",
+      "{\"ok\":true,\"profile\":\"%s\",\"renderer\":\"rsx\",\"tv\":[%u,%u],\"viewport\":[%u,%u],"
+      "\"frame\":%u,\"reloads\":%u,\"vertices\":%u,\"commands\":%u,"
+      "\"bundleBytes\":%lu,\"running\":%s,\"error\":\"%s\"}\n",
       state->profile_id ? state->profile_id : "",
       (unsigned)state->tv_width, (unsigned)state->tv_height,
       (unsigned)state->view_width, (unsigned)state->view_height,
       (unsigned)state->frame, (unsigned)state->reloads,
+      (unsigned)state->vertices, (unsigned)state->commands,
       (unsigned long)state->bundle_bytes,
       state->app_running ? "true" : "false",
       err_esc);
@@ -139,17 +141,17 @@ static void handle_client(pocket_ps3_devshell *shell,
   }
 
   if (strcmp(line, "SHOT") == 0) {
-    if (!state->last_pixels || !state->view_width || !state->view_height || !state->stride) {
+    if (!state->last_pixels || !state->shot_width || !state->shot_height || !state->shot_stride) {
       const char *err = "{\"ok\":false,\"error\":\"no frame rendered yet\"}\n";
       send_all(client_fd, err, strlen(err));
       return;
     }
-    uint32_t byte_len = state->stride * state->view_height;
+    uint32_t byte_len = state->shot_stride * state->shot_height;
     uint32_t hdr[5];
-    memcpy(&hdr[0], "PJSB", 4);
-    hdr[1] = htonl(state->view_width);
-    hdr[2] = htonl(state->view_height);
-    hdr[3] = htonl(state->stride);
+    memcpy(&hdr[0], state->pixels_argb ? "PJSA" : "PJSB", 4);
+    hdr[1] = htonl(state->shot_width);
+    hdr[2] = htonl(state->shot_height);
+    hdr[3] = htonl(state->shot_stride);
     hdr[4] = htonl(byte_len);
     if (send_all(client_fd, hdr, sizeof hdr) == 0) {
       send_all(client_fd, state->last_pixels, byte_len);
