@@ -2,7 +2,7 @@
 //!
 //! The planner reads [`Capabilities`] once per frame and never issues a
 //! command the executor cannot run. On SiFli the values come from the chip's
-//! SDK feature gates (`bf0_hal_epic.h`) and the VG Lite Kconfig.
+//! EPIC registers (`platforms/sifli/epic/chip.h`) and the VG Lite Kconfig.
 
 /// Physical-pixel thresholds below which transaction overhead is not worth
 /// paying and the CPU path is used instead.
@@ -30,9 +30,11 @@ pub struct Capabilities {
     pub blit: bool,
     /// Axis-aligned blits mirror vertically.
     pub blit_mirror_y: bool,
-    /// Four-point (affine or projective) blits of registered textures and
-    /// of solid colors.
+    /// Four-point (affine or projective) blits of registered textures.
     pub blit_quad: bool,
+    /// Four-point blits of solid colors. Without it a solid quad becomes A8
+    /// coverage.
+    pub blit_quad_solid: bool,
     /// Native rotated rectangles accepted by the executor's read-only
     /// `can_blit_rotate` preflight. Does not imply arbitrary quad support.
     pub blit_rotate: bool,

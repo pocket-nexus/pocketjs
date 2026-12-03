@@ -7,11 +7,22 @@
  * framebuffer the scanned one. A frame takes the most recently presented
  * framebuffer that is neither scanned nor presenting: two framebuffers
  * alternate, and the coordinator keeps one damage history for each. A third
- * serves while a timed-out present still holds one. */
+ * serves while a timed-out present still holds one.
+ *
+ * With an executor in the configuration, flush queues the transfer behind the
+ * frame's rendering and wait returns once it has started. On a panel with its
+ * own memory the next frame then renders into the other framebuffer during
+ * the transfer.
+ *
+ * Such a panel also receives changed rows only. Damage is relative to what the
+ * same framebuffer held two frames ago, so a transfer covers the damage of the
+ * last two frames. A pixel that alternates between two values on every frame
+ * is in neither: the panel shows one of them until the alternation ends. */
 #include <rtdevice.h>
 #include <rtthread.h>
 #include <string.h>
 
+#include "../hooks/priority.h"
 #include "pocket/sifli.h"
 
 #define MAX_FRAMEBUFFERS 4u
@@ -27,6 +38,14 @@ struct pocket_sifli_display {
   uint64_t presented[MAX_FRAMEBUFFERS]; /* present order; 0 = never */
   uint64_t order, next_token, presenting_token;
   uint32_t scanned, presenting, active;
+  bool panel_memory;
+  uint32_t align;          /* of the first row and the row count */
+  uint32_t window[2];      /* the rows the LCD expects, as first and end */
+  uint32_t damage[2][2];   /* rows of this frame and the one before */
+  pocket_sifli_epic *epic;
+  struct rt_semaphore started; /* the EPIC thread dealt with `queued` */
+  uint32_t queued;             /* the EPIC thread owns this record until then */
+  int32_t start_status;
   pocket_rect region;
 };
 
@@ -47,9 +66,64 @@ static bool settle(pocket_sifli_display *d, rt_int32_t ticks) {
     return true;
   if (rt_sem_take(&d->done, ticks) != RT_EOK)
     return false;
-  d->scanned = d->presenting;
+  d->scanned = d->panel_memory ? NONE : d->presenting;
   d->presenting = NONE;
   return true;
+}
+
+static void damage_everything(pocket_sifli_display *d) {
+  for (uint32_t i = 0; i < 2U; i++) {
+    d->damage[i][0] = 0;
+    d->damage[i][1] = d->height;
+  }
+}
+
+/* Send a rendered framebuffer to the panel. One transfer runs at a time. */
+static int32_t start(pocket_sifli_display *d, uint32_t index) {
+  if (!settle(d, d->timeout)) {
+    rt_kprintf("[PocketJS] display: present of framebuffer %u did not complete\n",
+               (unsigned)d->presenting);
+    d->generations[index]++;
+    damage_everything(d);
+    return POCKET_STATUS_FAILED;
+  }
+  /* A panel without memory scans the framebuffer: it takes all of it. */
+  uint32_t top = 0, end = d->height;
+  if (d->panel_memory) {
+    top = d->damage[0][0] < d->damage[1][0] ? d->damage[0][0] : d->damage[1][0];
+    end = d->damage[0][1] > d->damage[1][1] ? d->damage[0][1] : d->damage[1][1];
+    top -= top % d->align;
+    end = RT_ALIGN(end, d->align);
+    end = end < d->height ? end : d->height;
+  }
+  if (top != d->window[0] || end != d->window[1])
+    rt_graphix_ops(d->lcd)->set_window(0, (int)top, (int)d->width - 1, (int)end - 1);
+  d->window[0] = top;
+  d->window[1] = end;
+  rt_graphix_ops(d->lcd)->draw_rect_async(
+      (const char *)(d->framebuffers[index] + (size_t)top * d->width), 0, (int)top,
+      (int)d->width - 1, (int)end - 1);
+  d->presenting = index;
+  d->presented[index] = ++d->order;
+  return POCKET_STATUS_OK;
+}
+
+/* On the EPIC thread, after the frame's rendering. */
+static void start_queued(void *argument, int32_t rendered) {
+  pocket_sifli_display *d = argument;
+  if (rendered != POCKET_STATUS_OK) {
+    d->generations[d->queued]++;
+    damage_everything(d);
+  }
+  d->start_status = rendered == POCKET_STATUS_OK ? start(d, d->queued) : rendered;
+  rt_sem_release(&d->started);
+}
+
+/* Take the record back from the EPIC thread. */
+static void join(pocket_sifli_display *d) {
+  if (d->queued != NONE)
+    rt_sem_take(&d->started, RT_WAITING_FOREVER);
+  d->queued = NONE;
 }
 
 static uint32_t choose(const pocket_sifli_display *d) {
@@ -67,6 +141,7 @@ static uint32_t choose(const pocket_sifli_display *d) {
 static int32_t select_buffer(pocket_sifli_display *d) {
   if (d->active != NONE)
     return POCKET_STATUS_OK;
+  join(d);
   (void)settle(d, RT_WAITING_NO);
   uint32_t index = choose(d);
   if (index == NONE && settle(d, d->timeout))
@@ -99,7 +174,11 @@ static bool open_lcd(pocket_sifli_display *d, const pocket_sifli_display_config 
     return false;
   }
   rt_graphix_ops(d->lcd)->set_window(0, 0, (int)d->width - 1, (int)d->height - 1);
+  d->window[1] = d->height;
+  d->align = info.draw_align > 1 ? info.draw_align : 1;
+  damage_everything(d);
   rt_device_set_tx_complete(d->lcd, presented);
+  pocket_sifli_raise_thread("lcd_task");
   if (brightness != 0U)
     (void)rt_device_control(d->lcd, RTGRAPHIC_CTRL_SET_BRIGHTNESS, &brightness);
   return true;
@@ -129,13 +208,18 @@ pocket_sifli_display *pocket_sifli_display_create(const pocket_sifli_display_con
   d->width = c->width;
   d->height = c->height;
   d->timeout = rt_tick_from_millisecond((rt_int32_t)c->wait_timeout_ms);
-  d->scanned = d->presenting = d->active = NONE;
+  d->scanned = d->presenting = d->active = d->queued = NONE;
+  d->panel_memory = c->panel_memory;
+#ifdef POCKETJS_EPIC_QUEUE
+  d->epic = c->epic;
+#endif
   for (uint32_t i = 0; i < MAX_FRAMEBUFFERS; i++)
     d->generations[i] = 1;
   if (rt_sem_init(&d->done, "pocket_lcd", 0, RT_IPC_FLAG_FIFO) != RT_EOK) {
     rt_free(d);
     return NULL;
   }
+  rt_sem_init(&d->started, "pocket_tx", 0, RT_IPC_FLAG_FIFO);
   g_display = d;
   if (!open_lcd(d, c)) {
     pocket_sifli_display_destroy(d);
@@ -147,15 +231,18 @@ pocket_sifli_display *pocket_sifli_display_create(const pocket_sifli_display_con
 void pocket_sifli_display_invalidate(pocket_sifli_display *d) {
   if (d == NULL)
     return;
+  join(d);
   (void)settle(d, RT_WAITING_FOREVER);
   for (uint32_t i = 0; i < d->count; i++)
     d->generations[i]++;
+  damage_everything(d);
   d->active = NONE;
 }
 
 void pocket_sifli_display_destroy(pocket_sifli_display *d) {
   if (d == NULL)
     return;
+  join(d);
   (void)settle(d, RT_WAITING_FOREVER);
   if (d->lcd != RT_NULL) {
     rt_device_set_tx_complete(d->lcd, RT_NULL);
@@ -163,6 +250,7 @@ void pocket_sifli_display_destroy(pocket_sifli_display *d) {
   }
   g_display = NULL;
   rt_sem_detach(&d->done);
+  rt_sem_detach(&d->started);
   rt_free(d);
 }
 
@@ -179,7 +267,8 @@ static int32_t descriptor(void *context, pocket_display_descriptor *out) {
       .stride_bytes = (size_t)d->width * 2U,
       .target_kind = POCKET_TARGET_DEVICE_OWNED,
       .flags = POCKET_DISPLAY_FRAME_STORAGE | POCKET_DISPLAY_PARTIAL_REFRESH |
-               POCKET_DISPLAY_DOUBLE_BUFFERED,
+               POCKET_DISPLAY_DOUBLE_BUFFERED |
+               (d->epic != NULL ? POCKET_DISPLAY_QUEUED_FLUSH : 0U),
       .refresh_width = 1,
       .refresh_height = 1,
       .window_x_alignment = 1,
@@ -231,34 +320,46 @@ static int32_t flush(void *context, const pocket_rect *regions, size_t count, ui
       d->next_token == UINT64_MAX)
     return POCKET_STATUS_INVALID;
   const pocket_rect *r = regions;
+  uint32_t top = d->height, end = 0;
   for (size_t i = 0; i < count; i++) {
     if (r->struct_size < sizeof(*r) || r->struct_size % _Alignof(pocket_rect) != 0U ||
         r->width > d->width || r->height > d->height || r->x > d->width - r->width ||
         r->y > d->height - r->height)
       return POCKET_STATUS_INVALID;
+    top = r->y < top ? r->y : top;
+    end = r->y + r->height > end ? r->y + r->height : end;
     r = (const pocket_rect *)((const uint8_t *)r + r->struct_size);
   }
-  /* One present at a time: a timed-out one lands first. */
-  if (!settle(d, d->timeout)) {
-    rt_kprintf("[PocketJS] display: present of framebuffer %u did not complete\n",
-               (unsigned)d->presenting);
-    d->generations[d->active]++;
-    d->active = NONE;
+  const uint32_t index = d->active;
+  d->active = NONE;
+  memcpy(d->damage[1], d->damage[0], sizeof(d->damage[0]));
+  d->damage[0][0] = top;
+  d->damage[0][1] = end;
+  if (d->epic != NULL) {
+    d->queued = index;
+    if (pocket_sifli_epic_after(d->epic, start_queued, d) != POCKET_STATUS_OK) {
+      d->queued = NONE;
+      d->generations[index]++;
+      return POCKET_STATUS_FAILED;
+    }
+  } else if (start(d, index) != POCKET_STATUS_OK) {
     return POCKET_STATUS_FAILED;
   }
-  /* The whole framebuffer scans out; damage only bounded the repaint. */
-  rt_graphix_ops(d->lcd)->draw_rect_async((const char *)d->framebuffers[d->active], 0, 0,
-                                          (int)d->width - 1, (int)d->height - 1);
-  d->presenting = d->active;
-  d->presented[d->active] = ++d->order;
   d->presenting_token = *token = ++d->next_token;
-  d->active = NONE;
   return POCKET_STATUS_OK;
 }
 
 static int32_t wait_display(void *context, uint64_t token) {
   pocket_sifli_display *d = context;
-  if (d == NULL || d->presenting == NONE || token != d->presenting_token)
+  if (d == NULL || token != d->presenting_token)
+    return POCKET_STATUS_INVALID;
+  if (d->epic != NULL) {
+    /* acquire skips the framebuffer the LCD reads. */
+    join(d);
+    d->presenting_token = 0;
+    return d->start_status;
+  }
+  if (d->presenting == NONE)
     return POCKET_STATUS_INVALID;
   if (!settle(d, d->timeout)) {
     rt_kprintf("[PocketJS] display: present of framebuffer %u did not complete\n",

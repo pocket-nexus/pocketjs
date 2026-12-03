@@ -27,6 +27,7 @@ struct pocket_sifli_guest {
   atomic_bool interrupted;
   rejection *rejections;
   bool rejection_tracking_failed;
+  size_t heap_limit;
 };
 
 static void *heap_alloc(size_t size) {
@@ -204,13 +205,15 @@ static int32_t report_rejections(pocket_sifli_guest *guest) {
 }
 
 pocket_sifli_guest *pocket_sifli_guest_create(const pocket_sifli_guest_config *config) {
-  if (config == NULL || config->struct_size < sizeof(*config) || config->heap_limit == 0U ||
-      config->stack_limit == 0U)
+  if (config == NULL ||
+      config->struct_size < offsetof(pocket_sifli_guest_config, engine_abi) ||
+      config->heap_limit == 0U || config->stack_limit == 0U)
     return NULL;
   pocket_sifli_guest *guest = rt_calloc(1, sizeof(*guest));
   if (guest == NULL)
     return NULL;
   atomic_init(&guest->interrupted, false);
+  guest->heap_limit = config->heap_limit;
   guest->runtime = JS_NewRuntime2(&GUEST_ALLOCATOR, guest);
   if (guest->runtime == NULL)
     goto failed;
@@ -224,6 +227,8 @@ pocket_sifli_guest *pocket_sifli_guest_create(const pocket_sifli_guest_config *c
   guest->binding = pocket_guest_quickjs_attach(guest->context, POCKET_QJS_CANONICAL);
   if (guest->binding == NULL)
     goto failed;
+  if (config->struct_size >= sizeof(*config))
+    pocket_guest_quickjs_set_engine_abi(guest->binding, config->engine_abi);
   return guest;
 failed:
   pocket_sifli_guest_destroy(guest);
@@ -236,6 +241,18 @@ static int32_t initialize(void *opaque, pocket_runtime *runtime,
   return pocket_guest_quickjs_vtable()->initialize(guest->binding, runtime, environment);
 }
 
+/* After a collection the engine waits until the heap grew by half. Past
+ * heap_limit that allocation fails before the collection runs. */
+static void bound_gc_threshold(pocket_sifli_guest *guest) {
+#if !defined(POCKET_QJS_BELLARD)
+  const size_t ceiling = guest->heap_limit - guest->heap_limit / 8U;
+  if (JS_GetGCThreshold(guest->runtime) > ceiling)
+    JS_SetGCThreshold(guest->runtime, ceiling);
+#else
+  (void)guest;
+#endif
+}
+
 static int32_t evaluate(void *opaque, pocket_runtime *runtime, const uint8_t *code,
                         size_t size) {
   pocket_sifli_guest *guest = opaque;
@@ -245,11 +262,21 @@ static int32_t evaluate(void *opaque, pocket_runtime *runtime, const uint8_t *co
   return status == POCKET_STATUS_OK ? report_rejections(guest) : status;
 }
 
+static int32_t evaluate_bytecode(void *opaque, pocket_runtime *runtime, const uint8_t *code,
+                                 size_t size) {
+  pocket_sifli_guest *guest = opaque;
+  JS_UpdateStackTop(guest->runtime);
+  const int32_t status =
+      pocket_guest_quickjs_vtable()->evaluate_bytecode(guest->binding, runtime, code, size);
+  return status == POCKET_STATUS_OK ? report_rejections(guest) : status;
+}
+
 static int32_t frame(void *opaque, const pocket_guest_frame *input) {
   pocket_sifli_guest *guest = opaque;
   /* The stack limit counts from the calling thread's stack: the runner
    * thread ticks a runtime that another thread booted. */
   JS_UpdateStackTop(guest->runtime);
+  bound_gc_threshold(guest);
   const int32_t status = pocket_guest_quickjs_vtable()->frame(guest->binding, input);
   return status == POCKET_STATUS_OK ? report_rejections(guest) : status;
 }
@@ -267,7 +294,7 @@ static void shutdown(void *opaque) {
 
 static const pocket_guest_v1 VTABLE = {sizeof(VTABLE), evaluate, frame,
                                        collect,        shutdown, initialize,
-                                       NULL};
+                                       evaluate_bytecode};
 
 const pocket_guest_v1 *pocket_sifli_guest_vtable(void) { return &VTABLE; }
 

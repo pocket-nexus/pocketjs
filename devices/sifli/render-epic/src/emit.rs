@@ -17,7 +17,8 @@ use crate::caps::Capabilities;
 use crate::cmd::{Cmd, Corners, Filter, MaskId, MaskRef, Mirror, TexSrc, TileId, MODULATE_NONE};
 use crate::executor::Executor;
 use crate::geom::{channels, logical_rect, pack_wh, pack_xy, physical_rect, Clip, Point, Rect};
-use crate::mask::{alpha_quad_into_mask, composite_glyph_run, fill_mask_window};
+use crate::mask::{alpha_quad_into_mask, composite_glyph_run, fill_mask_window, QuadEdges};
+use crate::mesh::TEX_TRI_WORDS;
 use crate::plan::PlanItem;
 use crate::quad::{axis_aligned_texture_rect, texture_source_rect};
 use crate::renderer::RenderStats;
@@ -184,7 +185,7 @@ impl<'r, E: Executor> Context<'r, E> {
     }
 
     /// Clear `region` to black before replaying the DrawList into it.
-    pub(crate) fn clear_region(&mut self, region: Clip) -> Option<()> {
+    fn clear_region(&mut self, region: Clip) -> Option<()> {
         let physical = self.local(region);
         if physical.is_empty() {
             return Some(());
@@ -203,14 +204,42 @@ impl<'r, E: Executor> Context<'r, E> {
         Some(())
     }
 
-    /// Emit every plan item that touches `region`, then the CPU batch.
+    /// Whether `item` leaves nothing visible below it inside `region`.
+    fn hides(&self, words: &[u32], item: &PlanItem, region: Clip) -> bool {
+        let (bounds, opaque) = match *item {
+            PlanItem::Rect { logical, color } => (logical, color >> 24 == 255),
+            PlanItem::Gradient {
+                logical, from, to, ..
+            } => (logical, from >> 24 == 255 && to >> 24 == 255),
+            PlanItem::TexQuad {
+                at,
+                handle,
+                logical,
+                clip,
+            } => (
+                logical.intersect(clip),
+                words[at + 8] >> 24 == 255 && self.textures.opaque(self.res, handle),
+            ),
+            _ => return false,
+        };
+        opaque && bounds.intersect(region) == region
+    }
+
+    /// Emit every plan item that touches `region`, then the CPU batch. What
+    /// an opaque item hides is not drawn.
     pub(crate) fn emit_region(
         &mut self,
         words: &[u32],
         plan: &[PlanItem],
         region: Clip,
     ) -> Option<()> {
-        for item in plan {
+        let first = plan
+            .iter()
+            .rposition(|item| self.hides(words, item, region));
+        if first.is_none() {
+            self.clear_region(region)?;
+        }
+        for item in &plan[first.unwrap_or(0)..] {
             match *item {
                 PlanItem::Rect { logical, color } => {
                     let logical = logical.intersect(region);
@@ -305,8 +334,9 @@ impl<'r, E: Executor> Context<'r, E> {
                         self.push_cpu(words, at + 7, 7, clip);
                     }
                 }
-                PlanItem::TexTriPair {
+                PlanItem::TexMesh {
                     at,
+                    count,
                     handle,
                     modulate,
                     source_rect,
@@ -318,10 +348,12 @@ impl<'r, E: Executor> Context<'r, E> {
                     if bounds.is_empty() {
                         continue;
                     }
-                    if !self.tex_tri_pair(handle, modulate, source_rect, quad, bounds)? {
+                    if !self.tex_mesh(handle, modulate, source_rect, quad, bounds)? {
                         let clip = clip.intersect(bounds);
-                        self.push_cpu(words, at, 12, clip);
-                        self.push_cpu(words, at + 12, 12, clip);
+                        for index in 0..count {
+                            let at = at + index * TEX_TRI_WORDS;
+                            self.push_cpu(words, at, TEX_TRI_WORDS, clip);
+                        }
                     }
                 }
                 PlanItem::Cpu { at, len, clip } => {
@@ -689,10 +721,22 @@ impl<'r, E: Executor> Context<'r, E> {
             self.fill(bounds, [r as u8, g as u8, b as u8], a as u8)?;
             return Some(true);
         }
-        if !self.caps.blit_quad || !self.addressable(destination_clip) {
+        let physical_quad = self.physical_quad(quad);
+        if !self.caps.blit_quad_solid {
+            if !self.caps.a8_blend || destination_clip.area() < self.caps.thresholds.min_blend {
+                return Some(false);
+            }
+            let edges = QuadEdges::new(physical_quad);
+            self.blend_a8(
+                bounds,
+                [r as u8, g as u8, b as u8],
+                |plane, stride, window, _band| edges.fill(plane, stride, window, a as u8),
+            )?;
+            return Some(true);
+        }
+        if !self.addressable(destination_clip) {
             return Some(false);
         }
-        let physical_quad = self.physical_quad(quad);
         self.submit(Cmd::BlitQuad {
             src: TexSrc::Solid { abgr: color },
             src_rect: Rect {
@@ -710,7 +754,7 @@ impl<'r, E: Executor> Context<'r, E> {
         Some(true)
     }
 
-    fn tex_tri_pair(
+    fn tex_mesh(
         &mut self,
         handle: i32,
         modulate: u32,

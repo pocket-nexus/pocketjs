@@ -23,6 +23,19 @@ pub(crate) struct Op<'a> {
     pub clip: Clip,
 }
 
+impl<'a> Op<'a> {
+    /// One TEX_TRI taken from a run the decoder already validated.
+    pub fn tex_tri(words: &'a [u32], offset: usize, clip: Clip) -> Self {
+        Self {
+            code: draw_op::TEX_TRI,
+            offset,
+            words,
+            bounds: triangle_bounds([words[2], words[5], words[8]], clip),
+            clip,
+        }
+    }
+}
+
 pub(crate) struct Decoder<'a> {
     ops: DrawOps<'a>,
 }

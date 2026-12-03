@@ -114,19 +114,20 @@ if GetDepend('POCKETJS'):
         os.path.abspath(profile),
     ]
     flags = ' -Wall -Wextra -Werror'
-    src = [os.path.join(cwd, 'hooks', 'hooks.c'), os.path.join(cwd, 'hooks', 'package.c')]
+    # Relative nodes: their objects go to this SConscript's variant directory.
+    src = [File('hooks/hooks.c'), File('hooks/package.c')]
     if GetDepend('POCKETJS_MPU_OVERRIDE'):
-        src.append(os.path.join(cwd, 'hooks', 'mpu.c'))
+        src.append(File('hooks/mpu.c'))
     if GetDepend('POCKETJS_EPIC'):
-        src += Glob(os.path.join(cwd, 'epic', '*.c'))
+        src += Glob('epic/*.c')
     if GetDepend('POCKETJS_DISPLAY'):
-        src.append(os.path.join(cwd, 'display', 'display.c'))
+        src.append(File('display/display.c'))
     if GetDepend('POCKETJS_INPUT_KEYS'):
-        src.append(os.path.join(cwd, 'input', 'keys.c'))
+        src.append(File('input/keys.c'))
     if GetDepend('POCKETJS_INPUT_TOUCH'):
-        src.append(os.path.join(cwd, 'input', 'touch.c'))
+        src.append(File('input/touch.c'))
     if GetDepend('POCKETJS_RUNNER'):
-        src.append(os.path.join(cwd, 'runner', 'runner.c'))
+        src.append(File('runner/runner.c'))
     objs += DefineGroup('PocketJS', src, depend=['POCKETJS'], CPPPATH=CPPPATH,
                         LOCAL_CCFLAGS=flags)
 
@@ -134,7 +135,7 @@ if GetDepend('POCKETJS'):
         guest_flags = flags
         if GetDepend('POCKETJS_QUICKJS_BELLARD'):
             guest_flags += ' -DPOCKET_QJS_BELLARD'
-        objs += DefineGroup('PocketJS guest', [os.path.join(cwd, 'guest', 'guest.c')],
+        objs += DefineGroup('PocketJS guest', [File('guest/guest.c')],
                             depend=['POCKETJS_GUEST_QUICKJS'], LOCAL_CCFLAGS=guest_flags)
         # The generated guest lives outside this directory: name its object
         # in the build tree so nothing lands in the checkout.

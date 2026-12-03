@@ -22,6 +22,7 @@ mod emit;
 pub mod executor;
 pub mod geom;
 mod mask;
+mod mesh;
 pub mod native;
 mod ops;
 mod plan;

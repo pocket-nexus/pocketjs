@@ -41,6 +41,9 @@ typedef struct {
 /* Queue helpers used by the engines. */
 const epic_target *epic_bound_target(void);
 const epic_texture *epic_texture_by_id(uint32_t id);
+/* The form of a native texture the matrix layer draws, `shift` halvings
+ * smaller. The copy stays valid until the next call. */
+const epic_texture *epic_matrix_texture(const epic_texture *texture, uint32_t *shift);
 uint8_t *epic_mask_plane(uint32_t id, size_t *length);
 uint16_t *epic_tile_plane(uint32_t id, size_t *length);
 void epic_profile_submit(uint32_t started);
@@ -55,6 +58,9 @@ int epic_hw_fill(const pocket_epic_cmd *cmd);
 int epic_hw_gradient(const pocket_epic_cmd *cmd);
 int epic_hw_blend_a8(const pocket_epic_cmd *cmd);
 int epic_hw_blit(const pocket_epic_cmd *cmd);
+#if EPIC_HAS_MATRIX
+int epic_hw_quad(const pocket_epic_cmd *cmd);
+#endif
 int epic_hw_tile_out(const pocket_epic_cmd *cmd);
 int epic_hw_tile_in(const pocket_epic_cmd *cmd);
 

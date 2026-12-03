@@ -79,7 +79,7 @@ artifacts: `$JOB_TMP/map-*.json`).
   `devices/sifli/render-epic/` plans each damage rectangle against the
   executor's capabilities and emits fills, A8 blends, gradients, blits,
   four-point quads and tile copies; `platforms/sifli/epic/` runs them on EPIC
-  through `HAL_EPIC_*` and, on SF32LB58, on VG Lite. The CPU never writes a
+  through its registers and, on SF32LB58, on VG Lite. The CPU never writes a
   framebuffer: `engine/raster` draws fallbacks into SRAM tiles that EPIC
   copies out and back. See [platforms/sifli](../platforms/sifli/README.md).
 - **Native animation**: tweens/springs tick in Rust per vblank with **fixed

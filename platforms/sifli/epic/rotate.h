@@ -1,7 +1,7 @@
 #pragma once
 #include "pocket/render_sifli_epic.h"
 
-/* HAL rotation about source texel (0,0), with a uniform inverse scale in
+/* Rotation about source texel (0,0), with a uniform inverse scale in
  * units of 1024 and a signed 16.16 destination origin. */
 typedef struct {
   int16_t angle;

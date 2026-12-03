@@ -14,7 +14,7 @@ config POCKETJS_HEAP_KB
     default 7168
 
 config POCKETJS_MPU_OVERRIDE
-    bool "SF32LB58x MPU table: PSRAM1 cached, PSRAM2 non-cacheable"
+    bool "SF32LB57x/58x MPU table: PSRAM1 cached, PSRAM2 non-cacheable"
     default n
     help
       Replaces the SDK's weak mpu_config. The framebuffers live in PSRAM2;
@@ -22,7 +22,7 @@ config POCKETJS_MPU_OVERRIDE
       LCD controller read them without cache maintenance. Adding the region
       after the SDK table is live raises DACCVIOL on the first framebuffer
       write. The chip is a compiler define, not a Kconfig symbol: mpu.c
-      refuses chips other than SF32LB58x.
+      refuses chips other than SF32LB57x and SF32LB58x.
 
 config POCKETJS_RUST_FROM_SOURCE
     bool "Build programs/sifli/archive with cargo"
@@ -75,6 +75,15 @@ menuconfig POCKETJS_EPIC
 
 if POCKETJS_EPIC
 
+config POCKETJS_EPIC_QUEUE
+    bool "Queue EPIC commands for a thread"
+    default y if SOC_SF32LB57X
+    default n
+    help
+      A thread starts each command when the previous one completes, so the
+      guest and the renderer run while EPIC draws. Without it submit blocks
+      until the engine takes the command.
+
 config POCKETJS_EPIC_MASK_TILE_KB
     int "A8 plane per slot (KB, two slots in SRAM)"
     default 64
@@ -84,6 +93,17 @@ config POCKETJS_EPIC_CPU_TILE_KB
     int "RGB565 fallback tile per slot (KB, two slots in SRAM)"
     default 64
     range 4 512
+
+config POCKETJS_EPIC_SRAM_TEXTURES
+    int "SRAM for textures of projected images (units of 64 KB)"
+    depends on SOC_SF32LB57X
+    default 2
+    range 1 8
+    help
+      EPIC samples a projected image from SRAM two to ten times faster than
+      from PSRAM or flash, and draws a palette image only from a copy here.
+      A copy takes 16, 32 or 64 KB. When the projected images on screen need
+      more than this, every frame copies.
 
 config POCKETJS_EPIC_MAX_TEXTURES
     int "Registered textures"

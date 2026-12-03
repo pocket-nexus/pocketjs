@@ -12,6 +12,7 @@ use pocket_drivers::RenderResources;
 use pocket_spec as spec;
 
 use crate::geom::{logical_rect, point_bounds, Clip, Point, Rect};
+use crate::mesh::{self, TEX_TRI_WORDS};
 use crate::ops::{Decoder, Op};
 use crate::quad::{
     collect_solid_quad, collect_texture_quad, order_texture_quad, texture_quad_bounds,
@@ -69,9 +70,11 @@ pub(crate) enum PlanItem {
         axis_aligned: bool,
         clip: Clip,
     },
-    /// Two textured triangles forming one quad that samples `source_rect`.
-    TexTriPair {
+    /// `count` textured triangles forming one quad that samples
+    /// `source_rect`.
+    TexMesh {
         at: usize,
+        count: usize,
         handle: i32,
         modulate: u32,
         source_rect: Rect,
@@ -194,25 +197,37 @@ pub(crate) fn build(
                 out.push(cpu(&op));
             }
             spec::draw_op::TEX_TRI => {
-                if op.bounds.is_empty() {
-                    continue;
-                }
-                let next = decoder.next(res).ok()?;
-                if let Some(second) = next {
-                    match tex_tri_pair(res, &op, &second) {
-                        Pair::Item(item) => {
-                            out.push(item);
-                            continue;
-                        }
-                        Pair::Software => {
-                            out.push(cpu(&op));
-                            out.push(cpu(&second));
-                            continue;
-                        }
-                        Pair::None => pending = Some(second),
+                let mut count = 1usize;
+                let mut area = mesh::texture_area(op.words);
+                let mut winding = mesh::winding(op.words);
+                while let Some(next) = decoder.next(res).ok()? {
+                    area += if next.code == spec::draw_op::TEX_TRI {
+                        mesh::texture_area(next.words)
+                    } else {
+                        0.0
+                    };
+                    if next.code == spec::draw_op::TEX_TRI
+                        && next.offset == op.offset + count * TEX_TRI_WORDS
+                        && next.words[1] == op.words[1]
+                        && next.words[11] == op.words[11]
+                        && next.clip == op.clip
+                        && area <= 1.001
+                        && winding * mesh::winding(next.words) >= 0
+                    {
+                        // A mirrored image beside its original has the same
+                        // texture and the same run: the winding ends it.
+                        winding = if winding == 0 {
+                            mesh::winding(next.words)
+                        } else {
+                            winding
+                        };
+                        count += 1;
+                    } else {
+                        pending = Some(next);
+                        break;
                     }
                 }
-                out.push(cpu(&op));
+                tex_tris(res, textures, words, &op, count, out);
             }
             // Scissors are folded into every op's clip; native text has no
             // pixels on this target.
@@ -220,6 +235,112 @@ pub(crate) fn build(
         }
     }
     Some(())
+}
+
+/// An image whose left and right edges are vertical on screen: a rectangle or
+/// an image turned around its vertical axis.
+struct Upright {
+    x: [f32; 2],
+    top: [f32; 2],
+    bottom: [f32; 2],
+}
+
+impl Upright {
+    fn new([a, b, c, d]: [Point; 4]) -> Option<Upright> {
+        if (a.x - b.x).abs() > 1 || (c.x - d.x).abs() > 1 {
+            return None;
+        }
+        let side = |p: Point, q: Point| (p.x.min(q.x), p.x.max(q.x), p.y.min(q.y), p.y.max(q.y));
+        let (mut left, mut right) = (side(a, b), side(c, d));
+        if left.0 > right.0 {
+            core::mem::swap(&mut left, &mut right);
+        }
+        (left.1 < right.0).then_some(Upright {
+            x: [left.1 as f32, right.0 as f32],
+            top: [left.2 as f32, right.2 as f32],
+            bottom: [left.3 as f32, right.3 as f32],
+        })
+    }
+
+    /// Top and bottom of the column at `x`.
+    fn column(&self, x: i32) -> (f32, f32) {
+        let t = (x as f32 - self.x[0]) / (self.x[1] - self.x[0]);
+        let at = |edge: [f32; 2]| edge[0] + (edge[1] - edge[0]) * t;
+        (at(self.top), at(self.bottom))
+    }
+}
+
+/// Take the columns that a later opaque image covers off the projected images
+/// below it. Images stacked side by side show a narrow strip each.
+pub(crate) fn cut_covered(
+    res: &dyn RenderResources,
+    textures: &Textures,
+    words: &[u32],
+    plan: &mut [PlanItem],
+) {
+    for index in 0..plan.len() {
+        let PlanItem::TexMesh { quad, bounds, .. } = plan[index] else {
+            continue;
+        };
+        let Some(below) = Upright::new(quad) else {
+            continue;
+        };
+        let mut left = bounds;
+        for item in &plan[index + 1..] {
+            let (handle, modulate, quad, clip) = match *item {
+                PlanItem::TexMesh {
+                    handle,
+                    modulate,
+                    quad,
+                    bounds,
+                    ..
+                } => (handle, modulate, quad, bounds),
+                PlanItem::TexQuad {
+                    at,
+                    handle,
+                    logical,
+                    clip,
+                } => (
+                    handle,
+                    words[at + 8],
+                    [
+                        (logical.x0, logical.y0),
+                        (logical.x0, logical.y1),
+                        (logical.x1, logical.y1),
+                        (logical.x1, logical.y0),
+                    ]
+                    .map(|(x, y)| Point { x, y }),
+                    logical.intersect(clip),
+                ),
+                _ => continue,
+            };
+            if clip.y0 > left.y0 || clip.y1 < left.y1 || modulate >> 24 != 255 {
+                continue;
+            }
+            let Some(above) = Upright::new(quad) else {
+                continue;
+            };
+            // The outermost columns of an image blend with what is below.
+            let x0 = left.x0.max(clip.x0.max(above.x[0] as i32) + 1);
+            let x1 = left.x1.min(clip.x1.min(above.x[1] as i32) - 1);
+            let covered = x0 < x1
+                && (x0 == left.x0 || x1 == left.x1)
+                && [x0, x1].into_iter().all(|x| {
+                    let (over, under) = (above.column(x), below.column(x));
+                    over.0 <= under.0 + 0.5 && over.1 >= under.1 - 0.5
+                });
+            if covered && textures.opaque(res, handle) {
+                if x0 == left.x0 {
+                    left.x0 = x1;
+                } else {
+                    left.x1 = x0;
+                }
+            }
+        }
+        if let PlanItem::TexMesh { bounds, .. } = &mut plan[index] {
+            *bounds = left;
+        }
+    }
 }
 
 fn cpu(op: &Op<'_>) -> PlanItem {
@@ -262,15 +383,81 @@ fn tri_pair(first: &Op<'_>, second: &Op<'_>) -> Option<PlanItem> {
     })
 }
 
-fn tex_tri_pair(res: &dyn RenderResources, first: &Op<'_>, second: &Op<'_>) -> Pair {
-    if second.code != spec::draw_op::TEX_TRI || second.clip != first.clip {
-        return Pair::None;
+/// Plan `count` consecutive TEX_TRIs that share a texture, a modulate word
+/// and a clip.
+fn tex_tris(
+    res: &dyn RenderResources,
+    textures: &mut Textures,
+    words: &[u32],
+    first: &Op<'_>,
+    count: usize,
+    out: &mut Vec<PlanItem>,
+) {
+    let handle = first.words[1] as i32;
+    let run = &words[first.offset..first.offset + count * TEX_TRI_WORDS];
+    let mesh = |start: usize, count, source_rect, quad: [Point; 4]| PlanItem::TexMesh {
+        at: first.offset + start * TEX_TRI_WORDS,
+        count,
+        handle,
+        modulate: first.words[11],
+        source_rect,
+        quad,
+        bounds: point_bounds(quad).intersect(first.clip),
+        clip: first.clip,
+    };
+    if count > 2 && !textures.coverage_only(res, handle) {
+        if let Some((source_rect, quad)) = res
+            .texture(handle)
+            .and_then(|view| mesh::recover(&view, run, first.clip))
+        {
+            out.push(mesh(0, count, source_rect, quad));
+            return;
+        }
     }
+    let op = |index: usize| {
+        let at = index * TEX_TRI_WORDS;
+        Op::tex_tri(&run[at..at + TEX_TRI_WORDS], first.offset + at, first.clip)
+    };
+    let mut index = 0;
+    while index < count {
+        let a = op(index);
+        index += 1;
+        if a.bounds.is_empty() {
+            continue;
+        }
+        let Some(b) = (index < count).then(|| op(index)) else {
+            out.push(cpu(&a));
+            continue;
+        };
+        match tex_tri_pair(res, &a, &b) {
+            Pair::Item(item) => out.push(item),
+            Pair::Software => {
+                // Two triangles of a slightly turned image.
+                let pair = &run[(index - 1) * TEX_TRI_WORDS..(index + 1) * TEX_TRI_WORDS];
+                match res
+                    .texture(handle)
+                    .filter(|_| !textures.coverage_only(res, handle))
+                    .and_then(|view| mesh::recover(&view, pair, first.clip))
+                {
+                    Some((source_rect, quad)) => out.push(mesh(index - 1, 2, source_rect, quad)),
+                    None => {
+                        out.push(cpu(&a));
+                        out.push(cpu(&b));
+                    }
+                }
+            }
+            Pair::None => {
+                out.push(cpu(&a));
+                continue;
+            }
+        }
+        index += 1;
+    }
+}
+
+fn tex_tri_pair(res: &dyn RenderResources, first: &Op<'_>, second: &Op<'_>) -> Pair {
     let a = first.words;
     let b = second.words;
-    if a[1] != b[1] || a[11] != b[11] {
-        return Pair::None;
-    }
     let Some(unordered) = collect_texture_quad(a, b) else {
         return Pair::None;
     };
@@ -280,8 +467,9 @@ fn tex_tri_pair(res: &dyn RenderResources, first: &Op<'_>, second: &Op<'_>) -> P
     let Some((source_rect, quad)) = order_texture_quad(&view, unordered) else {
         return Pair::Software;
     };
-    Pair::Item(PlanItem::TexTriPair {
+    Pair::Item(PlanItem::TexMesh {
         at: first.offset,
+        count: 2,
         handle: a[1] as i32,
         modulate: a[11],
         source_rect,

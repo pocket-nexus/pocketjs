@@ -147,6 +147,7 @@ fn caps() -> Capabilities {
         blit: true,
         blit_mirror_y: true,
         blit_quad: false,
+        blit_quad_solid: false,
         blit_rotate: false,
         blit_modulate: false,
         portable_textures: true,
