@@ -79,6 +79,7 @@ import {
 import {
   PAK_DTYPE,
   KEY_STYLES,
+  decodePng,
   encodeSpriteEntry,
   keyFont,
   keyImage,
@@ -548,7 +549,11 @@ for (const name of imageNames) {
 const pakManifestPath = join(appDir, "pak.json");
 buildInputs.optional(pakManifestPath);
 if (existsSync(pakManifestPath)) {
-  const rawEntries = JSON.parse(await Bun.file(pakManifestPath).text()) as Array<{ key: string; file: string }>;
+  const rawEntries = JSON.parse(await Bun.file(pakManifestPath).text()) as Array<{
+    key: string;
+    file: string;
+    format?: "rgb";
+  }>;
   let rawBytes = 0;
   for (const e of rawEntries) {
     const basePath = join(appDir, e.file);
@@ -560,7 +565,20 @@ if (existsSync(pakManifestPath)) {
     buildInputs.add(basePath);
     buildInputs.optional(densityPath);
     const path = densityPath !== basePath && existsSync(densityPath) ? densityPath : basePath;
-    const data = new Uint8Array(await Bun.file(path).arrayBuffer());
+    const raw = new Uint8Array(await Bun.file(path).arrayBuffer());
+    let data: Uint8Array;
+    if (e.format === "rgb") {
+      const img = decodePng(raw);
+      const pxCount = img.width * img.height;
+      data = new Uint8Array(pxCount * 3);
+      for (let i = 0, si = 0, di = 0; i < pxCount; i++, si += 4, di += 3) {
+        data[di] = img.rgba[si]!;
+        data[di + 1] = img.rgba[si + 1]!;
+        data[di + 2] = img.rgba[si + 2]!;
+      }
+    } else {
+      data = raw;
+    }
     blobs.push({ key: e.key, dtype: PAK_DTYPE.u8, data });
     rawBytes += data.length;
     if (path !== basePath) {
