@@ -39,7 +39,7 @@ projects build on:
 
 | | What it is | Entry point |
 | --- | --- | --- |
-| **PocketJS** | The application runtime: TypeScript components, a QuickJS guest and a Rust core that lays out and draws every pixel | This README · [pocketjs.pocket.nexus](https://pocketjs.dev) |
+| **PocketJS** | The application runtime: TypeScript components, a QuickJS guest and a Rust core that lays out and draws every pixel | This README · [pocketjs.dev](https://pocketjs.dev) |
 | **PocketUI** | `@pocketjs/framework/ui`: adaptive components for Solid applications, and four themes (Pocket, Classic 98, XP, Aqua) that switch under a running application | [`docs/POCKETUI.md`](./docs/POCKETUI.md) · [`apps/pocketui`](./apps/pocketui/) |
 | **MicroTS** | An ahead-of-time compiler from TypeScript views and models to Rust, in development | [`microts/`](./microts/README.md) · [microts.pocket.nexus](https://microts.pocket.nexus) |
 
