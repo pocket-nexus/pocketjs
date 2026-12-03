@@ -109,6 +109,7 @@ impl<'a> NativeTable<'a> {
             0 => NativeFormat::Rgb565,
             1 => NativeFormat::Bgra8888,
             2 => NativeFormat::L8,
+            3 => NativeFormat::Rgb888,
             _ => return None,
         };
         let payload = self.bytes.get(offset..offset.checked_add(length)?)?;
@@ -118,7 +119,7 @@ impl<'a> NativeTable<'a> {
         }
         let (palette, pixels) = match format {
             NativeFormat::Rgb565 => (None, payload),
-            NativeFormat::Bgra8888 => (None, payload),
+            NativeFormat::Bgra8888 | NativeFormat::Rgb888 => (None, payload),
             NativeFormat::L8 => {
                 let (palette, pixels) = payload.split_at_checked(PALETTE_BYTES)?;
                 (Some(palette), pixels)
@@ -127,6 +128,7 @@ impl<'a> NativeTable<'a> {
         let bytes_per_texel = match format {
             NativeFormat::Rgb565 => 2,
             NativeFormat::Bgra8888 => 4,
+            NativeFormat::Rgb888 => 3,
             NativeFormat::L8 => 1,
         };
         if pixels.len() != texels.checked_mul(bytes_per_texel)? {

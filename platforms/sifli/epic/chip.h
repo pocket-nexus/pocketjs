@@ -24,6 +24,13 @@
 #define EPIC_HAS_ROTATE 0
 #endif
 
+/* Projective source layers (57x): one 3x3 matrix per transaction. */
+#ifdef EPIC_SUPPORT_TRANS_MATRIX
+#define EPIC_HAS_MATRIX 1
+#else
+#define EPIC_HAS_MATRIX 0
+#endif
+
 /* A8 coverage layers with a fixed color (everything after 55x). */
 #ifdef EPIC_SUPPORT_A8
 #define EPIC_HAS_A8 1
@@ -36,6 +43,13 @@
 #define EPIC_HAS_L8 1
 #else
 #define EPIC_HAS_L8 0
+#endif
+
+/* Dithering of opaque 24-bit textures. */
+#ifdef SF32LB57X
+#define EPIC_HAS_DITHER 1
+#else
+#define EPIC_HAS_DITHER 0
 #endif
 
 /* Vertical mirroring on the video layer exists on 52x/57x only. */

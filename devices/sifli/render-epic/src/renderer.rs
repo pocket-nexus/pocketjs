@@ -212,6 +212,7 @@ impl<E: Executor> EpicRenderer<E> {
         }
         plan::build(res, &mut self.textures, words, surface, &mut self.plan)
             .ok_or(RenderError::InvalidFrame)?;
+        plan::cut_covered(res, &self.textures, words, &mut self.plan);
         self.executor
             .begin(target.handle, width, height)
             .map_err(|error| match error {
@@ -231,8 +232,7 @@ impl<E: Executor> EpicRenderer<E> {
         );
         for &region in &self.regions {
             context
-                .clear_region(region)
-                .and_then(|()| context.emit_region(words, &self.plan, region))
+                .emit_region(words, &self.plan, region)
                 .ok_or(RenderError::Failed)?;
         }
         Ok(context.portable_used)

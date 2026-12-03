@@ -12,7 +12,7 @@ extern "C" {
 
 /* ---- Hooks (hooks/hooks.c) ------------------------------------------------
  * The pocket_host_* allocator serves the Rust archive and the QuickJS guest
- * from one rt_memheap of POCKETJS_HEAP_KB in cached PSRAM. Call once before
+ * from one heap of POCKETJS_HEAP_KB in cached PSRAM. Call once before
  * creating a runtime. */
 int32_t pocket_sifli_heap_init(void);
 typedef struct {
@@ -45,6 +45,10 @@ typedef struct pocket_sifli_epic pocket_sifli_epic;
 int32_t pocket_sifli_epic_create(const pocket_sifli_epic_config *config,
                                  pocket_sifli_epic **out);
 const pocket_epic_ops *pocket_sifli_epic_ops(pocket_sifli_epic *epic);
+/* Call `call` on the EPIC thread when the commands submitted so far have
+ * completed, with their first failure. Needs POCKETJS_EPIC_QUEUE. */
+int32_t pocket_sifli_epic_after(pocket_sifli_epic *epic,
+                                void (*call)(void *argument, int32_t status), void *argument);
 typedef struct {
   size_t struct_size;
   /* DWT cycles spent programming the engines and waiting for them. */
@@ -76,6 +80,13 @@ typedef struct {
   uint32_t width, height;     /* the LCD's physical size */
   uint8_t brightness;         /* percent */
   uint32_t wait_timeout_ms;
+  /* The panel shows a copy in its own memory, so a framebuffer is free once
+   * its transfer completes. Otherwise the panel scans the last one sent. */
+  bool panel_memory;
+  /* With POCKETJS_EPIC_QUEUE: the executor that renders the framebuffers. A
+   * transfer then starts behind the frame's rendering, without the runtime
+   * waiting for either. Destroy the display first. */
+  pocket_sifli_epic *epic;
 } pocket_sifli_display_config;
 typedef struct pocket_sifli_display pocket_sifli_display;
 pocket_sifli_display *pocket_sifli_display_create(const pocket_sifli_display_config *config);
@@ -127,10 +138,14 @@ void pocket_sifli_touch_destroy(pocket_sifli_touch *touch);
 
 /* ---- Guest (guest/guest.c) --------------------------------------------------
  * The generated QuickJS guest with a heap and stack limit and thread-safe
- * cancellation. */
+ * cancellation. `engine_abi` names the program's QuickJS build: 32 bytes from
+ * contracts/generated/pocket_quickjs_abi.h that outlive the guest, or NULL to
+ * evaluate source. Bytecode sections written for that build then run without
+ * parsing. */
 typedef struct {
   size_t struct_size;
   size_t heap_limit, stack_limit;
+  const uint8_t *engine_abi;
 } pocket_sifli_guest_config;
 typedef struct pocket_sifli_guest pocket_sifli_guest;
 pocket_sifli_guest *pocket_sifli_guest_create(const pocket_sifli_guest_config *config);

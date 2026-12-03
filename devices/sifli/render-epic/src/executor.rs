@@ -27,6 +27,8 @@ pub enum NativeFormat {
     Bgra8888 = 1,
     /// 8-bit indices behind a 1024-byte BGRA palette.
     L8 = 2,
+    /// B, G, R bytes. Opaque.
+    Rgb888 = 3,
 }
 
 /// Layout of a texture handed to [`Executor::register_texture`].

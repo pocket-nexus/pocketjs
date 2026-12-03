@@ -2,8 +2,8 @@
 // tools/build/sifli/epic.ts — bake a bundle's images into the EPIC native
 // texture table that devices/sifli/render-epic registers with the executor.
 //
-//   bun tools/build/sifli/epic.ts --bundle <app.pkb> --out <app.epic> [--opaque RRGGBB]
-//   bun tools/build/sifli/epic.ts --pak <assets.pak> --out <app.epic> [--opaque RRGGBB]
+//   bun tools/build/sifli/epic.ts --bundle <app.pkb> --out <app.epic> [--opaque RRGGBB] [--rgb888]
+//   bun tools/build/sifli/epic.ts --pak <assets.pak> --out <app.epic> [--opaque RRGGBB] [--rgb888]
 //
 // Table (little-endian, payloads 64-byte aligned):
 //   header 16 B   u32 magic "EPIC", u16 version 1, u16 count, u32 total bytes, u32 0
@@ -15,7 +15,9 @@
 // renderer computes the same digest from the texture view to find a native
 // copy, so software fallback keeps reading the portable bytes.
 //   PSM_5650 -> RGB565 (red in the high bits)
-//   PSM_8888 -> BGRA8888, or RGB565 composited over --opaque at bake time
+//   PSM_8888 -> BGRA8888, or RGB565 composited over --opaque at bake time, or
+//               RGB888 with --rgb888 when every pixel is opaque (VG Lite does
+//               not read it)
 //   PSM_4444 -> BGRA8888 (4-bit channels expanded)
 //   PSM_T8   -> L8: a 1024-byte BGRA palette, then the indices
 
@@ -33,6 +35,7 @@ export const EPIC_ALIGN = 64;
 export const EPIC_RGB565 = 0;
 export const EPIC_BGRA8888 = 1;
 export const EPIC_L8 = 2;
+export const EPIC_RGB888 = 3;
 const PALETTE_BYTES = 1024;
 const IMG_HEADER = 8;
 
@@ -49,6 +52,8 @@ export interface PortableTexture {
 export interface BakeOptions {
   /** Composite PSM_8888 over this color and store opaque RGB565. */
   readonly opaque?: readonly [number, number, number];
+  /** Store opaque PSM_8888 images as RGB888, which EPIC dithers on SF32LB57x. */
+  readonly rgb888?: boolean;
 }
 
 export function parseOpaque(hex: string): readonly [number, number, number] {
@@ -113,6 +118,15 @@ export function convert(texture: PortableTexture, options: BakeOptions = {}): { 
         Math.round((pixels[at + 2]! * alpha + blue * inverse) / 255)), true);
     }
     return { format: EPIC_RGB565, payload };
+  }
+  if (texture.psm === PSM.PSM_8888 && options.rgb888 && pixels.every((value, at) => at % 4 !== 3 || value === 255)) {
+    const payload = new Uint8Array(count * 3);
+    for (let index = 0; index < count; index++) {
+      payload[index * 3] = pixels[index * 4 + 2]!;
+      payload[index * 3 + 1] = pixels[index * 4 + 1]!;
+      payload[index * 3 + 2] = pixels[index * 4]!;
+    }
+    return { format: EPIC_RGB888, payload };
   }
   if (texture.psm === PSM.PSM_8888) {
     const payload = pixels.slice();
@@ -196,6 +210,8 @@ export function bundlePak(bytes: Uint8Array): Uint8Array {
 
 if (import.meta.main) {
   const args = Bun.argv.slice(2);
+  const rgb888 = args.includes("--rgb888");
+  if (rgb888) args.splice(args.indexOf("--rgb888"), 1);
   const take = (name: string): string | undefined => {
     const at = args.indexOf("--" + name);
     if (at < 0) return undefined;
@@ -209,10 +225,10 @@ if (import.meta.main) {
   const out = take("out");
   const opaque = take("opaque");
   if (args.length || !out || (bundle === undefined) === (pakPath === undefined)) {
-    throw new Error("usage: epic.ts (--bundle <app.pkb> | --pak <assets.pak>) --out <app.epic> [--opaque RRGGBB]");
+    throw new Error("usage: epic.ts (--bundle <app.pkb> | --pak <assets.pak>) --out <app.epic> [--opaque RRGGBB] [--rgb888]");
   }
   const pak = bundle ? bundlePak(readFileSync(resolve(bundle))) : readFileSync(resolve(pakPath!));
-  const baked = bakeEpicTable(pak, { opaque: opaque ? parseOpaque(opaque) : undefined });
+  const baked = bakeEpicTable(pak, { opaque: opaque ? parseOpaque(opaque) : undefined, rgb888 });
   writeFileSync(resolve(out), baked.bytes);
   console.log(`epic: ${baked.images} image(s), ${baked.bytes.length} bytes -> ${out}`);
 }

@@ -22,7 +22,7 @@ extern "C" {
 #define POCKET_EPIC_GRADIENT (1u << 3)
 /* Axis-aligned blits of registered textures. */
 #define POCKET_EPIC_BLIT (1u << 4)
-/* Four-point blits of registered textures and solid colors. */
+/* Four-point blits of registered textures. */
 #define POCKET_EPIC_BLIT_QUAD (1u << 5)
 /* Blits apply the RGB of the modulate color. */
 #define POCKET_EPIC_BLIT_MODULATE (1u << 6)
@@ -32,6 +32,8 @@ extern "C" {
 #define POCKET_EPIC_BLIT_MIRROR_Y (1u << 8)
 /* Native rotated/scaled rectangles, subject to can_blit_rotate preflight. */
 #define POCKET_EPIC_BLIT_ROTATE (1u << 9)
+/* Four-point blits of solid colors; needs POCKET_EPIC_BLIT_QUAD. */
+#define POCKET_EPIC_BLIT_QUAD_SOLID (1u << 10)
 
 typedef struct {
   size_t struct_size;
@@ -99,10 +101,12 @@ typedef struct {
 
 #define POCKET_EPIC_TEXTURE_NATIVE 0u
 #define POCKET_EPIC_TEXTURE_PORTABLE 1u
-/* Native formats, EPIC channel order. L8 carries a 1024-byte BGRA palette. */
+/* Native formats, EPIC channel order. L8 carries a 1024-byte BGRA palette.
+ * RGB565 and RGB888 are opaque. */
 #define POCKET_EPIC_RGB565 0u
 #define POCKET_EPIC_BGRA8888 1u
 #define POCKET_EPIC_L8 2u
+#define POCKET_EPIC_RGB888 3u
 
 /* Portable textures keep the PocketJS PSM code in `format`; PSM_T8 carries
  * a 1024-byte RGBA palette. Registration cleans the storage from the CPU

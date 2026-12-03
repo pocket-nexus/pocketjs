@@ -13,7 +13,7 @@ starts the runner thread. It owns board files, the partition table,
 | DrawList renderer and its C factory | [`devices/sifli/render-epic/`](../../devices/sifli/render-epic) (Rust, `pocket-render-sifli-epic`) | linked through the archive |
 | EPIC executor behind `pocket_epic_ops`, VG Lite on SF32LB58 | `epic/` | `POCKETJS_EPIC`, `POCKETJS_EPIC_VGLITE` |
 | `pocket_host_*` heap, panic and log hooks; memory package source | `hooks/hooks.c`, `hooks/package.c` | `POCKETJS` |
-| SF32LB58x MPU table | `hooks/mpu.c` | `POCKETJS_MPU_OVERRIDE` |
+| SF32LB57x and SF32LB58x MPU tables | `hooks/mpu.c` | `POCKETJS_MPU_OVERRIDE` |
 | Framebuffer ring over the RT-Thread `lcd` device | `display/display.c` | `POCKETJS_DISPLAY` |
 | Board keys, touch contacts | `input/keys.c`, `input/touch.c` | `POCKETJS_INPUT_KEYS`, `POCKETJS_INPUT_TOUCH` |
 | Generated QuickJS guest with heap and stack limits | `guest/guest.c` | `POCKETJS_GUEST_QUICKJS` |
@@ -22,9 +22,9 @@ starts the runner thread. It owns board files, the partition table,
 
 `include/pocket/sifli.h` declares the drivers;
 `devices/sifli/render-epic/include/pocket/render_sifli_epic.h` declares the renderer factory
-and the executor table. Only the runner creates a thread. Only `epic/`
-includes EPIC and VG Lite headers, and it owns `EPIC_IRQHandler`: keep
-`BSP_USING_EPIC` (the SDK's `drv_epic`) and LVGL out of the build.
+and the executor table. Only the runner and `POCKETJS_EPIC_QUEUE` create
+threads. Only `epic/` includes EPIC and VG Lite headers, and it owns
+`EPIC_IRQHandler`: keep `BSP_USING_EPIC` (the SDK's `drv_epic`) and LVGL out of the build.
 
 ## Build
 
@@ -90,8 +90,8 @@ threshold; otherwise it joins a CPU batch.
 | GLYPH_RUN | atlas coverage in an A8 plane, one `BlendA8` per band | below `min_blend` |
 | TEX_QUAD, coverage-only texture | consecutive quads in one A8 plane | below `min_blend` |
 | TEX_QUAD, other textures | `Blit` of a registered texture | fractional texel edges, no registration, tint or vertical mirror without the capability |
-| TEX_TRI pair | `Blit` when upright; `BlitQuad` with VG Lite; `BlitRotate` on 52x after preflight | unpaired, no registration, unsupported transform |
-| TRI pair, flat color | `Fill`/`FillAlpha` when upright, else a solid `BlitQuad` | unpaired, Gouraud colors |
+| TEX_TRI pair | `Blit` when upright; `BlitQuad` on 57x and with VG Lite; `BlitRotate` on 52x after preflight | unpaired, no registration, unsupported transform |
+| TRI pair, flat color | `Fill`/`FillAlpha` when upright, else a solid `BlitQuad` with VG Lite | unpaired, Gouraud colors |
 | SCISSOR, TEXT_RUN | none | none |
 
 **Damage clips writes without changing a scaled texture's sampling map.**
@@ -133,6 +133,32 @@ rotation capability is separate from `blit_quad`; 52x does not enable VG
 Lite. Older executor ops tables omit the optional tail callback and keep
 the CPU path.
 
+**57x draws a projected image with one 3x3 matrix.** The core emits a 2.5D
+image as up to 64 cells of two triangles, and a clipped one as a fan. The
+renderer fits one projective map to all of them and submits one `BlitQuad`
+when every vertex lands within **1.5 pixels** of its position; other images
+keep CPU rendering. The executor inverts the map and splits a destination that
+exceeds the coordinate limit of **505**. The matrix applies to EPIC's layer 2,
+which **reads no L8 texture on 57x**: the HAL accepts the format and the
+blend changes no pixel. The executor therefore samples an L8 texture from a
+BGRA8888 copy in SRAM, reduced by a power of two until it fits **64 KB**
+(256x256 becomes 128x128). Other textures of 16 to 64 KB are copied as they
+are. `POCKETJS_EPIC_SRAM_TEXTURES` sets the size of that pool in units of
+64 KB; a copy takes 16, 32 or 64 KB of it and replaces the least recently used
+ones. When the projected images on screen exceed the pool, every frame copies
+again. A 256x256 L8 copy takes **6 ms** on the HCPU at 240 MHz. One pixel of a
+projected RGB565 image costs about **43 ns from SRAM, 115 ns from PSRAM2 and
+310 ns from flash**.
+
+**Projected images are drawn without the columns that later opaque images
+cover.** This applies to images with vertical left and right edges, such as a
+row of covers turned around their vertical axes.
+
+**With `POCKETJS_EPIC_QUEUE` a thread starts each command when the previous
+one completes**, so the guest and the renderer run while EPIC draws. It is on
+by default for 57x. `pocket_sifli_epic_after` runs a callback behind the
+commands submitted so far.
+
 The frame's last commands stay in flight after `render` returns; the next
 render, the coordinator's renderer wait or retirement completes them through
 the executor's `end`. A frame that blits a portable registration completes
@@ -154,7 +180,9 @@ them and no submission reads them.
 `epic.ts` turns every `ui:img.*` entry of a bundle's pak into one 64-byte aligned
 payload in EPIC channel order: **RGB565 with red in the high bits, BGRA8888,
 or L8 behind a 1024-byte BGRA palette**. `--opaque RRGGBB` composites PSM_8888
-alpha over one color at bake time and stores opaque RGB565. The source digest
+alpha over one color at bake time and stores opaque RGB565. `--rgb888` stores a
+PSM_8888 image without transparency as RGB888: 57x dithers it to the RGB565
+framebuffer, and VG Lite does not read it. The source digest
 is FNV-1a 64 over the texture's width, height, PSM code, PSM_T8 palette and
 decoded pixels, as `native::source_digest` computes it. The core keeps the
 portable bytes, so software fallback reads the same texels.
@@ -169,15 +197,15 @@ no such guarantee: portable registrations of unaligned textures return
 
 - **Framebuffers belong to the program.** It places them in memory EPIC and
   the LCD controller read without cache maintenance and passes the same array
-  to `pocket_sifli_epic_create` and `pocket_sifli_display_create`. On SF32LB58
-  the program links them into PSRAM2 (`0x62000000..0x62FFFFFF`) and enables
-  `POCKETJS_MPU_OVERRIDE`, which marks that window non-cacheable at startup
-  and keeps PSRAM1 cached. With the override the display rejects framebuffers
-  outside PSRAM2.
+  to `pocket_sifli_epic_create` and `pocket_sifli_display_create`. On SF32LB57 and
+  SF32LB58 the program links them into PSRAM2 (`0x62000000..0x62FFFFFF`) and
+  enables `POCKETJS_MPU_OVERRIDE`, which marks that window non-cacheable at
+  startup and keeps PSRAM1 cached. With the override the display rejects
+  framebuffers outside PSRAM2.
 - **A8 planes and fallback tiles live in on-chip SRAM** (`L1_NON_RET_BSS`), two
   of each, `POCKETJS_EPIC_MASK_TILE_KB` and `POCKETJS_EPIC_CPU_TILE_KB` each,
   **64 KB by default, 256 KB in all**.
-- The `pocket_host_*` hooks allocate from one `rt_memheap` of
+- The `pocket_host_*` hooks allocate in constant time from one heap of
   `POCKETJS_HEAP_KB` (**7 MiB by default**) in cached PSRAM; the QuickJS guest
   allocates from the same heap under its own `heap_limit`.
 
@@ -195,6 +223,25 @@ the scanned one; a wait longer than `wait_timeout_ms` fails and keeps the
 framebuffer reserved until the present lands. The EPIC executor keeps **one
 interrupt-driven transaction in flight**; a command for the other engine
 drains the one in use, and begin, fence and end drain both.
+
+**With `epic` set in the display configuration, the transfer starts behind the
+frame's rendering on the EPIC thread.** The display then declares
+`POCKET_DISPLAY_QUEUED_FLUSH` and display wait returns once the transfer has
+started; the display keeps the framebuffer out of the rotation until
+`tx_complete`.
+
+**The display and touch drivers raise the SDK's `lcd_task` and `tpread`
+threads above the thread that creates them**, which runs the runtime.
+`lcd_task` starts each transfer and reports its end. Below the runtime's
+priority it waits until that thread sleeps, and a rendered frame can miss the
+panel's TE signal.
+
+`panel_memory` describes a panel that shows a copy in its own memory, such as
+a CO5300 on QSPI. A framebuffer is free when its transfer completes, so two
+framebuffers overlap rendering with the transfer. Such a panel receives **the
+rows damaged in the last two frames** instead of the whole framebuffer. A pixel
+that alternates between two values on every frame is in neither: the panel
+shows one of them until the alternation ends.
 
 ## Open on a board
 

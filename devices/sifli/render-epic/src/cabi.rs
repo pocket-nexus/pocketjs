@@ -26,6 +26,7 @@ pub const POCKET_EPIC_BLIT_MODULATE: u32 = 1 << 6;
 pub const POCKET_EPIC_PORTABLE_TEXTURES: u32 = 1 << 7;
 pub const POCKET_EPIC_BLIT_MIRROR_Y: u32 = 1 << 8;
 pub const POCKET_EPIC_BLIT_ROTATE: u32 = 1 << 9;
+pub const POCKET_EPIC_BLIT_QUAD_SOLID: u32 = 1 << 10;
 
 const OP_FILL: u32 = 1;
 const OP_FILL_ALPHA: u32 = 2;
@@ -311,7 +312,8 @@ impl COps {
             gradient: flag(POCKET_EPIC_GRADIENT),
             blit: registers && flag(POCKET_EPIC_BLIT),
             blit_mirror_y: flag(POCKET_EPIC_BLIT_MIRROR_Y),
-            blit_quad: flag(POCKET_EPIC_BLIT_QUAD),
+            blit_quad: registers && flag(POCKET_EPIC_BLIT_QUAD),
+            blit_quad_solid: flag(POCKET_EPIC_BLIT_QUAD_SOLID),
             blit_rotate: registers
                 && flag(POCKET_EPIC_BLIT_ROTATE)
                 && ops.can_blit_rotate.is_some(),

@@ -14,7 +14,7 @@ use pocket_drivers::{RenderResources, TexView};
 use pocket_render::tex_cache::{CacheError, TextureCache, TextureKey};
 use pocket_spec as spec;
 
-use crate::executor::{ExecError, Executor, TextureFormat, TextureSource};
+use crate::executor::{ExecError, Executor, NativeFormat, TextureFormat, TextureSource};
 use crate::native::{source_digest, NativeTable};
 
 /// Textures without a hardware source, and coverage classes, remembered.
@@ -25,6 +25,7 @@ struct Registered {
     id: u32,
     /// The core storage a portable registration reads.
     portable: Option<usize>,
+    opaque: bool,
 }
 
 /// A texture commands may reference.
@@ -103,6 +104,7 @@ impl Textures {
             }
         };
         let portable = native.is_none().then_some(storage);
+        let opaque = native.is_some_and(|native| native.format == NativeFormat::Rgb888);
         let bytes = source.pixels.len() + source.palette.map_or(0, <[u8]>::len);
         let Self {
             cache, released, ..
@@ -116,8 +118,11 @@ impl Textures {
                 // references a portable registration completes before
                 // `render` returns, while the core storage is borrowed.
                 || {
-                    unsafe { executor.register_texture(&source) }
-                        .map(|id| Registered { id, portable })
+                    unsafe { executor.register_texture(&source) }.map(|id| Registered {
+                        id,
+                        portable,
+                        opaque,
+                    })
                 },
                 |entry: Registered| released.push(entry.id),
             )
@@ -157,6 +162,18 @@ impl Textures {
         self.release_pending(executor);
         self.missing.clear();
         self.coverage.clear();
+    }
+
+    /// Whether every texel of `handle` is opaque. A texture of another format
+    /// than RGB565 is known to be from its registration on.
+    pub fn opaque(&self, res: &dyn RenderResources, handle: i32) -> bool {
+        res.texture(handle)
+            .is_some_and(|view| view.psm == spec::psm::PSM_5650)
+            || res.texture_revision(handle).is_some_and(|revision| {
+                self.cache
+                    .get(TextureKey { handle, revision })
+                    .is_some_and(|entry| entry.opaque)
+            })
     }
 
     /// True when every texel is white RGB or, under nearest sampling, fully
