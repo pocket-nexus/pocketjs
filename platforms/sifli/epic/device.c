@@ -255,8 +255,7 @@ static bool epic_can_blit(const pocket_epic_cmd *cmd) {
       ((cmd->flags & POCKET_EPIC_MIRROR_Y) != 0 && !EPIC_HAS_V_MIRROR))
     return false;
   texture = epic_texture_by_id(cmd->texture);
-  return texture != NULL && texture->kind == POCKET_EPIC_TEXTURE_NATIVE &&
-         (texture->format != POCKET_EPIC_L8 || EPIC_HAS_L8);
+  return texture != NULL && texture->kind == POCKET_EPIC_TEXTURE_NATIVE;
 }
 
 static int run_blit(const pocket_epic_cmd *cmd, bool quad) {
@@ -292,7 +291,7 @@ static int32_t can_blit_rotate(void *context, const pocket_epic_cmd *cmd) {
       cmd->clip.h > EPIC_COORD_MAX)
     return POCKET_STATUS_UNSUPPORTED;
   const epic_texture *texture = epic_texture_by_id(cmd->texture);
-  if (cmd->src.x >= texture->width || cmd->src.y >= texture->height ||
+  if (texture == NULL || cmd->src.x >= texture->width || cmd->src.y >= texture->height ||
       cmd->src.w > texture->width - cmd->src.x || cmd->src.h > texture->height - cmd->src.y)
     return POCKET_STATUS_UNSUPPORTED;
   return epic_rotation_from_quad(&cmd->src, cmd->quad, EPIC_COORD_MAX, &rotation)
@@ -308,7 +307,7 @@ static int32_t caps(void *context, pocket_epic_caps *out) {
   *out = (pocket_epic_caps){
       .struct_size = sizeof(*out),
       .flags = POCKET_EPIC_FILL_OPAQUE | POCKET_EPIC_FILL_ALPHA | POCKET_EPIC_GRADIENT |
-               POCKET_EPIC_BLIT,
+               POCKET_EPIC_A8_BLEND | POCKET_EPIC_BLIT,
       .coordinate_limit = EPIC_COORD_MAX,
       .mask_bytes = MASK_BYTES,
       .tile_pixels = TILE_PIXELS,
@@ -317,9 +316,6 @@ static int32_t caps(void *context, pocket_epic_caps *out) {
       .min_blend = POCKETJS_EPIC_MIN_PIXELS,
       .min_blit = POCKETJS_EPIC_MIN_PIXELS,
   };
-#if EPIC_HAS_A8
-  out->flags |= POCKET_EPIC_A8_BLEND;
-#endif
 #if EPIC_HAS_V_MIRROR
   out->flags |= POCKET_EPIC_BLIT_MIRROR_Y;
 #endif
@@ -556,7 +552,7 @@ static size_t bytes_per_pixel(uint32_t kind, uint32_t format, bool *palette) {
       return g_epic.vglite ? 0 : 3;
     case POCKET_EPIC_L8:
       *palette = true;
-      return EPIC_HAS_L8 || g_epic.vglite ? 1 : 0;
+      return 1;
     default:
       return 0;
     }

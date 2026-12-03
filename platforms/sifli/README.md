@@ -12,6 +12,7 @@ starts the runner thread. It owns board files, the partition table,
 | --- | --- | --- |
 | DrawList renderer and its C factory | [`devices/sifli/render-epic/`](../../devices/sifli/render-epic) (Rust, `pocket-render-sifli-epic`) | linked through the archive |
 | EPIC executor behind `pocket_epic_ops`, VG Lite on SF32LB58 | `epic/` | `POCKETJS_EPIC`, `POCKETJS_EPIC_VGLITE` |
+| Register access to EPIC on 52x, 56x, 57x and 58x, in the style of the SDK's `drivers/ll` headers | `ll/ll_epic.h` | |
 | `pocket_host_*` heap, panic and log hooks; memory package source | `hooks/hooks.c`, `hooks/package.c` | `POCKETJS` |
 | SF32LB57x and SF32LB58x MPU tables | `hooks/mpu.c` | `POCKETJS_MPU_OVERRIDE` |
 | Framebuffer ring over the RT-Thread `lcd` device | `display/display.c` | `POCKETJS_DISPLAY` |
@@ -25,6 +26,7 @@ starts the runner thread. It owns board files, the partition table,
 and the executor table. Only the runner and `POCKETJS_EPIC_QUEUE` create
 threads. Only `epic/` includes EPIC and VG Lite headers, and it owns
 `EPIC_IRQHandler`: keep `BSP_USING_EPIC` (the SDK's `drv_epic`) and LVGL out of the build.
+**The executor writes EPIC's registers and calls no `HAL_EPIC_*` function.**
 
 ## Build
 
@@ -106,7 +108,7 @@ rounded to make a hardware operation fit.
 band into it and a fence completed the copy; `TileIn` copies it back. A8 runs
 larger than a plane split into row bands, and a plane is rewritten only after
 a fence retired the blend that read it. Fills and bands split at
-`EPIC_COORDINATES_MAX` (**1010 on 55x/56x/58x, 505 on 52x/57x**).
+`EPIC_COORD_MAX` (**1010 on 56x/58x, 505 on 52x/57x**).
 
 CPU texture and triangle fallbacks bound their copied tiles to their
 geometry, intersected with damage and scissors. Triangle fallback traverses the exact covered interval
@@ -117,7 +119,7 @@ pixel-center coverage and UV interpolation.
 the source rectangle and four destination vertices, with a separate clip.
 The executor's read-only `can_blit_rotate` callback fits rotation and uniform
 scale to the rounded vertices before the renderer submits a command. The
-HAL angle is quantized to 0.1 degree and inverse scale to units of 1/1024.
+angle is quantized to 0.1 degree and inverse scale to units of 1/1024.
 After quantization, every vertex must remain within **one physical pixel per
 axis** of its supplied position. The source width plus height and destination
 extents must each fit the coordinate limit. Reflections, nonuniform scales,
@@ -125,7 +127,7 @@ shear and perspective outside that tolerance, RGB tint and missing native
 registrations retain CPU rendering. Solid-color triangles still require
 VG Lite or CPU rendering.
 
-The HAL rotates texel centers; the executor offsets the edge-based DrawList
+The engine rotates texel centers; the executor offsets the edge-based DrawList
 mapping by half a texel/pixel to preserve placement. EPIC's sampling and edge
 coverage need not match the software rasterizer at arbitrary angles. Damage
 and scissors clip the hardware result without changing its mapping. The
@@ -137,9 +139,9 @@ the CPU path.
 image as up to 64 cells of two triangles, and a clipped one as a fan. The
 renderer fits one projective map to all of them and submits one `BlitQuad`
 when every vertex lands within **1.5 pixels** of its position; other images
-keep CPU rendering. The executor inverts the map and splits a destination that
-exceeds the coordinate limit of **505**. The matrix applies to EPIC's layer 2,
-which **reads no L8 texture on 57x**: the HAL accepts the format and the
+keep CPU rendering. The executor inverts the map and draws the part of the clip that
+the quad's bounding box covers. The matrix applies to EPIC's layer 2,
+which **reads no L8 texture on 57x**: the registers accept the format and the
 blend changes no pixel. The executor therefore samples an L8 texture from a
 BGRA8888 copy in SRAM, reduced by a power of two until it fits **64 KB**
 (256x256 becomes 128x128). Other textures of 16 to 64 KB are copied as they

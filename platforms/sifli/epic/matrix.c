@@ -60,78 +60,24 @@ bool epic_matrix_invert(const epic_matrix *in, epic_matrix *out) {
   return true;
 }
 
-bool epic_matrix_apply(const epic_matrix *matrix, float x, float y, float *out_x, float *out_y) {
-  const float (*m)[3] = matrix->m;
-  const float w = m[2][0] * x + m[2][1] * y + m[2][2];
-  if (!(w > 1e-6f))
+bool epic_matrix_to_fixed(const epic_matrix *inverse, const pocket_epic_rect *area,
+                          int32_t out[9]) {
+  const float x = (float)area->x, y = (float)area->y;
+  const float *q = inverse->m[2];
+  const float weight = q[0] * x + q[1] * y + q[2] + fmaxf(q[0] * (float)area->w, 0.0f) +
+                       fmaxf(q[1] * (float)area->h, 0.0f);
+  if (!(weight > 1e-6f))
     return false;
-  *out_x = (m[0][0] * x + m[0][1] * y + m[0][2]) / w;
-  *out_y = (m[1][0] * x + m[1][1] * y + m[1][2]) / w;
+  for (unsigned row = 0; row < 3; ++row) {
+    const float *m = inverse->m[row];
+    const float values[3] = {m[0], m[1], m[0] * x + m[1] * y + m[2]};
+    for (unsigned column = 0; column < 3; ++column) {
+      const float unit = column == 2 ? 65536.0f : 1048576.0f;
+      const float fixed = floorf(values[column] / weight * unit + 0.5f);
+      if (!(fabsf(fixed) < 2147483648.0f))
+        return false;
+      out[row * 3u + column] = (int32_t)fixed;
+    }
+  }
   return true;
-}
-
-static void grow(float box[4], float x, float y) {
-  box[0] = fminf(box[0], x);
-  box[1] = fminf(box[1], y);
-  box[2] = fmaxf(box[2], x);
-  box[3] = fmaxf(box[3], y);
-}
-
-/* Whether every corner of `clip` lies beyond one edge of the source. Each
- * edge is a line on the target, on either side of the horizon. */
-static bool beyond_edge(const epic_matrix *inverse, uint32_t w, uint32_t h,
-                        const pocket_epic_rect *clip) {
-  const float (*m)[3] = inverse->m;
-  unsigned outside = 15u;
-  for (unsigned i = 0; i < 4; ++i) {
-    const float x = (float)clip->x + (i & 1u ? (float)clip->w : -1.0f);
-    const float y = (float)clip->y + (i & 2u ? (float)clip->h : -1.0f);
-    const float u = m[0][0] * x + m[0][1] * y + m[0][2];
-    const float v = m[1][0] * x + m[1][1] * y + m[1][2];
-    const float q = m[2][0] * x + m[2][1] * y + m[2][2];
-    outside &= (u < -q ? 1u : 0u) | (v < -q ? 2u : 0u) | (u > (float)w * q ? 4u : 0u) |
-               (v > (float)h * q ? 8u : 0u);
-  }
-  return outside != 0;
-}
-
-bool epic_matrix_window(const epic_matrix *forward, const epic_matrix *inverse, uint32_t w,
-                        uint32_t h, const pocket_epic_rect *clip, pocket_epic_rect *source,
-                        float bounds[4]) {
-  float box[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
-  bool whole = false;
-  if (beyond_edge(inverse, w, h, clip))
-    return false;
-  for (unsigned i = 0; i < 4 && !whole; ++i) {
-    float x, y;
-    if (epic_matrix_apply(inverse, (float)clip->x + (i & 1u ? (float)clip->w : -1.0f),
-                          (float)clip->y + (i & 2u ? (float)clip->h : -1.0f), &x, &y))
-      grow(box, x, y);
-    else
-      whole = true; /* past the horizon: the corners bound nothing */
-  }
-  if (whole) {
-    box[0] = box[1] = 0.0f;
-    box[2] = (float)w;
-    box[3] = (float)h;
-  }
-  /* One texel of margin feeds the bilinear filter. */
-  const float left = fmaxf(floorf(box[0]) - 1.0f, 0.0f), top = fmaxf(floorf(box[1]) - 1.0f, 0.0f);
-  const float right = fminf(ceilf(box[2]) + 2.0f, (float)w);
-  const float bottom = fminf(ceilf(box[3]) + 2.0f, (float)h);
-  if (right <= left || bottom <= top)
-    return false;
-  *source = (pocket_epic_rect){(uint32_t)left, (uint32_t)top, (uint32_t)(right - left),
-                               (uint32_t)(bottom - top)};
-  bounds[0] = bounds[1] = INFINITY;
-  bounds[2] = bounds[3] = -INFINITY;
-  for (unsigned i = 0; i < 4; ++i) {
-    float x, y;
-    if (!epic_matrix_apply(forward, i & 1u ? right : left - 1.0f, i & 2u ? bottom : top - 1.0f, &x,
-                           &y))
-      return false;
-    grow(bounds, x, y);
-  }
-  return bounds[0] < (float)(clip->x + clip->w) && bounds[2] >= (float)clip->x - 1.0f &&
-         bounds[1] < (float)(clip->y + clip->h) && bounds[3] >= (float)clip->y - 1.0f;
 }

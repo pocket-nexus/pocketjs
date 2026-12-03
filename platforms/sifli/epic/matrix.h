@@ -19,11 +19,11 @@ typedef struct {
 bool epic_matrix_from_quad(uint32_t w, uint32_t h, const pocket_epic_point quad[4],
                            epic_matrix *out);
 bool epic_matrix_invert(const epic_matrix *in, epic_matrix *out);
-/* False behind the projection's horizon. */
-bool epic_matrix_apply(const epic_matrix *matrix, float x, float y, float *out_x, float *out_y);
 
-/* The part of a `w` x `h` source that reaches `clip`, and the target bounds
- * of that part. False when nothing reaches it. */
-bool epic_matrix_window(const epic_matrix *forward, const epic_matrix *inverse, uint32_t w,
-                        uint32_t h, const pocket_epic_rect *clip, pocket_epic_rect *source,
-                        float bounds[4]);
+/* The inverse as the matrix layer reads it, for a canvas whose corner is
+ * `area`'s: row-major, columns 0 and 1 in 12.20 and column 2 in 16.16. Any
+ * scale gives the same map; this one makes the largest weight in `area` 1.
+ * False when `area` lies behind the projection's horizon or the source is
+ * too thin there for the engine's range. */
+bool epic_matrix_to_fixed(const epic_matrix *inverse, const pocket_epic_rect *area,
+                          int32_t out[9]);

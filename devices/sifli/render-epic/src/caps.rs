@@ -2,7 +2,7 @@
 //!
 //! The planner reads [`Capabilities`] once per frame and never issues a
 //! command the executor cannot run. On SiFli the values come from the chip's
-//! SDK feature gates (`bf0_hal_epic.h`) and the VG Lite Kconfig.
+//! EPIC registers (`platforms/sifli/epic/chip.h`) and the VG Lite Kconfig.
 
 /// Physical-pixel thresholds below which transaction overhead is not worth
 /// paying and the CPU path is used instead.
