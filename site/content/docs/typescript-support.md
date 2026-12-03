@@ -58,14 +58,17 @@ implementation after an admission error.
 | `f32` arithmetic | Rounds to 32 bits | Keeps 64 bits; `f32(value)` rounds |
 | An array or object assigned, passed or returned | Copied | Shared |
 | An array read outside its length | The element type's default value | `undefined` |
+| `%` by zero on integers | `0` | `NaN`; `imod(a, b)` gives `0` |
 | A write of the same array to its Solid signal | Updates the view | No update; write a new array |
 | A module variable read by a view function | Updates the view | No update; use a signal |
 
 A model's `async` functions are tasks in both builds: a wait ends at a frame
-boundary, a second call restarts the task, and an unmount cancels it. **The
-guest compiler recognizes a task by the module's import of a wait** (`frames`,
-`after`, `until`, `join`, `all`, `any`, `cancel` or `createNodeRef`) and takes
-`async` function declarations only. Host services (modules whose path ends in
+boundary, a second call restarts the task, and an unmount cancels it. **In a
+guest build these are the `async` function declarations of a `.ts` module that
+imports a wait** (`frames`, `after`, `until`, `join`, `all`, `any`, `cancel` or
+`createNodeRef`). Other `async` functions, in `.tsx` and `.vue` files for example,
+can await the same values and the tasks; they continue after the frame, and a
+second call does not restart them. Host services (modules whose path ends in
 `/model`) have no guest implementation.
 
 ## Data types and Rust values
@@ -140,8 +143,8 @@ Import numeric types and standard functions from
 | Float-to-integer conversion | `trunc`, `floor`, `ceil`, `round` | Same functions; a type assertion is not a conversion |
 | Numeric reassignment | Must fit the contract | A local keeps its numeric type for its scope |
 
-Compiled model arithmetic and the view transform normalize 8/16/32-bit integer
-operations and `f32` results. `f64` uses double precision. `idiv` truncates
+Native builds normalize 8/16/32-bit integer operations and `f32` results in
+compiled models and views. `f64` uses double precision. `idiv` truncates
 toward zero; `idiv` and `imod` return zero for a zero divisor. Float-to-`i32`
 conversions saturate at its limits, and NaN becomes zero.
 

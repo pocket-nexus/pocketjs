@@ -1,4 +1,5 @@
 import { animate as nativeAnimate, animationClass, installSlotAnimation, jump as nativeJump, type AnimateOptions } from "./anim.ts";
+import { awaitable, taskTime } from "./guest-tasks.ts";
 import { getOps } from "./host.ts";
 import { deliverModelResult, queueModelCommand, registerModelCommandHandler, type RequestId } from "./model-tasks.ts";
 import type { PropName } from "../../contracts/spec/spec.ts";
@@ -28,21 +29,16 @@ installModelAnimationCommands();
 // written: the slot's node exists once the view update has run.
 installSlotAnimation({
   animate(slot, prop, to, opts) {
-    let result: ModelAnimationResult | undefined;
+    let result: ModelAnimationResult | undefined, end = Infinity;
     queueModelCommand(() => {
       const id = slot.current ? nativeAnimate(slot.current, prop, to, opts) : -1;
       if (id < 0) result = "dropped";
       else if (animationClass === "still") result = "ended";
       else if (getOps().takeAnimationCompletions) pending.set(id, value => { result = value; });
+      // A host that reports no completions: the animation's own duration.
+      else end = taskTime() + (opts?.delay ?? 0) + (opts?.dur ?? 200);
     });
-    return {
-      kind: "until",
-      predicate() {
-        if (result === undefined && !getOps().takeAnimationCompletions) throw new Error("Host lacks model animation completions; rebuild the host with Model AOT support");
-        return result !== undefined;
-      },
-      value: () => result,
-    };
+    return awaitable({ kind: "until", predicate: () => result !== undefined || taskTime() >= end, value: () => result ?? "ended" });
   },
   jump(slot, prop, value) { queueModelCommand(() => { if (slot.current) nativeJump(slot.current, prop, value); }); },
 });

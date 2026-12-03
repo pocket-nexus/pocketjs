@@ -1,5 +1,7 @@
 import { copy, type ModelRegion } from "./model-reactive.ts";
 import { virtualFrame, virtualNow } from "./clock.ts";
+import { awaitable, resetGuestTaskClock, resumeGuestTasks } from "./guest-tasks.ts";
+export { cancel } from "./guest-tasks.ts";
 
 export interface TaskId { region: number; function: number; call: number }
 export interface RequestId { task: TaskId; wait: number; member: number }
@@ -13,7 +15,6 @@ export type Wait =
   | { kind: "animate"; args: unknown[] }
   | { kind: "all" | "any"; members: (Wait | (() => Wait))[] };
 type Awaitable<T> = PromiseLike<T> & Wait;
-const awaitable = <T>(wait: Wait): Awaitable<T> => wait as Awaitable<T>;
 export const frames = (count: number): Awaitable<void> => awaitable({ kind: "frames", count });
 export const after = (ms: number): Awaitable<void> => awaitable({ kind: "after", ms });
 export const until = (predicate: () => boolean): Awaitable<void> => awaitable({ kind: "until", predicate });
@@ -21,9 +22,6 @@ export const join = <T>(task: PromiseLike<T>): PromiseLike<Join<T>> => awaitable
 export const all = <T extends readonly unknown[]>(members: { [K in keyof T]: PromiseLike<T[K]> }): PromiseLike<T> => awaitable({ kind: "all", members: members as unknown as Wait[] });
 type VoidToUndefined<T> = T extends void ? undefined : T;
 export const any = <const T extends readonly PromiseLike<unknown>[]>(members: T): PromiseLike<VoidToUndefined<Awaited<T[number]>>> => awaitable({ kind: "any", members: members as unknown as Wait[] });
-const cancels = new WeakMap<Function, () => void>();
-/** Compiled models call their task runtime; a task the guest runs as written is found by its function. */
-export function cancel(fn: (...args: any[]) => Promise<unknown>): void { cancels.get(fn)?.(); }
 export interface TaskHandle { id: TaskId; status: "live" | "done" | "cancelled"; value?: unknown }
 interface RegisteredWait { source: Wait; request?: RequestId; at?: number; members?: RegisteredWait[]; result?: unknown; ready?: boolean; cancelled?: boolean; released?: boolean; delivered?: boolean; reserved?: boolean; hostIssued?: boolean; cancel?: () => void }
 export interface TaskStep { next?: number; suspend?: Wait; bind?: number; result?: unknown; done?: boolean }
@@ -184,7 +182,7 @@ export class ModelTasks {
     }
     if (source.kind === "frames") return { ready: this.frame >= wait.at! };
     if (source.kind === "after") return { ready: this.now >= wait.at! };
-    if (source.kind === "until") return source.predicate() ? { ready: true, value: source.value?.() } : { ready: false };
+    if (source.kind === "until") return { ready: source.predicate() };
     if (source.kind === "join") {
       const target = source.task!;
       if (target.status === "live") return { ready: false };
@@ -215,7 +213,7 @@ export class ModelTasks {
 }
 /** Reset the boundary when a host starts a fresh application clock. */
 export function resetModelTaskClock(): void {
-  lastBoundary = undefined;
+  lastBoundary = undefined; resetGuestTaskClock();
   for (const runtime of taskRuntimes) runtime.resetClock();
 }
 /** Region cleanup cancels host requests before another frame can run. */
@@ -224,6 +222,7 @@ export function disposeModelTasks(region: ModelRegion): void {
 }
 export function resumeModelTasks(frame = virtualFrame() + 1, now = virtualNow() * 1000): void {
   lastBoundary = { frame, now };
+  resumeGuestTasks(frame, now);
   if (taskRuntimes.size === 0 && deliveries.length === 0) return;
   const incoming = deliveries; deliveries = [];
   const values = new Map<string, unknown>();
@@ -239,34 +238,4 @@ export function resumeModelTasks(frame = virtualFrame() + 1, now = virtualNow() 
   }
   const ready = [...taskRuntimes].sort((a, b) => a.region.instance - b.region.instance).flatMap(runtime => runtime.snapshot(frame, now, values));
   for (const run of ready) run();
-}
-
-function wait(value: unknown): Wait {
-  const source = value as (Partial<Wait> & Partial<TaskHandle>) | null | undefined;
-  if (source && typeof source === "object") {
-    if (source.kind === "all" || source.kind === "any") return { kind: source.kind, members: source.members!.map(wait) };
-    if (source.kind !== undefined) return source as Wait;
-    if (source.status !== undefined) return { kind: "join", task: source as TaskHandle, wrapped: false };
-  }
-  throw new TypeError("a model task awaits frames(), after(), until(), join(), all(), any(), animate() or another task");
-}
-/** Tasks of a model the guest runs as written. The compiler turns an async
- *  function into a generator (framework/compiler/task-transform.ts), and
- *  ModelTasks resumes it at a frame boundary. A call restarts the task, and the
- *  region's cleanup cancels it. */
-export function modelTaskScope(region: ModelRegion): (fn: Function, body: () => Generator<unknown, unknown, unknown>) => TaskHandle {
-  const tasks = new ModelTasks(region);
-  const ids = new Map<Function, number>();
-  return (fn, body) => {
-    let id = ids.get(fn);
-    if (id === undefined) {
-      ids.set(fn, id = ids.size);
-      cancels.set(fn, () => tasks.cancel(id!));
-    }
-    const generator = body();
-    return tasks.start(id, [], (state, locals) => {
-      const step = generator.next(locals[0]);
-      return step.done ? { done: true, result: step.value } : { next: state + 1, bind: 0, suspend: wait(step.value) };
-    });
-  };
 }

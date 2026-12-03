@@ -1,11 +1,12 @@
-// Model tasks in a guest build. A module that imports a frame wait runs its
-// async functions as generators: the frame loop steps them
-// (framework/src/model-tasks.ts), so a wait ends at a frame boundary
-// and not in the engine's job queue. The rewrite reads syntax only.
+// Model tasks in a guest build. In a `.ts` module that imports a frame wait,
+// an async function declaration runs as a generator the frame loop resumes
+// (framework/src/guest-tasks.ts): its waits end at a frame boundary, inside the
+// frame's batch, and a second call restarts it. Every other async function
+// stays as written and awaits the same values. The rewrite reads syntax only.
 import ts from "typescript";
 
 const WAITS = new Set(["frames", "after", "until", "join", "all", "any", "cancel", "createNodeRef"]);
-const WAIT_MODULES = /^@pocketjs\/framework\/(?:(?:solid|vue-vapor)\/std|model\/tasks|animation)$/;
+const WAIT_MODULES = /^@pocketjs\/framework\/(?:(?:solid|vue-vapor)\/(?:std|animation)|model\/tasks|animation)$/;
 
 function importsWait(ast: ts.SourceFile): boolean {
   return ast.statements.some(statement => {
@@ -16,61 +17,61 @@ function importsWait(ast: ts.SourceFile): boolean {
   });
 }
 
+/** The body's own awaits; undefined when a generator cannot stand in for it. */
+function awaits(body: ts.Block): ts.AwaitExpression[] | undefined {
+  const found: ts.AwaitExpression[] = [];
+  let native = false;
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isAwaitExpression(node)) found.push(node);
+    if (ts.isForOfStatement(node) && node.awaitModifier || ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.AwaitUsing) === ts.NodeFlags.AwaitUsing) native = true;
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(body, visit);
+  return native ? undefined : found;
+}
+
 /** The module with its tasks rewritten; undefined when it declares none. */
 export function transformModelTasks(source: string, filename: string, framework: "solid" | "vue-vapor"): string | undefined {
-  if (!/\.ts$/.test(filename) || filename.endsWith(".d.ts") || !source.includes("async")) return;
+  if (!filename.endsWith(".ts") || filename.endsWith(".d.ts") || !source.includes("async")) return;
   const ast = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
   if (!importsWait(ast)) return;
   let runtime = "__pocketTasks";
   while (source.includes(runtime)) runtime += "_";
-  const scope = `${runtime}Scope`;
+  // The task functions of each block, in the order of their ids.
+  const scopes = new Map<ts.Block | ts.SourceFile, { name: string; functions: string[] }>();
   const edits: { at: number; end: number; text: string }[] = [];
   const insert = (at: number, text: string) => edits.push({ at, end: at, text });
-  const scopes = new Set<ts.Node>();
-  // The tasks of a factory belong to the instance it returns.
-  const owner = (node: ts.Node): ts.Block | ts.SourceFile => {
-    for (let parent = node.parent; parent; parent = parent.parent) {
-      if (ts.isSourceFile(parent)) return parent;
-      if (ts.isBlock(parent) && ts.isFunctionLike(parent.parent)) return parent;
-    }
-    return ast;
-  };
-  const visit = (node: ts.Node, task: boolean): void => {
-    if (ts.isFunctionLike(node)) {
-      const modifier = ts.canHaveModifiers(node) ? ts.getModifiers(node)?.find(m => m.kind === ts.SyntaxKind.AsyncKeyword) : undefined;
-      if (modifier) {
-        if (!ts.isFunctionDeclaration(node) || !node.body || !node.name) {
-          const { line, character } = ast.getLineAndCharacterOfPosition(node.getStart(ast));
-          throw new Error(`${filename}:${line + 1}:${character + 1}: a model task is an async function declaration`);
-        }
-        edits.push({ at: modifier.getStart(ast), end: modifier.end, text: "" });
-        if (node.type) edits.push({ at: node.type.getStart(ast), end: node.type.end, text: "any" });
-        insert(node.body.getStart(ast) + 1, ` return ${scope}(${node.name.text}, function* () {`);
-        insert(node.body.end - 1, "}); ");
-        scopes.add(owner(node));
-      }
-      ts.forEachChild(node, child => visit(child, !!modifier));
-      return;
-    }
-    if (task && ts.isAwaitExpression(node)) {
+  const visit = (node: ts.Node): void => {
+    ts.forEachChild(node, visit);
+    if (!ts.isFunctionDeclaration(node) || !node.name || !node.body || node.asteriskToken) return;
+    const modifier = node.modifiers?.find(m => m.kind === ts.SyntaxKind.AsyncKeyword), block = node.parent;
+    if (!modifier || !ts.isSourceFile(block) && !ts.isBlock(block)) return;
+    const own = awaits(node.body);
+    if (!own) return;
+    let scope = scopes.get(block);
+    if (!scope) scopes.set(block, scope = { name: `${runtime}${scopes.size}`, functions: [] });
+    edits.push({ at: modifier.getStart(ast), end: modifier.end, text: "" });
+    insert(node.body.getStart(ast) + 1, ` return ${scope.name}(${scope.functions.length}, this, arguments, function* () {`);
+    scope.functions.push(node.name.text);
+    for (const expression of own) {
       // No parenthesis opens a statement: after a line without a semicolon it would be a call.
-      const statement = ts.isExpressionStatement(node.parent);
-      edits.push({ at: node.getStart(ast), end: node.expression.getStart(ast), text: statement ? "yield " : "(yield " });
-      ts.forEachChild(node, child => visit(child, task));
-      if (!statement) insert(node.end, ")");
-      return;
+      const statement = ts.isExpressionStatement(expression.parent);
+      edits.push({ at: expression.getStart(ast), end: expression.expression.getStart(ast), text: statement ? "yield " : "(yield " });
+      if (!statement) insert(expression.end, ")");
     }
-    ts.forEachChild(node, child => visit(child, task));
+    insert(node.body.end - 1, "\n}); ");
   };
-  visit(ast, false);
+  visit(ast);
   if (!scopes.size) return;
-  for (const block of scopes) if (!ts.isSourceFile(block)) insert(block.getStart(ast) + 1, ` const ${scope} = ${runtime}();`);
-  // Stable order: edits at one position apply in the order they were added.
+  // Declared functions are initialized when their block is entered.
+  const declaration = (scope: { name: string; functions: string[] }) => ` const ${scope.name} = ${runtime}([${scope.functions.join(", ")}]);`;
+  let head = `import { createModelTasks as ${runtime} } from "@pocketjs/framework/${framework}/reactive";`;
+  for (const [block, scope] of scopes) if (ts.isSourceFile(block)) head += declaration(scope); else insert(block.getStart(ast) + 1, declaration(scope));
+  // Edits at one position keep the order they were added: the scope of a block inside a task follows the task's wrapper.
   const ordered = edits.map((edit, index) => ({ ...edit, index })).sort((a, b) => a.at - b.at || a.index - b.index);
   let out = "", at = 0;
   for (const edit of ordered) { out += source.slice(at, edit.at) + edit.text; at = edit.end; }
-  out += source.slice(at);
-  const root = [...scopes].some(ts.isSourceFile) ? ` const ${scope} = ${runtime}();` : "";
-  // One line, so that the positions of diagnostics keep their line numbers.
-  return `import { createModelTasks as ${runtime} } from "@pocketjs/framework/${framework}/reactive";${root} ${out}`;
+  // One line, so that diagnostics keep their line numbers.
+  return `${head} ${out}${source.slice(at)}`;
 }

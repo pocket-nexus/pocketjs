@@ -354,9 +354,8 @@ bun microts/compiler/cli.ts build solid-aot-lab --strict
 cargo check --locked --manifest-path apps/solid-aot-lab/Cargo.toml
 ```
 
-The guest build lowers that compiled model's TypeScript source to a bundle
-with the same frame-synchronous reaction and task semantics. JavaScript is an
-execution format; the application source contract remains TypeScript. Rust
+The guest build runs that model's TypeScript source as written; its tasks resume
+at frame boundaries in both builds. JavaScript is an execution format; the application source contract remains TypeScript. Rust
 AOT uses `alloc`, with capacity tags for bounded strings and arrays. Demo
 `gen/` directories are ignored and must be regenerated before Cargo builds.
 

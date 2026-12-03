@@ -20,6 +20,7 @@ ${framework === "solid" ? 'export { createRoot } from "solid-js";' : 'export { e
 export { installHost } from ${JSON.stringify(resolve("framework/src/host.ts"))};
 export { pollModelAnimations } from ${JSON.stringify(resolve("framework/src/model-animation.ts"))};
 export { flushLifecycleHooks } from ${JSON.stringify(resolve(`framework/src/lifecycle-${framework === "solid" ? "solid" : "vue"}-aot.ts`))};
+export { cancelRootTasks, liveTasks } from ${JSON.stringify(resolve("framework/src/guest-tasks.ts"))};
 export { resumeModelTasks } from ${JSON.stringify(resolve("framework/src/model-tasks.ts"))};`);
   const entry = resolve(directory, "main.ts");
   const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", conditions: ["browser"], plugins: [jsxPlugin(framework, { entry })] });
@@ -147,6 +148,9 @@ export const [n, setN] = createSignal(1);
 export const twice = createMemo(() => n() * 2);
 createEffect(on([n], () => { log.push("changed " + n()); }, { defer: true }));
 createEffect(() => { log.push("twice " + twice()); });`);
+  // Effects run from the mount on.
+  expect(module.log).toEqual([]);
+  module.flushLifecycleHooks();
   expect(module.log).toEqual(["twice 2"]);
   module.setN(3);
   expect(module.twice()).toBe(6);
@@ -172,6 +176,8 @@ export function createTimer() {
   async function tick(): Promise<void> { for (let i: i32 = 0; i < 100; i++) { await frames(1); log.push("tick"); } }
   return { tick };
 }`, "vue-vapor");
+  expect(module.log).toEqual([]);
+  module.flushLifecycleHooks();
   expect(module.log).toEqual(["effect 4294967294"]);
   module.run();
   step();
@@ -189,6 +195,93 @@ export function createTimer() {
   expect(module.log.length).toBe(length);
 });
 
+test("a module may declare memos and effects above what they read", async () => {
+  const { module } = await load("order", `import { createSignal } from "solid-js";
+import { createEffect, createMemo, on } from "@pocketjs/framework/solid/reactive";
+export const total: number[] = [];
+export const twice = createMemo(() => n() * 2);
+createEffect(() => { total.push(n() + STEP); });
+export const [n, setN] = createSignal(1);
+const STEP = 3;`);
+  expect(module.twice()).toBe(2);
+  module.flushLifecycleHooks();
+  module.setN(2);
+  expect(module.total).toEqual([4, 5]);
+  expect(module.twice()).toBe(4);
+});
+
+test("tasks keep the values, parameters and errors of plain async functions", async () => {
+  const { module, step } = await load("values", `import { frames } from "@pocketjs/framework/solid/std";
+export const log: unknown[] = [];
+const shared = new Map([["a", 1]]);
+async function value(): Promise<Map<string, number>> {await frames(1); return shared}
+async function last(){return await value()}
+async function fails(): Promise<void> { await frames(1); throw new Error("late"); }
+export async function tick(tick: { n: number }): Promise<void> { await frames(1); log.push(tick.n, arguments.length); }
+export async function run(): Promise<void> {
+  log.push((await last()) === shared);
+  try { await fails(); } catch (error) { log.push((error as Error).message); }
+  try { await frames(100); } finally { log.push("finally"); }
+}
+// Not rewritten: arrow functions await the same values.
+export const arrow = async () => { await frames(2); log.push("arrow"); return 5; };
+export const other = async () => { log.push(await last() === shared); };`);
+  module.tick({ n: 7 }); step();
+  expect(module.log.splice(0)).toEqual([7, 1]);
+  module.run(); step(8);
+  expect(module.log.splice(0)).toEqual([true, "late"]);
+  module.run(); // restarts: the cancelled run leaves its try block
+  expect(module.log.splice(0)).toEqual(["finally"]);
+  module.cancelRootTasks();
+  // The engine's jobs run after each frame.
+  const frame = async () => { await Bun.sleep(0); step(); await Bun.sleep(0); };
+  const result = module.arrow();
+  await frame();
+  expect(module.log).toEqual([]);
+  await frame();
+  expect(module.log.splice(0)).toEqual(["arrow"]);
+  expect(await result).toBe(5);
+  module.other();
+  for (let i = 0; i < 5; i++) await frame();
+  expect(module.log).toEqual([true]);
+});
+
+test("an error in one task reaches the frame after the other tasks have run", async () => {
+  const { module, step } = await load("errors", `import { frames } from "@pocketjs/framework/solid/std";
+export const log: string[] = [];
+export async function bad(): Promise<void> { await frames(1); throw new Error("bad task"); }
+export async function good(): Promise<void> { for (let i = 0; i < 9; i++) { await frames(1); log.push("good"); } }
+export function press(): void { async function go(): Promise<void> { await frames(1); log.push("go"); } go(); }`);
+  module.bad(); module.good();
+  expect(() => step()).toThrow("bad task");
+  expect(module.log).toEqual(["good"]);
+  step();
+  expect(module.log).toEqual(["good", "good"]);
+  // A function declared inside another has a task per call, and none of them stays behind.
+  module.log.length = 0; module.cancelRootTasks();
+  for (let i = 0; i < 50; i++) module.press();
+  expect(module.liveTasks()).toBe(50);
+  step();
+  expect(module.log.length).toBe(50);
+  expect(module.liveTasks()).toBe(0);
+});
+
+test("a task awaits an animation on a host that reports no completions", async () => {
+  const { module, step } = await load("no-completions", `import { animate, createNodeRef } from "@pocketjs/framework/animation";
+import { frames } from "@pocketjs/framework/solid/std";
+export const log: string[] = [];
+export const box = createNodeRef();
+export async function run(): Promise<void> { log.push(await animate(box, "width", 100, { dur: 50, delay: 10 })); }`);
+  module.installHost({ ops: { animate: () => 3, setProp() {} } });
+  module.box({ id: 3, children: [] });
+  module.run();
+  // It starts in the first frame, at 16 ms, and lasts 60 ms.
+  step(4);
+  expect(module.log).toEqual([]);
+  step();
+  expect(module.log).toEqual(["ended"]);
+});
+
 test("the guest compiler and runtime import nothing from the MicroTS compiler", () => {
   for (const file of new Bun.Glob("framework/**/*.{ts,tsx}").scanSync({ cwd: resolve(".") })) {
     if (file.includes("node_modules") || file.endsWith(".d.ts")) continue;
@@ -201,6 +294,8 @@ test("the rewrite is limited to modules that import a frame wait", () => {
   const ordinary = 'export async function load() { return await fetch("x"); }';
   expect(transformModelTasks(ordinary, "/virtual/a.ts", "solid")).toBeUndefined();
   expect(transformModelTasks(`import type { frames } from "@pocketjs/framework/solid/std";${ordinary}`, "/virtual/a.ts", "solid")).toBeUndefined();
-  expect(() => transformModelTasks('import { frames } from "@pocketjs/framework/solid/std";\nexport const run = async () => { await frames(1); };', "/virtual/a.ts", "solid"))
-    .toThrow("/virtual/a.ts:2:20: a model task is an async function declaration");
+  // Forms a generator cannot stand in for stay native.
+  const wait = 'import { frames } from "@pocketjs/framework/solid/std";\n';
+  for (const native of ["export const run = async () => { await frames(1); };", "export async function* run() { await frames(1); yield 1; }", "export async function run(list) { for await (const x of list) await frames(x); }"])
+    expect(transformModelTasks(wait + native, "/virtual/a.ts", "solid")).toBeUndefined();
 });

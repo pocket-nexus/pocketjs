@@ -130,7 +130,8 @@ export class ModelRegion {
   enter(name: string): void { if (this.development && ++this.depth > this.recursionLimit) { this.depth--; throw new Error(`model recursion limit exceeded in ${name}`); } }
   leave(): void { if (this.development) this.depth--; }
   state(): Record<string, unknown> { return Object.fromEntries([...this.cells.values()].map(cell => [cell.name, copy(cell.value)]).concat([...this.fields].map(([name, read]) => [name, copy(read())]))); }
-  dispose(): void { this.disposed = true; }
+  onDispose?: () => void;
+  dispose(): void { this.disposed = true; this.onDispose?.(); }
 }
 
 const regions = new Set<ModelRegion>();
