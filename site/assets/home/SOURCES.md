@@ -16,4 +16,5 @@ original lives.
 | `omarchy-thor-tiles.webp` | pocket-nexus/omarchy-pocket `site/public/shots/thor/tile4-top.webp` (AYN Thor, upper screen) |
 | `omarchy-applets-169.webp` | the top 16:9 of pocket-nexus/omarchy-pocket `docs/media/applets.webp` |
 | `zero-*.mp4` | pocket-nexus/pocket-zero-tools `docs/media/*.gif`, re-encoded as H.264 |
+| `screens/*.webp` | drawn, not captured: `site/screens/hello.tsx` rendered by the WebAssembly core at each screen's pixels (`bun site/screens/render.ts`); the facts each frame prints and their sources are in `site/screens/devices.ts` |
 | `motions-53.gif` | `assets/screenshots/motions-53.gif`: yui540's studies, with the `(yui540)` credit on every frame (`apps/motions/ATTRIBUTION.md`) |

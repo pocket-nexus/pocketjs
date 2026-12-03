@@ -1,9 +1,18 @@
 {{SITE_HEADER}}
 
-<section class="hero">
+<section class="hero hs-hero">
   <div class="glow" aria-hidden="true"></div>
+  <div class="hs" data-hero-screens>
+    <div class="hs-stack">
+      <div class="hs-frame" data-hs-frame>
+        <i></i><i></i><i></i><i></i>
+        <h1 aria-label="Bringing modern JavaScript UI everywhere."><span>Bringing modern</span><span>JavaScript UI</span><span class="two"><span class="hs-word" data-hs-word>everywhere.</span></span></h1>
+      </div>
+      <div class="hs-second" data-hs-second aria-hidden="true"></div>
+    </div>
+    <p class="sz-tag" aria-hidden="true"><b data-hs-tag>Any screen</b></p>
+  </div>
   <div class="wrap">
-    <h1><span>Bringing modern</span><span class="two">JavaScript UI everywhere.</span></h1>
     <p class="sub"><b>PocketJS</b> is an open-source native UI runtime that brings modern JavaScript frameworks to devices of all shapes, sizes, and capabilities.</p>
     <div class="ctas">
       <a class="btn pri" href="#start">Get started</a>
@@ -16,40 +25,46 @@
   </div>
 </section>
 
-<section class="s" id="frameworks"><div class="wrap">
-  <div class="kick">01 · Framework Freedom</div>
-  <h2>Bring your JS framework.<br>Run it without a browser.</h2>
-  <p class="intro">PocketJS defaults to <b>SolidJS</b> out of the box—and exposes <code>@pocketjs/framework/adapter</code> so <b>Vue Vapor</b>, <b>Octane</b>, <b>Svelte 5</b>, <b>React 19</b>, <b>Effect UI</b>, <b>Angular 22</b>, or your own framework target the exact same native tree.</p>
+<section class="s arena" id="frameworks"><div class="wrap">
+  <div class="emblem" data-emblem aria-hidden="true">{{ARENA_EMBLEM}}</div>
+  <div class="kick">01 · The Holy Grail War of UI Frameworks</div>
+  <h2>Every framework says it is fast.<br><span class="gild">A 333 MHz core settles it.</span></h2>
+  <p class="intro">No browser, no JIT, no gigabytes to hide behind. Seven contenders enter the same arena: one native tree, one 2004 MIPS core, one coding agent, and the same four apps graded by <b>69 checks</b>. PocketJS seats <b>SolidJS</b> by default and any other framework through its adapter.</p>
 
-  <div class="split2">
+  <div class="trials">
+    <div><b>I · Correct</b><p>Checks passed of 69, across the four apps the agent built with each framework.</p></div>
+    <div><b>II · Fast</b><p>Work per frame on a 333 MHz PSP, against hand-written native calls.</p></div>
+    <div><b>III · Frugal</b><p>Tokens the agent spent per app, against the most frugal contender.</p></div>
+    <div class="grail-key">{{ARENA_GRAIL}}</div>
+  </div>
+  <div class="contenders">{{ARENA_CONTENDERS}}</div>
+
+  <div class="split2 duel">
     <div class="vis-card">
-      <div class="vis-head">
-        <h3>Pure Runtime Cost · 333 MHz PSP</h3>
-        <span class="chip p">16.67 ms = 60 fps</span>
-      </div>
-      <p class="vis-sub">Every framework drives identical HostOps on a 2004 MIPS core. Removing the browser exposes each framework's true runtime overhead.</p>
-      <svg viewBox="0 0 470 250" style="width:100%;height:auto;margin-top:16px" aria-label="7 frameworks pure runtime frame work on 333 MHz PSP">
-        <line x1="274" y1="8" x2="274" y2="232" stroke="#ff5f9e" stroke-width="1.5" stroke-dasharray="4 4"/>
-        <text x="279" y="20" fill="#ff5f9e" font-size="11" font-family="ui-monospace,monospace" font-weight="700">16.67 ms (60 fps)</text>
-        <g font-family="ui-monospace,monospace" font-size="11.5">
-          <text x="92" y="46" text-anchor="end" fill="#a9a3b8">Vanilla</text><rect x="102" y="34" width="64" height="15" rx="4" fill="#a9a3b8"/><text x="174" y="46" fill="#f6f3fb">6.26 ms</text>
-          <text x="92" y="75" text-anchor="end" fill="#7cb3eb">SolidJS</text><rect x="102" y="63" width="70" height="15" rx="4" fill="#4f88c6"/><text x="180" y="75" fill="#f6f3fb">6.78 ms</text>
-          <text x="92" y="104" text-anchor="end" fill="#42b883">Vue Vapor</text><rect x="102" y="92" width="74" height="15" rx="4" fill="#42b883"/><text x="184" y="104" fill="#f6f3fb">7.20 ms</text>
-          <text x="92" y="133" text-anchor="end" fill="#ff9468">Svelte 5</text><rect x="102" y="121" width="75" height="15" rx="4" fill="#ff7a45"/><text x="185" y="133" fill="#f6f3fb">7.25 ms</text>
-          <text x="92" y="162" text-anchor="end" fill="#ffd23f">Octane</text><rect x="102" y="150" width="166" height="15" rx="4" fill="#ffd23f"/><text x="275" y="162" fill="#ffd23f">16.05 ms</text>
-          <text x="92" y="191" text-anchor="end" fill="#ff5f9e">Effect UI</text><rect x="102" y="179" width="276" height="15" rx="4" fill="#ff5f9e"/><text x="386" y="191" fill="#ff5f9e">26.79 ms</text>
-          <text x="92" y="220" text-anchor="end" fill="#ff5f9e">React 19</text><rect x="102" y="208" width="302" height="15" rx="4" fill="#ff5f9e"/><text x="412" y="220" fill="#ff5f9e">29.30 ms</text>
-        </g>
-      </svg>
+      <div class="vis-kick">Trials I × III</div>
+      <h3>The token frontier</h3>
+      <p class="vis-sub">Each dot is one framework, all four apps built by the agent. The gold staircase is the frontier: nothing behind it passes as many checks for fewer tokens.</p>
+      <div class="pf-box" data-pareto>{{ARENA_PARETO}}</div>
     </div>
+    <div class="vis-card">
+      <div class="vis-kick">Trial II</div>
+      <h3>Pure runtime cost on a 333 MHz PSP</h3>
+      <p class="vis-sub">The same dynamic list in each framework, unminified, with no model involved. Each bar is the work in one frame on the PSP; under 16.67 ms holds 60 fps.</p>
+      {{ARENA_RUNTIME}}
+    </div>
+  </div>
 
-    <div class="vis-card vis-col">
-      <div class="vis-head">
-        <h3>Write Solid components—or plug any renderer</h3>
-        <div class="seg-bar" role="tablist" aria-label="Framework code sample">
-          <button class="on" type="button" role="tab" aria-selected="true" data-bcode="solid"><i style="background:#4f88c6"></i>Solid (Default)</button>
-          <button type="button" role="tab" aria-selected="false" data-bcode="adapter"><i style="background:var(--y)"></i>Adapter SDK</button>
-        </div>
+  <div class="vis-card enter">
+    <div class="enter-copy">
+      <div class="vis-kick">Enter the arena</div>
+      <h3>Write Solid components, or seat any renderer.</h3>
+      <p class="vis-sub">SolidJS ships built in. Vue Vapor, Octane, Svelte 5, React 19, Effect UI and Angular 22 run through <code>@pocketjs/framework/adapter</code>, on the same Tailwind styles, fonts, gestures and virtual clock.</p>
+      <a class="more" href="/docs/frameworks/">Framework adapters →</a>
+    </div>
+    <div class="enter-code">
+      <div class="seg-bar" role="tablist" aria-label="Framework code sample">
+        <button class="on" type="button" role="tab" aria-selected="true" data-bcode="solid">SolidJS, built in</button>
+        <button type="button" role="tab" aria-selected="false" data-bcode="adapter">Adapter SDK</button>
       </div>
       <div class="code-well">
         <pre class="on" data-bpre="solid"><span class="kw">import</span> { createSignal } <span class="kw">from</span> <span class="str">"solid-js"</span>;
@@ -80,18 +95,15 @@
 }
 <span class="cmt">// Shared: Tailwind styles, CJK fonts, gestures, virtual clock</span></pre>
       </div>
-      <div class="chip-row">
-        <span class="chip c">Built-in default: SolidJS</span>
-        <a class="chip y" href="/docs/frameworks/">Adapters: Vue Vapor · Octane · Svelte · React · Effect · Angular →</a>
-      </div>
     </div>
   </div>
+  <p class="src">Measured with <a href="https://github.com/pocket-nexus/ax333" target="_blank" rel="noreferrer">AX333</a>, results of December 3, 2026. One run per framework, app and model; the radars use Gemini 4 Neon High.</p>
 </div></section>
 
 <section class="s" id="devices"><div class="wrap">
-  <div class="kick">02 · Hardware Physics</div>
-  <h2>If it clears 8 MB at 333 MHz,<br>it runs everywhere.</h2>
-  <p class="intro">Browsers hide framework bloat behind gigabytes of RAM. PocketJS targets constrained silicon first—then brings the same native runtime to modern phones, tablets, desktops, and WebAssembly.</p>
+  <div class="kick">02 · The Proving Ground</div>
+  <h2>If it clears 8 MB at 333 MHz,<br><span class="gild">it runs everywhere.</span></h2>
+  <p class="intro">Gigabytes of RAM let a browser forgive any framework. PocketJS answers to the smallest silicon first, then carries the same native runtime up to phones, tablets, desktops and WebAssembly.</p>
 
   <div class="scale">
     <div class="srow"><div class="sl">Memory</div>
@@ -104,25 +116,23 @@
     <p class="scap">A complete animated PocketJS app runs in <b>8 MB</b> on one <b>333 MHz</b> core: 1/1536 of a phone's RAM, on a core clocked 13× lower. Clear that floor, and the same app runs with headroom to spare on every modern device.</p>
   </div>
 
-  <div class="plat">
-    <div class="pc" style="--k:var(--c)">
-      <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="14" y="14" width="36" height="36" rx="4"/><rect x="23" y="23" width="18" height="18" rx="2"/><path d="M22 8v6M32 8v6M42 8v6M22 50v6M32 50v6M42 50v6M8 22h6M8 32h6M8 42h6M50 22h6M50 32h6M50 42h6"/></svg>
-      <h3>Microcontrollers</h3><ul><li><a href="/docs/esp-idf/">ESP32-S3 &amp; ESP32-P4</a></li><li>Zephyr boards</li><li>Embassy on Rust</li><li>SiFli SF32LB5x</li></ul></div>
-    <div class="pc" style="--k:var(--y)">
-      <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="16" width="56" height="32" rx="12"/><rect x="19" y="22" width="26" height="20" rx="2"/><path d="M10 32h6M13 29v6"/><circle cx="51" cy="29" r="1.6"/><circle cx="51" cy="35" r="1.6"/></svg>
-      <h3>Handhelds</h3><ul><li><a href="/blog/pocketjs-on-ps-vita/">Sony PSP (333 MHz) &amp; PS Vita</a></li><li>Nintendo 3DS</li><li>M5Stack Tab5 &amp; CardputerZero</li><li>Anbernic RG DS Plus &amp; AYN Thor</li></ul></div>
-    <div class="pc" style="--k:var(--p)">
-      <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="18" y="6" width="28" height="52" rx="6"/><path d="M28 12h8"/><rect x="22" y="16" width="20" height="30" rx="1.5"/><circle cx="32" cy="52" r="1.6"/></svg>
-      <h3>Phones &amp; Readers</h3><ul><li><a href="/blog/pocketjs-on-the-first-iphone/">iPhone &amp; iPod touch</a></li><li><a href="/blog/blackberry-classic/">BlackBerry Classic</a></li><li><a href="/blog/pocketjs-on-symbian/">Nokia E7 (Symbian)</a></li><li>PocketBook e-readers</li></ul></div>
-    <div class="pc" style="--k:#a98bff">
-      <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="10" width="52" height="34" rx="4"/><path d="M24 54h16M32 44v10"/><path d="M14 18h6M14 24h10"/></svg>
-      <h3>Desktop, Web &amp; WASM</h3><ul><li>macOS &amp; Linux panels</li><li>Any modern browser</li><li>Headless deterministic WASM</li><li>CI &amp; AI agent harnesses</li></ul></div>
+  <h3 class="row-title">One component, every screen.</h3>
+  <p class="row-note">Drawn by the PocketJS core at each screen's own pixels, all to the same physical scale.</p>
+</div>
+{{SCREEN_ROW}}
+<div class="wrap">
+  <div class="names">
+    <div style="--k:var(--c)"><h3>Microcontrollers</h3><ul><li><a href="/docs/esp-idf/">ESP32-S3 &amp; ESP32-P4</a></li><li>Zephyr boards</li><li>Embassy on Rust</li><li>SiFli SF32LB5x</li></ul></div>
+    <div style="--k:var(--y)"><h3>Consoles</h3><ul><li><a href="/blog/introducing-pocketjs/">Sony PSP</a> &amp; <a href="/blog/pocketjs-on-ps-vita/">PS Vita</a></li><li>Nintendo 3DS</li><li>PlayStation 3</li><li>Game Boy Advance</li></ul></div>
+    <div style="--k:var(--p)"><h3>Phones &amp; iPods</h3><ul><li><a href="/blog/pocketjs-on-the-first-iphone/">iPhone 2G</a> &amp; iPod touch</li><li>iPod nano</li><li><a href="/blog/pocketjs-on-symbian/">Nokia E7, Symbian</a></li><li><a href="/blog/blackberry-classic/">BlackBerry Classic</a></li><li><a href="/blog/pocketjs-on-windows-ce/">Meizu M8, Windows CE</a></li></ul></div>
+    <div style="--k:var(--ink)"><h3>E-ink &amp; Linux handhelds</h3><ul><li>PocketBook &amp; Kindle</li><li>Anbernic RG DS Plus</li><li>AYN Thor</li><li>ClockworkPi uConsole</li><li>M5Stack CardputerZero</li></ul></div>
+    <div style="--k:var(--c2)"><h3>PC, web &amp; firmware</h3><ul><li>macOS &amp; Linux</li><li>Any modern browser</li><li>UEFI, before any OS</li><li>Headless WASM for CI &amp; agents</li></ul></div>
   </div>
 </div></section>
 
 <section class="s" id="ui"><div class="wrap">
-  <div class="kick">03 · Modern UI Engine</div>
-  <h2>One engine for layout, type,<br>motion, input, and live themes.</h2>
+  <div class="kick">03 · The Engine</div>
+  <h2>Layout, type, motion, input.<br><span class="gild">Rebuilt to run in 8 MB.</span></h2>
   <div class="cap-box">
     <div class="seg-bar" role="tablist" aria-label="UI capability">
       <button class="on" type="button" role="tab" aria-selected="true" data-cap="layout"><i style="background:var(--y)"></i>Flexbox Layout</button>
@@ -179,38 +189,57 @@
   <div class="pui">
     <div>
       <div class="kick">PocketUI</div>
-      <h2>Adaptive components. Themes that switch live.</h2>
-      <p class="intro">Panes, feeds, menus, forms and a full text editor that adapt to each screen and input method. Switching themes restyles the live tree in place: text input, scroll position and focus stay intact.</p>
-      <div class="themes" role="group" aria-label="Theme">
-        <button class="on" type="button" aria-pressed="true" data-theme="pocket"><i style="background:#2a2438"></i>Pocket</button>
+      <h2>Drag the screen.<br>The UI follows.</h2>
+    </div>
+    <div>
+      <p class="intro">Panes, feeds, menus, forms and a full text editor that adapt to each screen and input method. This is the gallery running live: resize it, type in its field, then switch the theme. The text, scroll position and focus stay.</p>
+      <pre class="snip"><span class="kw">import</span> { mountPocketUI } <span class="kw">from</span> <span class="str">"@pocketjs/framework/ui"</span>;</pre>
+    </div>
+  </div>
+  <div class="rz" data-live-ui data-instance="/pg/programs/web/app-instance.html" data-wasm="/pg/pocketjs.wasm" data-bundle="/pg/home/pocketui-main.js" data-pak="/pg/home/pocketui-main.pak">
+    <div class="rz-bar">
+      <div class="seg-bar" role="group" aria-label="Screen size">
+        <button type="button" data-rz-size="480x272">PSP</button>
+        <button type="button" data-rz-size="400x240">3DS</button>
+        <button type="button" data-rz-size="640x360">PS3</button>
+        <button type="button" data-rz-size="340x520">Tall</button>
+        <button type="button" data-rz-size="1040x520">Desktop</button>
+      </div>
+      <div class="seg-bar rz-themes" role="group" aria-label="Theme">
+        <button class="on" type="button" aria-pressed="true" data-theme="pocket"><i style="background:#4a4262"></i>Pocket</button>
         <button type="button" aria-pressed="false" data-theme="classic"><i style="background:#c0c0c0"></i>Classic 98</button>
         <button type="button" aria-pressed="false" data-theme="xp"><i style="background:#2a63d6"></i>XP</button>
         <button type="button" aria-pressed="false" data-theme="aqua"><i style="background:linear-gradient(#8ec5ff,#2b7be4)"></i>Aqua</button>
       </div>
-      <pre class="snip"><span class="kw">import</span> { mountPocketUI } <span class="kw">from</span> <span class="str">"@pocketjs/framework/ui"</span>;</pre>
     </div>
-    <div class="stage" data-theme-stage>
-      <img class="on" data-theme="pocket" src="/assets/home/ui-pocket.webp" alt="The PocketUI gallery in the Pocket theme" width="1280" height="720">
-      <img data-theme="classic" src="/assets/home/ui-classic.webp" alt="The PocketUI gallery in the Classic 98 theme" width="1280" height="720" loading="lazy">
-      <img data-theme="xp" src="/assets/home/ui-xp.webp" alt="The PocketUI gallery in the XP theme" width="1280" height="720" loading="lazy">
-      <img data-theme="aqua" src="/assets/home/ui-aqua.webp" alt="The PocketUI gallery in the Aqua theme" width="1280" height="720" loading="lazy">
+    <div class="rz-area">
+      <div class="rz-frame" data-rz-frame>
+        <i></i><i></i><i></i>
+        <div class="rz-screen" data-theme-stage>
+          <img class="on" data-theme="pocket" src="/assets/home/ui-pocket.webp" alt="The PocketUI gallery in the Pocket theme" width="1280" height="720" loading="lazy">
+          <img data-theme="classic" src="/assets/home/ui-classic.webp" alt="The PocketUI gallery in the Classic 98 theme" width="1280" height="720" loading="lazy">
+          <img data-theme="xp" src="/assets/home/ui-xp.webp" alt="The PocketUI gallery in the XP theme" width="1280" height="720" loading="lazy">
+          <img data-theme="aqua" src="/assets/home/ui-aqua.webp" alt="The PocketUI gallery in the Aqua theme" width="1280" height="720" loading="lazy">
+          <canvas data-rz-canvas hidden role="img" aria-label="The PocketUI gallery, running live"></canvas>
+        </div>
+        <button class="rz-grip" type="button" data-rz-grip hidden aria-label="Resize the screen. Arrow keys change its width and height."></button>
+      </div>
     </div>
+    <p class="sz-tag" aria-hidden="true"><b data-rz-label>760 × 428</b></p>
   </div>
 </div></section>
 
 <section class="s" id="deterministic"><div class="wrap">
-  <div class="kick">04 · Built for the Agent Era</div>
-  <h2>Deterministic by construction.<br>Even <code>setTimeout(100)</code> never flakes.</h2>
+  <div class="kick">04 · One Clock</div>
+  <h2>Deterministic by construction.<br><span class="gild">Even <code>setTimeout(100)</code> never flakes.</span></h2>
   <p class="intro">Every input, timer, and render ticks on one virtual clock. In PocketJS, <code>setTimeout(100)</code> and async callbacks advance strictly with frame count—never wall-clock jitter—giving CI and AI coding agents a UI runtime that cannot flake.</p>
 
   <div class="split2">
     <div class="vis-card">
-      <div class="vis-head">
-        <h3>60 Runs, Two Clocks</h3>
-        <span class="chip c">setTimeout(100) → 0% flake</span>
-      </div>
+      <div class="vis-kick">60 runs, two clocks</div>
+      <h3>A wall clock scatters. A virtual clock lands.</h3>
       <p class="vis-sub">Against a wall clock, <code>setTimeout(100)</code> and awaited callbacks scatter across 22 frames (9/60 pass). On PocketJS's virtual clock, every run lands on frame 144—60/60 exact.</p>
-      <svg viewBox="0 0 560 215" style="width:100%;height:auto;margin-top:14px" font-family="ui-monospace,monospace" aria-label="60 runs timing comparison: wall-clock scatters across 22 frames while PocketJS virtual clock hits frame 144 on all 60 runs">
+      <svg viewBox="0 0 560 215" style="width:100%;height:auto;margin-top:14px" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" aria-label="60 runs timing comparison: wall-clock scatters across 22 frames while PocketJS virtual clock hits frame 144 on all 60 runs">
         <rect x="4" y="4" width="268" height="206" rx="12" fill="#0d0c12" stroke="rgba(255,95,158,.3)"/>
         <text x="138" y="26" text-anchor="middle" fill="#f6f3fb" font-size="11.5" font-weight="700">Wall-clock · 9/60 pass</text>
         <g fill="#ff5f9e" opacity=".88">
@@ -235,8 +264,8 @@
 
     <div class="vis-card vis-col vis-det">
       <div>
-        <span class="chip y">DETERMINISTIC WASM HARNESS</span>
-        <h3 style="margin-top:14px;font-size:26px">Drive, replay, and diff every frame in CI or an agent loop.</h3>
+        <div class="vis-kick">Deterministic WASM harness</div>
+        <h3 style="font-size:26px">Drive, replay, and diff every frame in CI or an agent loop.</h3>
         <p class="vis-sub">Built on the virtual clock and headless WASM simulator. Input tapes reproduce exact layout trees, pixel buffers, and async timer boundaries across macOS, Linux, and CI without a browser or GPU.</p>
       </div>
       <div class="det-metrics">
@@ -447,8 +476,8 @@
 <div class="wrap" id="start"><section class="start">
   <div>
     <div class="kick">Get started</div>
-    <h2>One runtime. Your framework. Any screen.</h2>
-    <p class="intro">Scaffold a SolidJS project out of the box—or bring any other framework through the Adapter SDK.</p>
+    <h2>One runtime. Your framework. <span class="any" data-any>Any screen.<i></i><i></i><i></i><i></i><em data-any-tag aria-hidden="true">480 × 272</em></span></h2>
+    <p class="intro">Scaffold a SolidJS project out of the box, or seat any other framework through the Adapter SDK.</p>
     <div class="ctas" style="justify-content:flex-start"><a class="btn pri" href="/docs/getting-started/">Read the guide</a><a class="btn" href="https://github.com/pocket-nexus/pocketjs" target="_blank" rel="noreferrer"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17 4.7 18 5 18 5c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5z"/></svg>Star on GitHub</a></div>
   </div>
   <pre><i>$</i> bun add -g @pocketjs/cli
