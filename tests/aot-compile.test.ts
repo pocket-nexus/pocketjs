@@ -200,7 +200,7 @@ import {label} from './App';
   test.each([
     { framework: "solid", entry: "main.tsx", view: "app.tsx", wobble: "app.tsx:7:17" },
     { framework: "vue-vapor", entry: "main.ts", view: "App.vue", wobble: "App.vue:9:11" },
-  ] as const)("the $framework guest build and compile --aot admit the same class literals under the app theme", async ({ framework, entry, view, wobble }) => {
+  ] as const)("the $framework guest build and compile --aot bake the class literals of the app theme", async ({ framework, entry, view, wobble }) => {
     const project = temporary();
     try {
       writeFileSync(join(project, "pocket.host.json"), JSON.stringify({
@@ -252,9 +252,15 @@ import { count } from "./App";
       expect(built.output).toContain("2 baked timeline(s)");
       const generated = await compile(...aot);
       expect(generated.status, generated.output).toBe(0);
-      // An animation no theme defines is unsupported in both builds, reported at its literal.
+      // An animation no theme defines is an admission error, reported at its literal. A Solid guest
+      // build admits no AOT subset: it names the literal and builds.
       writeFileSync(join(project, view), source(`\n    <View class="w-8 h-8 animate-wobble" />`));
-      for (const args of [guest, aot]) {
+      if (framework === "solid") {
+        const reported = await compile(...guest);
+        expect(reported.status, reported.output).toBe(0);
+        expect(reported.output).toContain("animate-wobble");
+      }
+      for (const args of framework === "solid" ? [aot] : [guest, aot]) {
         const rejected = await compile(...args);
         expect(rejected.status).not.toBe(0);
         expect(rejected.output).toContain(`${wobble}: error: Unsupported class literal "w-8 h-8 animate-wobble"`);

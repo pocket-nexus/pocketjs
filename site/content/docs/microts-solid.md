@@ -42,12 +42,10 @@ A TSX native build uses the `build` subcommand; `check` runs admission without
 generating Rust. The earlier cartridge compiler is maintained in a
 [separate repository](https://github.com/pocket-nexus/pocket-vapor).
 
-An app opts its browser and guest builds into admission with
-`app: { framework: "solid", aot: true }` in `pocket.host.config.ts`. The build
-driver registers those settings for the application directory
-(`registerApplication` in `microts/compiler/aot-model-config.ts`), and the
-checker follows imports from the registered entry before the transform cache
-is read.
+An app declares its AOT views with `app: { framework: "solid", aot: true }` in
+`pocket.host.config.ts`. `pocket compile --aot` and `check` admit the component
+graph from the registered entry. Browser and guest builds run the sources
+without that admission.
 Ordinary Solid apps use the framework and host APIs without the AOT
 view and model checks; see [execution modes](/docs/typescript-support/#execution-modes). Add
 `model: "compiled"` to compile model bodies; without it, AOT checks the

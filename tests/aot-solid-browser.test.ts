@@ -5,6 +5,7 @@ import { analyzeSolidAot } from "../microts/compiler/aot-solid-frontend.ts";
 import { checkSolidAotGraph, generateSolidAotMock, getSolidAotProgram, resolveSolidAotMock, resolveSolidAotModel } from "../microts/compiler/aot-solid-browser.ts";
 import { normalizeSolidAotSemantics } from "../microts/compiler/aot-solid-semantics.ts";
 import { jsxPlugin, transformFile } from "../framework/compiler/jsx-plugin.ts";
+import { referenceLowering } from "../microts/compiler/aot-reference.ts";
 import { registerApplication } from "../microts/compiler/aot-model-config.ts";
 import type { AotCompileError, AotDiagnostic, AotProgram } from "../microts/compiler/aot-ir.ts";
 
@@ -28,12 +29,12 @@ test("ordinary Solid basename imports do not opt into AOT admission", async () =
 test("admission traverses pure children and invalidates warm transforms on model changes", async () => {
   const source = imports + 'import { count } from "./App"; import Child from "./Child.tsx"; export default function App() { return <View><Text>{count()}</Text><Child /></View>; }';
   const root = fixture({ "main.tsx": main, "App.tsx": source, "App.d.ts": 'import type { Accessor } from "solid-js"; export declare const count: Accessor<string>;', "Child.tsx": imports + 'export default function Child() { return <Text>child</Text>; }' });
-  expect((await transformFile(resolve(root, "App.tsx"), source, "solid")).code).toContain("child");
+  expect((await transformFile(resolve(root, "App.tsx"), source, "solid", { lower: referenceLowering })).code).toContain("child");
   writeFileSync(resolve(root, "Child.tsx"), imports + 'export default function Child() { return <div />; }');
   expect(() => checkSolidAotGraph(resolve(root, "main.tsx"))).toThrow("not an imported host primitive");
   writeFileSync(resolve(root, "Child.tsx"), imports + 'export default function Child() { return <Text>child</Text>; }');
   writeFileSync(resolve(root, "App.d.ts"), 'import type { Accessor } from "solid-js"; export declare const count: Accessor<boolean>;');
-  await expect(transformFile(resolve(root, "App.tsx"), source, "solid")).rejects.toThrow("Boolean");
+  await expect(transformFile(resolve(root, "App.tsx"), source, "solid", { lower: referenceLowering })).rejects.toThrow("Boolean");
 });
 test("declaration previews create signals and resolve the whole graph through the standard build", async () => {
   const root = fixture({ "main.tsx": main, "App.tsx": imports + 'import { count, setCount } from "./App"; export default function App() { return <View focusable onPress={() => setCount(count() + 1)}><Text>{count()}</Text></View>; }', "App.d.ts": 'import type { Accessor, Setter } from "solid-js"; import type { i32 } from "@pocketjs/framework/solid/std"; export declare const count: Accessor<i32>; export declare const setCount: Setter<i32>;' });
@@ -57,7 +58,7 @@ test("a compiled application registered through a symbolic link bundles as from 
   symlinkSync(real, link, "dir");
   registerApplication({ directory: link, framework: "solid", aot: true, model: "compiled", entry: "main.tsx" });
   const bundle = async (root: string) => {
-    const result = await Bun.build({ entrypoints: [resolve(root, "main.tsx")], target: "browser", plugins: [jsxPlugin("solid", { entry: resolve(root, "main.tsx") })] });
+    const result = await Bun.build({ entrypoints: [resolve(root, "main.tsx")], target: "browser", plugins: [jsxPlugin("solid", { entry: resolve(root, "main.tsx"), lower: referenceLowering })] });
     expect(result.success, result.logs.map(String).join("\n")).toBe(true);
     return result.outputs[0]!.text();
   };

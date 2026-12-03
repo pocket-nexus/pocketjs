@@ -7,7 +7,7 @@ export type Join<T> = { kind: "done"; value: T } | { kind: "cancelled" };
 export type Wait =
   | { kind: "frames"; count: number }
   | { kind: "after"; ms: number }
-  | { kind: "until"; predicate: () => boolean }
+  | { kind: "until"; predicate: () => boolean; value?: () => unknown }
   | { kind: "join"; task?: TaskHandle; start?: () => TaskHandle; wrapped: boolean }
   | { kind: "service"; service: string; call: string; args: unknown[] }
   | { kind: "animate"; args: unknown[] }
@@ -21,7 +21,10 @@ export const join = <T>(task: PromiseLike<T>): PromiseLike<Join<T>> => awaitable
 export const all = <T extends readonly unknown[]>(members: { [K in keyof T]: PromiseLike<T[K]> }): PromiseLike<T> => awaitable({ kind: "all", members: members as unknown as Wait[] });
 type VoidToUndefined<T> = T extends void ? undefined : T;
 export const any = <const T extends readonly PromiseLike<unknown>[]>(members: T): PromiseLike<VoidToUndefined<Awaited<T[number]>>> => awaitable({ kind: "any", members: members as unknown as Wait[] });
-export function cancel(_fn: (...args: any[]) => Promise<unknown>): void { throw new Error("cancel requires the compiled model transform"); }
+const cancels = new WeakMap<Function, () => void>();
+export function bindTaskCancel(fn: Function, run: () => void): void { cancels.set(fn, run); }
+/** Compiled models call their task runtime; a task the guest runs as written is found by its function. */
+export function cancel(fn: (...args: any[]) => Promise<unknown>): void { cancels.get(fn)?.(); }
 export interface TaskHandle { id: TaskId; status: "live" | "done" | "cancelled"; value?: unknown }
 interface RegisteredWait { source: Wait; request?: RequestId; at?: number; members?: RegisteredWait[]; result?: unknown; ready?: boolean; cancelled?: boolean; released?: boolean; delivered?: boolean; reserved?: boolean; hostIssued?: boolean; cancel?: () => void }
 export interface TaskStep { next?: number; suspend?: Wait; bind?: number; result?: unknown; done?: boolean }
@@ -50,6 +53,8 @@ export function registerModelCommandHandler(handler: ModelCommandHandler): () =>
   const previous = commandHandler; commandHandler = handler;
   return () => { if (commandHandler === handler) commandHandler = previous; };
 }
+/** Runs after the view update, in emission order with the model's other commands. */
+export function queueModelCommand(command: () => void): void { commands.push(command); }
 /** The input bridge drains host requests after the view update. */
 export function drainModelCommands(): void { const queue = commands; commands = []; for (const command of queue) command(); }
 
@@ -180,7 +185,7 @@ export class ModelTasks {
     }
     if (source.kind === "frames") return { ready: this.frame >= wait.at! };
     if (source.kind === "after") return { ready: this.now >= wait.at! };
-    if (source.kind === "until") return { ready: source.predicate() };
+    if (source.kind === "until") return source.predicate() ? { ready: true, value: source.value?.() } : { ready: false };
     if (source.kind === "join") {
       const target = source.task!;
       if (target.status === "live") return { ready: false };

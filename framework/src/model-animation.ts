@@ -1,11 +1,11 @@
-import { animate as nativeAnimate, jump as nativeJump, type AnimateOptions } from "./anim.ts";
+import { animate as nativeAnimate, animationClass, installSlotAnimation, jump as nativeJump, type AnimateOptions } from "./anim.ts";
 import { getOps } from "./host.ts";
-import { deliverModelResult, registerModelCommandHandler, type RequestId } from "./model-tasks.ts";
+import { deliverModelResult, queueModelCommand, registerModelCommandHandler, type RequestId } from "./model-tasks.ts";
 import type { PropName } from "../../contracts/spec/spec.ts";
 import type { NodeSlot } from "./model-node-ref.ts";
 export { createNodeRef, type NodeSlot } from "./model-node-ref.ts";
 export type ModelAnimationResult = "ended" | "replaced" | "dropped";
-const pending = new Map<number, RequestId>();
+const pending = new Map<number, (result: ModelAnimationResult) => void>();
 
 export function installModelAnimationCommands(): void { registerModelCommandHandler((region, op, args, request) => {
   if (op === "log") { console.log(...args); return; }
@@ -18,11 +18,34 @@ export function installModelAnimationCommands(): void { registerModelCommandHand
   const id = nativeAnimate(node, args[1] as PropName, args[2] as number, args[3] as AnimateOptions | undefined);
   if (request) {
     if (id < 0) deliverModelResult(request, "dropped");
-    else pending.set(id, request);
+    else pending.set(id, result => deliverModelResult(request, result));
     return () => { pending.delete(id); };
   }
 }); }
 installModelAnimationCommands();
+
+// animate() and jump() on a node slot, called by a model the guest runs as
+// written: the slot's node exists once the view update has run.
+installSlotAnimation({
+  animate(slot, prop, to, opts) {
+    let result: ModelAnimationResult | undefined;
+    queueModelCommand(() => {
+      const id = slot.current ? nativeAnimate(slot.current, prop, to, opts) : -1;
+      if (id < 0) result = "dropped";
+      else if (animationClass === "still") result = "ended";
+      else if (getOps().takeAnimationCompletions) pending.set(id, value => { result = value; });
+    });
+    return {
+      kind: "until",
+      predicate() {
+        if (result === undefined && !getOps().takeAnimationCompletions) throw new Error("Host lacks model animation completions; rebuild the host with Model AOT support");
+        return result !== undefined;
+      },
+      value: () => result,
+    };
+  },
+  jump(slot, prop, value) { queueModelCommand(() => { if (slot.current) nativeJump(slot.current, prop, value); }); },
+});
 
 /** Called once at the input boundary, before readiness is frozen. */
 export function pollModelAnimations(): void {
@@ -31,9 +54,9 @@ export function pollModelAnimations(): void {
   if (!raw) return;
   const completions = JSON.parse(raw) as [number, number][];
   for (const [id, reason] of completions) {
-    const request = pending.get(id);
-    if (!request) continue;
+    const finish = pending.get(id);
+    if (!finish) continue;
     pending.delete(id);
-    deliverModelResult(request, reason === 0 ? "ended" : reason === 1 ? "replaced" : "dropped");
+    finish(reason === 0 ? "ended" : reason === 1 ? "replaced" : "dropped");
   }
 }

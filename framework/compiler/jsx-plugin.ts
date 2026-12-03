@@ -11,9 +11,9 @@ import { fileURLToPath } from "node:url";
 import { compileVueSfc } from "./vue-sfc-compile.ts";
 import { compilerPackageDirectory, findPackageDirectory, packageVersion } from "./runtime-packages.ts";
 import { pocketNexusCacheRoot } from "../../tools/targets/cache.ts";
-import { getSolidAotProgram, resolveSolidAotMock, resolveSolidAotModel } from "../../microts/compiler/aot-solid-browser.ts";
-import { normalizeSolidAotSemantics } from "../../microts/compiler/aot-solid-semantics.ts";
+import { resolveSolidAotMock, resolveSolidAotModel } from "../../microts/compiler/aot-solid-browser.ts";
 import { transformCompiledModel } from "../../microts/compiler/aot-model-build.ts";
+import { transformModelTasks } from "./task-transform.ts";
 import { exposeVaporFrameFlush } from "./vue-vapor-frame-flush.ts";
 import { checkVueAotSource, hasVueAotContract, resolveVueAotMock } from "../../microts/compiler/aot-browser.ts";
 import {
@@ -506,11 +506,16 @@ function transformOptions(framework: PocketFramework) {
   };
 }
 
+/** Rewrites a module before the framework transform. The MicroTS tests pass
+ *  the lowering that gives a guest the semantics of the generated Rust
+ *  (microts/compiler/aot-reference.ts); a shipped Solid guest has none. */
+export type SourceLowering = (source: string, path: string, entry?: string) => { source: string; classes?: readonly string[]; cache?: boolean };
+
 export async function transformFile(
   path: string,
   src: string,
   framework: PocketFramework,
-  options: { features?: BuildFeatures; entry?: string } = {},
+  options: { features?: BuildFeatures; entry?: string; lower?: SourceLowering } = {},
 ): Promise<TransformResult> {
   const isVueSfc = path.endsWith(".vue");
   if (isVueSfc && framework !== "vue-vapor") {
@@ -523,9 +528,10 @@ export async function transformFile(
   // hash, so admission precedes the cache lookup on browser and guest builds.
   if (isVueSfc && hasVueAotContract(src, path)) checkVueAotSource(src, path);
   const written = src;
-  const solidAot = framework === "solid" && path.endsWith(".tsx") ? getSolidAotProgram(path, src, options.entry) : undefined;
-  if (solidAot) src = normalizeSolidAotSemantics(src, path, solidAot);
-  src = transformCompiledModel(src, path, options.entry) ?? src;
+  const lowered = options.lower?.(src, path, options.entry);
+  if (lowered) src = lowered.source;
+  else if (framework === "solid") src = transformModelTasks(src, path) ?? src;
+  else src = transformCompiledModel(src, path, options.entry) ?? src;
   // A lowering above rewrote the text, so the collector's positions are not the file's.
   const positionsHold = src === written;
   const key = await hashKey(path, src, framework, options.features);
@@ -533,7 +539,7 @@ export async function transformFile(
   const cached = (await Bun.file(cacheFile).json().catch(() => null)) as CacheEntry | null;
   // SFC output also depends on imported props and declaration modules. Their
   // contents are outside this per-file hash, including on pure child views.
-  if (!isVueSfc && !solidAot && cached && typeof cached.code === "string") {
+  if (!isVueSfc && lowered?.cache !== false && cached && typeof cached.code === "string") {
     return {
       code: cached.code,
       classStrings: cached.classStrings,
@@ -544,7 +550,7 @@ export async function transformFile(
 
   if (isVueSfc) {
     const result = compileVueSfc(src, path, { stripTypes: true, checkedAot: true });
-    const collected: Collected = { classStrings: solidAot ? Object.keys(solidAot.styles.ids) : [], textCodepoints: new Set(), literalSites: [] };
+    const collected: Collected = { classStrings: [], textCodepoints: new Set(), literalSites: [] };
     const transformed = await transformAsync(result.code, {
       filename: path,
       presets: [],
@@ -576,7 +582,7 @@ export async function transformFile(
     };
   }
 
-  const collected: Collected = { classStrings: solidAot ? Object.keys(solidAot.styles.ids) : [], textCodepoints: new Set(), literalSites: [] };
+  const collected: Collected = { classStrings: [...lowered?.classes ?? []], textCodepoints: new Set(), literalSites: [] };
   const opts = transformOptions(framework);
   const plugins = [
     ...(options.features === undefined ? [] : [makeFeatureFolder(options.features)]),
@@ -636,6 +642,7 @@ export function jsxPlugin(
     generatedStyles?: string;
     /** `app.alias`: package specifiers resolved as others, from the entry's directory. */
     alias?: Readonly<Record<string, string>>;
+    lower?: SourceLowering;
   } = {},
 ): BunPlugin {
   return {
@@ -735,12 +742,12 @@ export function jsxPlugin(
         if (framework === "vue-vapor" && args.path === opts.entry) {
           src = `import "@pocketjs/framework/prelude";\n${src}`;
         }
-        const { code } = await transformFile(args.path, src, framework, { features: opts.features, entry: opts.entry });
+        const { code } = await transformFile(args.path, src, framework, { features: opts.features, entry: opts.entry, lower: opts.lower });
         return { contents: code, loader: "js" };
       });
       build.onLoad({ filter: /\.vue$/ }, async (args) => {
         const src = await Bun.file(args.path).text();
-        const { code } = await transformFile(args.path, src, framework, { features: opts.features, entry: opts.entry });
+        const { code } = await transformFile(args.path, src, framework, { features: opts.features, entry: opts.entry, lower: opts.lower });
         return { contents: code, loader: "js" };
       });
     },

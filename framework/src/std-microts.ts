@@ -92,6 +92,11 @@ export function __colorText(value: Color | undefined, missing = ""): string {
 // usize converts as u32 on every target. Called directly, a conversion treats
 // a value with a fraction as a float; compiled models pass the static type.
 function integerConversion(value: number, bits: number, signed: boolean, float = !Number.isInteger(value)): number {
+  if (bits <= 32) {
+    // A value the type holds converts to itself, without a BigInt.
+    const held = signed ? value << 32 - bits >> 32 - bits : value << 32 - bits >>> 32 - bits;
+    if (held === value) return float && signed ? value : held;
+  }
   if (float) {
     if (Number.isNaN(value)) return 0;
     const limit = 2 ** (signed ? bits - 1 : bits);
