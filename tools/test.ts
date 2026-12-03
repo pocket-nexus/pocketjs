@@ -253,6 +253,7 @@ const SUITE: readonly Stage[] = [
       "tests/aot-vue-frontend.test.ts",
       "tests/aot-solid-frontend.test.ts",
       "tests/aot-solid-browser.test.ts",
+      "tests/guest-model.test.ts",
       "tests/aot-constant-contracts.test.ts",
       "tests/aot-codegen.test.ts",
       "tests/aot-differential.test.ts",

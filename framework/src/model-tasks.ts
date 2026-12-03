@@ -1,5 +1,7 @@
 import { copy, type ModelRegion } from "./model-reactive.ts";
 import { virtualFrame, virtualNow } from "./clock.ts";
+import { awaitable, resetGuestTaskClock, resumeGuestTasks } from "./guest-tasks.ts";
+export { cancel } from "./guest-tasks.ts";
 
 export interface TaskId { region: number; function: number; call: number }
 export interface RequestId { task: TaskId; wait: number; member: number }
@@ -7,13 +9,12 @@ export type Join<T> = { kind: "done"; value: T } | { kind: "cancelled" };
 export type Wait =
   | { kind: "frames"; count: number }
   | { kind: "after"; ms: number }
-  | { kind: "until"; predicate: () => boolean }
+  | { kind: "until"; predicate: () => boolean; value?: () => unknown }
   | { kind: "join"; task?: TaskHandle; start?: () => TaskHandle; wrapped: boolean }
   | { kind: "service"; service: string; call: string; args: unknown[] }
   | { kind: "animate"; args: unknown[] }
   | { kind: "all" | "any"; members: (Wait | (() => Wait))[] };
 type Awaitable<T> = PromiseLike<T> & Wait;
-const awaitable = <T>(wait: Wait): Awaitable<T> => wait as Awaitable<T>;
 export const frames = (count: number): Awaitable<void> => awaitable({ kind: "frames", count });
 export const after = (ms: number): Awaitable<void> => awaitable({ kind: "after", ms });
 export const until = (predicate: () => boolean): Awaitable<void> => awaitable({ kind: "until", predicate });
@@ -21,7 +22,6 @@ export const join = <T>(task: PromiseLike<T>): PromiseLike<Join<T>> => awaitable
 export const all = <T extends readonly unknown[]>(members: { [K in keyof T]: PromiseLike<T[K]> }): PromiseLike<T> => awaitable({ kind: "all", members: members as unknown as Wait[] });
 type VoidToUndefined<T> = T extends void ? undefined : T;
 export const any = <const T extends readonly PromiseLike<unknown>[]>(members: T): PromiseLike<VoidToUndefined<Awaited<T[number]>>> => awaitable({ kind: "any", members: members as unknown as Wait[] });
-export function cancel(_fn: (...args: any[]) => Promise<unknown>): void { throw new Error("cancel requires the compiled model transform"); }
 export interface TaskHandle { id: TaskId; status: "live" | "done" | "cancelled"; value?: unknown }
 interface RegisteredWait { source: Wait; request?: RequestId; at?: number; members?: RegisteredWait[]; result?: unknown; ready?: boolean; cancelled?: boolean; released?: boolean; delivered?: boolean; reserved?: boolean; hostIssued?: boolean; cancel?: () => void }
 export interface TaskStep { next?: number; suspend?: Wait; bind?: number; result?: unknown; done?: boolean }
@@ -50,6 +50,8 @@ export function registerModelCommandHandler(handler: ModelCommandHandler): () =>
   const previous = commandHandler; commandHandler = handler;
   return () => { if (commandHandler === handler) commandHandler = previous; };
 }
+/** Runs after the view update, in emission order with the model's other commands. */
+export function queueModelCommand(command: () => void): void { commands.push(command); }
 /** The input bridge drains host requests after the view update. */
 export function drainModelCommands(): void { const queue = commands; commands = []; for (const command of queue) command(); }
 
@@ -211,7 +213,7 @@ export class ModelTasks {
 }
 /** Reset the boundary when a host starts a fresh application clock. */
 export function resetModelTaskClock(): void {
-  lastBoundary = undefined;
+  lastBoundary = undefined; resetGuestTaskClock();
   for (const runtime of taskRuntimes) runtime.resetClock();
 }
 /** Region cleanup cancels host requests before another frame can run. */
@@ -220,6 +222,7 @@ export function disposeModelTasks(region: ModelRegion): void {
 }
 export function resumeModelTasks(frame = virtualFrame() + 1, now = virtualNow() * 1000): void {
   lastBoundary = { frame, now };
+  resumeGuestTasks(frame, now);
   if (taskRuntimes.size === 0 && deliveries.length === 0) return;
   const incoming = deliveries; deliveries = [];
   const values = new Map<string, unknown>();

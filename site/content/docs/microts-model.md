@@ -3,8 +3,7 @@
 **Model AOT compiles the basename TypeScript model into a Rust implementation
 of the generated view-model trait.** Solid TSX and Vue views retain their
 View IR boundary. **The supported application source is TypeScript.** Browser
-and QuickJS builds lower that source into an engine bundle with the framework
-reaction scheduler and task state machines. JavaScript is the bundle format.
+and QuickJS builds run that source as written. JavaScript is the bundle format.
 
 The [TypeScript support reference](/docs/typescript-support/) defines the
 compiled model syntax, its differences from view expressions, and current

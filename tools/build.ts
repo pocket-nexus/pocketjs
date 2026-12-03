@@ -1,5 +1,6 @@
 import { registerAppSettings, registerSourceApplication, resolveSourceEntry, sourceApplication, sourceOutputName } from "./source-app.ts";
-import { resolveSolidAotModel } from "../microts/compiler/aot-solid-browser.ts";
+import { resolveModelPath } from "../framework/compiler/model-path.ts";
+import { modelPreviews } from "../microts/compiler/aot-previews.ts";
 import { modelConfiguration, registerApplication, setApplicationAnimation } from "../microts/compiler/aot-model-config.ts";
 import { loadHostConfig } from "./profile-resolver.ts";
 import { BuildInputs } from "../framework/compiler/build-inputs.ts";
@@ -150,8 +151,8 @@ if (planPath) {
     throw new Error("PocketJS build: --framework cannot override a ResolvedBuildPlan");
   }
   appArg = resolvePath(projectRoot, buildPlan.app.entry);
-  // Model lowering consults the registered application settings before
-  // transform caching. With --config the application is registered from its
+  // The previews of declaration-only models (microts/compiler/aot-previews.ts)
+  // consult the registered application settings. With --config the application is registered from its
   // host config, and a frozen plan must match it; without one, the plan's
   // settings are the application's.
   if (configPath) {
@@ -269,8 +270,10 @@ function resolveImport(fromFile: string, spec: string): string | null {
     return exported && /\.tsx?$/.test(exported) ? exported : null;
   }
   if (!spec.startsWith("./") && !spec.startsWith("../") && !spec.startsWith("/")) return resolveSourcePackage(fromFile, spec);
-  const model = framework === "solid" ? resolveSolidAotModel(fromFile, spec, entry) : undefined;
-  if (model) return model.endsWith(".d.ts") ? null : model;
+  const model = framework === "solid" ? resolveModelPath(fromFile, spec) : undefined;
+  if (model) return model;
+  // A preview stands in for a declaration-only model in pass 2.
+  if (framework === "solid" && modelPreviews.resolve(fromFile, spec, entry)) return null;
   let resolved: string;
   try {
     resolved = Bun.resolveSync(spec, dirname(fromFile));
@@ -309,7 +312,7 @@ const visited = new Set<string>();
 async function walk(file: string): Promise<void> {
   if (visited.has(file)) return;
   visited.add(file);
-  // Sources another application owns compile with its model settings.
+  // Sources another application owns are previewed with its settings.
   const owner = await registerSourceApplication(file);
   owner?.dependencies.forEach(path => buildInputs.add(path));
   // Never scan the compiled-styles module: its literals ARE the compiled
@@ -345,8 +348,8 @@ for (const layer of layerFlags) {
   if (!existsSync(layer)) throw new Error(`PocketJS build: --layer names ${layer}, which is not a file`);
   systemLayers.push(layer);
 }
-// Pass 1 admits an AOT application's Solid views, which compiles their class
-// literals; they bake with the theme and tick rate of this build's style table.
+// A preview analyzes its view, which compiles the view's class literals; they
+// bake with the theme and tick rate of this build's style table.
 const application = modelConfiguration(entry).directory;
 if (application) setApplicationAnimation(application, { theme: appContent.theme, tickHz });
 await walk(entry);
@@ -633,6 +636,7 @@ const result = await Bun.build({
     features: buildPlan?.features,
     generatedStyles,
     alias: buildPlan?.app.alias,
+    previews: modelPreviews,
   })],
 });
 if (!result.success) {
