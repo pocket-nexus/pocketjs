@@ -259,16 +259,32 @@ contracts and build tools are maintained in this repository; see
 | iOS, current | NativeScript host | [#256](https://github.com/pocket-nexus/pocketjs/pull/256) |
 | macOS | Metal widgets | [`programs/macos-widget`](./programs/macos-widget/) |
 | Symbian Belle | Qt, GLES2 | [Symbian wanted a frame function](https://pocketjs.pocket.nexus/blog/pocketjs-on-symbian/) |
+| BlackBerry 10 | QNX, native | [A Square Screen and a Dead Signing Server](https://pocketjs.pocket.nexus/blog/blackberry-classic/) |
+| iPhone OS 3.1.3 | ARMv6, UIKit host in C | [No Shaders, No Objective-C](https://pocketjs.pocket.nexus/blog/pocketjs-on-the-first-iphone/) |
+| Windows CE 6 | Win32, GDI | [From Message Pump to Multitouch](https://pocketjs.pocket.nexus/blog/pocketjs-on-windows-ce/) |
 | PocketBook e-ink | inkview, partial refresh | [#172](https://github.com/pocket-nexus/pocketjs/pull/172) |
 | ESP-IDF 6.0/6.1 | P4 PPA or S3 software RGB565 | [ESP-IDF components](https://pocketjs.pocket.nexus/docs/esp-idf/) |
 | The browser | WebAssembly core | [Playground](https://pocketjs.pocket.nexus/playground/) |
 
 Devices it has booted on: **Sony PSP** (2004), **PS Vita** (2011),
-**iPod touch 4** (2010), **iPod touch 6** (2015),
-**Nokia E7** (2011),
+**iPhone** (2007), **iPod touch 4** (2010), **iPod touch 6** (2015),
+**Nokia E7** (2011), **Meizu M8** (2009), **BlackBerry Classic** (2014),
 **PocketBook reader** (e-ink), **ESP32-P4 devkit** (microcontroller) and
 **Mac** (Apple silicon). The Nintendo 3DS runs several of the applications in
 the next section.
+
+<table>
+<tr>
+<td align="center"><a href="https://pocketjs.pocket.nexus/blog/blackberry-classic/"><img src="./site/assets/blog/blackberry-classic-hero-720.png" height="300" alt="A real BlackBerry Classic on a desk, its square screen running the PocketJS Hero demo above the physical keyboard" /></a><br /><sub><b>BlackBerry Classic</b>, BlackBerry 10, 720×720. A photo of the phone.</sub></td>
+<td align="center"><a href="https://pocketjs.pocket.nexus/blog/pocketjs-on-the-first-iphone/"><img src="./site/assets/blog/iphone2g-device-gl-frame.png" height="300" alt="The PocketJS Hero demo at 320 by 480, headline 'JSX on ARMv6.', read off an original iPhone's framebuffer" /></a><br /><sub><b>iPhone</b> (2007), 320×480. Read back off the phone's framebuffer.</sub></td>
+<td align="center"><a href="https://pocketjs.pocket.nexus/blog/pocketjs-on-windows-ce/"><img src="./site/assets/blog/meizu-m8-native-frame-480.png" height="300" alt="PocketJS on a Meizu M8 at its native 480 by 720 resolution" /></a><br /><sub><b>Meizu M8</b>, Windows CE 6, 480×720.</sub></td>
+</tr>
+<tr>
+<td align="center"><a href="https://pocketjs.pocket.nexus/blog/pocketjs-on-symbian/"><img src="./site/assets/blog/symbian-e7-hero-landscape.png" width="240" alt="The PocketJS Hero demo at the Nokia E7's native 640 by 360" /></a><br /><sub><b>Nokia E7</b>, Symbian Belle, 640×360.</sub></td>
+<td align="center"><a href="https://pocketjs.pocket.nexus/blog/pocketjs-on-ps-vita/"><img src="./site/assets/blog/vita-gallery-960.png" width="240" alt="The Gallery demo on PS Vita at 960 by 544: six procedural texture tiles with a controller-hint status bar" /></a><br /><sub><b>PS Vita</b>, 960×544.</sub></td>
+<td align="center"><a href="https://pocketjs.pocket.nexus/blog/introducing-pocketjs/"><img src="./assets/screenshots/settings.png" width="240" alt="A settings screen on a PSP: sound, vibration and brightness controls and a theme picker" /></a><br /><sub><b>Sony PSP</b>, 480×272.</sub></td>
+</tr>
+</table>
 
 The authoritative host and target inventory is
 [`contracts/spec/platforms.ts`](./contracts/spec/platforms.ts); each entry
@@ -281,6 +297,24 @@ the [Native contract](https://pocketjs.pocket.nexus/docs/native-contract/).
 A desktop shell on a dual-screen handheld, applets for every screen, a music
 player for a PSP. Each row links to the project, and some to the story of how it
 was built.
+
+<table>
+<tr>
+<td align="center"><a href="https://github.com/pocket-nexus/omarchy-pocket"><img src="./site/assets/home/omarchy-thor-tiles.webp" width="240" alt="Omarchy Pocket on an AYN Thor: a shell, an activity monitor, a clock and notes tiled on one screen" /></a><br /><sub><b>Omarchy Pocket</b>, tiled windows on an AYN Thor</sub></td>
+<td align="center"><a href="https://github.com/pocket-nexus/applets"><img src="./site/assets/home/omarchy-applets-169.webp" width="240" alt="Weather, Hacker News, GitHub and other applets tiled in Omarchy Pocket" /></a><br /><sub><b>Pocket Applets</b> in Omarchy Pocket</sub></td>
+<td align="center"><a href="https://github.com/pocket-nexus/pocket-lody"><img src="./site/assets/home/lody-pocket.webp" width="240" alt="Pocket Lody's session list and a coding-agent transcript in the Pocket theme" /></a><br /><sub><b>Pocket Lody</b>, a coding-agent client on PocketUI</sub></td>
+</tr>
+<tr>
+<td align="center"><a href="https://github.com/pocket-nexus/pocket-youtube"><img src="./site/assets/blog/pocket-youtube-results.png" width="240" alt="Pocket YouTube on a PSP: search results for psp with thumbnails, durations, titles and view counts" /></a><br /><sub><b>Pocket YouTube</b>, search results on a PSP</sub></td>
+<td align="center"><a href="https://github.com/pocket-nexus/pocket-figma"><img src="./site/assets/blog/figma-psp-fit.png" width="240" alt="Pocket Figma on a PSP: a design file's Welcome page fit to the screen at 8% zoom" /></a><br /><sub><b>Pocket Figma</b>, a 14,430-node file on a PSP</sub></td>
+<td align="center"><a href="https://www.obsoletesony.com/pspman"><img src="./site/assets/home/pspman.webp" width="240" alt="PSPMAN playing a track on a PSP" /></a><br /><sub><b>PSPMAN</b> by ObsoleteSony, on a PSP</sub></td>
+</tr>
+<tr>
+<td align="center"><a href="https://github.com/pocket-nexus/pocket-shell"><img src="./site/assets/home/tab5-home.webp" width="240" alt="Pocket Shell's home screen of app icons on an M5Stack Tab5" /></a><br /><sub><b>Pocket Shell</b> on an M5Stack Tab5</sub></td>
+<td align="center"><a href="https://github.com/pocket-nexus/applets"><img src="./site/assets/home/tab5-hn.webp" width="240" alt="The Hacker News applet's front page on an M5Stack Tab5" /></a><br /><sub><b>Hacker News applet</b> on an M5Stack Tab5</sub></td>
+<td align="center"><a href="https://pocketjs.pocket.nexus/blog/time-travel-devtools/"><img src="./site/assets/blog/devtools-panel-device.png" width="240" alt="The DevTools panel with the Header node pinned, next to the device screen with the same header highlighted" /></a><br /><sub><b>Pocket DevTools</b>, the inspector beside the device</sub></td>
+</tr>
+</table>
 
 | Project | Devices | What it is |
 | --- | --- | --- |
