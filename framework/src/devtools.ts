@@ -17,7 +17,7 @@ import type { TextEventRecord } from "./text-input.ts";
 import type { PointerRecord } from "./pointer.ts";
 import { ANALOG_CENTER } from "../../contracts/spec/spec.ts";
 import type { HostOps } from "./host.ts";
-import { rootMirror, setTreeMutationHook, type NodeMirror } from "./native-tree.ts";
+import { rootMirror, setTreeMutationHook, tagName, type NodeMirror } from "./native-tree.ts";
 import { getAuxiliarySurfaceRoots, hasAuxiliarySurface } from "./display.ts";
 
 export interface DevtoolsTransport {
@@ -868,14 +868,13 @@ function forEachTreeChild(node: NodeMirror, visit: (child: NodeMirror) => void):
 }
 
 function serializeNode(node: NodeMirror): TreeNodeJson {
-  const out: TreeNodeJson = { i: node.id, t: node.domTag ?? String(node.type) };
+  const out: TreeNodeJson = { i: node.id, t: node === rootMirror ? "root" : node.text === undefined ? tagName(node) : "#text" };
   if (node.debugName) out.n = node.debugName;
-  const cls = node.domAttrs?.class;
-  if (typeof cls === "string" && cls) out.c = cls;
+  if (node.class) out.c = node.class;
   if (node.text) out.x = node.text.length > 80 ? node.text.slice(0, 79) + "…" : node.text;
   const kids: TreeNodeJson[] = [];
   forEachTreeChild(node, (child) => {
-    if (child.domNodeType === 8) return; // comment anchors: invisible noise
+    if (child.anchor) return; // invisible noise
     kids.push(serializeNode(child));
   });
   if (kids.length) out.k = kids;

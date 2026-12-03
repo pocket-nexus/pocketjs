@@ -4,6 +4,7 @@
 // in which frame callbacks and deferred presses run.
 
 import type { DeferredPress } from "./input.ts";
+import { isConnected } from "./native-roots.ts";
 import type { NodeMirror } from "./native-tree.ts";
 
 export type FrameCallback = (buttons: number) => void;
@@ -48,6 +49,14 @@ export class FrameRegistry {
   }
 }
 
+/** Not a closure of `dispatchFrame`: one that calls itself is a reference cycle,
+ *  which would keep every frame's queue until the engine collects cycles. */
+function collect(node: NodeMirror, queued: ReadonlyMap<NodeMirror, (() => void)[]>, ordered: [NodeMirror, () => void][]): void {
+  const entries = queued.get(node);
+  if (entries) for (const invoke of entries) ordered.push([node, invoke]);
+  for (const child of node.children) collect(child, queued, ordered);
+}
+
 /**
  * One frame's input phase: gesture recognition (`beforeHooks`), the frozen
  * frame callbacks in registration order, then every deferred press — placed
@@ -85,17 +94,12 @@ export function dispatchFrame(
   const queued = pending;
   const roots = new Set<NodeMirror>();
   for (const node of queued.keys()) {
-    if (!(node as NodeMirror & { readonly isConnected: boolean }).isConnected) continue;
+    if (!isConnected(node)) continue;
     let root = node;
     while (root.parent) root = root.parent;
     roots.add(root);
   }
   const ordered: [NodeMirror, () => void][] = [];
-  const collect = (node: NodeMirror): void => {
-    const entries = queued.get(node);
-    if (entries) for (const invoke of entries) ordered.push([node, invoke]);
-    for (const child of node.children) collect(child);
-  };
-  for (const root of roots) collect(root);
+  for (const root of roots) collect(root, queued, ordered);
   for (const [node, invoke] of ordered) run(node, invoke);
 }

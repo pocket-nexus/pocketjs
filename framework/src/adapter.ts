@@ -56,6 +56,7 @@ import {
   type HostProps,
   type NodeMirror,
 } from "./native-tree.ts";
+import { installNativeDom } from "./native-dom.ts";
 import { getOverlayRoot, setOverlayRoot } from "./overlay.ts";
 import { mountAuxiliarySurface, unmountAuxiliarySurface } from "./display.ts";
 import { registerStyles, resolveStyle } from "./styles.ts";
@@ -349,6 +350,9 @@ export function mountAdapter(
     runSweep();
   };
 }
+
+// An adapter's framework may treat nodes as DOM nodes.
+installNativeDom();
 
 // Re-export the framework-neutral native tree, gestures, kinetics, animation,
 // clock, and host primitives so external adapters have one stable import root.

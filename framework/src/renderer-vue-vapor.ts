@@ -31,6 +31,9 @@ import {
   setStyleResolver,
   type NodeMirror,
 } from "./native-tree.ts";
+import { installNativeDom } from "./native-dom.ts";
+
+installNativeDom();
 
 const insertVaporBlock = vaporInsert as unknown as (
   block: unknown,

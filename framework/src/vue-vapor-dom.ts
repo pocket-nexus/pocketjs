@@ -9,6 +9,7 @@ import {
   setProp,
   type NodeMirror,
 } from "./native-tree.ts";
+import { installNativeDom } from "./native-dom.ts";
 
 interface TemplateLike {
   content: {
@@ -135,6 +136,7 @@ function installDomClass(
 }
 
 export function installVueVaporDom(): void {
+  installNativeDom();
   const g = globalThis as unknown as {
     document?: unknown;
     Node?: unknown;
