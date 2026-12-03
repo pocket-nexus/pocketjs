@@ -48,6 +48,14 @@ export class FrameRegistry {
   }
 }
 
+/** Not a closure of `dispatchFrame`: one that calls itself is a reference cycle,
+ *  which would keep every frame's queue until the engine collects cycles. */
+function collect(node: NodeMirror, queued: ReadonlyMap<NodeMirror, (() => void)[]>, ordered: [NodeMirror, () => void][]): void {
+  const entries = queued.get(node);
+  if (entries) for (const invoke of entries) ordered.push([node, invoke]);
+  for (const child of node.children) collect(child, queued, ordered);
+}
+
 /**
  * One frame's input phase: gesture recognition (`beforeHooks`), the frozen
  * frame callbacks in registration order, then every deferred press — placed
@@ -91,11 +99,6 @@ export function dispatchFrame(
     roots.add(root);
   }
   const ordered: [NodeMirror, () => void][] = [];
-  const collect = (node: NodeMirror): void => {
-    const entries = queued.get(node);
-    if (entries) for (const invoke of entries) ordered.push([node, invoke]);
-    for (const child of node.children) collect(child);
-  };
-  for (const root of roots) collect(root);
+  for (const root of roots) collect(root, queued, ordered);
   for (const [node, invoke] of ordered) run(node, invoke);
 }
