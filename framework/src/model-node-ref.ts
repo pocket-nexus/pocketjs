@@ -1,3 +1,4 @@
+import { isConnected, isNativeNode } from "./native-roots.ts";
 import type { NodeMirror } from "./native-tree.ts";
 
 /** A mount-owned node slot. The callable shape is accepted by both view renderers. */
@@ -13,7 +14,7 @@ export function createNodeRef(): NodeSlot {
   Object.defineProperties(slot, {
     __pocketNodeRef: { value: true },
     current: {
-      get: () => value && (value as NodeMirror & { isConnected?: boolean }).isConnected !== false ? value : null,
+      get: () => value && (isConnected(value) || !isNativeNode(value)) ? value : null,
       set: (node: NodeMirror | null) => {
         if (value) references.get(value)?.delete(slot);
         value = node;

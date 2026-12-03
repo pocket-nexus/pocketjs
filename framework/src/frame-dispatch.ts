@@ -4,6 +4,7 @@
 // in which frame callbacks and deferred presses run.
 
 import type { DeferredPress } from "./input.ts";
+import { isConnected } from "./native-roots.ts";
 import type { NodeMirror } from "./native-tree.ts";
 
 export type FrameCallback = (buttons: number) => void;
@@ -93,7 +94,7 @@ export function dispatchFrame(
   const queued = pending;
   const roots = new Set<NodeMirror>();
   for (const node of queued.keys()) {
-    if (!(node as NodeMirror & { readonly isConnected: boolean }).isConnected) continue;
+    if (!isConnected(node)) continue;
     let root = node;
     while (root.parent) root = root.parent;
     roots.add(root);

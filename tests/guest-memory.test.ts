@@ -4,7 +4,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { createRoot, createSignal, getOwner } from "solid-js";
 import { dispatchFrame } from "../framework/src/frame-dispatch.ts";
 import { installHost, type HostOps } from "../framework/src/host.ts";
-import { createElement, createTextNode, decorateNativeNode, insertNode, isNativeNode, type NodeMirror } from "../framework/src/native-tree.ts";
+import { adoptNativeRoot, createElement, decorateNativeNode, insertNode, isNativeNode, type NodeMirror } from "../framework/src/native-tree.ts";
 import { Image, View } from "../framework/src/primitives.ts";
 import { setStyleResolver } from "../framework/src/renderer.ts";
 
@@ -19,18 +19,29 @@ beforeEach(() => {
   setStyleResolver(name => name.length);
 });
 
-test("a native node owns its data; its DOM-shaped members are shared", () => {
-  const node = createElement("view") as NodeMirror & Record<string, any>, text = createTextNode("a") as NodeMirror & Record<string, any>;
-  expect(Object.getOwnPropertyNames(node).sort()).toEqual(["children", "domNodeType", "domTag", "id", "parent", "type"]);
-  expect(isNativeNode(node)).toBe(true);
-  node.appendChild(text);
-  expect([node.firstChild, node.lastChild, text.parentNode, text.nextSibling]).toEqual([text, text, node, null]);
-  expect([node.nodeName, text.nodeName, node.nodeType, text.nodeType, node.textContent]).toEqual(["VIEW", "#text", 1, 3, "a"]);
-  // A style object is a node's own.
-  node.style.cssText = "x";
-  expect((createElement("view") as any).style.cssText).toBeUndefined();
-  const plain = decorateNativeNode({ id: 90, type: 0, parent: null, children: [] }) as NodeMirror & Record<string, any>;
-  expect([isNativeNode(plain), plain.hasChildNodes()]).toEqual([true, false]);
+test("a native node of a Solid guest is its data", () => {
+  const node = createElement("view") as NodeMirror & Record<string, any>;
+  expect(Object.getOwnPropertyNames(node).sort()).toEqual(["children", "id", "parent", "type"]);
+  expect([isNativeNode(node), node.appendChild, node.firstChild]).toEqual([true, undefined, undefined]);
+  expect(isNativeNode(decorateNativeNode({ id: 90, type: 0, parent: null, children: [] }))).toBe(true);
+});
+
+test("Vue and the adapter SDK add the DOM-shaped members and fields", async () => {
+  // In a process of its own: the extension stays installed.
+  const script = `
+    import { installHost } from "./framework/src/host.ts";
+    import { createElement, createTextNode } from "./framework/src/adapter.ts";
+    let id = 1;
+    installHost({ ops: new Proxy({}, { get: (_, name) => name === "createNode" ? () => ++id : () => {} }), kind: "injected", target: "injected", strict: false });
+    const node = createElement("view"), text = createTextNode("a");
+    node.appendChild(text);
+    node.setAttribute("data-x", 1);
+    node.style.cssText = "x";
+    console.log(JSON.stringify([node.firstChild === text, text.parentNode === node, node.nodeName, text.nodeName, node.nodeType, text.domNodeType, node.textContent,
+      node.getAttribute("data-x"), node.cloneNode(true).textContent, createElement("view").style.cssText === undefined, Object.hasOwn(node, "appendChild")]));`;
+  const run = Bun.spawn([process.execPath, "--conditions=browser", "-e", script], { stdout: "pipe", stderr: "pipe" });
+  expect([await new Response(run.stderr).text(), JSON.parse(await new Response(run.stdout).text())])
+    .toEqual(["", [true, true, "VIEW", "#text", 1, 3, "a", "1", "a", true, false]]);
 });
 
 test("a component creates computations for its dynamic props only", () => {
@@ -61,9 +72,7 @@ test("dynamic and static props reach the host", () => {
 });
 
 test("deferred presses run in document order", () => {
-  const root = createElement("view"), first = createElement("view"), second = createElement("view");
-  Object.defineProperty(root, "isConnected", { value: true });
-  for (const node of [first, second]) Object.defineProperty(node, "isConnected", { value: true });
+  const root = adoptNativeRoot(70), first = createElement("view"), second = createElement("view");
   insertNode(root, first); insertNode(root, second);
   const order: string[] = [];
   dispatchFrame({ callbacks: [], placed: [[() => { order.push("second"); }, second], [() => { order.push("first"); }, first]] }, 0, (_node, invoke) => invoke());
