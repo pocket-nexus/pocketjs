@@ -38,6 +38,8 @@ import {
   resolveDocDemo,
   type DocDemo,
 } from "./doc-demos.ts";
+import { ROW, screenById } from "./screens/devices.ts";
+import { renderContenders, renderEmblem, renderGrail, renderPareto, renderRuntime } from "./arena/render.ts";
 import { emitSingleLodStagePackage } from "./stage-package.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname; // repo root
@@ -526,6 +528,13 @@ async function main() {
   for (const f of readdirSync(SITE + "assets/home/")) {
     if (/\.(?:webp|gif|mp4)$/.test(f)) copy(SITE + "assets/home/" + f, "assets/home/" + f);
   }
+  for (const f of readdirSync(SITE + "assets/home/screens/")) copy(SITE + "assets/home/screens/" + f, "assets/home/screens/" + f);
+  // The PocketUI gallery the homepage runs live (tools/site-build.ts builds it).
+  for (const f of ["pocketui-main.js", "pocketui-main.pak"]) {
+    const built = ROOT + "dist/home-apps/" + f;
+    if (!existsSync(built)) throw new Error(`Missing ${built}; run bun tools/site-build.ts`);
+    copy(built, "pg/home/" + f);
+  }
 
   // 6b. /for/ use-case pages: the shared header and footer around each fragment.
   for (const page of FOR_PAGES) {
@@ -591,12 +600,29 @@ function fillSlot(html: string, slot: string, value: string): string {
   return html.replace(slot, () => value);
 }
 
+/** The devices section's row: every screen at 58 CSS px to the inch, so the
+ *  figures keep their physical proportions. The second copy closes the loop. */
+function renderScreenRow(): string {
+  const figures = (copy: boolean) => ROW.map((id) => {
+    const { name, px, inches, round } = screenById(id);
+    if (!px || !inches) throw new Error(`site/screens: ${id} stands in the row without px and inches`);
+    if (!existsSync(`${SITE}assets/home/screens/${id}.webp`)) throw new Error(`Missing screens/${id}.webp; run bun site/screens/render.ts ${id}`);
+    const scale = (inches * 58) / Math.hypot(px[0], px[1]);
+    const w = Math.round(px[0] * scale), h = Math.round(px[1] * scale);
+    return `<figure><img${round ? ' class="round"' : ""} src="/assets/home/screens/${id}.webp" alt="${copy ? "" : `The component on ${name}`}" width="${w}" height="${h}" loading="lazy"><figcaption>${name} <span>${inches}″</span></figcaption></figure>`;
+  }).join("");
+  return `<div class="scr-row"><div class="scr-track">${figures(false)}<div class="dup" aria-hidden="true">${figures(true)}</div></div></div>`;
+}
+
 function renderHome(): string {
   const raw = readFileSync(SITE + "home.html", "utf8");
   const slots = raw.split(SPONSOR_SLOT).length - 1;
   if (slots !== 1) throw new Error(`Expected ${SPONSOR_SLOT} exactly once in the homepage; found ${slots}`);
-  const body = fillSlot(fillSlot(raw.replace(SPONSOR_SLOT, () => renderSponsorGallery()),
-    "{{SITE_HEADER}}", siteHeader("home")), "{{SITE_FOOTER}}", siteFooter());
+  let body = fillSlot(fillSlot(raw.replace(SPONSOR_SLOT, () => renderSponsorGallery()),
+    "{{SITE_HEADER}}", siteHeader("home")), "{{SITE_FOOTER}}", siteFooter())
+    .replace("{{SCREEN_ROW}}", () => renderScreenRow());
+  const arena = { "{{ARENA_EMBLEM}}": renderEmblem, "{{ARENA_GRAIL}}": renderGrail, "{{ARENA_CONTENDERS}}": renderContenders, "{{ARENA_PARETO}}": renderPareto, "{{ARENA_RUNTIME}}": renderRuntime };
+  for (const [slot, render] of Object.entries(arena)) body = fillSlot(body, slot, render());
   const jsonLd = JSON.stringify({
     "@context": "https://schema.org",
     "@type": "SoftwareSourceCode",
