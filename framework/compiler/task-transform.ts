@@ -68,8 +68,10 @@ export function transformModelTasks(source: string, filename: string, framework:
   const declaration = (scope: { name: string; functions: string[] }) => ` const ${scope.name} = ${runtime}([${scope.functions.join(", ")}]);`;
   let head = `import { createModelTasks as ${runtime} } from "@pocketjs/framework/${framework}/reactive";`;
   for (const [block, scope] of scopes) if (ts.isSourceFile(block)) head += declaration(scope); else insert(block.getStart(ast) + 1, declaration(scope));
-  // Edits at one position keep the order they were added: the scope of a block inside a task follows the task's wrapper.
-  const ordered = edits.map((edit, index) => ({ ...edit, index })).sort((a, b) => a.at - b.at || a.index - b.index);
+  // At one position insertions precede the replaced token and keep the order they were added:
+  // the scope of a block inside a task follows the task's wrapper.
+  const ordered = edits.map((edit, index) => ({ ...edit, index }))
+    .sort((a, b) => a.at - b.at || Number(a.end > a.at) - Number(b.end > b.at) || a.index - b.index);
   let out = "", at = 0;
   for (const edit of ordered) { out += source.slice(at, edit.at) + edit.text; at = edit.end; }
   // One line, so that diagnostics keep their line numbers.

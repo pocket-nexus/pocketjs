@@ -15,6 +15,8 @@ const clock = () => boundary ?? { frame: virtualFrame(), now: virtualNow() * 100
 /** Virtual milliseconds at the last frame boundary. */
 export const taskTime = (): number => clock().now;
 const live = new Set<Task>();
+/** Errors no task or promise has received. The frame after the failure reports them. */
+const failures = new Map<Task, unknown>();
 export const liveTasks = (): number => live.size;
 
 /** A wait a task awaits. The prototype tells it from an application's object with a `kind`. */
@@ -29,7 +31,7 @@ export const awaitable = <T>(wait: Wait): PromiseLike<T> & Wait => Object.assign
 const thenable = (value: unknown): value is PromiseLike<unknown> => !!value && (typeof value === "object" || typeof value === "function") && typeof (value as PromiseLike<unknown>).then === "function";
 
 function poll(source: unknown): Poll {
-  if (source instanceof Task) { source.observed = true; return () => source.outcome(); }
+  if (source instanceof Task) return () => source.outcome();
   if (source instanceof Awaitable) {
     const wait = source as unknown as Wait, { frame, now } = clock();
     switch (wait.kind) {
@@ -62,8 +64,6 @@ function poll(source: unknown): Poll {
 
 export class Task implements PromiseLike<any> {
   status: "live" | "done" | "failed" | "cancelled" = "live";
-  /** Another task or a promise receives this one's error. */
-  observed = false;
   private result: unknown;
   private wait?: Poll;
   /** The body returned the value the task waits for. */
@@ -80,9 +80,8 @@ export class Task implements PromiseLike<any> {
       this.running = true;
       try { step = resume(); }
       catch (error) {
-        if (this.status !== "live") return;
-        this.settle("failed", error);
-        if (!this.observed) throw error;
+        failures.set(this, error);
+        if (this.status === "live") this.settle("failed", error);
         return;
       } finally { this.running = false; }
       if (this.status !== "live") { this.body.return(undefined); return; }
@@ -108,7 +107,7 @@ export class Task implements PromiseLike<any> {
   }
 
   outcome(): Outcome {
-    if (this.status === "failed") throw this.result;
+    if (this.status === "failed") { failures.delete(this); throw this.result; }
     return this.status === "live" ? undefined : this.status === "cancelled" ? "cancelled" : { value: this.result };
   }
 
@@ -127,25 +126,25 @@ export class Task implements PromiseLike<any> {
   }
 
   then<A, B>(done?: ((value: any) => A | PromiseLike<A>) | null, failed?: ((error: any) => B | PromiseLike<B>) | null): Promise<A | B> {
-    this.observed = true;
     return new Promise<any>((resolve, reject) => {
-      const settle = () => { if (this.status === "done") resolve(this.result); else if (this.status === "failed") reject(this.result); };
+      const settle = () => { if (this.status === "done") resolve(this.result); else if (this.status === "failed") { failures.delete(this); reject(this.result); } };
       if (this.status === "live") this.listeners.push(settle); else settle();
     }).then(done, failed);
   }
 }
 
-/** Runs at the start of a frame. Every wait is read before a task runs; a
- *  task's error ends the frame after the others have run. */
+/** Runs at the start of a frame. Every wait is read before a task runs. An
+ *  error nothing has received since the frame before ends the frame after the
+ *  tasks have run. */
 export function resumeGuestTasks(frame: number, now: number): void {
   boundary = { frame, now };
-  if (!live.size) return;
-  const ready = [...live].flatMap(task => task.ready() ?? []);
-  let failure: { error: unknown } | undefined;
-  for (const run of ready) try { run(); } catch (error) { failure ??= { error }; }
-  if (failure) throw failure.error;
+  if (!live.size && !failures.size) return;
+  const earlier = [...failures.keys()], ready = [...live].flatMap(task => task.ready() ?? []);
+  for (const run of ready) run();
+  const unreceived = earlier.filter(task => failures.has(task)).map(task => { const error = failures.get(task); failures.delete(task); return error; });
+  if (unreceived.length) throw unreceived[0];
 }
-export function resetGuestTaskClock(): void { boundary = undefined; }
+export function resetGuestTaskClock(): void { boundary = undefined; failures.clear(); }
 /** The application's unmount cancels the tasks no component owns. */
 export function cancelRootTasks(): void { for (const task of [...live]) if (!task.owned) task.cancel(); }
 

@@ -246,17 +246,32 @@ export const other = async () => { log.push(await last() === shared); };`);
   expect(module.log).toEqual([true]);
 });
 
-test("an error in one task reaches the frame after the other tasks have run", async () => {
-  const { module, step } = await load("errors", `import { frames } from "@pocketjs/framework/solid/std";
+test("an error no one receives reaches the next frame after the other tasks have run", async () => {
+  const { module, step } = await load("errors", `import { cancel, frames } from "@pocketjs/framework/solid/std";
 export const log: string[] = [];
+export async function early(): Promise<void> { throw new Error("early"); }
+export async function parent(): Promise<void> { await bad(); }
+export function stopParent(): void { cancel(parent); }
+export async function quits(): Promise<void> { await frames(1); cancel(quits); throw new Error("after cancel"); }
 export async function bad(): Promise<void> { await frames(1); throw new Error("bad task"); }
 export async function good(): Promise<void> { for (let i = 0; i < 9; i++) { await frames(1); log.push("good"); } }
 export function press(): void { async function go(): Promise<void> { await frames(1); log.push("go"); } go(); }`);
   module.bad(); module.good();
-  expect(() => step()).toThrow("bad task");
-  expect(module.log).toEqual(["good"]);
   step();
+  expect(() => step()).toThrow("bad task");
   expect(module.log).toEqual(["good", "good"]);
+  step();
+  expect(module.log).toEqual(["good", "good", "good"]);
+  // A call returns before its error is reported, as a plain async function's does.
+  module.early(); module.log.push("after");
+  expect(() => step()).toThrow("early");
+  // The task that awaited the failing one is gone.
+  module.parent(); module.stopParent(); step();
+  expect(() => step()).toThrow("bad task");
+  module.quits();
+  step();
+  expect(() => step()).toThrow("after cancel");
+  step();
   // A function declared inside another has a task per call, and none of them stays behind.
   module.log.length = 0; module.cancelRootTasks();
   for (let i = 0; i < 50; i++) module.press();
@@ -294,6 +309,11 @@ test("the rewrite is limited to modules that import a frame wait", () => {
   const ordinary = 'export async function load() { return await fetch("x"); }';
   expect(transformModelTasks(ordinary, "/virtual/a.ts", "solid")).toBeUndefined();
   expect(transformModelTasks(`import type { frames } from "@pocketjs/framework/solid/std";${ordinary}`, "/virtual/a.ts", "solid")).toBeUndefined();
+  // No space after a brace: the rewrite's insertions and replacements share a position.
+  for (const tight of ["export function make() {async function go() { await frames(1); } return go; }", "export async function outer() {await frames(1); async function inner() { await frames(1); } await inner(); }"]) {
+    const output = transformModelTasks(`import { frames } from "@pocketjs/framework/solid/std";\n${tight}`, "/virtual/a.ts", "solid")!;
+    expect(new Bun.Transpiler({ loader: "ts" }).transformSync(output)).not.toMatch(/\basync\b|\bawait\b/);
+  }
   // Forms a generator cannot stand in for stay native.
   const wait = 'import { frames } from "@pocketjs/framework/solid/std";\n';
   for (const native of ["export const run = async () => { await frames(1); };", "export async function* run() { await frames(1); yield 1; }", "export async function run(list) { for await (const x of list) await frames(x); }"])
