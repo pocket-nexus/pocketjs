@@ -18,30 +18,28 @@ application options, and is the compiler's input:
 [--config=<pocket.host.config.ts>]`. See
 [Platform contracts](/docs/platform-contracts/) for the plan fields.
 
-**A Solid guest build compiles the model's TypeScript as written**, whatever
+**A guest build compiles the model's TypeScript as written**, whatever
 `app.aot` and `app.model` select for native builds. One rewrite precedes the
 JSX transformation: the `async` functions of a module that imports a frame wait
 become generators, and the frame loop resumes them
 (`framework/compiler/task-transform.ts`), so Promise microtasks do not schedule
-them. In a Vue build with `app.model: "compiled"`, model admission and lowering
-run before the transform-cache lookup, and the model's signals, memos, effects
-and tasks become calls into the framework model scheduler.
+them.
 
-**The compiler reads no file to find application settings.** Before a
+In a Solid build, an extensionless relative import that matches `app.ts` and
+`app.tsx` names `app.ts`, as in TypeScript's resolution.
+
+**The AOT frontends read no file to find application settings.** Before a
 compile, the build driver registers each application's `aot`, `model`,
 `recursionLimit`, `framework`, entry, theme and tick rate with
 `registerApplication` (`microts/compiler/aot-model-config.ts`), keyed by the
-real path of the application directory; model lowering and the AOT frontends
-look up the nearest registered directory above a source file. `tools/build.ts
---plan --config=<file>` registers the config's `app` section and **rejects a
-plan whose model settings differ from it**; without `--config`, it registers
-the plan's settings for the entry's directory. Before pass 1 it sets the
-application's theme and tick rate to the ones its style table bakes with, so
-**AOT admission in the Vue guest build accepts the same class literals as
-`pocket compile --aot`**. Pass 1 registers the host config nearest each
-source file it walks, so **sources one application imports from another
-compile with the owning application's settings**: `apps/iphone16-demo` mounts
-`apps/hero/app.tsx`, whose model imports resolve with hero's settings.
+real path of the application directory; the frontends look up the nearest
+registered directory above a source file. `tools/build.ts --plan
+--config=<file>` registers the config's `app` section and **rejects a plan
+whose model settings differ from it**; without `--config`, it registers the
+plan's settings for the entry's directory. **A guest build analyzes a view only
+to preview a model that exists as a `.d.ts` declaration**
+(`microts/compiler/aot-previews.ts`); the preview supplies default values, and
+its class literals bake with the theme and tick rate of the build's style table.
 `pocket compile` produces a bundle (`.pkb`) by default.
 `pocket compile --aot --out <directory>` generates Rust application code,
 font/image data and a dependency manifest for the program to compile. It does

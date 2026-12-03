@@ -22,7 +22,6 @@ export const all = <T extends readonly unknown[]>(members: { [K in keyof T]: Pro
 type VoidToUndefined<T> = T extends void ? undefined : T;
 export const any = <const T extends readonly PromiseLike<unknown>[]>(members: T): PromiseLike<VoidToUndefined<Awaited<T[number]>>> => awaitable({ kind: "any", members: members as unknown as Wait[] });
 const cancels = new WeakMap<Function, () => void>();
-export function bindTaskCancel(fn: Function, run: () => void): void { cancels.set(fn, run); }
 /** Compiled models call their task runtime; a task the guest runs as written is found by its function. */
 export function cancel(fn: (...args: any[]) => Promise<unknown>): void { cancels.get(fn)?.(); }
 export interface TaskHandle { id: TaskId; status: "live" | "done" | "cancelled"; value?: unknown }
@@ -240,4 +239,34 @@ export function resumeModelTasks(frame = virtualFrame() + 1, now = virtualNow() 
   }
   const ready = [...taskRuntimes].sort((a, b) => a.region.instance - b.region.instance).flatMap(runtime => runtime.snapshot(frame, now, values));
   for (const run of ready) run();
+}
+
+function wait(value: unknown): Wait {
+  const source = value as (Partial<Wait> & Partial<TaskHandle>) | null | undefined;
+  if (source && typeof source === "object") {
+    if (source.kind === "all" || source.kind === "any") return { kind: source.kind, members: source.members!.map(wait) };
+    if (source.kind !== undefined) return source as Wait;
+    if (source.status !== undefined) return { kind: "join", task: source as TaskHandle, wrapped: false };
+  }
+  throw new TypeError("a model task awaits frames(), after(), until(), join(), all(), any(), animate() or another task");
+}
+/** Tasks of a model the guest runs as written. The compiler turns an async
+ *  function into a generator (framework/compiler/task-transform.ts), and
+ *  ModelTasks resumes it at a frame boundary. A call restarts the task, and the
+ *  region's cleanup cancels it. */
+export function modelTaskScope(region: ModelRegion): (fn: Function, body: () => Generator<unknown, unknown, unknown>) => TaskHandle {
+  const tasks = new ModelTasks(region);
+  const ids = new Map<Function, number>();
+  return (fn, body) => {
+    let id = ids.get(fn);
+    if (id === undefined) {
+      ids.set(fn, id = ids.size);
+      cancels.set(fn, () => tasks.cancel(id!));
+    }
+    const generator = body();
+    return tasks.start(id, [], (state, locals) => {
+      const step = generator.next(locals[0]);
+      return step.done ? { done: true, result: step.value } : { next: state + 1, bind: 0, suspend: wait(step.value) };
+    });
+  };
 }

@@ -1,12 +1,11 @@
 // Model tasks in a guest build. A module that imports a frame wait runs its
 // async functions as generators: the frame loop steps them
-// (framework/src/reactive-solid.ts), so a wait ends at a frame boundary
+// (framework/src/model-tasks.ts), so a wait ends at a frame boundary
 // and not in the engine's job queue. The rewrite reads syntax only.
 import ts from "typescript";
 
 const WAITS = new Set(["frames", "after", "until", "join", "all", "any", "cancel", "createNodeRef"]);
-const WAIT_MODULES = /^@pocketjs\/framework\/(?:solid\/std|model\/tasks|animation)$/;
-const RUNTIME = "@pocketjs/framework/solid/reactive";
+const WAIT_MODULES = /^@pocketjs\/framework\/(?:(?:solid|vue-vapor)\/std|model\/tasks|animation)$/;
 
 function importsWait(ast: ts.SourceFile): boolean {
   return ast.statements.some(statement => {
@@ -18,7 +17,7 @@ function importsWait(ast: ts.SourceFile): boolean {
 }
 
 /** The module with its tasks rewritten; undefined when it declares none. */
-export function transformModelTasks(source: string, filename: string): string | undefined {
+export function transformModelTasks(source: string, filename: string, framework: "solid" | "vue-vapor"): string | undefined {
   if (!/\.ts$/.test(filename) || filename.endsWith(".d.ts") || !source.includes("async")) return;
   const ast = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
   if (!importsWait(ast)) return;
@@ -73,5 +72,5 @@ export function transformModelTasks(source: string, filename: string): string | 
   out += source.slice(at);
   const root = [...scopes].some(ts.isSourceFile) ? ` const ${scope} = ${runtime}();` : "";
   // One line, so that the positions of diagnostics keep their line numbers.
-  return `import { createModelTasks as ${runtime} } from ${JSON.stringify(RUNTIME)};${root} ${out}`;
+  return `import { createModelTasks as ${runtime} } from "@pocketjs/framework/${framework}/reactive";${root} ${out}`;
 }

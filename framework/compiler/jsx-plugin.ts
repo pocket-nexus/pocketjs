@@ -11,11 +11,9 @@ import { fileURLToPath } from "node:url";
 import { compileVueSfc } from "./vue-sfc-compile.ts";
 import { compilerPackageDirectory, findPackageDirectory, packageVersion } from "./runtime-packages.ts";
 import { pocketNexusCacheRoot } from "../../tools/targets/cache.ts";
-import { resolveSolidAotMock, resolveSolidAotModel } from "../../microts/compiler/aot-solid-browser.ts";
-import { transformCompiledModel } from "../../microts/compiler/aot-model-build.ts";
+import { resolveModelPath, type ModelPreviews } from "./model-path.ts";
 import { transformModelTasks } from "./task-transform.ts";
 import { exposeVaporFrameFlush } from "./vue-vapor-frame-flush.ts";
-import { checkVueAotSource, hasVueAotContract, resolveVueAotMock } from "../../microts/compiler/aot-browser.ts";
 import {
   propsHelperCode,
   propsHelperId,
@@ -508,7 +506,7 @@ function transformOptions(framework: PocketFramework) {
 
 /** Rewrites a module before the framework transform. The MicroTS tests pass
  *  the lowering that gives a guest the semantics of the generated Rust
- *  (microts/compiler/aot-reference.ts); a shipped Solid guest has none. */
+ *  (microts/compiler/aot-reference.ts); a shipped guest has none. */
 export type SourceLowering = (source: string, path: string, entry?: string) => { source: string; classes?: readonly string[]; cache?: boolean };
 
 export async function transformFile(
@@ -524,14 +522,10 @@ export async function transformFile(
         `(set app.framework in pocket.host.config.ts or pass --framework=vue-vapor)`,
     );
   }
-  // Contract dependencies can change without changing the SFC's transform
-  // hash, so admission precedes the cache lookup on browser and guest builds.
-  if (isVueSfc && hasVueAotContract(src, path)) checkVueAotSource(src, path);
   const written = src;
   const lowered = options.lower?.(src, path, options.entry);
   if (lowered) src = lowered.source;
-  else if (framework === "solid") src = transformModelTasks(src, path) ?? src;
-  else src = transformCompiledModel(src, path, options.entry) ?? src;
+  else src = transformModelTasks(src, path, framework) ?? src;
   // A lowering above rewrote the text, so the collector's positions are not the file's.
   const positionsHold = src === written;
   const key = await hashKey(path, src, framework, options.features);
@@ -549,7 +543,7 @@ export async function transformFile(
   }
 
   if (isVueSfc) {
-    const result = compileVueSfc(src, path, { stripTypes: true, checkedAot: true });
+    const result = compileVueSfc(src, path, { stripTypes: true });
     const collected: Collected = { classStrings: [], textCodepoints: new Set(), literalSites: [] };
     const transformed = await transformAsync(result.code, {
       filename: path,
@@ -643,6 +637,7 @@ export function jsxPlugin(
     /** `app.alias`: package specifiers resolved as others, from the entry's directory. */
     alias?: Readonly<Record<string, string>>;
     lower?: SourceLowering;
+    previews?: ModelPreviews;
   } = {},
 ): BunPlugin {
   return {
@@ -686,27 +681,24 @@ export function jsxPlugin(
         const path = packagePath(args.path, framework);
         return path ? { path } : undefined;
       });
+      const preview = (importer: string, specifier: string) => {
+        const found = opts.previews?.resolve(importer, specifier, opts.entry);
+        if (!found) return;
+        declarationMocks.set(found.path, found.code);
+        return { path: found.path, namespace: "model-declarations" };
+      };
+      build.onLoad({ filter: /.*/, namespace: "model-declarations" }, args => ({ contents: declarationMocks.get(args.path)!, loader: "js", resolveDir: new URL(".", import.meta.url).pathname }));
       if (framework === "solid") {
         build.onResolve({ filter: /^\.{1,2}\// }, args => {
-          const mock = resolveSolidAotMock(args.importer, args.path, opts.entry);
-          if (mock === undefined) {
-            const path = resolveSolidAotModel(args.importer, args.path, opts.entry);
-            return path ? { path } : undefined;
-          }
-          const path = resolveSolidAotModel(args.importer, args.path, opts.entry)!;
-          declarationMocks.set(path, mock);
-          return { path, namespace: "solid-aot-declarations" };
+          const path = resolveModelPath(args.importer, args.path);
+          return path ? { path } : preview(args.importer, args.path);
         });
-        build.onLoad({ filter: /.*/, namespace: "solid-aot-declarations" }, args => ({ contents: declarationMocks.get(args.path)!, loader: "js", resolveDir: new URL(".", import.meta.url).pathname }));
       }
       if (framework !== "solid") {
         build.onResolve({ filter: /^\.{1,2}\// }, (args) => {
           if (framework === "vue-vapor") {
-            const mock = resolveVueAotMock(args.importer, args.path);
-            if (mock !== undefined) {
-              declarationMocks.set(args.importer, mock);
-              return { path: args.importer, namespace: "vue-aot-declarations" };
-            }
+            const found = preview(args.importer, args.path);
+            if (found) return found;
           }
           let resolved: string;
           try {
@@ -719,11 +711,6 @@ export function jsxPlugin(
         });
       }
       if (framework === "vue-vapor") {
-        build.onLoad({ filter: /.*/, namespace: "vue-aot-declarations" }, (args) => ({
-          contents: declarationMocks.get(args.path)!,
-          loader: "js",
-          resolveDir: new URL(".", import.meta.url).pathname,
-        }));
         build.onResolve({ filter: /^vue$/ }, () => ({ path: VUE_VAPOR_RUNTIME_PATH }));
         build.onLoad({ filter: /vue\.runtime-with-vapor\.esm-browser\.prod\.js$/ }, async args => ({ contents: exposeVaporFrameFlush(await Bun.file(args.path).text()), loader: "js" }));
         build.onResolve({ filter: /^\/vue-jsx-vapor\/(?:props|vdom|vapor|ssr)$/ }, (args) => ({

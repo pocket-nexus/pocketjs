@@ -27,18 +27,12 @@ ownership and host integration.
 | AOT view with `app.model: "rust"` or omitted | AOT view subset | Bodies provide guest behavior; their types define the native contract | Application implements the generated Rust trait |
 | `app.aot: true`, `app.model: "compiled"` | AOT view subset | Model AOT subset | Compiler generates the implementation from `.ts` bodies |
 
-**A Solid guest build runs the application's TypeScript as written.**
-`app.aot`, `app.model` and `app.recursionLimit` apply to native AOT builds;
-`pocket compile --aot` and the MicroTS `check` command report sources outside
-the AOT subset. See [Solid guest and native builds](#solid-guest-and-native-builds)
+**A guest build runs the application's TypeScript as written.** `app.aot`,
+`app.model` and `app.recursionLimit` apply to native AOT builds: `pocket compile
+--aot` and the MicroTS `check` command report sources outside the AOT subset, and
+compiled model selection requires both `app.aot: true` and
+`app.model: "compiled"`. See [Guest and native builds](#guest-and-native-builds)
 for the results that differ.
-
-Native AOT commands check their input views. In Vue guest builds, compiled
-models run as lowered Model IR, and a Vue SFC enables its AOT checks when it
-imports a value from its basename model or imports
-`@pocketjs/framework/vue-vapor/std`. Omitting `app.aot` from the application's
-host config does not bypass those Vue contract checks. Compiled model selection still requires both
-`app.aot: true` and `app.model: "compiled"`.
 
 **Model AOT restrictions apply to compiled model modules, not all TypeScript
 application code.** An ordinary guest application does not acquire native AOT
@@ -56,15 +50,15 @@ default values and empty methods; they do not execute Rust business logic.
 Compiled mode requires `.ts` bodies and never selects a replacement Rust
 implementation after an admission error.
 
-### Solid guest and native builds
+### Guest and native builds
 
-| Source | Native build | Solid guest build |
+| Source | Native build | Guest build |
 |---|---|---|
 | Integer arithmetic outside the type's range | Wraps | Keeps the engine's number; `i32(value)` converts |
 | `f32` arithmetic | Rounds to 32 bits | Keeps 64 bits; `f32(value)` rounds |
 | An array or object assigned, passed or returned | Copied | Shared |
 | An array read outside its length | The element type's default value | `undefined` |
-| A write of the same array to its signal | Updates the view | No update; write a new array |
+| A write of the same array to its Solid signal | Updates the view | No update; write a new array |
 | A module variable read by a view function | Updates the view | No update; use a signal |
 
 A model's `async` functions are tasks in both builds: a wait ends at a frame
@@ -72,7 +66,7 @@ boundary, a second call restarts the task, and an unmount cancels it. **The
 guest compiler recognizes a task by the module's import of a wait** (`frames`,
 `after`, `until`, `join`, `all`, `any`, `cancel` or `createNodeRef`) and takes
 `async` function declarations only. Host services (modules whose path ends in
-`/model`) have no Solid guest implementation.
+`/model`) have no guest implementation.
 
 ## Data types and Rust values
 
@@ -417,9 +411,7 @@ admit one. A native host must provide its transport and typed deliveries. See
 
 Compiled models also admit the imperative forms below: state shared between
 modules, loops, in-place array operations, numeric conversions and float math.
-Native AOT hosts compile them to Rust, Solid guest builds run them as written,
-and Vue guest builds lower the same Model IR to JavaScript. The reference
-interpreter executes it.
+Native AOT hosts compile them to Rust, and guest builds run them as written.
 
 | Form | Rule |
 |---|---|

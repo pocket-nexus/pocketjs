@@ -1,7 +1,7 @@
-// A Solid guest runs a model's TypeScript as written; its async functions are
+// A guest runs a model's TypeScript as written; its async functions are
 // tasks the frame loop resumes (framework/compiler/task-transform.ts).
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { jsxPlugin } from "../framework/compiler/jsx-plugin.ts";
 import { transformModelTasks } from "../framework/compiler/task-transform.ts";
@@ -10,19 +10,19 @@ import { registerModelFixture } from "./app-fixtures.ts";
 const base = resolve(".pocket-build/validation/guest-model", String(process.pid));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
-async function load(name: string, model: string) {
+async function load(name: string, model: string, framework: "solid" | "vue-vapor" = "solid") {
   const directory = resolve(base, name);
   mkdirSync(directory, { recursive: true });
-  registerModelFixture(directory, { framework: "solid", entry: "main.ts" });
+  registerModelFixture(directory, { framework, entry: "main.ts" });
   writeFileSync(resolve(directory, "app.ts"), model);
   writeFileSync(resolve(directory, "main.ts"), `export * from "./app.ts";
-export { createRoot } from "solid-js";
+${framework === "solid" ? 'export { createRoot } from "solid-js";' : 'export { effectScope } from "vue";'}
 export { installHost } from ${JSON.stringify(resolve("framework/src/host.ts"))};
 export { pollModelAnimations } from ${JSON.stringify(resolve("framework/src/model-animation.ts"))};
-export { flushLifecycleHooks } from ${JSON.stringify(resolve("framework/src/lifecycle-solid-aot.ts"))};
+export { flushLifecycleHooks } from ${JSON.stringify(resolve(`framework/src/lifecycle-${framework === "solid" ? "solid" : "vue"}-aot.ts`))};
 export { resumeModelTasks } from ${JSON.stringify(resolve("framework/src/model-tasks.ts"))};`);
   const entry = resolve(directory, "main.ts");
-  const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", conditions: ["browser"], plugins: [jsxPlugin("solid", { entry })] });
+  const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", conditions: ["browser"], plugins: [jsxPlugin(framework, { entry })] });
   expect(result.success, result.logs.join("\n")).toBe(true);
   const output = resolve(directory, "out.mjs");
   await Bun.write(output, result.outputs[0]!);
@@ -153,10 +153,54 @@ createEffect(() => { log.push("twice " + twice()); });`);
   expect(module.log.slice(1).sort()).toEqual(["changed 3", "twice 6"]);
 });
 
+test("a Vue model runs its own watchers and tasks", async () => {
+  const { module, step } = await load("vue", `import { computed, ref } from "vue";
+import { watch, watchEffect } from "@pocketjs/framework/vue-vapor/reactive";
+import { frames, type i32 } from "@pocketjs/framework/vue-vapor/std";
+export const log: string[] = [];
+export const n = ref<i32>(2147483647);
+const twice = computed(() => n.value * 2);
+watch(n, value => { log.push("watch " + value); });
+watchEffect(() => { log.push("effect " + twice.value); });
+export async function run(): Promise<void> {
+  await frames(2);
+  n.value = n.value + 1;
+  await frames(1);
+  log.push("end");
+}
+export function createTimer() {
+  async function tick(): Promise<void> { for (let i: i32 = 0; i < 100; i++) { await frames(1); log.push("tick"); } }
+  return { tick };
+}`, "vue-vapor");
+  expect(module.log).toEqual(["effect 4294967294"]);
+  module.run();
+  step();
+  expect(module.log.length).toBe(1);
+  step();
+  expect(module.log.slice(1).sort()).toEqual(["effect 4294967296", "watch 2147483648"]);
+  step();
+  expect(module.log.at(-1)).toBe("end");
+  const scope = module.effectScope();
+  scope.run(() => { module.createTimer().tick(); });
+  step();
+  expect(module.log.at(-1)).toBe("tick");
+  const length = module.log.length;
+  scope.stop(); module.flushLifecycleHooks(); step(2);
+  expect(module.log.length).toBe(length);
+});
+
+test("the guest compiler and runtime import nothing from the MicroTS compiler", () => {
+  for (const file of new Bun.Glob("framework/**/*.{ts,tsx}").scanSync({ cwd: resolve(".") })) {
+    if (file.includes("node_modules") || file.endsWith(".d.ts")) continue;
+    // Type imports count: the guest compiler builds without MicroTS.
+    expect(`${file}: ${readFileSync(file, "utf8").match(/(?:from|import)\s*\(?\s*["'][^"']*microts\/compiler[^"']*["']/)?.[0] ?? "none"}`).toBe(`${file}: none`);
+  }
+});
+
 test("the rewrite is limited to modules that import a frame wait", () => {
   const ordinary = 'export async function load() { return await fetch("x"); }';
-  expect(transformModelTasks(ordinary, "/virtual/a.ts")).toBeUndefined();
-  expect(transformModelTasks(`import type { frames } from "@pocketjs/framework/solid/std";${ordinary}`, "/virtual/a.ts")).toBeUndefined();
-  expect(() => transformModelTasks('import { frames } from "@pocketjs/framework/solid/std";\nexport const run = async () => { await frames(1); };', "/virtual/a.ts"))
+  expect(transformModelTasks(ordinary, "/virtual/a.ts", "solid")).toBeUndefined();
+  expect(transformModelTasks(`import type { frames } from "@pocketjs/framework/solid/std";${ordinary}`, "/virtual/a.ts", "solid")).toBeUndefined();
+  expect(() => transformModelTasks('import { frames } from "@pocketjs/framework/solid/std";\nexport const run = async () => { await frames(1); };', "/virtual/a.ts", "solid"))
     .toThrow("/virtual/a.ts:2:20: a model task is an async function declaration");
 });

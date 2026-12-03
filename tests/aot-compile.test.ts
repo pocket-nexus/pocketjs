@@ -252,19 +252,15 @@ import { count } from "./App";
       expect(built.output).toContain("2 baked timeline(s)");
       const generated = await compile(...aot);
       expect(generated.status, generated.output).toBe(0);
-      // An animation no theme defines is an admission error, reported at its literal. A Solid guest
-      // build admits no AOT subset: it names the literal and builds.
+      // An animation no theme defines is an admission error, reported at its literal. A guest build
+      // admits no AOT subset and builds. It names the literal in TSX; an SFC keeps no literal positions.
       writeFileSync(join(project, view), source(`\n    <View class="w-8 h-8 animate-wobble" />`));
-      if (framework === "solid") {
-        const reported = await compile(...guest);
-        expect(reported.status, reported.output).toBe(0);
-        expect(reported.output).toContain("animate-wobble");
-      }
-      for (const args of framework === "solid" ? [aot] : [guest, aot]) {
-        const rejected = await compile(...args);
-        expect(rejected.status).not.toBe(0);
-        expect(rejected.output).toContain(`${wobble}: error: Unsupported class literal "w-8 h-8 animate-wobble"`);
-      }
+      const reported = await compile(...guest);
+      expect(reported.status, reported.output).toBe(0);
+      if (framework === "solid") expect(reported.output).toContain("animate-wobble");
+      const rejected = await compile(...aot);
+      expect(rejected.status).not.toBe(0);
+      expect(rejected.output).toContain(`${wobble}: error: Unsupported class literal "w-8 h-8 animate-wobble"`);
     } finally { rmSync(project, { recursive: true, force: true }); }
   }, 120_000);
 
