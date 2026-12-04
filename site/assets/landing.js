@@ -1,7 +1,6 @@
-// The homepage's interactions: the hero's screen frame, the arena's emblem, the
-// token frontier, framework code tabs, UI capability tabs, the live PocketUI
-// gallery and its themes, the closing call's frame, video visibility playback,
-// and community wall.
+// The homepage's interactions: the hero's screen frame, framework code tabs,
+// UI capability tabs, the live PocketUI gallery and its themes, the closing
+// call's frame, video visibility playback, and community wall.
 import "./community.js";
 import { heroScreens } from "./hero-screens.js";
 import { liveUI } from "./live-ui.js";
@@ -28,50 +27,6 @@ const showCode = (id) => {
 };
 for (const tab of codeTabs) tab.addEventListener("click", () => showCode(tab.dataset.bcode));
 if (codeTabs.length) showCode(codeTabs[0].dataset.bcode);
-
-// The arena's emblem: the contenders' shapes rise inside the grail when it comes into view.
-const emblem = document.querySelector("[data-emblem]");
-if (emblem && "IntersectionObserver" in window) {
-  const io = new IntersectionObserver((entries) => {
-    if (entries.some((entry) => entry.isIntersecting)) { emblem.classList.add("in"); io.disconnect(); }
-  });
-  io.observe(emblem);
-}
-
-// The token frontier: one chart per model, and a tooltip on each framework's dot.
-const pareto = document.querySelector("[data-pareto]");
-if (pareto) {
-  const models = [...pareto.querySelectorAll("[data-pf-model]")];
-  const tip = pareto.querySelector(".pf-tip");
-  const hide = () => { tip.hidden = true; };
-  for (const button of models) {
-    button.addEventListener("click", () => {
-      select(models, "pfModel", button.dataset.pfModel);
-      for (const pane of pareto.querySelectorAll("[data-pf-pane]")) {
-        pane.classList.toggle("on", pane.dataset.pfPane === button.dataset.pfModel);
-      }
-      hide();
-    });
-  }
-  const show = (point) => {
-    const [name, ...lines] = point.dataset.tip.split("|");
-    tip.replaceChildren(Object.assign(document.createElement("b"), { textContent: name }), ...lines.flatMap((line, i) => [i ? document.createElement("br") : "", line]));
-    const box = point.querySelector(".dot").getBoundingClientRect();
-    const wrap = tip.parentElement.getBoundingClientRect();
-    tip.hidden = false;
-    const half = tip.offsetWidth / 2;
-    tip.style.left = `${Math.min(Math.max(box.left + box.width / 2 - wrap.left, half), wrap.width - half)}px`;
-    tip.style.top = `${box.top - wrap.top}px`;
-  };
-  // A mouse shows the tip while it hovers; a tap keeps it until the next tap elsewhere.
-  for (const point of pareto.querySelectorAll(".pt")) {
-    point.addEventListener("pointerenter", () => show(point));
-    point.addEventListener("focus", () => show(point));
-    point.addEventListener("pointerleave", (event) => { if (event.pointerType === "mouse") hide(); });
-    point.addEventListener("blur", hide);
-  }
-  document.addEventListener("pointerdown", (event) => { if (!event.target.closest?.(".pt")) hide(); });
-}
 
 // UI capability tabs.
 const capTabs = [...document.querySelectorAll("[data-cap]")];
