@@ -176,7 +176,7 @@ test("Text style props and a conditional Image src follow the model after mount"
   const app = component("App", [text, image]);
   app.values = [{ name: "tint", sourceName: "tint", type: color, writable: false }, { name: "level", sourceName: "level", type: integer, writable: false }];
   const output = emitAot({ ...program([app]), types: [{ kind: "newtype", name: "Color", base: { kind: "number", name: "u32" }, unit: "Color" }] }).files["app.rs"]!;
-  expect(output).toContain("src_memo: Option<&'static str>");
+  expect(output).toMatch(/src_memo\d+: Option<&'static str>/);
   cargoFixture("text-style-image-src", output, `
 struct Model { tint: u32, level: i32 }
 impl AppViewModel for Model { fn tint(&self) -> Color { Color(self.tint) } fn level(&self) -> i32 { self.level } }
@@ -358,19 +358,26 @@ fn expected(state: usize) -> Vec<&'static str> {
 test("equal subtrees share one generated type", () => {
   const f32: AotType = { kind: "number", name: "f32" };
   const child = component("Child"); child.props = [{ name: "opacity", type: f32 }];
-  child.nodes = [{ ...textNode("A"), props: [{ name: "opacity", prop: 69, value: { kind: "binding", scope: "prop", name: "opacity", type: f32, loc }, memo: 1 }] } as AotNode];
+  const faded: AotNode = { ...textNode("A"), props: [{ name: "opacity", prop: 69, value: { kind: "binding", scope: "prop", name: "opacity", type: f32, loc }, memo: 1 }] } as AotNode;
+  child.nodes = [{ ...textNode(), tag: "View", text: undefined, children: [faded, textNode("B"), textNode("C"), textNode("D")] } as AotNode];
   const use = (value: number): AotNode => ({ ...childNode("Child"), props: [{ name: "opacity", value: { kind: "literal", value, type: f32, loc } }] } as AotNode);
-  const types = (...values: number[]) => {
-    const app = component("App", values.map(use)); app.children = ["Child"];
+  const generate = (nodes: AotNode[]) => {
+    const app = component("App", nodes); app.children = ["Child"]; app.values = [{ name: "shown", sourceName: "shown", type: boolean, writable: false }];
     const output = emitAot(program([child, app])).files["app.rs"]!;
     // The views that use Child contain it: no view of its own.
     expect(output).not.toContain("struct ChildView ");
-    return output.match(/^struct AppNode\d+ /gm)!.length;
+    return output;
   };
-  expect(types(1, 1, 1)).toBe(1);
-  expect(types(1, 0.5, 1)).toBe(2);
-  expect(types(0, -0)).toBe(2);
-  expect(types(Infinity, -Infinity)).toBe(2);
+  const conditions = (...values: number[]) => generate(values.map(value => ({ kind: "if", id: 0, branches: [{ condition: read("shown", boolean), children: [use(value)] }], loc }))).match(/^enum AppIf\d+ /gm)!.length;
+  expect(conditions(1, 1, 1)).toBe(1);
+  expect(conditions(1, 0.5, 1)).toBe(2);
+  expect(conditions(0, -0)).toBe(2);
+  expect(conditions(Infinity, -Infinity)).toBe(2);
+  // Child has 5 elements. Four copies in one view are one block.
+  const elements = (...values: number[]) => generate(values.map(use)).match(/ui\.create_node\(/g)!.length;
+  expect(elements(1, 1, 1, 1)).toBe(5);
+  expect(elements(1, 1, 1, 0.5)).toBe(10);
+  expect(elements(1, 0.5)).toBe(10);
 });
 
 test("a group's code is linear in its children", () => {

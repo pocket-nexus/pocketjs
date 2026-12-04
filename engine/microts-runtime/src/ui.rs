@@ -190,7 +190,11 @@ impl Ui {
         self.core.write().remove_child(parent.0, child.0);
     }
     pub fn destroy_node(&mut self, node: NodeId) {
-        if node == NodeId::ROOT || node.0 == self.core.read().auxiliary_surface_root() {
+        // Destroying an ancestor has destroyed the node.
+        if node == NodeId::ROOT
+            || node.0 == self.core.read().auxiliary_surface_root()
+            || !self.core.read().node_exists(node.0)
+        {
             return;
         }
         self.repair_focus(node);
