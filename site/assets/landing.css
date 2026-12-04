@@ -146,21 +146,37 @@ section.s h2,.start h2{font:700 clamp(38px,5vw,62px)/1.03 var(--disp);letter-spa
 .more{display:inline-block;margin-top:20px;font-weight:600;color:var(--y)}
 
 /* footprint */
-.scale{margin-top:52px;background:var(--card);border-radius:24px;box-shadow:0 0 0 1px var(--line);padding:34px 36px 30px}
-.srow{display:grid;grid-template-columns:190px 1fr;gap:10px 28px;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
-.srow:first-child{padding-top:0}
-.srow .sbar+.sbar{grid-column:2}
-.sl{font:600 14px var(--sans);color:var(--muted);line-height:1.35}
-.sbar{position:relative;height:40px}
-.sbar i{position:absolute;left:0;top:0;bottom:0;border-radius:8px}
-.sbar i.full{right:0;background:rgba(255,255,255,.09)}
-.sbar i.full.psp{background:rgba(255,210,63,.16)}
-.sbar i.full.cpu{right:auto;background:var(--p)}
-.sbar i.sliver{background:var(--y);min-width:3px}
-.sbar i.app{background:var(--y);display:flex;align-items:center;padding-left:12px;white-space:nowrap;color:#1b1405;font:700 13.5px var(--sans)}
-.sbar .lbl{position:absolute;right:14px;top:50%;transform:translateY(-50%);z-index:1;font-size:14px;color:var(--ink2);white-space:nowrap}
-.sbar .lbl b{color:var(--ink)}
-.srow.zoom{border-bottom:1px dashed var(--line-2)}
+/* the proving ground: memory as 1,536 squares of 8 MB, the clock as two square waves */
+.floor{margin-top:52px;background:var(--card);border-radius:24px;box-shadow:0 0 0 1px var(--line);padding:40px 40px 32px}
+.fl-row{display:grid;grid-template-columns:250px minmax(0,1fr);gap:24px 56px;align-items:center;padding:34px 0;border-bottom:1px solid var(--line)}
+.fl-row:first-child{padding-top:0}
+.fl-k{font:600 12px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.fl-fig{font:800 64px/1 var(--disp);letter-spacing:-.035em;color:var(--ink);margin-top:14px;white-space:nowrap}
+.fl-sub{font-size:15.5px;line-height:1.5;color:var(--ink2);margin-top:14px}
+.fl-vis{margin:0;min-width:0}
+.fl-vis svg{display:block;width:100%;height:auto;overflow:visible}
+.mem.narrow{display:none}
+.mem pattern rect{fill:rgba(255,255,255,.085)}
+.mem .psp{fill:rgba(255,210,63,.1);stroke:var(--y);stroke-width:1.5;stroke-dasharray:3 2.5}
+.mem .app{fill:var(--y)}
+.clk .w{fill:none;stroke-linejoin:round;stroke-linecap:round}
+.clk .a19{stroke:var(--ink2);stroke-width:1.5;opacity:.7}
+.clk .psp{stroke:var(--y);stroke-width:2}
+.clk .edge{stroke:var(--line-2);stroke-dasharray:3 4}
+.clk .brace{fill:none;stroke:var(--muted)}
+.clk text{font:500 13px var(--sans);fill:var(--ink2)}
+.clk text tspan{font-weight:700;fill:var(--ink)}
+.clk .brace-t{font:600 12px var(--mono);fill:var(--muted)}
+.fl-key{display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:18px;font-size:13.5px;color:var(--ink2)}
+.fl-key b{color:var(--ink);font-weight:600}
+.fl-key i{display:inline-block;width:11px;height:11px;border-radius:2.5px;margin-right:8px;vertical-align:-1px}
+.fl-key .k-app{background:var(--y)}
+.fl-key .k-psp{background:rgba(255,210,63,.1);border:1.5px dashed var(--y)}
+.fl-key .k-all{background:rgba(255,255,255,.14)}
+.fl-key .k-a19,.fl-key .k-cpu{width:18px;height:2px;border-radius:1px;vertical-align:4px}
+.fl-key .k-a19{background:var(--ink2)}
+.fl-key .k-cpu{background:var(--y)}
+.fl-key.m-only{display:none}
 .scap{color:var(--ink2);font-size:16px;margin-top:22px}
 .scap b{color:var(--ink)}
 .fp{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:18px}
@@ -309,7 +325,7 @@ section.s h2,.start h2{font:700 clamp(38px,5vw,62px)/1.03 var(--disp);letter-spa
 .forctas{justify-content:flex-start;margin-top:40px}
 
 /* grid children shrink below their code samples' widths */
-.fw>*,.pui>*,.feat>*,.start>*,.duo>*,.srow>*{min-width:0}
+.fw>*,.pui>*,.feat>*,.start>*,.duo>*,.fl-row>*{min-width:0}
 
 /* narrow screens */
 @media (max-width:980px){
@@ -323,8 +339,7 @@ section.s h2,.start h2{font:700 clamp(38px,5vw,62px)/1.03 var(--disp);letter-spa
   .enter{grid-template-columns:1fr;gap:24px}
   .mc.lead{grid-template-columns:1fr}
   .fp{grid-template-columns:1fr}
-  .srow{grid-template-columns:1fr}
-  .srow .sbar+.sbar{grid-column:1}
+  .fl-row{grid-template-columns:1fr}
 }
 @media (max-width:640px){
   .wrap{padding:0 18px}
@@ -344,7 +359,12 @@ section.s h2,.start h2{font:700 clamp(38px,5vw,62px)/1.03 var(--disp);letter-spa
   .row-title{font-size:22px}
   .any em{display:none}
   .vis-card{padding:20px}
-  .scale{padding:24px 20px}
-  .sbar .lbl{font-size:12px;right:8px}
+  .floor{padding:26px 20px 22px}
+  .fl-row{padding:26px 0}
+  .fl-fig{font-size:52px}
+  .mem.wide{display:none}
+  .mem.narrow{display:block}
+  .clk text{display:none}
+  .fl-key.m-only{display:flex}
   .start{padding:40px 24px}
 }

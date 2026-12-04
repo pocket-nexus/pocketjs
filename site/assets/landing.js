@@ -1,6 +1,7 @@
 // The homepage's interactions: the hero's screen frame, framework code tabs,
-// UI capability tabs, the live PocketUI gallery and its themes, the closing
-// call's frame, video visibility playback, and community wall.
+// the Proving Ground's memory field, UI capability tabs, the live PocketUI
+// gallery and its themes, the closing call's frame, video visibility playback,
+// and community wall.
 import "./community.js";
 import { heroScreens } from "./hero-screens.js";
 import { liveUI } from "./live-ui.js";
@@ -27,6 +28,26 @@ const showCode = (id) => {
 };
 for (const tab of codeTabs) tab.addEventListener("click", () => showCode(tab.dataset.bcode));
 if (codeTabs.length) showCode(codeTabs[0].dataset.bcode);
+
+// The Proving Ground: the 1,536 squares fill out from the one 8 MB square when the field comes into view.
+const floor = document.querySelector("[data-floor]");
+if (floor && "IntersectionObserver" in window && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const sweeps = [...floor.querySelectorAll("[data-sweep]")];
+  for (const circle of sweeps) circle.setAttribute("r", "0");
+  const io = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    io.disconnect();
+    const start = performance.now();
+    const grow = (now) => {
+      const k = Math.min(1, (now - start) / 1800);
+      const eased = 1 - (1 - k) ** 3;
+      for (const circle of sweeps) circle.setAttribute("r", String(Number(circle.dataset.sweep) * eased));
+      if (k < 1) requestAnimationFrame(grow);
+    };
+    requestAnimationFrame(grow);
+  }, { threshold: 0.35 });
+  io.observe(floor.querySelector(".fl-vis"));
+}
 
 // UI capability tabs.
 const capTabs = [...document.querySelectorAll("[data-cap]")];
