@@ -1,0 +1,20 @@
+[package]
+name = "pocket-render-hpm-gpu"
+edition = "2021"
+version.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HPM6880 VG-Lite (GC555) and PDMA hybrid DrawList renderer with ordered software fallback"
+publish = false
+
+[features]
+default = []
+cabi = []
+
+[dependencies]
+pocket-drivers = { workspace = true }
+pocket-raster = { workspace = true }
+pocket-render = { workspace = true }
+pocket-spec = { workspace = true }
+pocket-tex-cache = { workspace = true }

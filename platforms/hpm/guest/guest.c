@@ -1,0 +1,295 @@
+/* QuickJS-NG 0.16.2 guest realm wrapper over the shared pocket_host_* TLSF heap. */
+#include <limits.h>
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+
+#include "pocket/hpm.h"
+#include "pocket_guest_quickjs.h"
+
+typedef union {
+  size_t size;
+  max_align_t alignment;
+} allocation_header;
+
+typedef struct rejection {
+  JSValue promise;
+  JSValue reason;
+  struct rejection *next;
+} rejection;
+
+struct pocket_hpm_guest {
+  JSRuntime *runtime;
+  JSContext *context;
+  pocket_guest_quickjs *binding;
+  atomic_bool interrupted;
+  rejection *rejections;
+  bool rejection_tracking_failed;
+  size_t heap_limit;
+};
+
+static void *heap_alloc(size_t size) {
+  if (size == 0u || size > SIZE_MAX - sizeof(allocation_header))
+    return NULL;
+  allocation_header *header =
+      pocket_host_alloc(sizeof(allocation_header) + size, _Alignof(allocation_header));
+  if (header == NULL)
+    return NULL;
+  header->size = size;
+  return header + 1;
+}
+
+static size_t heap_usable_size(const void *pointer) {
+  return pointer == NULL ? 0u : (((const allocation_header *)pointer) - 1)->size;
+}
+
+static void heap_free(void *pointer) {
+  if (pointer != NULL) {
+    allocation_header *header = ((allocation_header *)pointer) - 1;
+    pocket_host_free(header, sizeof(*header) + header->size, _Alignof(allocation_header));
+  }
+}
+
+static void *heap_realloc(void *pointer, size_t size) {
+  if (pointer == NULL)
+    return heap_alloc(size);
+  if (size == 0u) {
+    heap_free(pointer);
+    return NULL;
+  }
+  const size_t previous = heap_usable_size(pointer);
+  void *next = heap_alloc(size);
+  if (next == NULL)
+    return NULL;
+  memcpy(next, pointer, previous < size ? previous : size);
+  heap_free(pointer);
+  return next;
+}
+
+static void *guest_malloc(void *opaque, size_t size) {
+  (void)opaque;
+  return heap_alloc(size);
+}
+
+static void *guest_calloc(void *opaque, size_t count, size_t size) {
+  (void)opaque;
+  if (count != 0u && size > SIZE_MAX / count)
+    return NULL;
+  void *memory = heap_alloc(count * size);
+  if (memory != NULL)
+    memset(memory, 0, count * size);
+  return memory;
+}
+
+static void guest_free(void *opaque, void *pointer) {
+  (void)opaque;
+  heap_free(pointer);
+}
+
+static void *guest_realloc(void *opaque, void *pointer, size_t size) {
+  (void)opaque;
+  return heap_realloc(pointer, size);
+}
+
+static const JSMallocFunctions GUEST_ALLOCATOR = {
+    .js_calloc = guest_calloc,
+    .js_malloc = guest_malloc,
+    .js_free = guest_free,
+    .js_realloc = guest_realloc,
+    .js_malloc_usable_size = heap_usable_size,
+};
+
+static int interrupt_handler(JSRuntime *runtime, void *opaque) {
+  (void)runtime;
+  pocket_hpm_guest *guest = opaque;
+  return atomic_load_explicit(&guest->interrupted, memory_order_relaxed);
+}
+
+static void promise_rejection(JSContext *context, JSValueConst promise, JSValueConst reason,
+                              bool handled, void *opaque) {
+  pocket_hpm_guest *guest = opaque;
+  rejection **slot = &guest->rejections;
+  while (*slot != NULL && JS_VALUE_GET_PTR((*slot)->promise) != JS_VALUE_GET_PTR(promise))
+    slot = &(*slot)->next;
+  if (handled) {
+    if (*slot != NULL) {
+      rejection *entry = *slot;
+      *slot = entry->next;
+      JS_FreeValue(context, entry->promise);
+      JS_FreeValue(context, entry->reason);
+      heap_free(entry);
+    }
+    return;
+  }
+  if (*slot != NULL)
+    return;
+  rejection *entry = heap_alloc(sizeof(*entry));
+  if (entry == NULL) {
+    guest->rejection_tracking_failed = true;
+    return;
+  }
+  entry->promise = JS_DupValue(context, promise);
+  entry->reason = JS_DupValue(context, reason);
+  entry->next = NULL;
+  *slot = entry;
+}
+
+static int32_t report_rejections(pocket_hpm_guest *guest) {
+  bool failed = guest->rejection_tracking_failed;
+  guest->rejection_tracking_failed = false;
+  size_t pending = 0u;
+  for (rejection *entry = guest->rejections; entry != NULL; entry = entry->next)
+    ++pending;
+  while (pending--) {
+    rejection *entry = guest->rejections;
+    if (entry == NULL)
+      break;
+    guest->rejections = entry->next;
+    failed = true;
+    const char *text = JS_ToCString(guest->context, entry->reason);
+    printf("[PocketJS] unhandled Promise rejection: %s\r\n", text != NULL ? text : "<value>");
+    if (text != NULL)
+      JS_FreeCString(guest->context, text);
+    else
+      JS_FreeValue(guest->context, JS_GetException(guest->context));
+    JS_FreeValue(guest->context, entry->reason);
+    JS_FreeValue(guest->context, entry->promise);
+    heap_free(entry);
+  }
+  return failed ? POCKET_STATUS_FAILED : POCKET_STATUS_OK;
+}
+
+static void console_log_hook(void *context, pocket_qjs_log_level level, const uint8_t *message,
+                             size_t length) {
+  (void)context;
+  static const char *const LEVELS[] = {"DEBUG", "LOG", "INFO", "WARN", "ERROR"};
+  const char *tag = (unsigned)level < 5u ? LEVELS[(unsigned)level] : "LOG";
+  printf("[JS:%s] %.*s\r\n", tag, length > INT_MAX ? INT_MAX : (int)length,
+         message != NULL ? (const char *)message : "");
+}
+
+pocket_hpm_guest *pocket_hpm_guest_create(const pocket_hpm_guest_config *config) {
+  if (config == NULL || config->struct_size < offsetof(pocket_hpm_guest_config, engine_abi) ||
+      config->heap_limit == 0u || config->stack_limit == 0u)
+    return NULL;
+  pocket_hpm_guest *guest = pvPortMalloc(sizeof(*guest));
+  if (guest == NULL)
+    return NULL;
+  memset(guest, 0, sizeof(*guest));
+  atomic_init(&guest->interrupted, false);
+  guest->heap_limit = config->heap_limit;
+
+  guest->runtime = JS_NewRuntime2(&GUEST_ALLOCATOR, guest);
+  if (guest->runtime == NULL)
+    goto failed;
+  JS_SetMemoryLimit(guest->runtime, config->heap_limit);
+  JS_SetMaxStackSize(guest->runtime, config->stack_limit);
+  JS_SetInterruptHandler(guest->runtime, interrupt_handler, guest);
+  JS_SetHostPromiseRejectionTracker(guest->runtime, promise_rejection, guest);
+
+  guest->context = JS_NewContext(guest->runtime);
+  if (guest->context == NULL)
+    goto failed;
+  guest->binding = pocket_guest_quickjs_attach(guest->context, POCKET_QJS_CANONICAL);
+  if (guest->binding == NULL)
+    goto failed;
+  (void)pocket_guest_quickjs_set_log_hook(guest->binding, console_log_hook, guest);
+  if (config->struct_size >= sizeof(*config) && config->engine_abi != NULL)
+    pocket_guest_quickjs_set_engine_abi(guest->binding, config->engine_abi);
+  return guest;
+
+failed:
+  pocket_hpm_guest_destroy(guest);
+  return NULL;
+}
+
+static void bound_gc_threshold(pocket_hpm_guest *guest) {
+  const size_t ceiling = guest->heap_limit - guest->heap_limit / 8u;
+  if (JS_GetGCThreshold(guest->runtime) > ceiling)
+    JS_SetGCThreshold(guest->runtime, ceiling);
+}
+
+static int32_t initialize(void *opaque, pocket_runtime *runtime,
+                          const pocket_guest_environment *environment) {
+  pocket_hpm_guest *guest = opaque;
+  return pocket_guest_quickjs_vtable()->initialize(guest->binding, runtime, environment);
+}
+
+static int32_t evaluate(void *opaque, pocket_runtime *runtime, const uint8_t *code, size_t size) {
+  pocket_hpm_guest *guest = opaque;
+  JS_UpdateStackTop(guest->runtime);
+  const int32_t status =
+      pocket_guest_quickjs_vtable()->evaluate(guest->binding, runtime, code, size);
+  return status == POCKET_STATUS_OK ? report_rejections(guest) : status;
+}
+
+static int32_t evaluate_bytecode(void *opaque, pocket_runtime *runtime, const uint8_t *code,
+                                 size_t size) {
+  pocket_hpm_guest *guest = opaque;
+  JS_UpdateStackTop(guest->runtime);
+  const int32_t status =
+      pocket_guest_quickjs_vtable()->evaluate_bytecode(guest->binding, runtime, code, size);
+  return status == POCKET_STATUS_OK ? report_rejections(guest) : status;
+}
+
+static int32_t frame(void *opaque, const pocket_guest_frame *input) {
+  pocket_hpm_guest *guest = opaque;
+  JS_UpdateStackTop(guest->runtime);
+  bound_gc_threshold(guest);
+  const int32_t status = pocket_guest_quickjs_vtable()->frame(guest->binding, input);
+  return status == POCKET_STATUS_OK ? report_rejections(guest) : status;
+}
+
+static int32_t collect(void *opaque) {
+  pocket_hpm_guest *guest = opaque;
+  const int32_t status = pocket_guest_quickjs_vtable()->collect(guest->binding);
+  return status == POCKET_STATUS_OK ? report_rejections(guest) : status;
+}
+
+static void shutdown(void *opaque) {
+  pocket_hpm_guest *guest = opaque;
+  pocket_guest_quickjs_vtable()->shutdown(guest->binding);
+}
+
+static const pocket_guest_v1 VTABLE = {
+    .struct_size = sizeof(VTABLE),
+    .evaluate = evaluate,
+    .frame = frame,
+    .collect = collect,
+    .shutdown = shutdown,
+    .initialize = initialize,
+    .evaluate_bytecode = evaluate_bytecode,
+};
+
+const pocket_guest_v1 *pocket_hpm_guest_vtable(void) { return &VTABLE; }
+
+const char *pocket_hpm_guest_error(const pocket_hpm_guest *guest) {
+  return guest != NULL ? pocket_guest_quickjs_error(guest->binding) : "invalid guest";
+}
+
+void pocket_hpm_guest_interrupt(pocket_hpm_guest *guest) {
+  if (guest != NULL)
+    atomic_store_explicit(&guest->interrupted, true, memory_order_relaxed);
+}
+
+void pocket_hpm_guest_destroy(pocket_hpm_guest *guest) {
+  if (guest == NULL)
+    return;
+  if (guest->binding != NULL)
+    pocket_guest_quickjs_destroy(guest->binding);
+  while (guest->rejections != NULL) {
+    rejection *entry = guest->rejections;
+    guest->rejections = entry->next;
+    JS_FreeValue(guest->context, entry->promise);
+    JS_FreeValue(guest->context, entry->reason);
+    heap_free(entry);
+  }
+  if (guest->context != NULL)
+    JS_FreeContext(guest->context);
+  if (guest->runtime != NULL)
+    JS_FreeRuntime(guest->runtime);
+  vPortFree(guest);
+}
