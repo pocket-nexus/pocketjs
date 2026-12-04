@@ -483,7 +483,7 @@ const spriteMeta: Record<string, SpriteMeta> = existsSync(spriteManifestPath)
 // Optional per-app static-image meta: <appDir>/images.json maps an asset
 // name to { linear?, psm? }. `linear` bakes IMG_FLAG_LINEAR so the core
 // samples it bilinearly (rotated or scaled art); psm 2
-// selects PSM_4444. Absent file or name = PSM_8888, nearest sampling.
+// selects PSM_4444, psm 5 an 8-bit palette (PSM_T8). Absent file or name = PSM_8888, nearest sampling.
 const imageMeta = readImageManifest(join(appDir, "images.json"), buildInputs);
 const imageNames = classStrings.filter((s) => /^[\w./-]+\.(?:png|svg)$/i.test(s));
 for (const name of imageNames) {
