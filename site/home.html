@@ -79,14 +79,30 @@
   <h2>If it clears 8 MB at 333 MHz,<br><span class="gild">it runs everywhere.</span></h2>
   <p class="intro">Gigabytes of RAM let a browser forgive any framework. PocketJS answers to the smallest silicon first, then carries the same native runtime up to phones, tablets, desktops and WebAssembly.</p>
 
-  <div class="scale">
-    <div class="srow"><div class="sl">Memory</div>
-      <div class="sbar"><span class="lbl">iPhone 17 Pro Max · <b>12 GB</b></span><i class="full"></i><i class="sliver" style="width:.26%"></i></div></div>
-    <div class="srow zoom"><div class="sl">The same left edge,<br>magnified 384×</div>
-      <div class="sbar"><span class="lbl">Sony PSP · <b>32 MB</b></span><i class="full psp"></i><i class="app" style="width:25%"><span>PocketJS app · 8 MB</span></i></div></div>
-    <div class="srow"><div class="sl">Clock, one core</div>
-      <div class="sbar"><span class="lbl">A19 Pro performance core · <b>4.26 GHz</b></span><i class="full"></i></div>
-      <div class="sbar"><span class="lbl">Sony PSP, MIPS · <b>333 MHz</b></span><i class="full cpu" style="width:7.8%"></i></div></div>
+  <div class="floor" data-floor>
+    <div class="fl-row">
+      <div class="fl-cap">
+        <div class="fl-k">Memory</div>
+        <div class="fl-fig">8 MB</div>
+        <p class="fl-sub">One square of the 1,536 in an iPhone 17 Pro Max's 12 GB.</p>
+      </div>
+      <figure class="fl-vis">
+        <svg class="mem wide" viewBox="0 0 765 285" role="img" aria-label="1,536 squares of 8 MB each make the 12 GB of an iPhone 17 Pro Max. One square, highlighted, is a complete PocketJS app; the four around it are the 32 MB of a Sony PSP."><defs><pattern id="mem-cell-wide" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="9" height="9" rx="1.5"/></pattern><mask id="mem-sweep-wide"><circle data-sweep="828" r="828" fill="#fff"/></mask></defs><rect class="field" width="765" height="285" fill="url(#mem-cell-wide)" mask="url(#mem-sweep-wide)"/><rect class="psp" x="-3.5" y="-3.5" width="28" height="28" rx="4.5"><title>Sony PSP: 32 MB, four squares</title></rect><rect class="app" width="9" height="9" rx="1.5"><title>A PocketJS app: 8 MB, one square</title></rect></svg>
+        <svg class="mem narrow" viewBox="0 0 381 573" role="img" aria-label="1,536 squares of 8 MB each make the 12 GB of an iPhone 17 Pro Max. One square, highlighted, is a complete PocketJS app; the four around it are the 32 MB of a Sony PSP."><defs><pattern id="mem-cell-narrow" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="9" height="9" rx="1.5"/></pattern><mask id="mem-sweep-narrow"><circle data-sweep="700" r="700" fill="#fff"/></mask></defs><rect class="field" width="381" height="573" fill="url(#mem-cell-narrow)" mask="url(#mem-sweep-narrow)"/><rect class="psp" x="-3.5" y="-3.5" width="28" height="28" rx="4.5"><title>Sony PSP: 32 MB, four squares</title></rect><rect class="app" width="9" height="9" rx="1.5"><title>A PocketJS app: 8 MB, one square</title></rect></svg>
+        <figcaption class="fl-key"><span><i class="k-app"></i>PocketJS app · <b>8 MB</b></span><span><i class="k-psp"></i>Sony PSP · <b>32 MB</b></span><span><i class="k-all"></i>iPhone 17 Pro Max · <b>12 GB</b>, every square</span></figcaption>
+      </figure>
+    </div>
+    <div class="fl-row">
+      <div class="fl-cap">
+        <div class="fl-k">Clock, one core</div>
+        <div class="fl-fig">333 MHz</div>
+        <p class="fl-sub">An A19 Pro performance core ticks 12.8 times for every tick of the PSP.</p>
+      </div>
+      <figure class="fl-vis">
+        <svg class="clk" viewBox="0 0 720 162" role="img" aria-label="Over the same span of time, the A19 Pro performance core at 4.26 GHz completes 12.8 cycles for each cycle of the Sony PSP at 333 MHz."><line class="edge" x1="2.0" x2="2.0" y1="20" y2="158"/><line class="edge" x1="240.7" x2="240.7" y1="20" y2="158"/><line class="edge" x1="479.3" x2="479.3" y1="20" y2="158"/><text x="2" y="13">A19 Pro performance core · <tspan>4.26 GHz</tspan></text><path class="w a19" d="M2.0,50V26H11.3V50H20.7V26H30.0V50H39.3V26H48.6V50H58.0V26H67.3V50H76.6V26H86.0V50H95.3V26H104.6V50H113.9V26H123.3V50H132.6V26H141.9V50H151.3V26H160.6V50H169.9V26H179.2V50H188.6V26H197.9V50H207.2V26H216.5V50H225.9V26H235.2V50H244.5V26H253.9V50H263.2V26H272.5V50H281.8V26H291.2V50H300.5V26H309.8V50H319.2V26H328.5V50H337.8V26H347.1V50H356.5V26H365.8V50H375.1V26H384.5V50H393.8V26H403.1V50H412.4V26H421.8V50H431.1V26H440.4V50H449.8V26H459.1V50H468.4V26H477.7V50H487.1V26H496.4V50H505.7V26H515.0V50H524.4V26H533.7V50H543.0V26H552.4V50H561.7V26H571.0V50H580.3V26H589.7V50H599.0V26H608.3V50H617.7V26H627.0V50H636.3V26H645.6V50H655.0V26H664.3V50H673.6V26H683.0V50H692.3V26H701.6V50H710.9V26H718.0"/><path class="brace" d="M2,62V68H240.7V62"/><text class="brace-t" x="121.3" y="86" text-anchor="middle">12.8 cycles</text><text x="2" y="116">Sony PSP, MIPS · <tspan>333 MHz</tspan></text><path class="w psp" d="M2.0,150V126H121.3V150H240.7V126H360.0V150H479.3V126H598.7V150H718.0"/></svg>
+        <figcaption class="fl-key m-only"><span><i class="k-a19"></i>A19 Pro performance core · <b>4.26 GHz</b></span><span><i class="k-cpu"></i>Sony PSP, MIPS · <b>333 MHz</b></span></figcaption>
+      </figure>
+    </div>
     <p class="scap">A complete animated PocketJS app runs in <b>8 MB</b> on one <b>333 MHz</b> core: 1/1536 of a phone's RAM, on a core clocked 13× lower. Clear that floor, and the same app runs with headroom to spare on every modern device.</p>
   </div>
 
