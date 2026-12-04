@@ -497,7 +497,33 @@ class Lowerer {
     ]) }], rp("handled")) };
     return [step, wrapper];
   }
-  generatedBlock(name: string, locals: Locals): GeneratedBlock { return { name, locals, ...this.blocks.get(name)! }; }
+  generatedBlock(name: string, locals: Locals, shared = true): GeneratedBlock {
+    if (shared) name = this.shareBlock(name);
+    return { name, locals, ...this.blocks.get(name)! };
+  }
+  sharedBlocks = new Map<string, string>();
+  /** Drops the block just emitted for an earlier one that differs from it only
+   *  in generated names. Children are emitted before their parents, so equal
+   *  subtrees become one Rust type from the leaves up. */
+  shareBlock(name: string): string {
+    const own = (item: RustItem) => item.kind === "impl" ? item.type.kind === "path" && item.type.path[0] === name : (item.kind === "struct" || item.kind === "enum") && item.name === name;
+    let start = this.items.length; while (start && own(this.items[start - 1]!)) start--;
+    const items = this.items.slice(start).map(item => item.kind === "impl" ? { ...item, type: undefined } : { ...item, name: undefined });
+    const serials = new Map<string, number>();
+    const key = JSON.stringify([items, this.blocks.get(name)], (property, value) => {
+      // JSON has no negative zero and no non-finite numbers.
+      if (typeof value === "number" && (Object.is(value, -0) || !Number.isFinite(value))) return { number: Object.is(value, -0) ? "-0" : String(value) };
+      // A literal keeps its text in `value`. Numbered locals compare by the order they appear in.
+      return typeof value === "string" && property !== "value" ? value.replace(/^(__pocket_emit_|__async_commands)(\d+)/, (_, prefix: string, serial: string) => {
+        if (!serials.has(serial)) serials.set(serial, serials.size);
+        return `${prefix}${serials.get(serial)}`;
+      }) : value;
+    });
+    const earlier = this.sharedBlocks.get(key);
+    if (earlier === undefined) { this.sharedBlocks.set(key, name); return name; }
+    this.items.length = start; this.blocks.delete(name);
+    return earlier;
+  }
   statefulChildren(component: AotComponent): string[] {
     const found = new Set<string>();
     const visit = (name: string) => { const child = this.components.get(name)!; if (child.factory) found.add(name); else child.children.forEach(visit); };
@@ -568,14 +594,16 @@ class Lowerer {
     return result;
   }
   withEventValues<T>(values: Map<string, RustExpr>, callback: () => T): T { const previous = this.eventExpressions; this.eventExpressions = values; try { return callback(); } finally { this.eventExpressions = previous; } }
-  blockImpl(name: string, first: RustExpr, move: RustStatement[], unmount: RustStatement[]) {
+  blockImpl(name: string, first: RustExpr | RustBlock, move: RustStatement[], unmount: RustStatement[]) {
     this.items.push({ kind: "impl", type: rt(name), trait: rt("Block"), methods: [
-      this.method("first_node", [receiver()], rb([], first), rt("NodeId")),
+      this.method("first_node", [receiver()], "kind" in first ? rb([], first) : first, rt("NodeId")),
       this.method("move_before", [receiver(true), ...nodeParams], rb(move)),
       this.method("unmount", [ownedReceiver, param("ui", rr(rt("Ui"), true))], rb(unmount)),
     ] });
   }
   compileGroup(nodes: ExpandedNode[], locals: Locals, requestedName?: string): GeneratedBlock {
+    // Every generated block has the methods of a group.
+    if (nodes.length === 1 && !requestedName) return this.compileNode(nodes[0]!, locals);
     const name = requestedName ?? `${this.current.name}Block${this.serial++}`;
     const children = nodes.map(node => this.compileNode(node, locals));
     this.registerBlock(name, children);
@@ -583,24 +611,20 @@ class Lowerer {
     this.items.push({ kind: "struct", name, public: !!requestedName, fields });
     const mount = children.map((c, i) => stmtLet(`child${i}`, rc(rp(c.name, "mount"), ui, parent, anchor, ...this.slotArgs())));
     const init: RustExpr = { kind: "struct", path: ["Self"], fields: fields.map(f => ({ name: f.name })) };
-    const update: RustStatement[] = [];
     const dispatch: RustStatement[] = [stmtLet("handled", rl(false), true)];
     const childField = (i: number) => rf(self, `child${i}`);
     this.inputTraversal(name, children.map((_, i) => rm(childField(i), "pending", rp("input"))).reduce((a, b) => binary("||", a, b), rl(false)), children.map((_, i) => re(rm(childField(i), "sample_idle", rp("input")))));
-    const following = (start: number, end: RustExpr): RustExpr => {
-      let result = end;
-      for (let j = children.length - 1; j >= start; j--) {
-        const first = rm(childField(j), "first_node");
-        result = { kind: "if", condition: binary("!=", first, noNode), then: rb([], first), otherwise: rb([], result) };
-      }
-      return result;
-    };
-    this.structure(name, children.map((_, i) => rm(childField(i), "handler_count")).reduce((a, b) => binary("+", a, b), rl(0, "usize")), [assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor), ...children.flatMap((_, index) => { const i = children.length - 1 - index; return [stmtLet(`placement_anchor${i}`, following(i + 1, anchor)), re(rm(childField(i), "refresh_slot_placement", ui, parent, rp(`placement_anchor${i}`)))]; })], this.suffixPending(children.map((_, i) => childField(i))));
-    children.forEach((c, i) => {
-      update[this.lifecycle ? "push" : "unshift"](stmtLet(`anchor${i}`, following(i + 1, anchor)), re(rm(childField(i), "update_at", ui, rf(self, "parent"), ...this.contextArgs(locals), rp(`anchor${i}`))));
-      dispatch.push(assign(rp("handled"), binary("|", rp("handled"), rm(childField(i), "dispatch", rp("input"), ...this.contextArgs(locals), rp("events")))));
-    });
-    if (this.lifecycle) update.push(re(rm(self, "refresh_slot_placement", ui, rf(self, "parent"), anchor)));
+    // The node after child `i` is the first node of the next child that has
+    // one, else the group's anchor. Computed from the last child, each anchor
+    // reads one child. Updating or placing a child keeps its siblings' nodes.
+    const backwards = [...children.keys()].reverse();
+    const childAnchor = (i: number) => stmtLet(`anchor${i}`, i === children.length - 1 ? anchor : rm(rm(childField(i + 1), "first_node"), "or", rp(`anchor${i + 1}`)));
+    this.structure(name, children.map((_, i) => rm(childField(i), "handler_count")).reduce((a, b) => binary("+", a, b), rl(0, "usize")), [assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor), ...backwards.flatMap(i => [childAnchor(i), re(rm(childField(i), "refresh_slot_placement", ui, parent, rp(`anchor${i}`)))])], this.suffixPending(children.map((_, i) => childField(i))));
+    const updateChild = (i: number) => re(rm(childField(i), "update_at", ui, rf(self, "parent"), ...this.contextArgs(locals), rp(`anchor${i}`)));
+    const update = this.lifecycle
+      ? [...backwards.map(childAnchor), ...[...children.keys()].map(updateChild), re(rm(self, "refresh_slot_placement", ui, rf(self, "parent"), anchor))]
+      : backwards.flatMap(i => [childAnchor(i), updateChild(i)]);
+    children.forEach((_, i) => dispatch.push(assign(rp("handled"), binary("|", rp("handled"), rm(childField(i), "dispatch", rp("input"), ...this.contextArgs(locals), rp("events"))))));
     const methods = [
       this.method("mount", this.mountParams(), rb(mount, init), rt("Self"), false, !!requestedName),
       this.method("contains_node", [receiver(), param("target", rt("NodeId"))], rb([], children.map((_, i) => rm(childField(i), "contains_node", rp("target"))).reduce((a, b) => binary("||", a, b), rl(false))), rt("bool")),
@@ -613,8 +637,9 @@ class Lowerer {
       this.method("first_node", [receiver()], rb([], rc(rp("Block", "first_node"), self)), rt("NodeId"), false, true),
     );
     this.items.push({ kind: "impl", type: rt(name), methods });
-    this.blockImpl(name, following(0, noNode), [assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor), ...children.map((_, i) => re(rm(childField(i), "move_before", ui, parent, anchor)))], children.map((_, i) => re(rm(childField(i), "unmount", ui))));
-    return this.generatedBlock(name, locals);
+    const first = rb(children.slice(0, -1).flatMap((_, i) => [stmtLet("first", rm(childField(i), "first_node")), re(ifExpr(binary("!=", rp("first"), noNode), [{ kind: "return", value: rp("first") }]))]), children.length ? rm(childField(children.length - 1), "first_node") : noNode);
+    this.blockImpl(name, first, [assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor), ...children.map((_, i) => re(rm(childField(i), "move_before", ui, parent, anchor)))], children.map((_, i) => re(rm(childField(i), "unmount", ui))));
+    return this.generatedBlock(name, locals, !requestedName);
   }
   compileNode(node: ExpandedNode, locals: Locals): GeneratedBlock {
     if (node.kind === "if") return this.compileIf(node, locals);
@@ -1150,6 +1175,8 @@ class Lowerer {
           value: array ? { kind: "array", elements: (c.value as (string | number | boolean)[]).map((value, index) => literal(value, array.element, c.rawNumbers?.[index])) } : literal(c.value as string | number | boolean, c.type),
         });
       }
+      // Any other component is expanded into the views that use it: nothing mounts a view of its own.
+      if (!component.root && !component.factory) continue;
       const expanded = this.expand(component.nodes, { component, props: new Map(), events: new Map(), slots: new Map() });
       if (component.root) this.layoutPlan = planLayout(this.program, component, expanded, this.options.layoutEnvironment);
       this.compileGroup(expanded, new Map(), `${component.name}View`);

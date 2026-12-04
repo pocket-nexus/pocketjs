@@ -19,6 +19,15 @@ impl NodeId {
     pub const fn is_none(self) -> bool {
         self.0 == 0
     }
+    /// This node, or `other` where this is [`NodeId::NONE`].
+    #[inline]
+    pub const fn or(self, other: Self) -> Self {
+        if self.is_none() {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 #[repr(transparent)]

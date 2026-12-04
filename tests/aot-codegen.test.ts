@@ -310,3 +310,70 @@ fn syncs(app: &mut App) -> u64 {
 }
 `, ["counters"]);
 }, 120_000);
+
+const textNode = (...parts: (string | AotExpr)[]): AotNode => ({ kind: "element", id: 0, tag: "Text", style: 0, props: [], focusable: false, children: [], events: [], text: { memo: 0, parts }, loc });
+
+// Siblings that can have no node: conditions, a condition with two nodes, a
+// list and a component whose only node is the content of its slot. A node that
+// appears goes before the next sibling that has one.
+test.each([["hooks", true], ["no hooks", false]] as const)("siblings appear in source order between every pair of states (%s)", (_, hooks) => {
+  const shown = (name: string, ...children: AotNode[]): AotNode => ({ kind: "if", id: 0, branches: [{ condition: read(name, boolean), children }], loc });
+  const page = component("Page", [{ kind: "slot", id: 0, name: "default", fallback: [], loc }]);
+  page.factory = { name: "createPage", sourceName: "createPage", module: "./Page" }; page.slots = ["default"];
+  const row: AotExpr = { kind: "binding", scope: "local", name: "item", type: integer, loc };
+  const list: AotNode = { kind: "for", id: 0, source: read("rows", { kind: "array", element: integer }), item: "item", itemType: integer, key: row, children: [textNode("row ", row)], loc };
+  const app = component("App", [
+    shown("a", textNode("a")), shown("b", textNode("b1"), shown("c", textNode("b2"))), list,
+    { ...childNode("Page"), slots: [{ name: "default", children: [shown("d", textNode("d"))] }] } as AotNode, shown("e", textNode("e")), textNode("end"),
+  ]);
+  app.children = ["Page"];
+  app.values = [..."abcde"].map(name => ({ name, sourceName: name, type: boolean, writable: false }));
+  app.values.push({ name: "rows", sourceName: "rows", type: { kind: "array", element: integer }, writable: false });
+  if (hooks) { app.functions = [method("load")]; app.hooks = { mount: call("load") }; }
+  cargoFixture(`sibling-order-${hooks ? "hooks" : "plain"}`, emitAot(program([page, app])).files["app.rs"]!, `
+#[derive(Default)] struct PageModel; impl PageViewModel for PageModel {}
+struct Model { state: usize }
+impl Model { fn on(&self, bit: usize) -> bool { self.state >> bit & 1 == 1 } }
+impl AppViewModel for Model {
+  type Page = PageModel;
+  fn a(&self) -> bool { self.on(0) } fn b(&self) -> bool { self.on(1) } fn c(&self) -> bool { self.on(2) } fn d(&self) -> bool { self.on(3) } fn e(&self) -> bool { self.on(4) }
+  fn rows(&self) -> &[i32] { if self.on(5) { &[1, 2] } else { &[] } }
+  ${hooks ? "fn load(&mut self) {}" : ""}
+}
+fn texts(ui: &microts::Ui) -> Vec<String> { ui.core().node_children(microts::NodeId::ROOT.0).iter().filter_map(|id| ui.core().node_text(*id).map(str::to_owned)).collect() }
+fn expected(state: usize) -> Vec<&'static str> {
+  let on = |bit: usize| state >> bit & 1 == 1;
+  [(on(0), "a"), (on(1), "b1"), (on(1) && on(2), "b2"), (on(5), "row 1"), (on(5), "row 2"), (on(3), "d"), (on(4), "e"), (true, "end")].iter().filter(|(shown, _)| *shown).map(|(_, text)| *text).collect()
+}
+#[test] fn every_transition() {
+  let mut app = AppApp::new(microts::CoreHost::new(), AppProps {}, Model { state: 0 });
+  for from in 0..64 { for to in 0..64 { for state in [from, to] {
+    app.model.state = state; app.invalidate(); app.frame(&microts::Input::default());
+    assert_eq!(texts(app.ui()), expected(state), "{from} to {to}");
+  } } }
+}
+`);
+}, 120_000);
+
+test("equal subtrees share one generated type", () => {
+  const f32: AotType = { kind: "number", name: "f32" };
+  const child = component("Child"); child.props = [{ name: "opacity", type: f32 }];
+  child.nodes = [{ ...textNode("A"), props: [{ name: "opacity", prop: 69, value: { kind: "binding", scope: "prop", name: "opacity", type: f32, loc }, memo: 1 }] } as AotNode];
+  const use = (value: number): AotNode => ({ ...childNode("Child"), props: [{ name: "opacity", value: { kind: "literal", value, type: f32, loc } }] } as AotNode);
+  const types = (...values: number[]) => {
+    const app = component("App", values.map(use)); app.children = ["Child"];
+    const output = emitAot(program([child, app])).files["app.rs"]!;
+    // The views that use Child contain it: no view of its own.
+    expect(output).not.toContain("struct ChildView ");
+    return output.match(/^struct AppNode\d+ /gm)!.length;
+  };
+  expect(types(1, 1, 1)).toBe(1);
+  expect(types(1, 0.5, 1)).toBe(2);
+  expect(types(0, -0)).toBe(2);
+  expect(types(Infinity, -Infinity)).toBe(2);
+});
+
+test("a group's code is linear in its children", () => {
+  const size = (count: number) => emitAot(program([component("App", Array.from({ length: count }, (_, i) => textNode(`${i}`)))])).files["app.rs"]!.length;
+  expect(size(300) - size(200)).toBeLessThan(1.1 * (size(200) - size(100)));
+});
