@@ -2101,6 +2101,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket-hpm-runtime"
+version = "0.17.0"
+dependencies = [
+ "pocket-archive",
+ "pocket-render-hpm-gpu",
+]
+
+[[package]]
 name = "pocket-idf-runtime"
 version = "0.17.0"
 dependencies = [
@@ -2355,6 +2363,17 @@ dependencies = [
  "pocket-raster",
  "pocket-render",
  "pocket-spec",
+]
+
+[[package]]
+name = "pocket-render-hpm-gpu"
+version = "0.17.0"
+dependencies = [
+ "pocket-drivers",
+ "pocket-raster",
+ "pocket-render",
+ "pocket-spec",
+ "pocket-tex-cache",
 ]
 
 [[package]]
