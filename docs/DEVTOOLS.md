@@ -70,7 +70,9 @@ poll transport → flush outbox → (paused? maybe step : record + run frame)
 
 - **Flight recorder (always on, even with no transport):** every frame's mask
   goes into a `Uint16Array` ring (36 000 frames ≈ 10 min ≈ 72 KB). Any crash
-  or "what just happened?" moment can be exported after the fact.
+  or "what just happened?" moment can be exported after the fact. **Without a
+  transport, the first motion estimate limits the tape to 600 frames**: each
+  estimate is a heap object, and a microcontroller guest has 2 MB.
 - **Component tree:** serialized from the existing JS mirror roots
   (`NodeMirror`), so reads never cross FFI. **A multi-display host reports the
   primary and auxiliary roots together under one DevTools-only `Displays`
