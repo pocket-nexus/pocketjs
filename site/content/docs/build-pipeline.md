@@ -398,10 +398,12 @@ in `assets/images/`, then in `assets/`:
 Each image is packed as `ui:img.<name>`, encoded `PSM_8888` (RGBA) unless the
 app overrides it. An optional `images.json` next to the entry maps an asset name
 to `{ linear, psm }`: **`psm: 2` selects `PSM_4444` and halves that texture's
-memory**, `linear` sets `IMG_FLAG_LINEAR` so the core samples it bilinearly
-(rotated or scaled art). A name listed in the app's `sprites.json` becomes a
-`ui:sprite.<name>` atlas entry instead, with the same `psm` override. Texture
-dimensions must be power-of-two and within the hardware limit.
+memory**, **`psm: 5` selects `PSM_T8`, one byte per pixel behind a 1024-byte
+palette that the build computes**, and `linear` sets `IMG_FLAG_LINEAR` so the
+core samples it bilinearly (rotated or scaled art). A name listed in the app's
+`sprites.json` becomes a `ui:sprite.<name>` atlas entry instead; its `psm` can be
+0 (`PSM_5650`), 2 or 3 (`PSM_8888`). Texture dimensions must be power-of-two and
+within the hardware limit.
 
 For density-2 targets the compiler prefers a sibling `@2x` PNG and otherwise
 falls back to the base bitmap. SVGs and rounded masks rasterize directly at the

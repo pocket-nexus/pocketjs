@@ -10,17 +10,19 @@
 // IMG entry layout (PocketJS addition — the container itself is unchanged):
 //   off 0  u16  width   (texture dims; pow2, <= TEX_MAX_DIM)
 //   off 2  u16  height
-//   off 4  u8   psm     (spec.ts PSM: 0 = 5650, 2 = 4444, 3 = 8888)
+//   off 4  u8   psm     (spec.ts PSM: 0 = 5650, 2 = 4444, 3 = 8888, 5 = T8)
 //   off 5  u8   reserved (0)
 //   off 6  u16  reserved (0)
 //   off 8  ...  raw pixel rows (8888: RGBA bytes == ABGR u32 LE; 5650: u16 LE
-//               B5:G6:R5; 4444: u16 LE A4:B4:G4:R4)
+//               B5:G6:R5; 4444: u16 LE A4:B4:G4:R4; T8: 256 RGBA palette
+//               entries, then one index byte per pixel)
 //
 // Also here: a minimal PNG decoder (8-bit RGB/RGBA/gray, non-interlaced —
 // zlib via node:zlib inflateSync) for baking demo images. Palette/16-bit/
 // interlaced PNGs are rejected with a clear error.
 
 import { inflateSync } from "node:zlib";
+import { quantizeRgba } from "./palette.ts";
 import {
   PAK_ALIGN,
   PAK_DTYPE,
@@ -164,7 +166,7 @@ export function encodeImageEntry(
   }
   if (rgba.length !== w * h * 4) throw new Error("pak image: rgba length mismatch");
   const bpp = psm === PSM.PSM_8888 ? 4 : 2;
-  const out = new Uint8Array(8 + w * h * bpp);
+  const out = new Uint8Array(8 + (psm === PSM.PSM_T8 ? 1024 + w * h : w * h * bpp));
   const dv = new DataView(out.buffer);
   dv.setUint16(0, w, true);
   dv.setUint16(2, h, true);
@@ -190,6 +192,10 @@ export function encodeImageEntry(
       const a = rgba[i * 4 + 3] >> 4;
       dv.setUint16(8 + i * 2, (a << 12) | (b << 8) | (g << 4) | r, true);
     }
+  } else if (psm === PSM.PSM_T8) {
+    const { palette, indices } = quantizeRgba(rgba, w);
+    out.set(palette, 8);
+    out.set(indices, 8 + palette.length);
   } else {
     throw new Error(`pak image: unsupported psm ${psm}`);
   }
