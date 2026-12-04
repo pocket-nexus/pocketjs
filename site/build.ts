@@ -39,7 +39,6 @@ import {
   type DocDemo,
 } from "./doc-demos.ts";
 import { ROW, screenById } from "./screens/devices.ts";
-import { renderContenders, renderEmblem, renderGrail, renderPareto, renderRuntime } from "./arena/render.ts";
 import { emitSingleLodStagePackage } from "./stage-package.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname; // repo root
@@ -618,11 +617,9 @@ function renderHome(): string {
   const raw = readFileSync(SITE + "home.html", "utf8");
   const slots = raw.split(SPONSOR_SLOT).length - 1;
   if (slots !== 1) throw new Error(`Expected ${SPONSOR_SLOT} exactly once in the homepage; found ${slots}`);
-  let body = fillSlot(fillSlot(raw.replace(SPONSOR_SLOT, () => renderSponsorGallery()),
+  const body = fillSlot(fillSlot(raw.replace(SPONSOR_SLOT, () => renderSponsorGallery()),
     "{{SITE_HEADER}}", siteHeader("home")), "{{SITE_FOOTER}}", siteFooter())
     .replace("{{SCREEN_ROW}}", () => renderScreenRow());
-  const arena = { "{{ARENA_EMBLEM}}": renderEmblem, "{{ARENA_GRAIL}}": renderGrail, "{{ARENA_CONTENDERS}}": renderContenders, "{{ARENA_PARETO}}": renderPareto, "{{ARENA_RUNTIME}}": renderRuntime };
-  for (const [slot, render] of Object.entries(arena)) body = fillSlot(body, slot, render());
   const jsonLd = JSON.stringify({
     "@context": "https://schema.org",
     "@type": "SoftwareSourceCode",

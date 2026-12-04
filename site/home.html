@@ -25,40 +25,15 @@
   </div>
 </section>
 
-<section class="s arena" id="frameworks"><div class="wrap">
-  <div class="emblem" data-emblem aria-hidden="true">{{ARENA_EMBLEM}}</div>
-  <div class="kick">01 · The Holy Grail War of UI Frameworks</div>
-  <h2>Every framework says it is fast.<br><span class="gild">A 333 MHz core settles it.</span></h2>
-  <p class="intro">No browser, no JIT, no gigabytes to hide behind. Seven contenders enter the same arena: one native tree, one 2004 MIPS core, one coding agent, and the same four apps graded by <b>69 checks</b>. PocketJS seats <b>SolidJS</b> by default and any other framework through its adapter.</p>
-
-  <div class="trials">
-    <div><b>I · Correct</b><p>Checks passed of 69, across the four apps the agent built with each framework.</p></div>
-    <div><b>II · Fast</b><p>Work per frame on a 333 MHz PSP, against hand-written native calls.</p></div>
-    <div><b>III · Frugal</b><p>Tokens the agent spent per app, against the most frugal contender.</p></div>
-    <div class="grail-key">{{ARENA_GRAIL}}</div>
-  </div>
-  <div class="contenders">{{ARENA_CONTENDERS}}</div>
-
-  <div class="split2 duel">
-    <div class="vis-card">
-      <div class="vis-kick">Trials I × III</div>
-      <h3>The token frontier</h3>
-      <p class="vis-sub">Each dot is one framework, all four apps built by the agent. The gold staircase is the frontier: nothing behind it passes as many checks for fewer tokens.</p>
-      <div class="pf-box" data-pareto>{{ARENA_PARETO}}</div>
-    </div>
-    <div class="vis-card">
-      <div class="vis-kick">Trial II</div>
-      <h3>Pure runtime cost on a 333 MHz PSP</h3>
-      <p class="vis-sub">The same dynamic list in each framework, unminified, with no model involved. Each bar is the work in one frame on the PSP; under 16.67 ms holds 60 fps.</p>
-      {{ARENA_RUNTIME}}
-    </div>
-  </div>
+<section class="s" id="frameworks"><div class="wrap">
+  <div class="kick">01 · Framework Freedom</div>
+  <h2>Bring your JS framework.<br><span class="gild">Run it without a browser.</span></h2>
+  <p class="intro">PocketJS ships <b>SolidJS</b> built in, and exposes <code>@pocketjs/framework/adapter</code> so <b>Vue Vapor</b>, <b>Octane</b>, <b>Svelte 5</b>, <b>React 19</b>, <b>Effect UI</b>, <b>Angular 22</b>, or your own framework drive the same native tree.</p>
 
   <div class="vis-card enter">
     <div class="enter-copy">
-      <div class="vis-kick">Enter the arena</div>
-      <h3>Write Solid components, or seat any renderer.</h3>
-      <p class="vis-sub">SolidJS ships built in. Vue Vapor, Octane, Svelte 5, React 19, Effect UI and Angular 22 run through <code>@pocketjs/framework/adapter</code>, on the same Tailwind styles, fonts, gestures and virtual clock.</p>
+      <h3>Write Solid components, or plug in any renderer.</h3>
+      <p class="vis-sub">Every framework renders into one native tree, with the same Tailwind styles, fonts, gestures and virtual clock.</p>
       <a class="more" href="/docs/frameworks/">Framework adapters →</a>
     </div>
     <div class="enter-code">
@@ -97,7 +72,6 @@
       </div>
     </div>
   </div>
-  <p class="src">Measured with <a href="https://github.com/pocket-nexus/ax333" target="_blank" rel="noreferrer">AX333</a>, results of December 3, 2026. One run per framework, app and model; the radars use Gemini 4 Neon High.</p>
 </div></section>
 
 <section class="s" id="devices"><div class="wrap">
