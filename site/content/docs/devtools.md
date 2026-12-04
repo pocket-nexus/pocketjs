@@ -60,7 +60,9 @@ Every bundle runs a flight recorder: two 36 000-entry
 `Uint16Array` rings, one for the button mask and one for the packed analog
 position, so **144 KB buys 36 000 frames — 10 minutes at 60 Hz**. The touch
 track is a third ring allocated on the first frame that carries contacts, so
-touch-free sessions never pay for it. Because the runtime is deterministic,
+touch-free sessions never pay for it. **In a build without a DevTools
+connection, the first motion estimate limits the tape to the newest 600
+frames**, because each estimate is a heap object. Because the runtime is deterministic,
 that tape **is** the session.
 
 In the panel: **⏸ pause** freezes the entire world in the core — every

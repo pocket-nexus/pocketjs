@@ -71,6 +71,9 @@ export interface Tape {
 
 /** Flight-recorder capacity: 10 min at 60 fps ≈ 72 KB of u16 masks. */
 const TAPE_CAP = 36000;
+/** Frames kept once a motion estimate arrives and no debugger is attached:
+ *  each estimate is a heap object, and a microcontroller guest has 2 MB. */
+const MOTION_TAPE_CAP = 600;
 const TOUCH_CHUNK_BITS = 7;
 const TOUCH_CHUNK_SIZE = 1 << TOUCH_CHUNK_BITS;
 interface TouchPage {
@@ -433,7 +436,7 @@ function recordMask(
 ): void {
   const axes = axisDeltas?.length ? axisDeltas.map(value => ({ ...value })) : null;
   if (axes && !state.tapeAxes) state.tapeAxes = new Array<AxisDelta[] | null>(TAPE_CAP).fill(null);
-  if (motion && !state.tapeMotion) state.tapeMotion = new Array<MotionState | null>(TAPE_CAP).fill(null);
+  if (motion && !state.tapeMotion) state.tapeMotion = new Array<MotionState | null>(state.transport ? TAPE_CAP : MOTION_TAPE_CAP).fill(null);
   const right = rightAnalog ?? ANALOG_CENTER;
   if (right !== ANALOG_CENTER && !state.tapeRightAnalog) state.tapeRightAnalog = new Uint16Array(TAPE_CAP).fill(ANALOG_CENTER);
   // writeTouch copies the words into pages before a host can reuse its buffer.
@@ -448,27 +451,30 @@ function recordMask(
       if (surfaces[word] === 1) { state.tapeTouchSurfaces = createTouchRing(true); break; }
     }
   }
-  if (state.tapeLen < TAPE_CAP) {
-    const at = (state.tapeStart + state.tapeLen) % TAPE_CAP;
-    state.tape[at] = mask;
-    state.tapeAnalog[at] = analog;
-    if (state.tapeRightAnalog) state.tapeRightAnalog[at] = right;
-    if (state.tapeTouch) writeTouch(state.tapeTouch, at, contacts, contactCount);
-    if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, at, surfaces, contactCount);
-    if (state.tapeAxes) state.tapeAxes[at] = axes;
-    if (state.tapeMotion) state.tapeMotion[at] = motion ?? null;
-    state.tapeLen++;
-  } else {
-    state.tape[state.tapeStart] = mask;
-    state.tapeAnalog[state.tapeStart] = analog;
-    if (state.tapeRightAnalog) state.tapeRightAnalog[state.tapeStart] = right;
-    if (state.tapeTouch) writeTouch(state.tapeTouch, state.tapeStart, contacts, contactCount);
-    if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, state.tapeStart, surfaces, contactCount);
-    if (state.tapeAxes) state.tapeAxes[state.tapeStart] = axes;
-    if (state.tapeMotion) state.tapeMotion[state.tapeStart] = motion ?? null;
-    state.tapeStart = (state.tapeStart + 1) % TAPE_CAP;
-    state.tapeFirstFrame++;
+  const motionCap = state.tapeMotion?.length ?? 0;
+  const limit = motionCap || TAPE_CAP;
+  if (state.tapeLen >= limit) {
+    const drop = state.tapeLen - limit + 1;
+    // Frees what the frames that leave the tape hold.
+    for (let frame = 0; frame < drop; frame++) {
+      const gone = (state.tapeStart + frame) % TAPE_CAP;
+      if (state.tapeTouch) writeTouch(state.tapeTouch, gone, null, 0);
+      if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, gone, null, 0);
+      if (state.tapeAxes) state.tapeAxes[gone] = null;
+    }
+    state.tapeStart = (state.tapeStart + drop) % TAPE_CAP;
+    state.tapeFirstFrame += drop;
+    state.tapeLen -= drop;
   }
+  const at = (state.tapeStart + state.tapeLen) % TAPE_CAP;
+  state.tape[at] = mask;
+  state.tapeAnalog[at] = analog;
+  if (state.tapeRightAnalog) state.tapeRightAnalog[at] = right;
+  if (state.tapeTouch) writeTouch(state.tapeTouch, at, contacts, contactCount);
+  if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, at, surfaces, contactCount);
+  if (state.tapeAxes) state.tapeAxes[at] = axes;
+  if (state.tapeMotion) state.tapeMotion[(state.tapeFirstFrame + state.tapeLen) % motionCap] = motion ?? null;
+  state.tapeLen++;
 }
 
 function rlePairs(ring: Uint16Array): [number, number][] {
@@ -535,7 +541,7 @@ function exportTape(): Tape {
   if (state.tapeMotion) {
     const motion: [number, MotionState][] = [];
     for (let i = 0; i < state.tapeLen; i++) {
-      const estimate = state.tapeMotion[(state.tapeStart + i) % TAPE_CAP];
+      const estimate = state.tapeMotion[(state.tapeFirstFrame + i) % state.tapeMotion.length];
       if (estimate) motion.push([i, __copyMotionState(estimate)]);
     }
     if (motion.length) { tape.v = 5; tape.motion = motion; }
