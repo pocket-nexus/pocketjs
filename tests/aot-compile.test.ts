@@ -320,7 +320,7 @@ export default function App(){return <View class="w-full h-full layout-baked bg-
       expect(atlases(selected)).toEqual(atlases(plain));
       expect(atlases(plain).length).toBeGreaterThan(0);
       for (const file of atlases(plain)) expect(readFileSync(join(selected.outdir, file)).equals(readFileSync(join(plain.outdir, file)))).toBe(false);
-      const rects = (result: Awaited<ReturnType<typeof compile>>) => [...readFileSync(join(result.outdir, "app.rs"), "utf8").matchAll(/set_layout_static\(node, ([^)]*)\)/g)].map(match => match[1]);
+      const rects = (result: Awaited<ReturnType<typeof compile>>) => [...readFileSync(join(result.outdir, "app.rs"), "utf8").matchAll(/set_layout_static\(node\d+, ([^)]*)\)/g)].map(match => match[1]);
       expect(rects(plain).length).toBeGreaterThan(0);
       expect(rects(selected)).not.toEqual(rects(plain));
       // The face is an input of the build and a source of every atlas.

@@ -20,7 +20,24 @@ interface Expansion {
   slotExpansion?: Expansion;
   component: AotComponent;
 }
-interface GeneratedBlock { name: string; locals: Locals; generic: boolean; broadcast: boolean; states: string[] }
+/** What a block needs from the blocks around it. A block has no method that
+ *  would do nothing, and nothing calls one. */
+interface BlockNeeds {
+  /** It has handlers: `dispatch`, `pending`, `pending_after`, `handler_count`. */
+  input: boolean;
+  /** It samples buttons on frames that dispatch nothing: `sample_idle`. */
+  idle: boolean;
+  /** It reads the model: `update_at`. */
+  update: boolean;
+  /** It contains a slot outlet: `refresh_slot_placement`. */
+  placement: boolean;
+  /** It ends component state or node references: `unmount`, also below an element that is destroyed. */
+  release: boolean;
+}
+interface BlockInfo { needs: BlockNeeds; view: boolean; generic: boolean; owner: string; states: string[]; pending?: RustExpr; sample?: RustStatement[]; count?: RustExpr; placement?: RustStatement[]; pendingAfter?: RustBlock }
+/** `branch` is the selected branch of a condition. The group around the
+ *  condition evaluates it, so the block depends on the contents alone. */
+interface GeneratedBlock extends BlockInfo { name: string; locals: Locals; branch?: RustExpr }
 const self = rp("self"), ui = rp("ui"), vm = rp("vm"), props = rp("props"), anchor = rp("anchor"), parent = rp("parent");
 const none = rp("None"), noNode = rp("NodeId", "NONE");
 const unit: RustType = { kind: "tuple", elements: [] };
@@ -37,6 +54,20 @@ const ownedReceiver: RustParam = { pattern: rn("self") };
 const nodeParams = [param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), param("anchor", rt("NodeId"))];
 const emptyPattern: RustPattern = { kind: "wildcard" };
 
+/** A subtree that a view repeats is a block of its own when that saves the
+ *  code of this many elements. Below it, the block costs more than the copies. */
+const SHARED_ELEMENTS = 10;
+const noEffect: RustExpr = { kind: "tuple", elements: [] };
+const BLOCK_METHODS = {
+  pending: { need: "input", otherwise: rl(false) },
+  pending_after: { need: "input", otherwise: rl(false) },
+  handler_count: { need: "input", otherwise: rl(0, "usize") },
+  dispatch: { need: "input", otherwise: rl(false) },
+  sample_idle: { need: "idle", otherwise: noEffect },
+  update_at: { need: "update", otherwise: noEffect },
+  refresh_slot_placement: { need: "placement", otherwise: noEffect },
+} as const satisfies Record<string, { need: keyof BlockNeeds; otherwise: RustExpr }>;
+
 /** This pass creates only Rust AST nodes. The printer owns all Rust syntax. */
 class Lowerer {
   items: RustItem[] = [];
@@ -47,7 +78,7 @@ class Lowerer {
   components: Map<string, AotComponent>;
   typeNames: Map<string, string>;
   variantNames = new Map<string, Map<string, string>>();
-  blocks = new Map<string, { generic: boolean; broadcast: boolean; owner: string; states: string[]; pending?: RustExpr; sample?: RustStatement[]; count?: RustExpr; placement?: RustStatement[]; pendingAfter?: RustBlock }>();
+  blocks = new Map<string, BlockInfo>();
   eventExpressions = new Map<string, RustExpr>();
   eventUses = new Map<string, number>();
   constantNames = new Map<string, string>();
@@ -247,7 +278,10 @@ class Lowerer {
         if (numeric) result = this.wrapNumeric(result, e.type);
         break;
       }
-      case "conditional": result = { kind: "if", condition: this.expr(e.condition, locals), then: rb([], this.expr(e.consequent, locals, owned || this.ownsExpression(e))), otherwise: rb([], this.expr(e.alternate, locals, owned || this.ownsExpression(e))) }; return result;
+      case "conditional": {
+        const keep = owned || this.ownsExpression(e), alternate = this.expr(e.alternate, locals, keep);
+        return { kind: "if", condition: this.expr(e.condition, locals), then: rb([], this.expr(e.consequent, locals, keep)), otherwise: alternate.kind === "if" ? alternate : rb([], alternate) };
+      }
       case "call": {
         if (e.target === "vm") result = e.arguments.length ? blockExpr(e.arguments.map((a, i) => stmtLet(`call_arg${i}`, this.expr(a, locals, true))), rm(vm, e.name, ...e.arguments.map((_, i) => rp(`call_arg${i}`)))) : rm(vm, e.name);
         else result = this.wrapNumeric(rc(rp("microts", "builtins", e.name), ...e.arguments.map(a => e.name === "len" ? ref(this.expr(a, locals)) : this.unwrapNumeric(this.expr(a, locals), a.type))), e.type);
@@ -442,7 +476,7 @@ class Lowerer {
       };
       body = thread(body) as RustBlock;
     }
-    if (this.lifecycle && ["mount", "new", "update", "update_at"].includes(name)) {
+    if (this.lifecycle && ["mount", "new", "update", "update_at", "show_branch"].includes(name)) {
       const traitMount = name === "mount" && params[0]?.pattern.kind === "name" && params[0].pattern.name === "self";
       if (!traitMount) params = [...params, param("lifecycle", rr(rt("AotLifecycle")))];
       const thread = (value: unknown): unknown => {
@@ -450,7 +484,7 @@ class Lowerer {
         if (Array.isArray(value)) return value.map(thread);
         const mapped = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, thread(child)])) as Record<string, any>;
         if (mapped.kind === "call" && (mapped.callee.kind === "qualifiedPath" && mapped.callee.member === "mount" || mapped.callee.kind === "path" && (mapped.callee.path.at(-1) === "mount" && !mapped.callee.path.includes("Block") || mapped.callee.path.at(-1) === "new" && /SlotContent\d+$/.test(mapped.callee.path[0])))) mapped.args.push(rp("lifecycle"));
-        if (mapped.kind === "method" && ["update", "update_at"].includes(mapped.method) && !(mapped.object.kind === "path" && mapped.object.path[0] === "vm")) mapped.args.push(rp("lifecycle"));
+        if (mapped.kind === "method" && ["update", "update_at", "show_branch"].includes(mapped.method) && !(mapped.object.kind === "path" && mapped.object.path[0] === "vm")) mapped.args.push(rp("lifecycle"));
         return mapped;
       };
       body = thread(body) as RustBlock;
@@ -458,15 +492,16 @@ class Lowerer {
     }
     return { kind: "fn", name, public: public_, params, returns, body, ...(generic ? { generics: [{ name: "M", bounds: [rt(`${this.current.name}ViewModel`)] }] } : {}) };
   }
-  registerBlock(name: string, children: GeneratedBlock[] = [], _generic = false, broadcast = false, ownState?: string): void { const states = [...new Set([...(ownState ? [ownState] : []), ...children.flatMap(b => b.states)])]; this.blocks.set(name, { generic: !!states.length, states, broadcast: broadcast || children.some(b => b.broadcast), owner: this.current.name }); }
+  registerBlock(name: string, children: GeneratedBlock[], own: Partial<BlockNeeds> = {}, options: { view?: boolean; state?: string } = {}): BlockNeeds {
+    const states = [...new Set([...(options.state ? [options.state] : []), ...children.flatMap(b => b.states)])];
+    const need = (name: keyof BlockNeeds) => own[name] ?? children.some(child => child.needs[name]);
+    const needs: BlockNeeds = { input: need("input"), idle: need("idle"), update: need("update"), placement: need("placement"), release: need("release") };
+    this.blocks.set(name, { needs, view: !!options.view, generic: !!states.length, states, owner: this.current.name });
+    return needs;
+  }
   inputTraversal(name: string, pending: RustExpr, sample: RustStatement[]): void { Object.assign(this.blocks.get(name)!, { pending, sample }); }
   structure(name: string, count: RustExpr, placement: RustStatement[], pendingAfter: RustBlock): void { Object.assign(this.blocks.get(name)!, { count, placement, pendingAfter }); }
-  suffixPending(children: RustExpr[]): RustBlock {
-    const statements: RustStatement[] = [stmtLet("remaining", rp("skip"), true)];
-    children.slice(0, -1).forEach((child, i) => statements.push(stmtLet(`count${i}`, rm(child, "handler_count")), re(ifExpr(binary(">=", rp("remaining"), rp(`count${i}`)), [assign(rp("remaining"), binary("-", rp("remaining"), rp(`count${i}`)))], rb([re(ifExpr(rm(child, "pending_after", rp("input"), rp("remaining")), [{ kind: "return", value: rl(true) }])), assign(rp("remaining"), rl(0, "usize"))])))));
-    return rb(statements, children.length ? rm(children[children.length - 1]!, "pending_after", rp("input"), rp("remaining")) : rl(false));
-  }
-  incrementalDispatch(method: RustFunction): RustFunction[] {
+  incrementalDispatch(method: RustFunction, needs: BlockNeeds): RustFunction[] {
     // A callback may replace parent data. Yield after it so the next handler
     // receives props and row locals reconstructed from the current model.
     if (method.name !== "dispatch" || !method.body) return [method];
@@ -487,7 +522,7 @@ class Lowerer {
     if (body.result?.kind === "path" && body.result.path[0] === "handled") body.result = rl(false);
     const step: RustFunction = { ...method, name: "dispatch_step", public: false, params: [...method.params, param("cursor", rr(rt("microts::DispatchCursor"), true))], body: rb([
       re(ifExpr(rm(rp("cursor"), "skip_completed", rm(self, "handler_count")), [{ kind: "return", value: rl(false) }])),
-      re(ifExpr({ kind: "unary", operator: "!", expr: rm(self, "pending_after", rp("input"), rm(rp("cursor"), "completed_offset")) }, [re(rm(rp("cursor"), "skip", rm(self, "handler_count"))), re(rm(self, "sample_idle", rp("input"))), { kind: "return", value: rl(false) }])),
+      re(ifExpr({ kind: "unary", operator: "!", expr: rm(self, "pending_after", rp("input"), rm(rp("cursor"), "completed_offset")) }, [re(rm(rp("cursor"), "skip", rm(self, "handler_count"))), ...(needs.idle ? [re(rm(self, "sample_idle", rp("input")))] : []), { kind: "return", value: rl(false) }])),
       ...body.statements,
     ], body.result) };
     if (!method.public) return [step];
@@ -542,12 +577,15 @@ class Lowerer {
       const info = originalName ? this.blocks.get(originalName) : undefined;
       if (item.kind === "impl" && item.type.kind === "path") {
         if (info?.pending && (!item.trait || item.trait.kind === "path" && item.trait.path.join("::") === "microts::SlotBlock")) {
-          item = { ...item, methods: [...item.methods.flatMap(method => this.incrementalDispatch(method)),
-            this.method("pending", [receiver(), param("input", rr(rt("Input")))], rb([], info.pending), rt("bool")),
-            this.method("sample_idle", [receiver(true), param("input", rr(rt("Input")))], rb(info.sample ?? [])),
-            this.method("handler_count", [receiver()], rb([], info.count ?? rl(0, "usize")), rt("usize")),
-            this.method("pending_after", [receiver(), param("input", rr(rt("Input"))), param("skip", rt("usize"))], info.pendingAfter ?? rb([], rl(false)), rt("bool")),
-            this.method("refresh_slot_placement", [receiver(true), ...nodeParams], rb(info.placement ?? [])),
+          const { needs, view } = info;
+          item = { ...item, methods: [...item.methods.flatMap(method => this.incrementalDispatch(method, needs)),
+            ...(view || needs.input ? [
+              this.method("pending", [receiver(), param("input", rr(rt("Input")))], rb([], info.pending), rt("bool")),
+              this.method("handler_count", [receiver()], rb([], info.count ?? rl(0, "usize")), rt("usize")),
+              this.method("pending_after", [receiver(), param("input", rr(rt("Input"))), param("skip", rt("usize"))], info.pendingAfter ?? rb([], rl(false)), rt("bool")),
+            ] : []),
+            ...(needs.idle ? [this.method("sample_idle", [receiver(true), param("input", rr(rt("Input")))], rb(info.sample ?? []))] : []),
+            ...(needs.placement ? [this.method("refresh_slot_placement", [receiver(true), ...nodeParams], rb(info.placement ?? []))] : []),
           ] };
         }
       }
@@ -601,120 +639,210 @@ class Lowerer {
       this.method("unmount", [ownedReceiver, param("ui", rr(rt("Ui"), true))], rb(unmount)),
     ] });
   }
-  compileGroup(nodes: ExpandedNode[], locals: Locals, requestedName?: string): GeneratedBlock {
-    // Every generated block has the methods of a group.
-    if (nodes.length === 1 && !requestedName) return this.compileNode(nodes[0]!, locals);
-    const name = requestedName ?? `${this.current.name}Block${this.serial++}`;
-    const children = nodes.map(node => this.compileNode(node, locals));
-    this.registerBlock(name, children);
-    const fields: RustField[] = [{ name: "parent", type: rt("NodeId") }, { name: "anchor", type: rt("NodeId") }, ...children.map((c, i) => ({ name: `child${i}`, type: rt(c.name) }))];
-    this.items.push({ kind: "struct", name, public: !!requestedName, fields });
-    const mount = children.map((c, i) => stmtLet(`child${i}`, rc(rp(c.name, "mount"), ui, parent, anchor, ...this.slotArgs())));
-    const init: RustExpr = { kind: "struct", path: ["Self"], fields: fields.map(f => ({ name: f.name })) };
-    const dispatch: RustStatement[] = [stmtLet("handled", rl(false), true)];
-    const childField = (i: number) => rf(self, `child${i}`);
-    this.inputTraversal(name, children.map((_, i) => rm(childField(i), "pending", rp("input"))).reduce((a, b) => binary("||", a, b), rl(false)), children.map((_, i) => re(rm(childField(i), "sample_idle", rp("input")))));
-    // The node after child `i` is the first node of the next child that has
-    // one, else the group's anchor. Computed from the last child, each anchor
-    // reads one child. Updating or placing a child keeps its siblings' nodes.
-    const backwards = [...children.keys()].reverse();
-    const childAnchor = (i: number) => stmtLet(`anchor${i}`, i === children.length - 1 ? anchor : rm(rm(childField(i + 1), "first_node"), "or", rp(`anchor${i + 1}`)));
-    this.structure(name, children.map((_, i) => rm(childField(i), "handler_count")).reduce((a, b) => binary("+", a, b), rl(0, "usize")), [assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor), ...backwards.flatMap(i => [childAnchor(i), re(rm(childField(i), "refresh_slot_placement", ui, parent, rp(`anchor${i}`)))])], this.suffixPending(children.map((_, i) => childField(i))));
-    const updateChild = (i: number) => re(rm(childField(i), "update_at", ui, rf(self, "parent"), ...this.contextArgs(locals), rp(`anchor${i}`)));
-    const update = this.lifecycle
-      ? [...backwards.map(childAnchor), ...[...children.keys()].map(updateChild), re(rm(self, "refresh_slot_placement", ui, rf(self, "parent"), anchor))]
-      : backwards.flatMap(i => [childAnchor(i), updateChild(i)]);
-    children.forEach((_, i) => dispatch.push(assign(rp("handled"), binary("|", rp("handled"), rm(childField(i), "dispatch", rp("input"), ...this.contextArgs(locals), rp("events"))))));
-    const methods = [
-      this.method("mount", this.mountParams(), rb(mount, init), rt("Self"), false, !!requestedName),
-      this.method("contains_node", [receiver(), param("target", rt("NodeId"))], rb([], children.map((_, i) => rm(childField(i), "contains_node", rp("target"))).reduce((a, b) => binary("||", a, b), rl(false))), rt("bool")),
-      this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb([assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor), ...update]), undefined, true),
-      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, rp("handled")), rt("bool"), true, !!requestedName),
-    ];
-    if (requestedName) methods.push(
-      this.method("update", [receiver(true), param("ui", rr(rt("Ui"), true)), ...this.contextParams(locals)], rb([re(rm(self, "update_at", ui, rf(self, "parent"), ...this.contextArgs(locals), rf(self, "anchor")))]), undefined, true, true),
-      this.method("unmount", [ownedReceiver, param("ui", rr(rt("Ui"), true))], rb([re(rc(rp("Block", "unmount"), self, ui))]), undefined, false, true),
-      this.method("first_node", [receiver()], rb([], rc(rp("Block", "first_node"), self)), rt("NodeId"), false, true),
-    );
-    this.items.push({ kind: "impl", type: rt(name), methods });
-    const first = rb(children.slice(0, -1).flatMap((_, i) => [stmtLet("first", rm(childField(i), "first_node")), re(ifExpr(binary("!=", rp("first"), noNode), [{ kind: "return", value: rp("first") }]))]), children.length ? rm(childField(children.length - 1), "first_node") : noNode);
-    this.blockImpl(name, first, [assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor), ...children.map((_, i) => re(rm(childField(i), "move_before", ui, parent, anchor)))], children.map((_, i) => re(rm(childField(i), "unmount", ui))));
-    return this.generatedBlock(name, locals, !requestedName);
+  /** Elements whose subtree is a block of its own because the view repeats it. */
+  repeated = new Set<ExpandedNode>();
+  /** Finds the subtrees worth one shared block. Equal values get one id, with the ids of a value below the id of everything that contains it. */
+  findRepeated(nodes: ExpandedNode[]): void {
+    const ids = new Map<string, number>();
+    const values: { parts: number[]; elements: number; nodes: ExpandedNode[] }[] = [];
+    const intern = (value: unknown): number => {
+      const entries = value && typeof value === "object" ? Object.entries(value).filter(([key, child]) => child !== undefined && !["loc", "id", "memo"].includes(key)) : [];
+      const parts = entries.map(([, child]) => intern(child));
+      const key = value && typeof value === "object" ? `${Array.isArray(value)}${entries.map(([name], i) => `${name}:${parts[i]}`)}` : `${typeof value} ${value}`;
+      const element = !!value && (value as { kind?: unknown }).kind === "element";
+      if (!ids.has(key)) { ids.set(key, values.length); values.push({ parts, elements: parts.reduce((sum, part) => sum + values[part]!.elements, element ? 1 : 0), nodes: [] }); }
+      const id = ids.get(key)!;
+      if (element) values[id]!.nodes.push(value as ExpandedNode);
+      return id;
+    };
+    const copies = new Map<number, number>([[intern(nodes), 1]]);
+    for (let id = values.length - 1; id >= 0; id--) {
+      const { parts, elements, nodes } = values[id]!, count = copies.get(id) ?? 0;
+      const shared = nodes.length > 0 && (count - 1) * elements >= SHARED_ELEMENTS;
+      if (shared) nodes.forEach(node => this.repeated.add(node));
+      for (const part of parts) copies.set(part, (copies.get(part) ?? 0) + (shared ? 1 : count));
+    }
   }
-  compileNode(node: ExpandedNode, locals: Locals): GeneratedBlock {
+  /** A call on a block, or the value of a method the block does not have. */
+  blockCall(block: BlockInfo, object: RustExpr, method: keyof typeof BLOCK_METHODS, ...args: RustExpr[]): RustExpr {
+    const { need, otherwise } = BLOCK_METHODS[method];
+    return block.needs[need] ? rm(object, method, ...args) : otherwise;
+  }
+  /** `blockCall` for its effect: no statement where the block has no method. */
+  blockRun(block: BlockInfo, object: RustExpr, method: keyof typeof BLOCK_METHODS, ...args: RustExpr[]): RustStatement[] {
+    return block.needs[BLOCK_METHODS[method].need] ? [re(rm(object, method, ...args))] : [];
+  }
+  /** One block for a run of siblings and the elements below them, down to the
+   *  next condition, list, slot, component or repeated subtree: the structure
+   *  of these elements does not change while the block is mounted. */
+  compileGroup(nodes: ExpandedNode[], locals: Locals, requestedName?: string): GeneratedBlock {
+    const only = nodes.length === 1 && !requestedName ? nodes[0] : undefined;
+    if (only && only.kind !== "element" && only.kind !== "if") return this.compileNode(only, locals);
+    const name = requestedName ?? `${this.current.name}Block${this.serial++}`;
+    const children: GeneratedBlock[] = [], mount: RustStatement[] = [], release: RustStatement[] = [];
+    const memos: { field: RustField; value: RustExpr }[] = [];
+    // Handlers and blocks with handlers, in document order.
+    const inputs: ({ node: RustExpr; events: RustStatement[][] } | { child: RustExpr })[] = [];
+    // A node the block reads after mount is a field.
+    const stored = new Set<number>(); let nodeCount = 0;
+    const nodeField = (node: number) => { stored.add(node); return rf(self, `node${node}`); };
+    const childField = (child: number) => rf(self, `child${child}`);
+    type Entry = { node: number; update: RustStatement[]; placement: RustStatement[] } | { child: number; element: boolean };
+    /** Mounts siblings and returns their entries. `owner` is the element around them, none for the roots of the block. */
+    const mountList = (list: ExpandedNode[], owner?: number): Entry[] => list.map(node => {
+      const into = owner === undefined ? parent : rp(`node${owner}`), end = owner === undefined ? anchor : noNode;
+      if (node.kind !== "element" || this.repeated.has(node) && node !== only) {
+        const block = node.kind === "element" ? this.compileGroup([node], locals) : this.compileNode(node, locals);
+        const child = children.push(block) - 1;
+        mount.push(stmtLet(`child${child}`, rc(rp(block.name, "mount"), ui, into, end, ...this.slotArgs())));
+        if (block.needs.input) inputs.push({ child: childField(child) });
+        if (owner !== undefined && block.needs.release) release.push(re(rm(childField(child), "unmount", ui)));
+        return { child, element: node.kind === "element" };
+      }
+      const index = nodeCount++, local = rp(`node${index}`);
+      // A planned node takes its layout mode before it is inserted and styled:
+      // the insert under a static parent and the style application then cost
+      // no solver work.
+      const placed = this.layoutPlan.entries.get(node);
+      mount.push(stmtLet(`node${index}`, rm(ui, "create_node", rl(MICROTS_ELEMENTS[node.tag].nodeType, "u8"))));
+      if (placed) mount.push(re(placed.mode === "static" ? rm(ui, "set_layout_static", local, ...placed.rect.map(value => rl(value, "f32"))) : rm(ui, "set_layout_formula", local)));
+      mount.push(re(rm(ui, "insert_before", into, local, end)), re(rm(ui, "set_style", local, rc(rp("StyleId"), rl(node.style, "i32")))));
+      if (node.focusable) mount.push(re(rm(ui, "set_focusable", local, rl(true))));
+      if (node.src) mount.push(re(rm(ui, "set_image_asset", local, rl(node.src))));
+      if (node.debugName) mount.push(re(rm(ui, "set_debug_name", local, rl(node.debugName))));
+      if (node.events.length) inputs.push({ node: nodeField(index), events: node.events.map(event => this.handler(event.handler, locals)) });
+      const update = this.elementUpdate(node, index, () => nodeField(index), locals, memos);
+      const entries = mountList(node.children as ExpandedNode[], index);
+      const text = node.text && this.textParts(node.text.parts);
+      if (text?.every(part => typeof part === "string")) mount.push(re(rm(ui, "set_text", local, rl(text.join("")))));
+      if (node.ref) release.push(re({ kind: "ifLet", pattern: { kind: "variant", path: ["Some"], tuple: [rn("node_ref")] }, value: rf(self, `node_ref${index}`), then: rb([re(ifExpr(binary("==", rm(rp("node_ref"), "get"), some(nodeField(index))), [re(rm(rp("node_ref"), "clear"))]))]) }));
+      return { node: index, update: [...update, ...updateList(entries, index)], placement: placeList(entries, index) };
+    });
+    /** The node after each block that is `needed`: the next element, or the
+     *  first node of the next block that has one. */
+    const anchors = (entries: Entry[], needed: (block: GeneratedBlock) => boolean, owner?: number) => {
+      const wanted = new Set<number>();
+      const open = (entry?: Entry) => !!entry && "child" in entry && !entry.element;
+      entries.forEach((entry, i) => { if ("child" in entry && needed(children[entry.child]!)) do wanted.add(i++); while (open(entries[i])); });
+      return (i: number): RustStatement[] => {
+        const entry = entries[i]!, next = entries[i + 1];
+        if (!wanted.has(i) || !("child" in entry)) return [];
+        const first = !next ? owner === undefined ? anchor : noNode : "node" in next ? nodeField(next.node) : rm(childField(next.child), "first_node");
+        return [stmtLet(`anchor${entry.child}`, next && "child" in next && !next.element ? rm(first, "or", rp(`anchor${next.child}`)) : first)];
+      };
+    };
+    const within = (owner?: number) => owner === undefined ? parent : nodeField(owner);
+    const updateList = (entries: Entry[], owner?: number): RustStatement[] => {
+      const anchorOf = anchors(entries, block => block.needs.update || !!block.branch, owner), backwards = [...entries.keys()].reverse();
+      const update = (i: number): RustStatement[] => {
+        const entry = entries[i]!;
+        if ("node" in entry) return entry.update;
+        const block = children[entry.child]!, field = childField(entry.child), next = rp(`anchor${entry.child}`);
+        return [...(block.branch ? [re(rm(field, "show_branch", ui, within(owner), next, block.branch, ...this.slotArgs()))] : []), ...this.blockRun(block, field, "update_at", ui, within(owner), ...this.contextArgs(locals), next)];
+      };
+      // Under a lifecycle, components are created in document order. Updating a
+      // block keeps the nodes of its siblings.
+      return this.lifecycle ? [...backwards.flatMap(anchorOf), ...entries.flatMap((_, i) => update(i))] : backwards.flatMap(i => [...anchorOf(i), ...update(i)]);
+    };
+    const placeList = (entries: Entry[], owner?: number): RustStatement[] => {
+      const anchorOf = anchors(entries, block => block.needs.placement, owner);
+      return [...entries.keys()].reverse().flatMap(i => {
+        const entry = entries[i]!;
+        return [...anchorOf(i), ...("node" in entry ? entry.placement : children[entry.child]!.needs.placement ? [re(rm(childField(entry.child), "refresh_slot_placement", ui, within(owner), rp(`anchor${entry.child}`)))] : [])];
+      });
+    };
+    const roots = mountList(nodes), update = updateList(roots), placement = placeList(roots);
+    const needs = this.registerBlock(name, children, { input: inputs.length > 0, update: update.length > 0, ...(release.length ? { release: true } : {}) }, { view: !!requestedName });
+    const position = requestedName ? [assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor)] : [];
+    const firstNode = (entry: Entry): RustExpr => "node" in entry ? nodeField(entry.node) : rm(childField(entry.child), "first_node");
+    const firstElement = roots.findIndex(entry => "node" in entry || entry.element), candidates = firstElement < 0 ? roots : roots.slice(0, firstElement + 1);
+    const first = rb(candidates.slice(0, -1).flatMap(entry => [stmtLet("first", firstNode(entry)), re(ifExpr(binary("!=", rp("first"), noNode), [{ kind: "return", value: rp("first") }]))]), candidates.length ? firstNode(candidates[candidates.length - 1]!) : noNode);
+    const move = roots.map(entry => re("node" in entry ? rm(ui, "insert_before", parent, nodeField(entry.node), anchor) : rm(childField(entry.child), "move_before", ui, parent, anchor)));
+    // Destroying a root destroys the elements below it and moves the focus out
+    // of them once. The blocks below it release their state after that.
+    const unmount = [...roots.map(entry => re("node" in entry ? rm(ui, "destroy_node", nodeField(entry.node)) : rm(childField(entry.child), "unmount", ui))), ...release];
+    this.inputTraversal(name,
+      inputs.map(input => "child" in input ? rm(input.child, "pending", rp("input")) : rm(rp("input"), "is_press", input.node)).reduce<RustExpr | undefined>((a, b) => a ? binary("||", a, b) : b, undefined) ?? rl(false),
+      children.flatMap((child, i) => child.needs.idle ? [re(rm(childField(i), "sample_idle", rp("input")))] : []));
+    const own = inputs.reduce((count, input) => count + ("child" in input ? 0 : input.events.length), 0);
+    this.structure(name, inputs.reduce<RustExpr>((count, input) => "child" in input ? binary("+", count, rm(input.child, "handler_count")) : count, rl(own, "usize")), [...position, ...placement], this.pendingAfter(inputs));
+    const fields: RustField[] = [
+      ...(requestedName ? [{ name: "parent", type: rt("NodeId") }, { name: "anchor", type: rt("NodeId") }] : []),
+      ...[...stored].sort((a, b) => a - b).map(node => ({ name: `node${node}`, type: rt("NodeId") })),
+      ...children.map((child, i) => ({ name: `child${i}`, type: rt(child.name) })),
+    ];
+    const init: RustExpr = { kind: "struct", path: ["Self"], fields: [...fields.map(f => ({ name: f.name })), ...memos.map(memo => ({ name: memo.field.name, value: memo.value }))] };
+    this.items.push({ kind: "struct", name, public: !!requestedName, fields: [...fields, ...memos.map(memo => memo.field)] });
+    const dispatch: RustStatement[] = [stmtLet("handled", rl(false), true), ...inputs.flatMap(input => "child" in input
+      ? [assign(rp("handled"), binary("|", rp("handled"), rm(input.child, "dispatch", rp("input"), ...this.contextArgs(locals), rp("events"))))]
+      : input.events.map(event => re(ifExpr(binary("&&", rm(rp("cursor"), "visit"), rm(rp("input"), "is_press", input.node)), [...event, assign(rp("handled"), rl(true))]))))];
+    const view = !!requestedName;
+    this.items.push({ kind: "impl", type: rt(name), methods: [
+      this.method("mount", this.mountParams(), rb(mount, init), rt("Self"), false, view),
+      ...(view || needs.update ? [this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))],
+        rb([...position, ...update, ...(this.lifecycle && needs.placement ? [re(rm(self, "refresh_slot_placement", ui, parent, anchor))] : [])]), undefined, true)] : []),
+      ...(view || needs.input ? [this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, rp("handled")), rt("bool"), true, view)] : []),
+      ...(view ? [
+        this.method("update", [receiver(true), param("ui", rr(rt("Ui"), true)), ...this.contextParams(locals)], rb([re(rm(self, "update_at", ui, rf(self, "parent"), ...this.contextArgs(locals), rf(self, "anchor")))]), undefined, true, true),
+        this.method("unmount", [ownedReceiver, param("ui", rr(rt("Ui"), true))], rb([re(rc(rp("Block", "unmount"), self, ui))]), undefined, false, true),
+        this.method("first_node", [receiver()], rb([], rc(rp("Block", "first_node"), self)), rt("NodeId"), false, true),
+      ] : []),
+    ] });
+    this.blockImpl(name, first, [...position, ...move], unmount);
+    return this.generatedBlock(name, locals, !view);
+  }
+  /** Whether a handler after the first `skip` ones has input. */
+  pendingAfter(inputs: ({ node: RustExpr; events: unknown[] } | { child: RustExpr })[]): RustBlock {
+    const last = inputs[inputs.length - 1];
+    if (!last) return rb([], rl(false));
+    const remaining = rp("remaining"), statements: RustStatement[] = inputs.length > 1 ? [stmtLet("remaining", rp("skip"), true)] : [stmtLet("remaining", rp("skip"))];
+    const found = (condition: RustExpr) => re(ifExpr(condition, [{ kind: "return", value: rl(true) }]));
+    const pressed = (input: { node: RustExpr; events: unknown[] }) => binary("&&", binary("<", remaining, rl(input.events.length, "usize")), rm(rp("input"), "is_press", input.node));
+    inputs.slice(0, -1).forEach((input, i) => {
+      if (!("child" in input)) { statements.push(found(pressed(input)), assign(remaining, rm(remaining, "saturating_sub", rl(input.events.length, "usize")))); return; }
+      statements.push(stmtLet(`count${i}`, rm(input.child, "handler_count")), re(ifExpr(binary(">=", remaining, rp(`count${i}`)), [assign(remaining, binary("-", remaining, rp(`count${i}`)))], rb([found(rm(input.child, "pending_after", rp("input"), remaining)), assign(remaining, rl(0, "usize"))]))));
+    });
+    return rb(statements, "child" in last ? rm(last.child, "pending_after", rp("input"), remaining) : pressed(last));
+  }
+  /** The statements that apply an element's bindings where their values changed. Adds the remembered values to `memos`. */
+  elementUpdate(node: Extract<ExpandedNode, { kind: "element" }>, index: number, nodeId: () => RustExpr, locals: Locals, memos: { field: RustField; value: RustExpr }[]): RustStatement[] {
+    const update: RustStatement[] = [];
+    const remember = (name: string, type: RustType, value: RustExpr) => { memos.push({ field: { name, type }, value }); return rf(self, name); };
+    if (node.ref) {
+      const field = remember(`node_ref${index}`, rt("Option", rt("microts::NodeSlot")), none);
+      update.push(re(ifExpr(rm(field, "is_none"), [
+        stmtLet("node_ref", rm(rm(vm, node.ref), "clone")), re(rm(rp("node_ref"), "set", nodeId())), assign(field, some(rp("node_ref"))),
+      ])));
+    }
+    const memo = (key: string, expression: AotExpr, apply: (value: RustExpr) => RustExpr, type = this.type(expression.type)) => {
+      this.requireDerive(expression.type, "PartialEq");
+      const field = remember(`${key}${index}`, rt("Option", type), none), value = rp("value");
+      update.push(re(blockExpr([stmtLet("value", this.expr(expression, locals)), re(ifExpr(binary("!=", field, some(value)), [re(apply(value)), assign(field, some(value))]))])));
+    };
+    if (node.dynamicStyle) memo("style_memo", node.dynamicStyle.expression, value => rm(ui, "set_style", nodeId(), node.dynamicStyle!.expression.type.kind === "style" ? value : rc(rp("StyleId"), cast(value, rt("i32")))));
+    // Every leaf is a string literal, so the selected name is a `&'static str`.
+    if (node.dynamicSrc) memo("src_memo", node.dynamicSrc.expression, value => rm(ui, "set_image_asset", nodeId(), value), rr(rt("str"), false, "static"));
+    node.props.forEach((p, i) => memo(`prop_memo${i}_`, p.value, value => rm(ui, "set_prop", nodeId(), rl(p.prop, "u8"), cast(this.unwrapNumeric(value, p.value.type), rt("f64")))));
+    const parts = node.text ? this.textParts(node.text.parts) : [];
+    const expressions = parts.filter((p): p is AotExpr => typeof p !== "string");
+    if (expressions.length) {
+      expressions.forEach(e => this.requireDerive(e.type, "PartialEq"));
+      const inputs = remember(`text_inputs${index}`, rt("Option", { kind: "tuple", elements: expressions.map(e => this.type(e.type)) }), none);
+      const output = remember(`text_value${index}`, rt("String"), rc(rp("String", "new"))), scratch = remember(`text_scratch${index}`, rt("String"), rc(rp("String", "new")));
+      const changed = expressions.map((e, i) => binary("!=", this.borrowedValue(rf(rp("previous"), i), e.type), this.ownsExpression(e) ? this.borrowedValue(rp(`text_input${i}`), e.type) : rp(`text_input${i}`))).reduce((a, b) => binary("||", a, b));
+      const check = rm(rm(inputs, "as_ref"), "map_or", rl(true), { kind: "closure", params: [rn("previous")], body: changed });
+      const format = parts.map(p => typeof p === "string" ? p.replaceAll("{", "{{").replaceAll("}", "}}") : "{}").join("");
+      const body = [re(rm(scratch, "clear")), re(rm({ kind: "macro", name: ["write"], args: [ref(scratch, true), rl(format), ...expressions.map((e, i) => this.displayExpr(e, rp(`text_input${i}`)))] }, "expect", rl("writing to String cannot fail"))), re(ifExpr(binary("!=", scratch, output), [re(rc(rp("core", "mem", "swap"), ref(scratch, true), ref(output, true))), re(rm(ui, "set_text", nodeId(), ref(output)))])), assign(inputs, some({ kind: "tuple", elements: expressions.map((e, i) => this.ownsExpression(e) ? rp(`text_input${i}`) : this.own(rp(`text_input${i}`), e.type)) }))];
+      update.push(re(blockExpr([...expressions.map((e, i) => stmtLet(`text_input${i}`, this.expr(e, locals))), re(ifExpr(check, body))])));
+    }
+    return update;
+  }
+  compileNode(node: Exclude<ExpandedNode, { kind: "element" }>, locals: Locals): GeneratedBlock {
     if (node.kind === "if") return this.compileIf(node, locals);
     if (node.kind === "for") return this.compileFor(node, locals);
     if (node.kind === "slot") return this.compileSlot(node, locals);
     if (node.kind === "component") return this.compileComponent(node, locals);
-    if (node.kind === "input") return this.compileInput(node, locals);
-    const name = `${this.current.name}Node${this.serial++}`;
-    const children = this.compileGroup(node.children as ExpandedNode[], locals);
-    this.registerBlock(name, [children]);
-    const fields: RustField[] = [{ name: "node", type: rt("NodeId") }, { name: "children", type: rt(children.name) }];
-    const initial: { name: string; value?: RustExpr }[] = [{ name: "node" }, { name: "children" }];
-    // A planned node takes its layout mode before it is inserted and styled:
-    // the insert under a static parent and the style application then cost
-    // no solver work.
-    const placed = this.layoutPlan.entries.get(node);
-    const placement: RustStatement[] = placed?.mode === "static" ? [re(rm(ui, "set_layout_static", rp("node"), ...placed.rect.map(value => rl(value, "f32"))))]
-      : placed?.mode === "formula" ? [re(rm(ui, "set_layout_formula", rp("node")))] : [];
-    const mount: RustStatement[] = [stmtLet("node", rm(ui, "create_node", rl(MICROTS_ELEMENTS[node.tag].nodeType, "u8"))), ...placement, re(rm(ui, "insert_before", parent, rp("node"), anchor)), re(rm(ui, "set_style", rp("node"), rc(rp("StyleId"), rl(node.style, "i32"))))];
-    if (node.focusable) mount.push(re(rm(ui, "set_focusable", rp("node"), rl(true))));
-    if (node.src) mount.push(re(rm(ui, "set_image_asset", rp("node"), rl(node.src))));
-    if (node.debugName) mount.push(re(rm(ui, "set_debug_name", rp("node"), rl(node.debugName))));
-    mount.push(stmtLet("children", rc(rp(children.name, "mount"), ui, rp("node"), noNode, ...this.slotArgs())));
-    const update: RustStatement[] = [];
-    const nodeId = rf(self, "node");
-    if (node.ref) {
-      fields.push({ name: "node_ref", type: rt("Option", rt("microts::NodeSlot")) });
-      initial.push({ name: "node_ref", value: none });
-      update.push(re(ifExpr(rm(rf(self, "node_ref"), "is_none"), [
-        stmtLet("node_ref", rm(rm(vm, node.ref), "clone")), re(rm(rp("node_ref"), "set", nodeId)), assign(rf(self, "node_ref"), some(rp("node_ref"))),
-      ])));
-    }
-    this.inputTraversal(name, binary("||", node.events.length ? rm(rp("input"), "is_press", nodeId) : rl(false), rm(rf(self, "children"), "pending", rp("input"))), [re(rm(rf(self, "children"), "sample_idle", rp("input")))]);
-    this.structure(name, binary("+", rl(node.events.length, "usize"), rm(rf(self, "children"), "handler_count")), [re(rm(rf(self, "children"), "refresh_slot_placement", ui, nodeId, noNode))], rb([...(node.events.length ? [re(ifExpr(binary("&&", binary("<", rp("skip"), rl(node.events.length, "usize")), rm(rp("input"), "is_press", nodeId)), [{ kind: "return", value: rl(true) }]))] : [])], rm(rf(self, "children"), "pending_after", rp("input"), rm(rp("skip"), "saturating_sub", rl(node.events.length, "usize")))));
-    const memo = (key: string, expression: AotExpr, apply: (value: RustExpr) => RustExpr, type = this.type(expression.type)) => {
-      this.requireDerive(expression.type, "PartialEq");
-      fields.push({ name: key, type: rt("Option", type) }); initial.push({ name: key, value: none });
-      const value = rp(`value_${key}`); const field = rf(self, key);
-      update.push(stmtLet(`value_${key}`, this.expr(expression, locals)), re(ifExpr(binary("!=", field, some(value)), [re(apply(value)), assign(field, some(value))])));
-    };
-    if (node.dynamicStyle) memo("style_memo", node.dynamicStyle.expression, value => rm(ui, "set_style", nodeId, node.dynamicStyle!.expression.type.kind === "style" ? value : rc(rp("StyleId"), cast(value, rt("i32")))));
-    // Every leaf is a string literal, so the selected name is a `&'static str`.
-    if (node.dynamicSrc) memo("src_memo", node.dynamicSrc.expression, value => rm(ui, "set_image_asset", nodeId, value), rr(rt("str"), false, "static"));
-    node.props.forEach((p, i) => memo(`prop_memo${i}`, p.value, value => rm(ui, "set_prop", nodeId, rl(p.prop, "u8"), cast(this.unwrapNumeric(value, p.value.type), rt("f64")))));
-    if (node.text) {
-      const parts = this.textParts(node.text.parts);
-      const expressions = parts.filter((p): p is AotExpr => typeof p !== "string");
-      expressions.forEach(e => this.requireDerive(e.type, "PartialEq"));
-      if (!expressions.length) mount.push(re(rm(ui, "set_text", rp("node"), rl(parts.join("")))));
-      else {
-        fields.push({ name: "text_inputs", type: rt("Option", { kind: "tuple", elements: expressions.map(e => this.type(e.type)) }) }, { name: "text_value", type: rt("String") }, { name: "text_scratch", type: rt("String") });
-        initial.push({ name: "text_inputs", value: none }, { name: "text_value", value: rc(rp("String", "new")) }, { name: "text_scratch", value: rc(rp("String", "new")) });
-        expressions.forEach((e, i) => update.push(stmtLet(`text_input${i}`, this.expr(e, locals))));
-        const changed = expressions.map((e, i) => binary("!=", this.borrowedValue(rf(rp("previous"), i), e.type), this.ownsExpression(e) ? this.borrowedValue(rp(`text_input${i}`), e.type) : rp(`text_input${i}`))).reduce((a, b) => binary("||", a, b));
-        const check = rm(rm(rf(self, "text_inputs"), "as_ref"), "map_or", rl(true), { kind: "closure", params: [rn("previous")], body: changed });
-        const format = parts.map(p => typeof p === "string" ? p.replaceAll("{", "{{").replaceAll("}", "}}") : "{}").join("");
-        const scratch = rf(self, "text_scratch"), output = rf(self, "text_value");
-        const body = [re(rm(scratch, "clear")), re(rm({ kind: "macro", name: ["write"], args: [ref(scratch, true), rl(format), ...expressions.map((e, i) => this.displayExpr(e, rp(`text_input${i}`)))] }, "expect", rl("writing to String cannot fail"))), re(ifExpr(binary("!=", scratch, output), [re(rc(rp("core", "mem", "swap"), ref(scratch, true), ref(output, true))), re(rm(ui, "set_text", nodeId, ref(output)))])), assign(rf(self, "text_inputs"), some({ kind: "tuple", elements: expressions.map((e, i) => this.ownsExpression(e) ? rp(`text_input${i}`) : this.own(rp(`text_input${i}`), e.type)) }))];
-        update.push(re(ifExpr(check, body)));
-      }
-    }
-    update.push(re(rm(rf(self, "children"), "update_at", ui, nodeId, ...this.contextArgs(locals), noNode)));
-    const dispatch: RustStatement[] = [stmtLet("handled", rl(false), true)];
-    for (const event of node.events) dispatch.push(re(ifExpr(binary("&&", rm(rp("cursor"), "visit"), rm(rp("input"), "is_press", nodeId)), [...this.handler(event.handler, locals), assign(rp("handled"), rl(true))])));
-    this.items.push({ kind: "struct", name, fields });
-    this.items.push({ kind: "impl", type: rt(name), methods: [
-      this.method("mount", this.mountParams(), rb(mount, { kind: "struct", path: ["Self"], fields: initial }), rt("Self")),
-      this.method("contains_node", [receiver(), param("target", rt("NodeId"))], rb([], binary("||", binary("==", nodeId, rp("target")), rm(rf(self, "children"), "contains_node", rp("target")))), rt("bool")),
-      this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb(update), undefined, true),
-      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, binary("|", rp("handled"), rm(rf(self, "children"), "dispatch", rp("input"), ...this.contextArgs(locals), rp("events")))), rt("bool"), true),
-    ] });
-    this.blockImpl(name, nodeId, [re(rm(ui, "insert_before", parent, nodeId, anchor))], [re(rm(rf(self, "children"), "unmount", ui)),
-      ...(node.ref ? [re({ kind: "ifLet", pattern: { kind: "variant", path: ["Some"], tuple: [rn("node_ref")] }, value: rf(self, "node_ref"), then: rb([re(ifExpr(binary("==", rm(rp("node_ref"), "get"), some(nodeId)), [re(rm(rp("node_ref"), "clear"))]))]) } as RustExpr)] : []),
-      re(rm(ui, "destroy_node", nodeId))]);
-    return this.generatedBlock(name, locals);
+    return this.compileInput(node, locals);
   }
   handler(handler: AotHandler, locals: Locals): RustStatement[] {
     const previous = this.eventUses; this.eventUses = new Map();
@@ -757,15 +885,16 @@ class Lowerer {
   compileInput(node: Extract<ExpandedNode, { kind: "input" }>, locals: Locals): GeneratedBlock {
     const name = `${this.current.name}Input${this.serial++}`;
     const children = this.compileGroup(node.children, locals);
-    this.registerBlock(name, [children], false, true);
+    const needs = this.registerBlock(name, [children], { input: true, idle: node.input.kind === "button" || children.needs.idle });
+    const inner = rf(self, "children");
     const fields: RustField[] = [{ name: "children", type: rt(children.name) }];
     const init: { name: string; value: RustExpr }[] = [{ name: "children", value: rc(rp(children.name, "mount"), ui, parent, anchor, ...this.slotArgs()) }];
     const input = node.input;
     if (input.kind === "button") { fields.push({ name: "latch", type: rt("microts::ButtonLatch") }); init.push({ name: "latch", value: rc(rp("microts", "ButtonLatch", "new"), rl(input.latched)) }); }
     const pending = input.kind === "button" ? rm(rf(self, "latch"), "pending", rp("input"), rl(input.button, "u32")) : input.kind === "axis" ? binary("!=", rm(rp("input"), "axis_delta", rl(input.axis, "u8")), rl(0, "i32")) : rm(rp("input"), "has_motion", rl(input.value, "u8"), rl(input.minQuality, "u8"));
     const none = rp("None");
-    this.inputTraversal(name, binary("||", pending, rm(rf(self, "children"), "pending", rp("input"))), [...(node.input.kind === "button" ? [re(rm(rf(self, "latch"), "sample", rp("input"), rl(node.input.button, "u32"), rl(false), none, none))] : []), re(rm(rf(self, "children"), "sample_idle", rp("input")))]);
-    this.structure(name, binary("+", rl(1, "usize"), rm(rf(self, "children"), "handler_count")), [re(rm(rf(self, "children"), "refresh_slot_placement", ui, parent, anchor))], rb([re(ifExpr(binary("&&", binary("==", rp("skip"), rl(0, "usize")), pending), [{ kind: "return", value: rl(true) }]))], rm(rf(self, "children"), "pending_after", rp("input"), rm(rp("skip"), "saturating_sub", rl(1, "usize")))));
+    this.inputTraversal(name, binary("||", pending, this.blockCall(children, inner, "pending", rp("input"))), [...(node.input.kind === "button" ? [re(rm(rf(self, "latch"), "sample", rp("input"), rl(node.input.button, "u32"), rl(false), none, none))] : []), ...this.blockRun(children, inner, "sample_idle", rp("input"))]);
+    this.structure(name, binary("+", rl(1, "usize"), this.blockCall(children, inner, "handler_count")), this.blockRun(children, inner, "refresh_slot_placement", ui, parent, anchor), rb([re(ifExpr(binary("&&", binary("==", rp("skip"), rl(0, "usize")), pending), [{ kind: "return", value: rl(true) }]))], this.blockCall(children, inner, "pending_after", rp("input"), rm(rp("skip"), "saturating_sub", rl(1, "usize")))));
     const dispatch: RustStatement[] = [stmtLet("handled", rl(false), true)];
     let condition: RustExpr;
     let eventValues = new Map<string, RustExpr>();
@@ -790,9 +919,8 @@ class Lowerer {
     }
     this.items.push({ kind: "struct", name, fields }, { kind: "impl", type: rt(name), methods: [
       this.method("mount", this.mountParams(), rb([], { kind: "struct", path: ["Self"], fields: init }), rt("Self")),
-      this.method("contains_node", [receiver(), param("target", rt("NodeId"))], rb([], rm(rf(self, "children"), "contains_node", rp("target"))), rt("bool")),
-      this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb([re(rm(rf(self, "children"), "update_at", ui, parent, ...this.contextArgs(locals), anchor))]), undefined, true),
-      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, binary("|", rp("handled"), rm(rf(self, "children"), "dispatch", rp("input"), ...this.contextArgs(locals), rp("events")))), rt("bool"), true),
+      ...(needs.update ? [this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb(this.blockRun(children, inner, "update_at", ui, parent, ...this.contextArgs(locals), anchor)), undefined, true)] : []),
+      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, children.needs.input ? binary("|", rp("handled"), rm(inner, "dispatch", rp("input"), ...this.contextArgs(locals), rp("events"))) : rp("handled")), rt("bool"), true),
     ] });
     this.blockImpl(name, rm(rf(self, "children"), "first_node"), [re(rm(rf(self, "children"), "move_before", ui, parent, anchor))], [re(rm(rf(self, "children"), "unmount", ui))]);
     return this.generatedBlock(name, locals);
@@ -800,10 +928,10 @@ class Lowerer {
   compileSlotContent(nodes: AotNode[], locals: Locals): GeneratedBlock {
     const name = `${this.current.name}SlotContent${this.serial++}`;
     const content = this.compileGroup(nodes, locals);
-    this.registerBlock(name, [content]);
+    const needs = this.registerBlock(name, [content], { update: true, placement: true, release: true });
     const fields: RustField[] = [...(this.lifecycle ? [{ name: "lifecycle", type: rt("AotLifecycle") }] : []), { name: "block", type: rt("Option", rt(content.name)) }, { name: "parent", type: rt("NodeId") }, { name: "anchor", type: rt("NodeId") }, ...this.current.slots.map(slot => ({ name: `slot_${slot}`, type: rt("Option", rt("SlotHandle")) }))];
     const storedSlots = this.current.slots.map(slot => rm(rf(self, `slot_${slot}`), "as_ref"));
-    const whenMounted = (method: string, args: RustExpr[], fallback: RustExpr): RustExpr => ({ kind: "match", value: rm(rf(self, "block"), ["first_node", "pending", "handler_count", "pending_after"].includes(method) ? "as_ref" : "as_mut"), arms: [
+    const whenMounted = (method: string, args: RustExpr[], fallback: RustExpr): RustExpr => method in BLOCK_METHODS && !content.needs[BLOCK_METHODS[method as keyof typeof BLOCK_METHODS].need] ? fallback : ({ kind: "match", value: rm(rf(self, "block"), ["first_node", "pending", "handler_count", "pending_after"].includes(method) ? "as_ref" : "as_mut"), arms: [
       { pattern: { kind: "variant", path: ["Some"], tuple: [rn("block")] }, body: rm(rp("block"), method, ...args) }, { pattern: { kind: "variant", path: ["None"] }, body: fallback },
     ] });
     const empty: RustExpr = { kind: "tuple", elements: [] };
@@ -813,7 +941,7 @@ class Lowerer {
     this.items.push({ kind: "struct", name, fields }, { kind: "impl", type: rt(name), methods: [
       this.method("new", this.slotParams(), rb([], { kind: "struct", path: ["Self"], fields: [...(this.lifecycle ? [{ name: "lifecycle", value: rm(rp("lifecycle"), "clone") }] : []), { name: "block", value: none }, { name: "parent", value: noNode }, { name: "anchor", value: noNode }, ...this.current.slots.map(slot => ({ name: `slot_${slot}`, value: rm(rp(`slot_${slot}`), "cloned") }))] }), rt("Self")),
       this.method("update", [receiver(true), param("ui", rr(rt("Ui"), true)), ...this.contextParams(locals)], rb([re(whenMounted("update_at", [ui, rf(self, "parent"), ...this.contextArgs(locals), rf(self, "anchor")], empty))]), undefined, true),
-      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb([], whenMounted("dispatch", [rp("input"), ...this.contextArgs(locals), rp("events")], rl(false))), rt("bool"), true),
+      ...(needs.input ? [this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb([], whenMounted("dispatch", [rp("input"), ...this.contextArgs(locals), rp("events")], rl(false))), rt("bool"), true)] : []),
     ] }, { kind: "impl", type: rt(name), trait: rt("microts::SlotBlock"), methods: [
       this.method("mount", [receiver(true), ...nodeParams], rb([re(remove), assign(rf(self, "parent"), parent), assign(rf(self, "anchor"), anchor), assign(rf(self, "block"), some(rc(rp(content.name, "mount"), ui, parent, anchor, ...storedSlots)))])),
       this.method("unmount", [receiver(true), param("ui", rr(rt("Ui"), true))], rb([re(remove)])),
@@ -834,9 +962,11 @@ class Lowerer {
     const staticStates = this.staticStates.get(this.current.name) ?? new Set<string>();
     slots.forEach(slot => slot.block.states.forEach(state => staticStates.add(state))); this.staticStates.set(this.current.name, staticStates);
     const childInfo = this.blocks.get(childView)!;
-    this.registerBlock(name, slots.map(s => s.block), true, childInfo.broadcast || slots.some(s => s.block.broadcast), child.name);
-    this.inputTraversal(name, rm(rf(self, "view"), "pending", rp("input")), [re(rm(rf(self, "view"), "sample_idle", rp("input")))]);
-    this.structure(name, rm(rf(self, "view"), "handler_count"), [re(rm(rf(self, "view"), "refresh_slot_placement", ui, parent, anchor))], rb([], rm(rf(self, "view"), "pending_after", rp("input"), rp("skip"))));
+    const view = rf(self, "view");
+    // Slot content takes part through the outlets in the view.
+    const needs = this.registerBlock(name, slots.map(s => s.block), { input: childInfo.needs.input, idle: childInfo.needs.idle, update: true, placement: childInfo.needs.placement, release: true }, { state: child.name });
+    this.inputTraversal(name, this.blockCall(childInfo, view, "pending", rp("input")), this.blockRun(childInfo, view, "sample_idle", rp("input")));
+    this.structure(name, this.blockCall(childInfo, view, "handler_count"), this.blockRun(childInfo, view, "refresh_slot_placement", ui, parent, anchor), rb([], this.blockCall(childInfo, view, "pending_after", rp("input"), rp("skip"))));
     const usesModelProtocol = !!this.program.modelProtocol;
     const parameterized = !!child.factory?.params?.length;
     const sharedModel = usesModelProtocol || !!child.hooks?.mount || !!child.hooks?.unmount;
@@ -935,7 +1065,7 @@ class Lowerer {
     slots.forEach((slot, i) => { if (!this.scopedSlots(child).some(contract => contract.name === slot.slot.name)) update.push(re(rm(rf(self, `slot${i}`), "for_each_mut", { kind: "closure", params: [rn("slot")], body: rm(rp("slot"), "update", ui, ...this.contextArgs(slot.locals)) }))); });
     // Registries retain creation order. Placement follows the child's current
     // tree, including roots that an empty slot gained during the update above.
-    update.push(re(rm(rf(self, "view"), "refresh_slot_placement", ui, parent, anchor)));
+    update.push(...this.blockRun(childInfo, view, "refresh_slot_placement", ui, parent, anchor));
     const dispatch: RustStatement[] = [
       ...(parameterized ? [re(ifExpr(rm(rf(self, "model"), "is_none"), [{ kind: "return", value: rl(false) }]))] : []),
       ...supplied.map((value, i) => stmtLet(`prop_owner${i}`, this.expr(value, locals, true))),
@@ -953,11 +1083,11 @@ class Lowerer {
     for (const contract of this.scopedSlots(child)) {
       const index = slots.findIndex(slot => slot.slot.name === contract.name), suppliedSlot = slots[index];
       const statements: RustStatement[] = suppliedSlot ? [stmtLet("cursor", rm(rp("dispatch_cursor"), "expect", rl("scoped slot dispatch cursor"))), ...boundArguments(suppliedSlot, contract, true)] : [];
-      const handled = suppliedSlot ? rm(rm(rf(self, `slot${index}`), "with_instance", rp("slot_id"), { kind: "closure", params: [rn("slot")], body: rm(rp("slot"), "dispatch", ref(rp("slot_input")), ...this.contextArgs(suppliedSlot.locals), rp("events")) }), "unwrap_or", rl(false)) : rl(false);
+      const handled = suppliedSlot?.block.needs.input ? rm(rm(rf(self, `slot${index}`), "with_instance", rp("slot_id"), { kind: "closure", params: [rn("slot")], body: rm(rp("slot"), "dispatch", ref(rp("slot_input")), ...this.contextArgs(suppliedSlot.locals), rp("events")) }), "unwrap_or", rl(false)) : rl(false);
       scopedEventArms.push({ pattern: { kind: "variant", path: [`${child.name}SlotEvent`, this.slotVariant(contract.name, child)], tuple: [rn("slot_input"), rn("slot_id"), ...contract.parameters.map((_, i) => rn(`slot_arg${i}`))] }, body: blockExpr(statements, handled) });
     }
     const slotDispatch: RustStatement[] = [];
-    slots.forEach((slot, i) => { if (!this.scopedSlots(child).some(contract => contract.name === slot.slot.name)) slotDispatch.push(re({ kind: "ifLet", pattern: { kind: "variant", path: ["Some"], tuple: [rn("handled")] }, value: rm(rf(self, `slot${i}`), "with_instance", rp("slot_id"), { kind: "closure", params: [rn("slot")], body: rm(rp("slot"), "dispatch", ref(rp("slot_input")), ...this.contextArgs(locals), rp("events")) }), then: rb([{ kind: "return", value: rp("handled") }]) })); });
+    slots.forEach((slot, i) => { if (slot.block.needs.input && !this.scopedSlots(child).some(contract => contract.name === slot.slot.name)) slotDispatch.push(re({ kind: "ifLet", pattern: { kind: "variant", path: ["Some"], tuple: [rn("handled")] }, value: rm(rf(self, `slot${i}`), "with_instance", rp("slot_id"), { kind: "closure", params: [rn("slot")], body: rm(rp("slot"), "dispatch", ref(rp("slot_input")), ...this.contextArgs(locals), rp("events")) }), then: rb([{ kind: "return", value: rp("handled") }]) })); });
     const callback: RustExpr = { kind: "closure", params: [rn("dispatch"), rn("dispatch_cursor")], body: { kind: "match", value: rp("dispatch"), arms: [
       { pattern: { kind: "variant", path: ["microts", "Dispatch", "Event"], tuple: [rn("event")] }, body: { kind: "match", value: rp("event"), arms: eventArms } },
       { pattern: { kind: "variant", path: ["microts", "Dispatch", "ScopedSlot"], tuple: [rn("event")] }, body: scopedEventArms.length ? { kind: "match", value: rp("event"), arms: scopedEventArms } : rl(false) },
@@ -966,9 +1096,8 @@ class Lowerer {
     dispatch.push(stmtLet("child_events", rc(rp("microts", "dispatch_fn"), callback), true));
     this.items.push({ kind: "struct", name, fields }, { kind: "impl", type: rt(name), methods: [
       this.method("mount", this.mountParams(), rb(mount, { kind: "struct", path: ["Self"], fields: fields.map(f => ({ name: f.name })) }), rt("Self")),
-      this.method("contains_node", [receiver(), param("target", rt("NodeId"))], rb([], rm(rf(self, "view"), "contains_node", rp("target"))), rt("bool")),
       this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb(update), undefined, true),
-      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, rm(rf(self, "view"), "dispatch", rp("input"), ref(rp("child_props")), modelRef(true), ...dispatchInjections, ...updateSlots, ref(rp("child_events"), true))), rt("bool"), true),
+      ...(needs.input ? [this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, rm(rf(self, "view"), "dispatch", rp("input"), ref(rp("child_props")), modelRef(true), ...dispatchInjections, ...updateSlots, ref(rp("child_events"), true))), rt("bool"), true)] : []),
     ] });
     const unmount = [re(rm(rf(self, "view"), "unmount", ui))];
     const modelOwned = parameterized ? rm(rf(self, "model"), "expect", rl("factory initialized before unmount")) : rf(self, "model");
@@ -987,15 +1116,15 @@ class Lowerer {
   compileSlot(node: Extract<ExpandedNode, { kind: "slot" }>, locals: Locals): GeneratedBlock {
     const name = `${this.current.name}Slot${this.serial++}`;
     const fallback = this.compileGroup(node.fallback as ExpandedNode[], locals);
-    this.registerBlock(name, [fallback], false, true);
+    this.registerBlock(name, [fallback], { input: true, idle: true, update: true, placement: true, release: true });
     this.items.push({ kind: "enum", name, variants: [{ name: "Native", tuple: [rt("SlotHandle"), rt("NodeId"), rt("NodeId"), rt("NodeId")] }, { name: "Fallback", tuple: [rt(fallback.name)] }] });
     const native: RustPattern = { kind: "variant", path: ["Self", "Native"], tuple: [rn("slot"), rn("slot_parent"), rn("slot_anchor"), rn("slot_first")] };
     const fallbackPattern: RustPattern = { kind: "variant", path: ["Self", "Fallback"], tuple: [rn("block")] };
     const slotMatch = (nativeBody: RustExpr, fallbackBody: RustExpr): RustExpr => ({ kind: "match", value: self, arms: [{ pattern: native, body: nativeBody }, { pattern: fallbackPattern, body: fallbackBody }] });
-    this.inputTraversal(name, slotMatch(rm(rp("slot"), "pending", rp("input")), rm(rp("block"), "pending", rp("input"))), [re(slotMatch(rm(rp("slot"), "sample_idle", rp("input")), rm(rp("block"), "sample_idle", rp("input"))))]);
+    this.inputTraversal(name, slotMatch(rm(rp("slot"), "pending", rp("input")), this.blockCall(fallback, rp("block"), "pending", rp("input"))), [re(slotMatch(rm(rp("slot"), "sample_idle", rp("input")), this.blockCall(fallback, rp("block"), "sample_idle", rp("input"))))]);
     const derefSlot = (name: string): RustExpr => ({ kind: "unary", operator: "*", expr: rp(name) });
     const placeNative = blockExpr([stmtLet("first", rm(rp("slot"), "first_node")), re(ifExpr(binary("||", binary("||", binary("!=", derefSlot("slot_parent"), parent), binary("!=", derefSlot("slot_anchor"), anchor)), binary("!=", derefSlot("slot_first"), rp("first"))), [assign(derefSlot("slot_parent"), parent), assign(derefSlot("slot_anchor"), anchor), assign(derefSlot("slot_first"), rp("first")), re(rm(rp("slot"), "move_before", ui, parent, anchor))])), re(rm(rp("slot"), "refresh_slot_placement", ui, parent, anchor))]);
-    this.structure(name, slotMatch(rm(rp("slot"), "handler_count"), rm(rp("block"), "handler_count")), [re(slotMatch(placeNative, rm(rp("block"), "refresh_slot_placement", ui, parent, anchor)))], rb([], slotMatch(rm(rp("slot"), "pending_after", rp("input"), rp("skip")), rm(rp("block"), "pending_after", rp("input"), rp("skip")))));
+    this.structure(name, slotMatch(rm(rp("slot"), "handler_count"), this.blockCall(fallback, rp("block"), "handler_count")), [re(slotMatch(placeNative, this.blockCall(fallback, rp("block"), "refresh_slot_placement", ui, parent, anchor)))], rb([], slotMatch(rm(rp("slot"), "pending_after", rp("input"), rp("skip")), this.blockCall(fallback, rp("block"), "pending_after", rp("input"), rp("skip")))));
     const mount: RustExpr = { kind: "match", value: rp(`slot_${node.name}`), arms: [
       { pattern: { kind: "variant", path: ["Some"], tuple: [rn("slot")] }, body: blockExpr([stmtLet("slot", rm(rp("slot"), "instantiate")), re(rm(rp("slot"), "mount", ui, parent, anchor)), stmtLet("first", rm(rp("slot"), "first_node"))], rc(rp("Self", "Native"), rp("slot"), parent, anchor, rp("first"))) },
       { pattern: { kind: "variant", path: ["None"] }, body: rc(rp("Self", "Fallback"), rc(rp(fallback.name, "mount"), ui, parent, anchor, ...this.slotArgs())) },
@@ -1008,9 +1137,8 @@ class Lowerer {
     const nativeDispatch = contract ? rm(rp("events"), "slot_event", rc(rp(`${this.current.name}SlotEvent`, this.slotVariant(node.name)), { kind: "unary", operator: "*", expr: rp("input") }, rm(rp("slot"), "instance_id"), ...arguments_.map(value => this.expr(value, locals, true))), rp("cursor")) : rm(rp("events"), "slot", rp("input"), rm(rp("slot"), "instance_id"), rp("cursor"));
     this.items.push({ kind: "impl", type: rt(name), methods: [
       this.method("mount", this.mountParams(), rb([], mount), rt("Self")),
-      this.method("contains_node", [receiver(), param("target", rt("NodeId"))], rb([], slotMatch(rl(false), rm(rp("block"), "contains_node", rp("target")))), rt("bool")),
-      this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb([re(slotMatch(nativeUpdate, rm(rp("block"), "update_at", ui, parent, ...this.contextArgs(locals), anchor)))]), undefined, true),
-      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb([], slotMatch(nativeDispatch, rm(rp("block"), "dispatch", rp("input"), ...this.contextArgs(locals), rp("events")))), rt("bool"), true),
+      this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb([re(slotMatch(nativeUpdate, this.blockCall(fallback, rp("block"), "update_at", ui, parent, ...this.contextArgs(locals), anchor)))]), undefined, true),
+      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb([], slotMatch(nativeDispatch, this.blockCall(fallback, rp("block"), "dispatch", rp("input"), ...this.contextArgs(locals), rp("events")))), rt("bool"), true),
     ] });
     this.blockImpl(name, slotMatch(rm(rp("slot"), "first_node"), rm(rp("block"), "first_node")), [re(slotMatch(blockExpr([assign(derefSlot("slot_parent"), parent), assign(derefSlot("slot_anchor"), anchor), assign(derefSlot("slot_first"), rm(rp("slot"), "first_node")), re(rm(rp("slot"), "move_before", ui, parent, anchor))]), rm(rp("block"), "move_before", ui, parent, anchor)))], [re(slotMatch(rm(rp("slot"), "unmount", ui), rm(rp("block"), "unmount", ui)))]);
     return this.generatedBlock(name, locals);
@@ -1018,11 +1146,11 @@ class Lowerer {
   compileIf(node: Extract<ExpandedNode, { kind: "if" }>, locals: Locals): GeneratedBlock {
     const name = `${this.current.name}If${this.serial++}`;
     const branches = node.branches.map(b => this.compileGroup(b.children as ExpandedNode[], locals));
-    this.registerBlock(name, branches);
+    const needs = this.registerBlock(name, branches);
     this.items.push({ kind: "enum", name, variants: [...branches.map((b, i) => ({ name: `B${i}`, tuple: [rt(b.name)] })), { name: "Empty" }] });
     const arm = (i: number): RustPattern => ({ kind: "variant", path: ["Self", `B${i}`], tuple: [rn("block")] });
     const empty: RustPattern = { kind: "variant", path: ["Self", "Empty"] };
-    const matchBlock = (value: RustExpr, fn: string, args: RustExpr[], emptyValue: RustExpr): RustExpr => ({ kind: "match", value, arms: [...branches.map((_, i) => ({ pattern: arm(i), body: rm(rp("block"), fn, ...args) })), { pattern: empty, body: emptyValue }] });
+    const matchBlock = (value: RustExpr, fn: string, args: RustExpr[], emptyValue: RustExpr): RustExpr => ({ kind: "match", value, arms: [...branches.flatMap((branch, i) => fn in BLOCK_METHODS && !branch.needs[BLOCK_METHODS[fn as keyof typeof BLOCK_METHODS].need] ? [] : [{ pattern: arm(i), body: rm(rp("block"), fn, ...args) }]), { pattern: branches.every(branch => !(fn in BLOCK_METHODS) || branch.needs[BLOCK_METHODS[fn as keyof typeof BLOCK_METHODS].need]) ? empty : emptyPattern, body: emptyValue }] });
     this.inputTraversal(name, matchBlock(self, "pending", [rp("input")], rl(false)), [re(matchBlock(self, "sample_idle", [rp("input")], { kind: "tuple", elements: [] }))]);
     this.structure(name, matchBlock(self, "handler_count", [], rl(0, "usize")), [re(matchBlock(self, "refresh_slot_placement", [ui, parent, anchor], { kind: "tuple", elements: [] }))], rb([], matchBlock(self, "pending_after", [rp("input"), rp("skip")], rl(false))));
     let selected: RustExpr = rl(-1, "i32");
@@ -1032,40 +1160,40 @@ class Lowerer {
     const mountSelected: RustExpr = { kind: "match", value: rp("selected"), arms: [...branches.map((b, i) => ({ pattern: { kind: "literal", value: i } as RustPattern, body: rc(rp("Self", `B${i}`), rc(rp(b.name, "mount"), ui, parent, anchor, ...this.slotArgs())) })), { pattern: emptyPattern, body: rp("Self", "Empty") }] };
     this.items.push({ kind: "impl", type: rt(name), methods: [
       this.method("mount", this.mountParams(), rb([], rp("Self", "Empty")), rt("Self")),
-      this.method("contains_node", [receiver(), param("target", rt("NodeId"))], rb([], matchBlock(self, "contains_node", [rp("target")], rl(false))), rt("bool")),
-      this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb([
-        stmtLet("selected", selected), stmtLet("current", current),
+      this.method("show_branch", [receiver(true), ...nodeParams, param("selected", rt("i32")), ...this.slotParams()], rb([
+        stmtLet("current", current),
         re(ifExpr(binary("!=", rp("selected"), rp("current")), [
           stmtLet("old", rc(rp("core", "mem", "replace"), self, rp("Self", "Empty"))), re(rm(rp("old"), "unmount", ui)),
           assign({ kind: "unary", operator: "*", expr: self }, mountSelected),
-        ])), re(matchBlock(self, "update_at", [ui, parent, ...this.contextArgs(locals), anchor], { kind: "tuple", elements: [] })),
-      ]), undefined, true),
-      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb([], matchBlock(self, "dispatch", [rp("input"), ...this.contextArgs(locals), rp("events")], rl(false))), rt("bool"), true),
+        ])),
+      ])),
+      ...(needs.update ? [this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb([re(matchBlock(self, "update_at", [ui, parent, ...this.contextArgs(locals), anchor], noEffect))]), undefined, true)] : []),
+      ...(needs.input ? [this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb([], matchBlock(self, "dispatch", [rp("input"), ...this.contextArgs(locals), rp("events")], rl(false))), rt("bool"), true)] : []),
     ] });
     this.blockImpl(name, matchBlock(self, "first_node", [], noNode), [re(matchBlock(self, "move_before", [ui, parent, anchor], { kind: "tuple", elements: [] }))], [re(matchBlock(self, "unmount", [ui], { kind: "tuple", elements: [] }))]);
-    return this.generatedBlock(name, locals);
+    return { ...this.generatedBlock(name, locals), branch: selected };
   }
   compileFor(node: Extract<ExpandedNode, { kind: "for" }>, locals: Locals): GeneratedBlock {
     this.requireDerive(node.key.type, "Ord"); this.requireDerive(node.key.type, "Clone"); this.requireDerive(node.itemType, "Clone");
     const name = `${this.current.name}For${this.serial++}`;
     const rowLocals = new Map(locals); rowLocals.set(node.item, node.itemType); if (node.index) rowLocals.set(node.index, { kind: "number", name: "i32" });
     const row = this.compileGroup(node.children as ExpandedNode[], rowLocals);
-    this.registerBlock(name, [row]);
-    this.inputTraversal(name, rm(rm(rf(rf(self, "rows"), "rows"), "iter"), "any", { kind: "closure", params: [rn("row")], body: rm(rf(rp("row"), "block"), "pending", rp("input")) }), [{ kind: "for", pattern: rn("row"), iterable: rm(rf(rf(self, "rows"), "rows"), "iter_mut"), body: rb([re(rm(rf(rp("row"), "block"), "sample_idle", rp("input")))]) }]);
-    this.items.push({ kind: "struct", name, fields: [{ name: "rows", type: rt("KeyedList", this.type(node.key.type), rt(row.name)) }, { name: "parent", type: rt("NodeId") }, { name: "handler_ends", type: rt("Vec", rt("usize")) }] });
+    const needs = this.registerBlock(name, [row], { update: true });
+    this.inputTraversal(name, rm(rm(rf(rf(self, "rows"), "rows"), "iter"), "any", { kind: "closure", params: [rn("row")], body: this.blockCall(row, rf(rp("row"), "block"), "pending", rp("input")) }), [{ kind: "for", pattern: rn("row"), iterable: rm(rf(rf(self, "rows"), "rows"), "iter_mut"), body: rb(this.blockRun(row, rf(rp("row"), "block"), "sample_idle", rp("input"))) }]);
+    this.items.push({ kind: "struct", name, fields: [{ name: "rows", type: rt("KeyedList", this.type(node.key.type), rt(row.name)) }, ...(needs.input ? [{ name: "handler_ends", type: rt("Vec", rt("usize")) }] : [])] });
     const rowField = rf(rp("row"), "block"), rowsField = rf(rf(self, "rows"), "rows"), ends = rf(self, "handler_ends");
     // Cached prefix counts let a resumed dispatch skip completed rows without
     // reading model values. Placement refreshes them after deferred slot work.
-    const refreshCounts: RustStatement[] = [re(rm(ends, "clear")), stmtLet("handler_total", rl(0, "usize"), true), { kind: "for", pattern: rn("row"), iterable: rm(rowsField, "iter"), body: rb([assign(rp("handler_total"), rm(rp("handler_total"), "saturating_add", rm(rowField, "handler_count"))), re(rm(ends, "push", rp("handler_total")))]) }];
+    const refreshCounts: RustStatement[] = !needs.input ? [] : [re(rm(ends, "clear")), stmtLet("handler_total", rl(0, "usize"), true), { kind: "for", pattern: rn("row"), iterable: rm(rowsField, "iter"), body: rb([assign(rp("handler_total"), rm(rp("handler_total"), "saturating_add", rm(rowField, "handler_count"))), re(rm(ends, "push", rp("handler_total")))]) }];
     const findFirst = (offset: RustExpr): RustExpr => rm(ends, "partition_point", { kind: "closure", params: [rn("end")], body: binary("<=", { kind: "unary", operator: "*", expr: rp("end") }, offset) });
     const prefixBefore = (index: RustExpr): RustExpr => ({ kind: "if", condition: binary("==", index, rl(0, "usize")), then: rb([], rl(0, "usize")), otherwise: rb([], { kind: "index", object: ends, index: binary("-", index, rl(1, "usize")) }) });
     const pendingAfter = rb([stmtLet("first_row", findFirst(rp("skip"))), stmtLet("remaining", rm(rp("skip"), "saturating_sub", prefixBefore(rp("first_row")))), { kind: "for", pattern: { kind: "tuple", elements: [rn("index"), rn("row")] }, iterable: rm(rm(rm(rowsField, "iter"), "enumerate"), "skip", rp("first_row")), body: rb([re(ifExpr(rm(rowField, "pending_after", rp("input"), { kind: "if", condition: binary("==", rp("index"), rp("first_row")), then: rb([], rp("remaining")), otherwise: rb([], rl(0, "usize")) }), [{ kind: "return", value: rl(true) }]))]) }], rl(false));
-    this.structure(name, rm(rm(rm(ends, "last"), "copied"), "unwrap_or", rl(0, "usize")), [assign(rf(self, "parent"), parent), stmtLet("next", anchor, true), { kind: "for", pattern: rn("row"), iterable: rm(rm(rowsField, "iter_mut"), "rev"), body: rb([re(rm(rowField, "refresh_slot_placement", ui, parent, rp("next"))), stmtLet("first", rm(rowField, "first_node")), re(ifExpr(binary("!=", rp("first"), noNode), [assign(rp("next"), rp("first"))]))]) }, ...refreshCounts], pendingAfter);
+    this.structure(name, rm(rm(rm(ends, "last"), "copied"), "unwrap_or", rl(0, "usize")), [stmtLet("next", anchor, true), { kind: "for", pattern: rn("row"), iterable: rm(rm(rowsField, "iter_mut"), "rev"), body: rb([...this.blockRun(row, rowField, "refresh_slot_placement", ui, parent, rp("next")), stmtLet("first", rm(rowField, "first_node")), re(ifExpr(binary("!=", rp("first"), noNode), [assign(rp("next"), rp("first"))]))]) }, ...refreshCounts], pendingAfter);
     const keyBody: RustStatement[] = node.index ? [stmtLet(this.localName(node.index), ref(rp("row_index")))] : [];
     const keyClosure: RustExpr = { kind: "closure", params: [rn(this.localName(node.item)), rn("row_index")], body: blockExpr(keyBody, this.expr(node.key, rowLocals, true)) };
     const sameKey: RustExpr = { kind: "closure", params: [rn("old_key"), rn(this.localName(node.item)), rn("row_index")], body: blockExpr(keyBody, this.keyEqual(this.copy(node.key.type) ? { kind: "unary", operator: "*", expr: rp("old_key") } : rm(rp("old_key"), "as_str"), node.key, rowLocals)) };
     const updateBody: RustStatement[] = node.index ? [stmtLet(this.localName(node.index), ref(rp("row_index")))] : [];
-    updateBody.push(re(rm(rp("block"), "update_at", ui, parent, ...this.contextArgs(rowLocals), rp("row_anchor"))));
+    updateBody.push(...this.blockRun(row, rp("block"), "update_at", ui, parent, ...this.contextArgs(rowLocals), rp("row_anchor")));
     const dispatch: RustStatement[] = [stmtLet("handled", rl(false), true), stmtLet("first_row", findFirst(rm(rp("cursor"), "completed_offset"))), re(rm(rp("cursor"), "skip_completed", prefixBefore(rp("first_row")))), { kind: "for", pattern: { kind: "tuple", elements: [rn("row_index"), rn("row")] }, iterable: rm(rm(rm(rowsField, "iter_mut"), "enumerate"), "skip", rp("first_row")), body: rb([
       re(ifExpr(rm(rowField, "pending_after", rp("input"), rm(rp("cursor"), "completed_offset")), [
         stmtLet("row_context", none, true, rt("Option", { kind: "tuple", elements: [rt("i32"), this.type(node.itemType)] })),
@@ -1081,21 +1209,20 @@ class Lowerer {
         re({ kind: "ifLet", pattern: { kind: "variant", path: ["Some"], tuple: [{ kind: "tuple", elements: [rn("row_index"), rn("row_value")] }] }, value: rp("row_context"), then: rb([
           stmtLet(this.localName(node.item), ref(rp("row_value"))), ...(node.index ? [stmtLet(this.localName(node.index), ref(rp("row_index")))] : []),
           assign(rp("handled"), binary("|", rp("handled"), rm(rf(rp("row"), "block"), "dispatch", rp("input"), ...this.contextArgs(rowLocals), rp("events")))),
-        ]), otherwise: rb([re(rm(rp("cursor"), "skip", rm(rowField, "handler_count"))), re(rm(rowField, "sample_idle", rp("input")))]) }),
-      ], rb([re(rm(rp("cursor"), "skip", rm(rowField, "handler_count"))), re(rm(rowField, "sample_idle", rp("input")))]))),
+        ]), otherwise: rb([re(rm(rp("cursor"), "skip", rm(rowField, "handler_count"))), ...this.blockRun(row, rowField, "sample_idle", rp("input"))]) }),
+      ], rb([re(rm(rp("cursor"), "skip", rm(rowField, "handler_count"))), ...this.blockRun(row, rowField, "sample_idle", rp("input"))]))),
     ]) }];
     this.items.push({ kind: "impl", type: rt(name), methods: [
-      this.method("mount", this.mountParams(), rb([], { kind: "struct", path: ["Self"], fields: [{ name: "rows", value: rc(rp("KeyedList", "new")) }, { name: "parent" }, { name: "handler_ends", value: rc(rp("Vec", "new")) }] }), rt("Self")),
-      this.method("contains_node", [receiver(), param("target", rt("NodeId"))], rb([], rm(rm(rf(rf(self, "rows"), "rows"), "iter"), "any", { kind: "closure", params: [rn("row")], body: rm(rf(rp("row"), "block"), "contains_node", rp("target")) })), rt("bool")),
+      this.method("mount", this.mountParams(), rb([], { kind: "struct", path: ["Self"], fields: [{ name: "rows", value: rc(rp("KeyedList", "new")) }, ...(needs.input ? [{ name: "handler_ends", value: rc(rp("Vec", "new")) }] : [])] }), rt("Self")),
       this.method("update_at", [receiver(true), param("ui", rr(rt("Ui"), true)), param("parent", rt("NodeId")), ...this.contextParams(locals), param("anchor", rt("NodeId"))], rb([
         re((this.lifecycle ? (...args: RustExpr[]) => rc(rp("aot_reconcile"), ref(rf(self, "rows"), true), ...args) : (...args: RustExpr[]) => rm(rf(self, "rows"), "reconcile", ...args))(ui, parent, anchor, ref(this.expr(node.source, locals)), sameKey, keyClosure,
           { kind: "closure", params: [rn("ui"), rn("parent"), rn("anchor"), rn(this.localName(node.item)), rn("row_index")], body: rc(rp(row.name, "mount"), ui, parent, anchor, ...this.slotArgs()) },
           { kind: "closure", params: [rn("block"), rn("ui"), rn(this.localName(node.item)), rn("row_index"), rn("row_anchor")], body: blockExpr(updateBody) },
-        )), ...(this.lifecycle ? [re(rm(self, "refresh_slot_placement", ui, parent, anchor))] : refreshCounts),
+        )), ...(this.lifecycle && needs.placement ? [re(rm(self, "refresh_slot_placement", ui, parent, anchor))] : refreshCounts),
       ]), undefined, true),
-      this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, rp("handled")), rt("bool"), true),
+      ...(needs.input ? [this.method("dispatch", [receiver(true), param("input", rr(rt("Input"))), ...this.contextParams(locals, true), param("events", rr(this.eventSinkType(), true))], rb(dispatch, rp("handled")), rt("bool"), true)] : []),
     ] });
-    this.blockImpl(name, rm(rf(self, "rows"), "first_node"), [assign(rf(self, "parent"), parent), re(rm(rf(self, "rows"), "move_before", ui, parent, anchor))], [re(rm(rf(self, "rows"), "unmount", ui))]);
+    this.blockImpl(name, rm(rf(self, "rows"), "first_node"), [re(rm(rf(self, "rows"), "move_before", ui, parent, anchor))], [re(rm(rf(self, "rows"), "unmount", ui))]);
     return this.generatedBlock(name, locals);
   }
   presenceFlag(name: string, component = this.current): string {
@@ -1179,6 +1306,7 @@ class Lowerer {
       if (!component.root && !component.factory) continue;
       const expanded = this.expand(component.nodes, { component, props: new Map(), events: new Map(), slots: new Map() });
       if (component.root) this.layoutPlan = planLayout(this.program, component, expanded, this.options.layoutEnvironment);
+      this.findRepeated(expanded);
       this.compileGroup(expanded, new Map(), `${component.name}View`);
       if (component.root) this.items.push(...generateAotApp(component, this.propsType(component), this.program.demands, this.blocks.get(`${component.name}View`)!.generic, this.lifecycle, this.program.version, !!this.program.modelProtocol, this.asyncDispatch));
     }

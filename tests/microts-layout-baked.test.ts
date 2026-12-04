@@ -33,7 +33,8 @@ describe("layout-baked", () => {
     const program = analyzeAot(resolve(fixture, "app.tsx"), { strict: true });
     const outDir = mkdtempSync(join(tmpdir(), "layout-baked-"));
     const result = await buildAot(fixture, { outDir, strict: true, format: false, layoutEnvironment: await environment(program.styles.usedFontSlots) });
-    const rust = readFileSync(join(outDir, "app.rs"), "utf8");
+    // A block numbers its nodes.
+    const rust = readFileSync(join(outDir, "app.rs"), "utf8").replace(/\bnode\d+/g, "node");
     expect(result.layout.regions).toEqual([{ name: "Page", file: resolve(fixture, "app.tsx"), line: 9, nodes: 11, formulas: 1, islands: 1, layers: [] }]);
     // The page fills the viewport; absolute children sit at their insets.
     expect(rust).toContain("ui.set_layout_static(node, 0f32, 0f32, 240f32, 160f32)");
@@ -53,7 +54,7 @@ describe("layout-baked", () => {
     const image = rust.slice(rust.indexOf('set_image_asset(node, "spinner-00.svg")') - 400, rust.indexOf('set_image_asset(node, "spinner-00.svg")'));
     expect(image).not.toContain("set_layout_");
     // Placement precedes the insert, so the insert under a static parent costs nothing.
-    expect(rust.indexOf("set_layout_static(node, 200f32")).toBeLessThan(rust.indexOf("insert_before(parent, node, anchor)", rust.indexOf("set_layout_static(node, 200f32")));
+    expect(rust.indexOf("set_layout_static(node, 200f32")).toBeLessThan(rust.indexOf("insert_before(node, node, ", rust.indexOf("set_layout_static(node, 200f32")));
   });
 
   test("sprite layers: one recipe per named dynamic subtree", async () => {
@@ -137,12 +138,12 @@ describe("layout-baked rules", () => {
   test("a conditional src and Text paint bindings keep static rects: the image does not size its box", async () => {
     const program = solid(`<View class="w-full h-full layout-baked"><Image class="absolute left-[4] top-[4]" src={open() ? "on.png" : "off.png"} /><Image class="absolute left-[4] top-[40] w-[16] h-[16]" src={open() ? "on.png" : "off.png"} /><Text class="absolute left-[4] top-[80] text-xs" style={{ textColor: open() ? "#dc2626" : "#0f172a", opacity: open() ? 1 : 0.5 }}>x</Text></View>`);
     const output = emitAot(program, { layoutEnvironment: await environment(program.styles.usedFontSlots) });
-    const rust = output.files["app.rs"]!;
+    const rust = output.files["app.rs"]!.replace(/\bnode\d+/g, "node");
     expect(output.layout.regions[0]).toMatchObject({ nodes: 4, formulas: 0, islands: 0 });
     expect(rust).toContain("ui.set_layout_static(node, 4f32, 4f32, 0f32, 0f32)");
     expect(rust).toContain("ui.set_layout_static(node, 4f32, 40f32, 16f32, 16f32)");
     expect(rust).toMatch(/ui\.set_layout_static\(node, 4f32, 80f32, \d+f32, \d+f32\)/);
-    expect(rust.match(/ui\.set_image_asset\(self\.node, value_src_memo\)/g)).toHaveLength(2);
+    expect(rust.match(/ui\.set_image_asset\(self\.node, value\)/g)).toHaveLength(2);
   });
 
   test("an app without layout-baked needs no environment and emits no placement", () => {
