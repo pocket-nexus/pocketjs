@@ -1,0 +1,40 @@
+[package]
+name = "pocket-trimui-brick"
+edition = "2021"
+description = "PocketJS TrimUI Brick program (SDL2 GLES2 or fbdev, evdev)"
+
+version.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pocket-runtime = { workspace = true, default-features = true }
+pocket-drivers = { workspace = true, default-features = true }
+pocket-raster = { workspace = true, default-features = true }
+pocket-package = { workspace = true, default-features = true }
+pocket-spec = { workspace = true, default-features = true }
+pocket-guest-rquickjs = { workspace = true, default-features = true }
+pocket-linux-hooks = { workspace = true, default-features = true }
+pocket-linux-fbdev = { workspace = true, default-features = true }
+pocket-linux-evdev = { workspace = true, default-features = true }
+libc = "0.2.191"
+rquickjs = { version = "0.14", default-features = false }
+
+microts = { workspace = true, default-features = true, features = ["runtime"], optional = true }
+
+[features]
+# Link a MicroTS-compiled app (TRIMUI_BRICK_AOT_GENERATED = pocket compile --aot --out DIR)
+# in place of a package: no JavaScript engine.
+aot = ["dep:microts"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pocket-gles = { workspace = true, default-features = true }
+pocket-gles2 = { workspace = true, default-features = true }
+pocket-linux-worker = { workspace = true, default-features = true }
+pocket-linux-alsa = { workspace = true, default-features = true }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[build-dependencies]
+pocket-profile-build.workspace = true

@@ -87,6 +87,7 @@ members = [
     "platforms/linux/worker",
     "programs/linux-kms",
     "programs/rg-ds-plus",
+    "programs/trimui-brick",
     "programs/pocketbook",
 ]
 default-members = [
