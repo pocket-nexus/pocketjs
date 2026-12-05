@@ -22,14 +22,14 @@ members = [
 
     "apps/solid-aot-lab",
     "apps/vue-sfc-lab",
-    "devices/gles/pocket-gles",
-    "devices/gles/pocket-gles1",
-    "devices/gles/pocket-gles2",
-    "devices/psp/pocket-psp-ge",
-    "devices/psp/pocket-psp-render",
-    "devices/vita/pocket-vita-gxm",
-    "devices/vita/pocket-vita-render",
-    "devices/wgpu/pocket-wgpu-render",
+    "gfx/gles/pocket-gles",
+    "gfx/gles/pocket-gles1",
+    "gfx/gles/pocket-gles2",
+    "gfx/psp/pocket-psp-ge",
+    "gfx/psp/pocket-psp-render",
+    "gfx/vita/pocket-vita-gxm",
+    "gfx/vita/pocket-vita-render",
+    "gfx/wgpu/pocket-wgpu-render",
     "engine/pocket3d/crates/pocket-web-wgpu",
     "engine/core",
     "engine/microts-runtime",
@@ -76,8 +76,8 @@ members = [
     "programs/ipodnano/preview",
     "programs/psp",
     "programs/vita",
-    "devices/esp-idf/render-ppa",
-    "devices/sifli/render-epic",
+    "gfx/esp-idf/render-ppa",
+    "gfx/sifli/render-epic",
     "programs/sifli/archive",
     "platforms/linux/alsa",
     "platforms/linux/drm",
@@ -92,12 +92,12 @@ members = [
 default-members = [
     "platforms/vita/input",
     "platforms/vita/io",
-    "devices/gles/pocket-gles",
-    "devices/gles/pocket-gles1",
-    "devices/gles/pocket-gles2",
-    "devices/psp/pocket-psp-render",
-    "devices/vita/pocket-vita-render",
-    "devices/wgpu/pocket-wgpu-render",
+    "gfx/gles/pocket-gles",
+    "gfx/gles/pocket-gles1",
+    "gfx/gles/pocket-gles2",
+    "gfx/psp/pocket-psp-render",
+    "gfx/vita/pocket-vita-render",
+    "gfx/wgpu/pocket-wgpu-render",
     "engine/pocket3d/crates/pocket-web-wgpu",
     "engine/core",
     "engine/microts-runtime",
@@ -134,8 +134,8 @@ default-members = [
     "programs/sdk/archive",
     "engine/spec",
     "platforms/embassy",
-    "devices/esp-idf/render-ppa",
-    "devices/sifli/render-epic",
+    "gfx/esp-idf/render-ppa",
+    "gfx/sifli/render-epic",
 ]
 # Test/fuzzer harnesses keep isolated dependency graphs.
 exclude = [
@@ -175,9 +175,9 @@ pocket-apple = { path = "platforms/apple", version = "0.17.0", default-features 
 pocket-draw-ops = { path = "engine/render/draw-ops", version = "0.17.0", default-features = false }
 pocket-drivers = { path = "engine/drivers", version = "0.17.0", default-features = false }
 pocket-driver-kit = { path = "engine/driver-kit", version = "0.17.0", default-features = false }
-pocket-gles = { path = "devices/gles/pocket-gles", version = "0.17.0", default-features = false }
-pocket-gles1 = { path = "devices/gles/pocket-gles1", version = "0.17.0", default-features = false }
-pocket-gles2 = { path = "devices/gles/pocket-gles2", version = "0.17.0", default-features = false }
+pocket-gles = { path = "gfx/gles/pocket-gles", version = "0.17.0", default-features = false }
+pocket-gles1 = { path = "gfx/gles/pocket-gles1", version = "0.17.0", default-features = false }
+pocket-gles2 = { path = "gfx/gles/pocket-gles2", version = "0.17.0", default-features = false }
 pocket-glyph-pages = { path = "engine/render/glyph-pages", version = "0.17.0", default-features = false }
 pocket-guest-rquickjs = { path = "engine/guest-rquickjs", version = "0.17.0", default-features = false }
 pocket-guest-jsc = { path = "engine/guest-jsc", version = "0.17.0", default-features = false }
@@ -197,12 +197,12 @@ pocket-package = { path = "engine/package", version = "0.17.0", default-features
 pocket-physics = { path = "engine/physics", version = "0.17.0", default-features = false }
 pocket-present = { path = "engine/present", version = "0.17.0", default-features = false }
 pocket-profile-build = { path = "engine/profile-build", version = "0.17.0", default-features = false }
-pocket-psp-ge = { path = "devices/psp/pocket-psp-ge", version = "0.17.0", default-features = false }
-pocket-psp-render = { path = "devices/psp/pocket-psp-render", version = "0.17.0", default-features = false }
+pocket-psp-ge = { path = "gfx/psp/pocket-psp-ge", version = "0.17.0", default-features = false }
+pocket-psp-render = { path = "gfx/psp/pocket-psp-render", version = "0.17.0", default-features = false }
 pocket-raster = { path = "engine/raster", version = "0.17.0", default-features = false }
 pocket-render = { path = "engine/render", version = "0.17.0", default-features = false }
-pocket-render-esp-ppa = { path = "devices/esp-idf/render-ppa", version = "0.17.0", default-features = false }
-pocket-render-sifli-epic = { path = "devices/sifli/render-epic", version = "0.17.0", default-features = false }
+pocket-render-esp-ppa = { path = "gfx/esp-idf/render-ppa", version = "0.17.0", default-features = false }
+pocket-render-sifli-epic = { path = "gfx/sifli/render-epic", version = "0.17.0", default-features = false }
 pocket-runtime = { path = "engine/runtime", version = "0.17.0", default-features = false }
 pocket-archive = { path = "programs/sdk/archive", version = "0.17.0", default-features = false }
 pocket-sifli-runtime = { path = "programs/sifli/archive", version = "0.17.0", default-features = false }
@@ -214,11 +214,11 @@ pocket-tex-cache = { path = "engine/render/tex-cache", version = "0.17.0", defau
 pocket-text = { path = "engine/text", version = "0.17.0", default-features = false }
 pocket-ui-surface = { path = "engine/ui-surface", version = "0.17.0", default-features = false }
 pocket-ui-wgpu = { path = "engine/ui-wgpu", version = "0.17.0", default-features = false }
-pocket-vita-gxm = { path = "devices/vita/pocket-vita-gxm", version = "0.17.0", default-features = false }
-pocket-vita-render = { path = "devices/vita/pocket-vita-render", version = "0.17.0", default-features = false }
+pocket-vita-gxm = { path = "gfx/vita/pocket-vita-gxm", version = "0.17.0", default-features = false }
+pocket-vita-render = { path = "gfx/vita/pocket-vita-render", version = "0.17.0", default-features = false }
 pocket-vrm = { path = "engine/vrm", version = "0.17.0", default-features = false }
 pocket-vue-sfc-lab = { path = "apps/vue-sfc-lab", version = "0.17.0", default-features = false }
-pocket-wgpu-render = { path = "devices/wgpu/pocket-wgpu-render", version = "0.17.0", default-features = false }
+pocket-wgpu-render = { path = "gfx/wgpu/pocket-wgpu-render", version = "0.17.0", default-features = false }
 pocket-web-wgpu = { path = "engine/pocket3d/crates/pocket-web-wgpu", version = "0.17.0", default-features = false }
 pocket-widget = { path = "engine/widget", version = "0.17.0", default-features = false }
 pocket3d = { path = "engine/pocket3d/crates/pocket3d", version = "0.17.0", default-features = false }

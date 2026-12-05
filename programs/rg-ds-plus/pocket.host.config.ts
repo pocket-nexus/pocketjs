@@ -21,7 +21,7 @@ export default defineHostConfig({
     steps: cargo({ manifest: "../../Cargo.toml", package: "pocket-rg-ds-plus", targetDirectory: "{outdir}/cargo", release: true }),
     sourceInputs: ["Cargo.toml", "build.rs", "src", "pocket.host.json", "../../Cargo.toml", "../../Cargo.lock", "../../rust-toolchain.toml",
       ...["hooks", "drm", "evdev"].flatMap(name => [`../../platforms/linux/${name}/Cargo.toml`, `../../platforms/linux/${name}/src`]),
-      ...["pocket-gles", "pocket-gles2"].flatMap(name => [`../../devices/gles/${name}/Cargo.toml`, `../../devices/gles/${name}/src`]),
+      ...["pocket-gles", "pocket-gles2"].flatMap(name => [`../../gfx/gles/${name}/Cargo.toml`, `../../gfx/gles/${name}/src`]),
       ...["spec", "drivers", "core", "raster", "package", "runtime", "guest-rquickjs", "profile-build", "render"].flatMap(name => [`../../engine/${name}/Cargo.toml`, `../../engine/${name}/src`]),
     ],
     artifact: "{outdir}/runtime",

@@ -15,7 +15,7 @@ PocketJS turns component code into native pixels through
 host.**
 
 **Programs under `programs/` compose runtimes and drivers.** `platforms/`
-contains OS and SDK adapters; `devices/` contains GPU mechanisms and renderers.
+contains OS and SDK adapters; `gfx/` contains GPU mechanisms and renderers.
 `hosts/` holds the built-in host contracts, one `hosts/<id>/pocket.host.json`
 per host id. A consuming product can supply its own host contract and host
 config without a registry entry. Phone, music-player, reader and console
@@ -81,7 +81,7 @@ instance handle and the bodies of the `pocket_runtime_*` functions;
 panic handler and host hooks of a C archive. `programs/native/runtime` supplies
 the native program composition; `programs/esp-idf/archive` composes one Rust
 archive for IDF over the SDK archive. The GLES renderers
-live in `devices/gles/`. Program scene adapters connect existing embedding
+live in `gfx/gles/`. Program scene adapters connect existing embedding
 APIs to these renderers. C guest composition lives in
 `programs/native/quickjs`; generated guest bindings live in `engine/guest-quickjs`.
 

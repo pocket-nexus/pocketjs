@@ -14,7 +14,7 @@ const native = [
   ...runtime, ...crate("programs/sdk/archive"), ...crate("programs/native/runtime"), ...crate("engine/physics"),
   "platforms/linux/offload", "engine/modules/offload/include", "programs/native/runtime/include", "platforms/posix/svc-wire/include",
   "programs/native/quickjs", "engine/guest-quickjs/src", "engine/guest-quickjs/include",
-  ...["pocket-gles", "pocket-gles1", "pocket-gles2"].flatMap(name => crate(`devices/gles/${name}`)),
+  ...["pocket-gles", "pocket-gles1", "pocket-gles2"].flatMap(name => crate(`gfx/gles/${name}`)),
 ];
 const apple = [
   ...runtime, ...crate("programs/sdk/archive"), ...crate("engine/guest-rquickjs"),

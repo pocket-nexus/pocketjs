@@ -406,7 +406,7 @@ repository or the Rust AOT build.
 | --- | --- |
 | [`framework/`](./framework/) | Public framework APIs, renderers, components, input, lifecycle and build-time styling |
 | [`engine/`](./engine/) | `no_std` UI core, render backends, native modules, Pocket3D and platform-native crates |
-| [`devices/`](./devices/) | Pocket3D device kernels for GXM, GE and PICA200 |
+| [`gfx/`](./gfx/) | GPU mechanisms and DrawList renderers (GXM, GE, PICA200, GLES, wgpu, PPA, EPIC) |
 | [`engine/pocket3d/`](./engine/pocket3d/) | The Pocket3D entry point: its design and a map of where its code lives |
 | [`microts/`](./microts/) | The MicroTS ahead-of-time compiler |
 | [`contracts/`](./contracts/) | Generated wire specs, capability registry, app and host contract schemas, build plans and the bundle format |
@@ -473,7 +473,7 @@ capture-maintenance rules are recorded in
 PocketJS and MicroTS are [MIT licensed](./LICENSE). Inter is vendored under the
 OFL in [`assets/fonts/`](./assets/fonts/).
 
-Pocket3D, the files under [`devices/`](./devices/) and
+Pocket3D, the files under [`gfx/`](./gfx/) and
 [`engine/pocket3d/`](./engine/pocket3d/), is under the
 [Pocket3D License](./engine/pocket3d/LICENSE). It grants what the MIT License grants,
 with one more condition: **a distributed product that draws 3D scenes with

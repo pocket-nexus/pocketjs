@@ -37,7 +37,7 @@ by the browser host and headless Bun.
 Two places in the repo decide what you can build for:
 
 - `programs/` contains phone, music-player, reader, console and reference
-  program composition. `platforms/` provides OS and SDK drivers; `devices/`
+  program composition. `platforms/` provides OS and SDK drivers; `gfx/`
   provides GPU mechanisms and renderers. These programs and their host
   contracts share the main repository.
 - `hosts/` holds the built-in host contracts accepted by

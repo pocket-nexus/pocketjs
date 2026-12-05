@@ -2,7 +2,7 @@ Pocket3D License, version 1.0
 
 Copyright (c) 2026 Yifeng "Evan" Wang
 
-This license covers Pocket3D: the files under pocket3d/, devices/ and
+This license covers Pocket3D: the files under pocket3d/, gfx/ and
 engine/pocket3d/ of the PocketJS repository (the "Software"). The rest of that
 repository is under the MIT License in its root LICENSE file.
 

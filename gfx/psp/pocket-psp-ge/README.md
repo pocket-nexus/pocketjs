@@ -33,5 +33,5 @@ Atlas and OpenStrike cookers use the same byte swizzle. An extracted mechanism
 keeps target-specific constraints visible to both compilers.
 
 ```sh
-cargo test --locked --manifest-path devices/psp/pocket-psp-ge/Cargo.toml
+cargo test --locked --manifest-path gfx/psp/pocket-psp-ge/Cargo.toml
 ```

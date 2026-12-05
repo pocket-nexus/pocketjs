@@ -14,14 +14,14 @@ The maintained host tests use a delayed mock device that rereads vertex and imag
 
 ```sh
 bun test tests/ge-driver.test.ts
-cargo +stable clippy --locked --offline --manifest-path devices/psp/pocket-psp-render/Cargo.toml --all-targets -- -D warnings
+cargo +stable clippy --locked --offline --manifest-path gfx/psp/pocket-psp-render/Cargo.toml --all-targets -- -D warnings
 ```
 
 Install the pinned PSP SDK with `bun tools/pocket.ts target add psp`. Native compilation uses the project's custom target and toolchain:
 
 ```sh
 RUSTFLAGS='-C panic=abort' cargo +nightly-2026-07-02 build --release --locked --offline \
-  --manifest-path devices/psp/pocket-psp-render/Cargo.toml \
+  --manifest-path gfx/psp/pocket-psp-render/Cargo.toml \
   --target "$PWD/tools/build/toolchains/psp/mipsel-sony-psp.json" \
   -Zjson-target-spec -Zbuild-std=core,compiler_builtins,alloc,panic_abort
 ```

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // tools/build/sifli/epic.ts — bake a bundle's images into the EPIC native
-// texture table that devices/sifli/render-epic registers with the executor.
+// texture table that gfx/sifli/render-epic registers with the executor.
 //
 //   bun tools/build/sifli/epic.ts --bundle <app.pkb> --out <app.epic> [--opaque RRGGBB] [--rgb888]
 //   bun tools/build/sifli/epic.ts --pak <assets.pak> --out <app.epic> [--opaque RRGGBB] [--rgb888]

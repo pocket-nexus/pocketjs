@@ -2,7 +2,7 @@
 
 **Programs compose runtime instances, drivers and platform hooks.** Engine
 libraries hold contracts and shared mechanisms. Operating-system and SDK drivers
-live in `platforms/`; GPU mechanisms and DrawList drivers live in `devices/`.
+live in `platforms/`; GPU mechanisms and DrawList drivers live in `gfx/`.
 
 ```text
 pocketjs/
@@ -37,7 +37,7 @@ pocketjs/
 │  ├─ vrm/ widget/          VRM characters and desktop widgets
 │  ├─ microts-runtime/      `microts` crate that compiled MicroTS models and views link
 │  └─ pocket3d/             Pocket3D entry point, 3D libraries, browser kernel and examples
-├─ devices/                 GPU mechanisms and DrawList renderers
+├─ gfx/                     GPU mechanisms and DrawList renderers
 │  ├─ psp/ vita/ 3ds/       fixed-console GPU libraries
 │  ├─ gles/                 GLES traversal and GLES1/GLES2 pipelines
 │  ├─ wgpu/                 wgpu DrawList renderer
@@ -86,7 +86,7 @@ pocketjs/
 
 **Phone, music-player, reader and console programs live in this repository.**
 Shared mechanisms belong in `engine/`, OS and SDK adapters in `platforms/`,
-and GPU mechanisms in `devices/`. Programs own their entries and driver
+and GPU mechanisms in `gfx/`. Programs own their entries and driver
 composition; host contracts state the capabilities, display and cadences a
 program provides. Device age and product category do not determine directory
 or repository ownership. See
@@ -182,7 +182,7 @@ and Pocket3D consumers.
 ## Adding code
 
 - Add a shared mechanism under `engine/` and expose the types it needs.
-- Add an OS or SDK driver under `platforms/`; add GPU code under `devices/`.
+- Add an OS or SDK driver under `platforms/`; add GPU code under `gfx/`.
 - Put composition and entry points under `programs/`, with a host config.
 - Keep product-specific host contracts with the product; built-in host contracts
   live in `hosts/<id>/pocket.host.json`.

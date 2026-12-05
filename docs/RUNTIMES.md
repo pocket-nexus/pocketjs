@@ -153,11 +153,11 @@ The grammar is implemented once, as infrastructure every runtime reuses:
 | OpenStrike `domain/crates/pocket3d-bsp` | GoldSrc maps, hull collision, character controller, PVS visibility and the `.p3d` format. Owned by OpenStrike; shared between its targets. |
 | OpenStrike `domain/crates/pocket3d-gu` | BSP world and mesh rendering through GE, with PVS culling and CLUT8 textures. Uses the PocketJS GE allocation and texture-layout mechanisms. |
 | `pocketjs-psp` (lib) | Guest hosting + `ui` surface, PSP edition: the arena allocator, the QuickJS embedding, the DrawList GE backend (with an overlay mode for 3D compositing), pak feeding, and the DevTools mailbox — everything the 2D EBOOT proved, linkable by game EBOOTs. |
-| OpenStrike `domain/crates/pocket3d-vita` | BSP rendering through GXM. Owns passes and materials; uses `devices/vita/pocket-vita-gxm` for mapped storage and program registration. |
+| OpenStrike `domain/crates/pocket3d-vita` | BSP rendering through GXM. Owns passes and materials; uses `gfx/vita/pocket-vita-gxm` for mapped storage and program registration. |
 | `pocketjs-vita` (lib) | Guest hosting + `ui` surface, Vita edition: QuickJS, density-2 pak/font resources, controller/dual-analog input, logical-coordinate front-panel contacts and a native-density 960x544 vita2d backend over the portable 480x272 logical layout. |
 
 The BSP rows belong to [OpenStrike's domain workspace](https://github.com/pocket-nexus/open-strike/tree/main/domain).
-PocketJS [device kernels](../devices/README.md) own GE frame storage/cache/layout,
+PocketJS [device kernels](../gfx/README.md) own GE frame storage/cache/layout,
 PICA texture storage/publication, and GXM memory/program mechanisms. Atlas and
 OpenStrike own their scene formats, compilers, renderers and quality decisions.
 

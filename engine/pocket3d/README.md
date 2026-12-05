@@ -23,7 +23,7 @@ This directory is the entry point. The code sits on the axes
 
 | Path | Contents |
 | --- | --- |
-| [`devices/`](../../devices/README.md) | Device kernels with explicit memory and GPU-lifetime contracts: `pocket-vita-gxm` (GXM memory, patching, targets, descriptors), `pocket-psp-ge` (GE frame storage, byte swizzle, cache publication), `pocket-3ds-pica` (PICA texture storage and mip publication) |
+| [`gfx/`](../../gfx/README.md) | Device kernels with explicit memory and GPU-lifetime contracts: `pocket-vita-gxm` (GXM memory, patching, targets, descriptors), `pocket-psp-ge` (GE frame storage, byte swizzle, cache publication), `pocket-3ds-pica` (PICA texture storage and mip publication) |
 | `engine/pocket3d/` | Desktop wgpu mechanisms, skeletons and clips, mesh loading, the shared physical simulation, the citro3d mesh submission surface, the title card, the app icon, the browser kernel `pocket-web-wgpu` and example consumers; listed under [Mechanisms in PocketJS](#mechanisms-in-pocketjs) |
 | [`site/pocket3d/`](../../site/pocket3d/) | The homepage served at 3d.pocket.nexus |
 
@@ -131,7 +131,7 @@ API for other members of the family:
 | `backends/citro3d` | Existing 3DS mesh submission surface used by handheld experiments and OpenStrike |
 | `examples/` | Widget and handheld consumers |
 
-[Device kernels](../../devices/README.md) expose native GXM, GE and PICA
+[Device kernels](../../gfx/README.md) expose native GXM, GE and PICA
 mechanisms with explicit memory and GPU-lifetime contracts. The browser kernel
 `crates/pocket-web-wgpu` exposes the browser's WebGPU device with the page
 around it. Platform compilers retain knowledge of target formats, limits and

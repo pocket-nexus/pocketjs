@@ -24,7 +24,7 @@ on:
       - "engine/runtime/**"
       - "engine/guest-rquickjs/**"
       - "engine/pocket3d/crates/pocket3d/**"
-      - "devices/wgpu/pocket-wgpu-render/**"
+      - "gfx/wgpu/pocket-wgpu-render/**"
       - "framework/compiler/plan.ts"
       - "framework/compiler/host-build-inputs.ts"
   push:

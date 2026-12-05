@@ -1,4 +1,4 @@
-#include "../../../devices/3ds/pocket-3ds-pica/src/driver.c"
+#include "../../../gfx/3ds/pocket-3ds-pica/src/driver.c"
 #include <stdio.h>
 
 void *pocket_host_alloc(size_t n, size_t a) {
