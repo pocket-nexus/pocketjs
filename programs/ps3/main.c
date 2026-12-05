@@ -8,8 +8,27 @@
 #include "input.h"
 #include "input_source.h"
 #include "rsx_driver.h"
+#include "rsx3d.h"
+#include "rsx3d_js.h"
+#include "spu_engine.h"
 #include "ui_vp.h"
 #include "ui_fp.h"
+#include "pbr3d_vp.h"
+#include "pbr3d_fp.h"
+#include "sky3d_vp.h"
+#include "sky3d_fp.h"
+#include "unlit3d_vp.h"
+#include "unlit3d_fp.h"
+#include "bloom_quad_vp.h"
+#include "bloom_extract_fp.h"
+#include "bloom_blur_fp.h"
+#include "bloom_comp_fp.h"
+#include "earth3d_fp.h"
+#include "atmo3d_fp.h"
+#include "scene3d_vp.h"
+#include "scene3d_fp.h"
+#include "scene3d_fast_fp.h"
+#include "spu_worker_elf.h"
 
 #include <sys/process.h>
 #include <sysutil/sysutil.h>
@@ -26,8 +45,8 @@ SYS_PROCESS_PARAM(1001, 0x100000);
 #define POCKET_PS3_LOG_PATH       "/dev_hdd0/tmp/pocketjs.log"
 #define POCKET_PS3_DEFAULT_BUNDLE "/dev_hdd0/game/POCKETJS1/USRDIR/app.pkb"
 
-static const size_t kHeapLimit = 64u * 1024u * 1024u;
-static const size_t kJsStackLimit = 256u * 1024u;
+static const size_t kHeapLimit = 96u * 1024u * 1024u;
+static const size_t kJsStackLimit = 512u * 1024u;
 
 static volatile bool g_running = true;
 
@@ -64,6 +83,8 @@ static void on_js_log(void *ctx, pocket_qjs_log_level level, const uint8_t *msg,
 typedef struct {
   pocket_rsx_renderer *renderer;
   pocket_rsx_display *display;
+  pocket_rsx3d *rsx3d;
+  pocket_spu *spu;
   pocket_ps3_input input;
   pocket_ps3_input_source input_source;
   pocket_ps3_devshell devshell;
@@ -124,6 +145,7 @@ static void teardown_app(ps3_host_state *s) {
     s->js_runtime = NULL;
   }
   pocket_rsx_renderer_reset(s->renderer);
+  if (s->rsx3d) pocket_rsx3d_reset(s->rsx3d);
   pocket_ps3_package_source_close(&s->source);
 }
 
@@ -157,6 +179,10 @@ static int boot_current_source(ps3_host_state *s, char *err_buf, size_t err_cap)
     return -1;
   }
   pocket_guest_quickjs_set_log_hook(s->guest, on_js_log, NULL);
+  if (s->rsx3d && !pocket_rsx3d_js_install(s->js_context, s->rsx3d, s->spu)) {
+    snprintf(err_buf, err_cap, "pocket_rsx3d_js_install failed");
+    return -1;
+  }
 
   const pocket_qjs_program_host host = {
     .struct_size = sizeof host,
@@ -291,6 +317,39 @@ int main(int argc, char **argv) {
     pocket_ps3_input_shutdown();
     return 1;
   }
+  const pocket_rsx3d_shaders rsx3d_cfg = {
+    .pbr_vp = pbr3d_vp_vpo,                   .pbr_vp_size = sizeof pbr3d_vp_vpo,
+    .pbr_fp = pbr3d_fp_fpo,                   .pbr_fp_size = sizeof pbr3d_fp_fpo,
+    .sky_vp = sky3d_vp_vpo,                   .sky_vp_size = sizeof sky3d_vp_vpo,
+    .sky_fp = sky3d_fp_fpo,                   .sky_fp_size = sizeof sky3d_fp_fpo,
+    .unlit_vp = unlit3d_vp_vpo,               .unlit_vp_size = sizeof unlit3d_vp_vpo,
+    .unlit_fp = unlit3d_fp_fpo,               .unlit_fp_size = sizeof unlit3d_fp_fpo,
+    .bloom_vp = bloom_quad_vp_vpo,            .bloom_vp_size = sizeof bloom_quad_vp_vpo,
+    .bloom_extract_fp = bloom_extract_fp_fpo, .bloom_extract_fp_size = sizeof bloom_extract_fp_fpo,
+    .bloom_blur_fp = bloom_blur_fp_fpo,       .bloom_blur_fp_size = sizeof bloom_blur_fp_fpo,
+    .bloom_comp_fp = bloom_comp_fp_fpo,       .bloom_comp_fp_size = sizeof bloom_comp_fp_fpo,
+    .earth_fp = earth3d_fp_fpo,               .earth_fp_size = sizeof earth3d_fp_fpo,
+    .atmo_fp = atmo3d_fp_fpo,                 .atmo_fp_size = sizeof atmo3d_fp_fpo,
+    .scene_vp = scene3d_vp_vpo,               .scene_vp_size = sizeof scene3d_vp_vpo,
+    .scene_fp = scene3d_fp_fpo,               .scene_fp_size = sizeof scene3d_fp_fpo,
+    .scene_fast_fp = scene3d_fast_fp_fpo,     .scene_fast_fp_size = sizeof scene3d_fast_fp_fpo,
+  };
+  state.rsx3d = pocket_rsx3d_create(&rsx3d_cfg);
+  if (state.rsx3d) {
+    pocket_rsx_renderer_set_scene_callback(state.renderer, pocket_rsx3d_execute_pass, state.rsx3d);
+    ps3_log("RSX 3D PBR engine ready (Z24S8 + NV40 PBR/Sky/Points/Mirror/Bloom)");
+  } else {
+    ps3_log("Warning: RSX 3D engine init failed; continuing in 2D UI mode");
+  }
+  state.spu = pocket_spu_create(spu_worker_elf, sizeof spu_worker_elf);
+  if (state.spu) {
+    PocketSpuStats spu_st;
+    pocket_spu_get_stats(state.spu, &spu_st);
+    ps3_log("Cell SPU compute pool ready (%u hardware SPUs active)", (unsigned)spu_st.active_spus);
+  } else {
+    ps3_log("Warning: Cell SPU pool init failed; continuing on PPU/RSX");
+  }
+
   ps3_log("RSX GPU ready: TV %ux%u (profile panel %ux%u @%ux)",
           (unsigned)pocket_rsx_renderer_tv_width(state.renderer),
           (unsigned)pocket_rsx_renderer_tv_height(state.renderer),
@@ -382,6 +441,9 @@ int main(int argc, char **argv) {
           (unsigned)state.reloads, (unsigned)state.frame);
   teardown_app(&state);
   pocket_ps3_devshell_shutdown(&state.devshell);
+  pocket_rsx_renderer_set_scene_callback(state.renderer, NULL, NULL);
+  if (state.spu) pocket_spu_destroy(state.spu);
+  if (state.rsx3d) pocket_rsx3d_destroy(state.rsx3d);
   pocket_rsx_renderer_destroy(state.renderer);
   pocket_ps3_input_shutdown();
   return 0;
