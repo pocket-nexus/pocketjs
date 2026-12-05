@@ -69,8 +69,8 @@ image formats, gradients, triangles, glyph replacement, and sRGB.
 Run the independent driver tests with:
 
 ```sh
-cargo test --locked --manifest-path devices/wgpu/pocket-wgpu-render/Cargo.toml
-cargo clippy --locked --manifest-path devices/wgpu/pocket-wgpu-render/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path gfx/wgpu/pocket-wgpu-render/Cargo.toml
+cargo clippy --locked --manifest-path gfx/wgpu/pocket-wgpu-render/Cargo.toml --all-targets -- -D warnings
 ```
 
 These tests require a native GPU adapter; Mesa Vulkan is sufficient on CI. They

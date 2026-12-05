@@ -52,10 +52,10 @@ CoreState. Its generated guest uses the pinned Bellard QuickJS context.
 ## Checks
 
 ```sh
-cargo +stable test --locked --manifest-path devices/vita/pocket-vita-render/Cargo.toml
-cargo +stable clippy --locked --manifest-path devices/vita/pocket-vita-render/Cargo.toml --all-targets -- -D warnings
+cargo +stable test --locked --manifest-path gfx/vita/pocket-vita-render/Cargo.toml
+cargo +stable clippy --locked --manifest-path gfx/vita/pocket-vita-render/Cargo.toml --all-targets -- -D warnings
 cargo +stable test --locked -p pocket-render
-cargo +stable test --locked --manifest-path devices/vita/pocket-vita-gxm/Cargo.toml
+cargo +stable test --locked --manifest-path gfx/vita/pocket-vita-gxm/Cargo.toml
 bun tools/test-vita-runtime.ts
 bun tools/test-quickjs-guest.ts --bellard
 ```

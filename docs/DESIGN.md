@@ -70,13 +70,13 @@ artifacts: `$JOB_TMP/map-*.json`).
   it.
   Framebuffer format/scale signatures and `Ui::raster_revision()` prevent
   stale reuse. Region limits and full-redraw thresholds remain backend policy.
-- **ESP32-P4 stays 16-bit**: `devices/esp-idf/render-ppa/` consumes the same
+- **ESP32-P4 stays 16-bit**: `gfx/esp-idf/render-ppa/` consumes the same
   DrawList into an opaque RGB565 target. It maps flat fills, A8 coverage
   blending, and compatible PSM 5650 texture transforms to the PPA, then
   preserves ordering with `engine/raster` for unsupported ops.
   It never allocates a full-frame RGB888/ARGB8888 intermediate.
 - **SiFli renders into device-owned RGB565 framebuffers**:
-  `devices/sifli/render-epic/` plans each damage rectangle against the
+  `gfx/sifli/render-epic/` plans each damage rectangle against the
   executor's capabilities and emits fills, A8 blends, gradients, blits,
   four-point quads and tile copies; `platforms/sifli/epic/` runs them on EPIC
   through its registers and, on SF32LB58, on VG Lite. The CPU never writes a
@@ -463,7 +463,7 @@ kerning, `hover:`, percentage sizes beyond `-full`, Android hosts,
 `rounded-full` on runtime-sized nodes.
 
 The 3DS left this list with a QuickJS guest over a PICA200 backend
-(`programs/3ds`, `devices/3ds/pocket-3ds-pica`). The `3ds-runtime` host
+(`programs/3ds`, `gfx/3ds/pocket-3ds-pica`). The `3ds-runtime` host
 contract stays outside the production registry (`POCKET_TARGETS`) until its
 synthesized-cursor, sprite, streamed-texture and large-atlas paths have direct
 coverage.

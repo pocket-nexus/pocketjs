@@ -20,7 +20,7 @@ describe("ESP-IDF incremental package build", () => {
       const native = layout === "vendor" ? join(component, "vendor/native") : join(temporary, "programs/esp-idf/archive");
       const contracts = layout === "vendor" ? join(component, "vendor") : join(temporary, "engine");
       const crates = ["core", "spec", "drivers", "raster", "package", "modules/media", "render", "runtime"];
-      const extra = ["devices/esp-idf/render-ppa", "programs/sdk/archive"]
+      const extra = ["gfx/esp-idf/render-ppa", "programs/sdk/archive"]
         .map(path => layout === "vendor" ? join(contracts, path.split("/").at(-1)!) : join(temporary, path));
       for (const source of [native, ...crates.map(crate => join(contracts, crate)), ...extra]) {
         mkdirSync(join(source, "src"), { recursive: true });

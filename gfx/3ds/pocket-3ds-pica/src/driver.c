@@ -140,7 +140,7 @@ static inline uint32_t morton_offset(uint32_t x, uint32_t y) {
 }
 
 /* One source texel as R, G, B, A — the core's byte order (see
- * devices/gles/pocket-gles/src/pixels.rs, which expands the same formats
+ * gfx/gles/pocket-gles/src/pixels.rs, which expands the same formats
  * for GLES). Out-of-image reads are transparent so a non-power-of-two image
  * can sit inside a power-of-two envelope. */
 static void fetch_texel(const pocket_texture_view *source, uint32_t x,

@@ -59,7 +59,7 @@
     "assets/images/logo.png",
     "assets/images/spinner-*.svg",
     "tsconfig.json",
-    "devices/LICENSE",
+    "gfx/LICENSE",
     "engine/pocket3d/LICENSE"
   ],
   "publishConfig": {

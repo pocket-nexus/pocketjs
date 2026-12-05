@@ -46,7 +46,7 @@ export async function buildMinimal3ds(out: string, context?: RuntimeBuildContext
 }
 export const build: RuntimeBuild = {
   sourceInputs: [
-    ...nativeSources("engine/spec", "engine/drivers", "engine/core", "engine/package", "engine/runtime", "programs/sdk/archive", "engine/physics", "engine/modules/media", "engine/render", "programs/native/runtime", "devices/gles/pocket-gles", "devices/gles/pocket-gles1", "devices/gles/pocket-gles2", "devices/3ds/pocket-3ds-pica", "engine/guest-quickjs"),
+    ...nativeSources("engine/spec", "engine/drivers", "engine/core", "engine/package", "engine/runtime", "programs/sdk/archive", "engine/physics", "engine/modules/media", "engine/render", "programs/native/runtime", "gfx/gles/pocket-gles", "gfx/gles/pocket-gles1", "gfx/gles/pocket-gles2", "gfx/3ds/pocket-3ds-pica", "engine/guest-quickjs"),
     ...["main.c", "package_source.c", "package_source.h", "Makefile"].map(path => resolve(repository, MINIMAL, path)),
     resolve(repository, "programs/native/quickjs"),
     ...["hooks.c", "input.c", "input.h", "input_source.c", "input_source.h", "icon.png", "icon-small.png"].map(path => resolve(repository, "platforms/3ds", path)),

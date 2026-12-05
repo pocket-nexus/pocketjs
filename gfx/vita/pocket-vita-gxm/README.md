@@ -42,10 +42,10 @@ live alongside this crate and expose their native mechanisms independently.
 ## Validation
 
 ```sh
-cargo test --locked --manifest-path devices/vita/pocket-vita-gxm/Cargo.toml
+cargo test --locked --manifest-path gfx/vita/pocket-vita-gxm/Cargo.toml
 # With VitaSDK, a nightly Rust toolchain and rust-src:
 cargo +nightly-2026-05-28 check --locked \
-  --manifest-path devices/vita/pocket-vita-gxm/Cargo.toml \
+  --manifest-path gfx/vita/pocket-vita-gxm/Cargo.toml \
   --features runtime-compiler \
   --target armv7-sony-vita-newlibeabihf -Z build-std=std,panic_abort
 # Application target compilation is covered by Atlas and OpenStrike builds.

@@ -10,7 +10,7 @@ starts the runner thread. It owns board files, the partition table,
 
 | Unit | Source | Kconfig |
 | --- | --- | --- |
-| DrawList renderer and its C factory | [`devices/sifli/render-epic/`](../../devices/sifli/render-epic) (Rust, `pocket-render-sifli-epic`) | linked through the archive |
+| DrawList renderer and its C factory | [`gfx/sifli/render-epic/`](../../gfx/sifli/render-epic) (Rust, `pocket-render-sifli-epic`) | linked through the archive |
 | EPIC executor behind `pocket_epic_ops`, VG Lite on SF32LB58 | `epic/` | `POCKETJS_EPIC`, `POCKETJS_EPIC_VGLITE` |
 | Register access to EPIC on 52x, 56x, 57x and 58x, in the style of the SDK's `drivers/ll` headers | `ll/ll_epic.h` | |
 | `pocket_host_*` heap, panic and log hooks; memory package source | `hooks/hooks.c`, `hooks/package.c` | `POCKETJS` |
@@ -22,7 +22,7 @@ starts the runner thread. It owns board files, the partition table,
 | Native texture baker | `tools/build/sifli/epic.ts` | |
 
 `include/pocket/sifli.h` declares the drivers;
-`devices/sifli/render-epic/include/pocket/render_sifli_epic.h` declares the renderer factory
+`gfx/sifli/render-epic/include/pocket/render_sifli_epic.h` declares the renderer factory
 and the executor table. Only the runner and `POCKETJS_EPIC_QUEUE` create
 threads. Only `epic/` includes EPIC and VG Lite headers, and it owns
 `EPIC_IRQHandler`: keep `BSP_USING_EPIC` (the SDK's `drv_epic`) and LVGL out of the build.
@@ -261,7 +261,7 @@ sanitizers and no SDK dependency:
 ```sh
 mkdir -p .pocket-build/validation/rotation/host
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,address \
-  -Idevices/sifli/render-epic/include -Icontracts/generated \
+  -Igfx/sifli/render-epic/include -Icontracts/generated \
   platforms/sifli/epic/rotate.c platforms/sifli/tests/rotation_geometry.c \
   -lm -o .pocket-build/validation/rotation/host/geometry
 .pocket-build/validation/rotation/host/geometry
