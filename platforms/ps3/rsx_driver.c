@@ -140,6 +140,9 @@ struct pocket_rsx_renderer {
   uint32_t last_vertices;
   uint32_t last_commands;
 
+  pocket_rsx_scene_fn scene_fn;
+  void *scene_ctx;
+
   pocket_rsx_display *display;
 };
 
@@ -658,7 +661,7 @@ static void submit_rsx_frame(pocket_rsx_renderer *r, uint32_t logical_w, uint32_
   sf.colorPitch[1] = 64;
   sf.colorPitch[2] = 64;
   sf.colorPitch[3] = 64;
-  sf.depthFormat = GCM_SURFACE_ZETA_Z16;
+  sf.depthFormat = GCM_SURFACE_ZETA_Z24S8;
   sf.depthLocation = GCM_LOCATION_RSX;
   sf.depthOffset = r->depth_offset;
   sf.depthPitch = r->depth_pitch;
@@ -670,22 +673,37 @@ static void submit_rsx_frame(pocket_rsx_renderer *r, uint32_t logical_w, uint32_
   rsxSetViewportClip(ctx, 0, (u16)tv_w, (u16)tv_h);
   rsxSetUserClipPlaneControl(ctx, 0, 0, 0, 0, 0, 0);
 
-  /* Clear entire backbuffer cleanly before drawing UI. */
+  /* Optional RSX 3D pass: paints directly into the bound color + Z24S8 surface. */
+  bool drew_3d = false;
+  if (r->scene_fn) {
+    pocket_rsx_surface_info sinfo = {
+      .color_offset = r->fb_offset[r->current],
+      .color_pitch = r->tv_pitch,
+      .depth_offset = r->depth_offset,
+      .depth_pitch = r->depth_pitch,
+      .width = tv_w,
+      .height = tv_h,
+    };
+    drew_3d = r->scene_fn(r->scene_ctx, ctx, &sinfo);
+  }
+
+  /* Clear entire backbuffer cleanly before drawing 2D-only UI frames. */
   rsxSetScissor(ctx, 0, 0, (u16)tv_w, (u16)tv_h);
   rsxSetColorMask(ctx, GCM_COLOR_MASK_A | GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B);
-  rsxSetClearColor(ctx, 0xFF000000u);
-  rsxClearSurface(ctx, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A);
+  if (!drew_3d) {
+    rsxSetClearColor(ctx, 0xFF000000u);
+    rsxClearSurface(ctx, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A);
+  }
 
   if (r->command_count == 0) {
     rsxFlushBuffer(ctx);
     return;
   }
 
-  /* Upper-left origin viewport matching logical coords [0..logical_w, 0..logical_h]. */
-  f32 scale[4] = {(f32)vp_w * 0.5f, (f32)vp_h * 0.5f, 0.5f, 0.0f};
-  f32 offset[4] = {(f32)vp_x + (f32)vp_w * 0.5f, (f32)vp_y + (f32)vp_h * 0.5f, 0.5f, 0.0f};
-  rsxSetViewport(ctx, (u16)vp_x, (u16)vp_y, (u16)vp_w, (u16)vp_h, 0.0f, 1.0f, scale, offset);
-
+  /* Restore clean 2D RSX pipeline state after any 3D pass. */
+  rsxSetFrontPolygonMode(ctx, GCM_POLYGON_MODE_FILL);
+  rsxSetBackPolygonMode(ctx, GCM_POLYGON_MODE_FILL);
+  rsxSetPointSpriteControl(ctx, GCM_FALSE, 0, 0);
   rsxSetDepthTestEnable(ctx, GCM_FALSE);
   rsxSetDepthWriteEnable(ctx, GCM_FALSE);
   rsxSetCullFaceEnable(ctx, GCM_FALSE);
@@ -696,6 +714,11 @@ static void submit_rsx_frame(pocket_rsx_renderer *r, uint32_t logical_w, uint32_
   rsxSetBlendFunc(ctx, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA,
                   GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA);
   rsxSetBlendEquation(ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+
+  /* Upper-left origin viewport matching logical coords [0..logical_w, 0..logical_h]. */
+  f32 scale[4] = {(f32)vp_w * 0.5f, (f32)vp_h * 0.5f, 0.5f, 0.0f};
+  f32 offset[4] = {(f32)vp_x + (f32)vp_w * 0.5f, (f32)vp_y + (f32)vp_h * 0.5f, 0.5f, 0.0f};
+  rsxSetViewport(ctx, (u16)vp_x, (u16)vp_y, (u16)vp_w, (u16)vp_h, 0.0f, 1.0f, scale, offset);
 
   rsx_mem_barrier();
   rsxInvalidateVertexCache(ctx);
@@ -831,10 +854,11 @@ static void rsx_sync(pocket_rsx_renderer *r) {
   if (r->finish_ref == 0) r->finish_ref = 1;
   rsxFinish(r->ctx, r->finish_ref);
 
-  /* RSX is now idle (get == put). Rewind cleanly back to ctx->begin before
-   * reaching ctx->end so we never exhaust the default command buffer. */
-  if (r->ctx->end > r->ctx->current &&
-      (size_t)(r->ctx->end - r->ctx->current) < (64u * 1024u)) {
+  /* RSX is now idle (get == put). Rewind cleanly back to ctx->begin after
+   * every non-trivial frame so large 3D / instanced frames always start with
+   * the full 2 MiB FIFO headroom and never hit PSL1GHT's end-of-buffer callback. */
+  if (r->ctx->current > r->ctx->begin &&
+      (size_t)(r->ctx->current - r->ctx->begin) > 2048u) {
     u32 begin_off = 0;
     if (gcmAddressToOffset(r->ctx->begin, &begin_off) == 0) {
       rsxSetJumpCommand(r->ctx, begin_off);
@@ -1032,7 +1056,7 @@ pocket_rsx_renderer *pocket_rsx_renderer_create(const pocket_rsx_config *config)
   }
   gcmResetFlipStatus();
 
-  r->depth_pitch = align_up(r->tv_width * 2u, 64u);
+  r->depth_pitch = align_up(r->tv_width * 4u, 64u);
   r->depth_ptr = rsxMemalign(64, (size_t)r->depth_pitch * r->tv_height);
   if (!r->depth_ptr) {
     pocket_rsx_renderer_destroy(r);
@@ -1190,6 +1214,18 @@ bool pocket_rsx_display_front_buffer(const pocket_rsx_display *d,
   if (height) *height = r->tv_height;
   if (stride) *stride = r->tv_pitch;
   return true;
+}
+
+void pocket_rsx_renderer_set_scene_callback(pocket_rsx_renderer *r,
+                                            pocket_rsx_scene_fn fn,
+                                            void *ctx) {
+  if (!r) return;
+  r->scene_fn = fn;
+  r->scene_ctx = ctx;
+}
+
+gcmContextData *pocket_rsx_renderer_gcm_context(pocket_rsx_renderer *r) {
+  return r ? r->ctx : NULL;
 }
 
 uint32_t pocket_rsx_renderer_vertices(const pocket_rsx_renderer *r) {
