@@ -1485,11 +1485,38 @@ impl<'a> Walker<'a> {
         let rounded_border = r.radius > 0.0 && r.border_width > 0.0 && alpha(border_color) > 0;
         let rounded_ring = rounded_border && (has_grad || alpha(bg_color) > 0);
 
-        if r.shadow > 0 && (alpha(bg_color) > 0 || has_grad) {
-            self.emit_shadow(dl, &world, l.w, l.h, r.radius, r.shadow, op, &clip);
-        }
+        let bg_opaque = if has_grad {
+            alpha(scale_alpha(r.grad_from, op)) == 255
+                && alpha(scale_alpha(r.grad_to, op)) == 255
+                && (!r.grad_via_pos.is_finite() || alpha(scale_alpha(r.grad_via, op)) == 255)
+        } else {
+            alpha(bg_color) == 255
+        };
 
         let is_arc = r.arc_width > 0.0 && r.arc_sweep != 0.0;
+        if r.shadow > 0 && (alpha(bg_color) > 0 || has_grad) {
+            let shadow_excl = if !is_arc
+                && world.is_axis_aligned()
+                && bg_opaque
+                && (!rounded_ring || alpha(border_color) == 255)
+            {
+                Self::opaque_rounded_cores(&world, 0.0, 0.0, l.w, l.h, r.radius)
+            } else {
+                None
+            };
+            self.emit_shadow(
+                dl,
+                &world,
+                l.w,
+                l.h,
+                r.radius,
+                r.shadow,
+                op,
+                shadow_excl,
+                &clip,
+            );
+        }
+
         if is_arc {
             // Arc primitive: the bg color strokes an annular sector instead
             // of filling the box (spec.ts PROP.arcStart/arcSweep/arcWidth).
@@ -1497,7 +1524,20 @@ impl<'a> Walker<'a> {
                 self.emit_arc(dl, &world, l.w, l.h, &r, bg_color, &clip);
             }
         } else if rounded_ring {
-            self.emit_rounded_box(
+            let bw = r.border_width.min(l.w * 0.5).min(l.h * 0.5);
+            let ring_excl = if world.is_axis_aligned() && bg_opaque {
+                Self::opaque_rounded_cores(
+                    &world,
+                    bw,
+                    bw,
+                    l.w - bw,
+                    l.h - bw,
+                    (r.radius - bw).max(0.0),
+                )
+            } else {
+                None
+            };
+            self.emit_rounded_box_excluding(
                 dl,
                 &world,
                 0.0,
@@ -1506,9 +1546,9 @@ impl<'a> Walker<'a> {
                 l.h,
                 r.radius,
                 Fill::Flat(border_color),
+                ring_excl,
                 &clip,
             );
-            let bw = r.border_width.min(l.w * 0.5).min(l.h * 0.5);
             if has_grad {
                 let fill = Fill::Grad {
                     from: scale_alpha(r.grad_from, op),
@@ -2423,6 +2463,101 @@ impl<'a> Walker<'a> {
         self.emit_screen_rect(dl, c.x1, c.y0, c.x1 + T, c.y1, Fill::Flat(EDGE), &vp);
     }
 
+    /// Compute two conservative guaranteed-opaque interior rectangles (horizontal
+    /// and vertical cross cores) for an axis-aligned opaque rounded box.
+    fn opaque_rounded_cores(
+        world: &Affine,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius: f32,
+    ) -> Option<[(f32, f32, f32, f32); 2]> {
+        let (sx0, sy0) = world.apply(x0, y0);
+        let (sx1, sy1) = world.apply(x1, y1);
+        if sx1 <= sx0 || sy1 <= sy0 {
+            return None;
+        }
+        let scale_y = world.d.max(0.0);
+        let r = (radius * scale_y)
+            .min((sx1 - sx0) * 0.5)
+            .min((sy1 - sy0) * 0.5);
+        let r_inset = if r > 0.5 { ceilf(r) } else { 0.0 };
+        let ix0 = ceilf(sx0);
+        let iy0 = ceilf(sy0);
+        let ix1 = floorf(sx1);
+        let iy1 = floorf(sy1);
+        if ix1 <= ix0 || iy1 <= iy0 {
+            return None;
+        }
+        let h_core = (ix0, iy0 + r_inset, ix1, iy1 - r_inset);
+        let v_core = (ix0 + r_inset, iy0, ix1 - r_inset, iy1);
+        let h_valid = h_core.2 > h_core.0 && h_core.3 > h_core.1;
+        let v_valid = v_core.2 > v_core.0 && v_core.3 > v_core.1;
+        if !h_valid && !v_valid {
+            return None;
+        }
+        Some([
+            if h_valid {
+                h_core
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            },
+            if v_valid {
+                v_core
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            },
+        ])
+    }
+
+    /// Emit screen-space rect `[x0, y0, x1, y1]` minus up to two opaque
+    /// exclusion rects (emitting only non-overlapping visible strips).
+    #[allow(clippy::too_many_arguments)]
+    fn emit_screen_rect_excluding(
+        &self,
+        dl: &mut DrawList,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        excl: &[(f32, f32, f32, f32)],
+        fill: Fill,
+        clip: &Clip,
+    ) {
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let Some((&(ex0, ey0, ex1, ey1), rest)) = excl.split_first() else {
+            self.emit_screen_rect(dl, x0, y0, x1, y1, fill, clip);
+            return;
+        };
+        if ex1 <= ex0 || ey1 <= ey0 {
+            self.emit_screen_rect_excluding(dl, x0, y0, x1, y1, rest, fill, clip);
+            return;
+        }
+        let ix0 = x0.max(ex0);
+        let iy0 = y0.max(ey0);
+        let ix1 = x1.min(ex1);
+        let iy1 = y1.min(ey1);
+        if ix1 <= ix0 || iy1 <= iy0 {
+            self.emit_screen_rect_excluding(dl, x0, y0, x1, y1, rest, fill, clip);
+            return;
+        }
+        if iy0 > y0 {
+            self.emit_screen_rect_excluding(dl, x0, y0, x1, iy0, rest, fill, clip);
+        }
+        if y1 > iy1 {
+            self.emit_screen_rect_excluding(dl, x0, iy1, x1, y1, rest, fill, clip);
+        }
+        if ix0 > x0 {
+            self.emit_screen_rect_excluding(dl, x0, iy0, ix0, iy1, rest, fill, clip);
+        }
+        if x1 > ix1 {
+            self.emit_screen_rect_excluding(dl, ix1, iy0, x1, iy1, rest, fill, clip);
+        }
+    }
+
     /// Screen-space flat/grad rect helper (already-transformed coords).
     #[allow(clippy::too_many_arguments)]
     fn emit_screen_rect(
@@ -2439,6 +2574,124 @@ impl<'a> Walker<'a> {
             return;
         }
         self.emit_box(dl, &Affine::IDENTITY, x0, y0, x1, y1, fill, clip);
+    }
+
+    /// Emit a rounded-corner quadrant minus up to two opaque exclusion rects,
+    /// clipping each visible sub-strip with re-interpolated UVs.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_corner_quad_excluding(
+        &self,
+        dl: &mut DrawList,
+        tex: u32,
+        cx: f32,
+        cy: f32,
+        rf: f32,
+        u0: f32,
+        v0: f32,
+        du: f32,
+        color: u32,
+        sub: Clip,
+        excl: &[(f32, f32, f32, f32)],
+    ) {
+        if sub.x1 <= sub.x0 || sub.y1 <= sub.y0 {
+            return;
+        }
+        let Some((&(ex0, ey0, ex1, ey1), rest)) = excl.split_first() else {
+            self.emit_corner_quad(dl, tex, cx, cy, rf, u0, v0, du, color, &sub);
+            return;
+        };
+        if ex1 <= ex0 || ey1 <= ey0 {
+            self.emit_corner_quad_excluding(dl, tex, cx, cy, rf, u0, v0, du, color, sub, rest);
+            return;
+        }
+        let ix0 = sub.x0.max(ex0);
+        let iy0 = sub.y0.max(ey0);
+        let ix1 = sub.x1.min(ex1);
+        let iy1 = sub.y1.min(ey1);
+        if ix1 <= ix0 || iy1 <= iy0 {
+            self.emit_corner_quad_excluding(dl, tex, cx, cy, rf, u0, v0, du, color, sub, rest);
+            return;
+        }
+        if iy0 > sub.y0 {
+            self.emit_corner_quad_excluding(
+                dl,
+                tex,
+                cx,
+                cy,
+                rf,
+                u0,
+                v0,
+                du,
+                color,
+                Clip {
+                    x0: sub.x0,
+                    y0: sub.y0,
+                    x1: sub.x1,
+                    y1: iy0,
+                },
+                rest,
+            );
+        }
+        if sub.y1 > iy1 {
+            self.emit_corner_quad_excluding(
+                dl,
+                tex,
+                cx,
+                cy,
+                rf,
+                u0,
+                v0,
+                du,
+                color,
+                Clip {
+                    x0: sub.x0,
+                    y0: iy1,
+                    x1: sub.x1,
+                    y1: sub.y1,
+                },
+                rest,
+            );
+        }
+        if ix0 > sub.x0 {
+            self.emit_corner_quad_excluding(
+                dl,
+                tex,
+                cx,
+                cy,
+                rf,
+                u0,
+                v0,
+                du,
+                color,
+                Clip {
+                    x0: sub.x0,
+                    y0: iy0,
+                    x1: ix0,
+                    y1: iy1,
+                },
+                rest,
+            );
+        }
+        if sub.x1 > ix1 {
+            self.emit_corner_quad_excluding(
+                dl,
+                tex,
+                cx,
+                cy,
+                rf,
+                u0,
+                v0,
+                du,
+                color,
+                Clip {
+                    x0: ix1,
+                    y0: iy0,
+                    x1: sub.x1,
+                    y1: iy1,
+                },
+                rest,
+            );
+        }
     }
 
     /// One rounded-corner sprite: an r x r quadrant of the baked disc,
@@ -3059,6 +3312,23 @@ impl<'a> Walker<'a> {
         fill: Fill,
         clip: &Clip,
     ) {
+        self.emit_rounded_box_excluding(dl, world, x0, y0, x1, y1, radius, fill, None, clip);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_rounded_box_excluding(
+        &mut self,
+        dl: &mut DrawList,
+        world: &Affine,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius: f32,
+        fill: Fill,
+        excl: Option<[(f32, f32, f32, f32); 2]>,
+        clip: &Clip,
+    ) {
         if radius <= 0.0 {
             self.emit_box(dl, world, x0, y0, x1, y1, fill, clip);
             return;
@@ -3129,13 +3399,58 @@ impl<'a> Walker<'a> {
                         (qx1 - rf, qy1 - rf, du, du), // BR
                     ];
                     for &(cx, cy, u0, v0) in corners.iter() {
-                        self.emit_corner_quad(dl, tex, cx, cy, rf, u0, v0, du, color, clip);
+                        if let Some(rects) = excl {
+                            let sub = Clip {
+                                x0: cx.max(clip.x0),
+                                y0: cy.max(clip.y0),
+                                x1: (cx + rf).min(clip.x1),
+                                y1: (cy + rf).min(clip.y1),
+                            };
+                            self.emit_corner_quad_excluding(
+                                dl, tex, cx, cy, rf, u0, v0, du, color, sub, &rects,
+                            );
+                        } else {
+                            self.emit_corner_quad(dl, tex, cx, cy, rf, u0, v0, du, color, clip);
+                        }
                     }
                     let mid = Fill::Flat(color);
                     // middle band (full width) + top/bottom strips between corners
-                    self.emit_screen_rect(dl, qx0, qy0 + rf, qx1, qy1 - rf, mid, clip);
-                    self.emit_screen_rect(dl, qx0 + rf, qy0, qx1 - rf, qy0 + rf, mid, clip);
-                    self.emit_screen_rect(dl, qx0 + rf, qy1 - rf, qx1 - rf, qy1, mid, clip);
+                    if let Some(rects) = excl {
+                        self.emit_screen_rect_excluding(
+                            dl,
+                            qx0,
+                            qy0 + rf,
+                            qx1,
+                            qy1 - rf,
+                            &rects,
+                            mid,
+                            clip,
+                        );
+                        self.emit_screen_rect_excluding(
+                            dl,
+                            qx0 + rf,
+                            qy0,
+                            qx1 - rf,
+                            qy0 + rf,
+                            &rects,
+                            mid,
+                            clip,
+                        );
+                        self.emit_screen_rect_excluding(
+                            dl,
+                            qx0 + rf,
+                            qy1 - rf,
+                            qx1 - rf,
+                            qy1,
+                            &rects,
+                            mid,
+                            clip,
+                        );
+                    } else {
+                        self.emit_screen_rect(dl, qx0, qy0 + rf, qx1, qy1 - rf, mid, clip);
+                        self.emit_screen_rect(dl, qx0 + rf, qy0, qx1 - rf, qy0 + rf, mid, clip);
+                        self.emit_screen_rect(dl, qx0 + rf, qy1 - rf, qx1 - rf, qy1, mid, clip);
+                    }
                     return;
                 }
             }
@@ -3398,6 +3713,7 @@ impl<'a> Walker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_shadow(
         &mut self,
         dl: &mut DrawList,
@@ -3407,6 +3723,7 @@ impl<'a> Walker<'a> {
         radius: f32,
         level: u32,
         opacity: f32,
+        excl: Option<[(f32, f32, f32, f32); 2]>,
         clip: &Clip,
     ) {
         if !world.is_axis_aligned() {
@@ -3419,7 +3736,7 @@ impl<'a> Walker<'a> {
         };
         for &(dx, dy, spread, alpha) in layers {
             let color = scale_alpha(with_alpha_abgr(0x0000_0000, alpha), opacity);
-            self.emit_rounded_box(
+            self.emit_rounded_box_excluding(
                 dl,
                 world,
                 -spread + dx,
@@ -3428,6 +3745,7 @@ impl<'a> Walker<'a> {
                 h + spread + dy,
                 radius + spread,
                 Fill::Flat(color),
+                excl,
                 clip,
             );
         }

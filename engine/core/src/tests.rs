@@ -6082,3 +6082,77 @@ fn hover_cursor_is_the_nearest_cursor_on_the_hovered_chain() {
     ui.set_hover(0);
     assert_eq!(ui.hover_cursor(), spec::Cursor::Default as u8);
 }
+
+#[test]
+fn opaque_card_excludes_covered_shadow_and_rounded_border_interior() {
+    let rect_area_by_color = |words: &[u32], pred: &dyn Fn(u32) -> bool| -> i64 {
+        let mut area = 0i64;
+        let mut i = 0;
+        while i < words.len() {
+            match words[i] {
+                spec::draw_op::RECT => {
+                    let wh = words[i + 2];
+                    let w = (wh & 0xffff) as i64;
+                    let h = ((wh >> 16) & 0xffff) as i64;
+                    if pred(words[i + 3]) {
+                        area += w * h;
+                    }
+                    i += 4;
+                }
+                spec::draw_op::GRAD_RECT => i += 6,
+                spec::draw_op::GLYPH_RUN => i += 4 + (words[i + 2] as usize) * 2,
+                spec::draw_op::TEX_QUAD => i += 9,
+                spec::draw_op::TEX_TRI => i += 12,
+                spec::draw_op::TRI => i += 7,
+                spec::draw_op::SCISSOR => i += 3,
+                spec::draw_op::SCISSOR_POP => i += 1,
+                spec::draw_op::TEXT_RUN => i += 8 + (words[i + 7] as usize).div_ceil(4),
+                other => panic!("unexpected opcode {other}"),
+            }
+        }
+        area
+    };
+
+    let border_col = abgr(20, 200, 220, 255);
+    let bg_col = abgr(240, 240, 240, 255);
+
+    // Opaque rounded card (200x100, r=12, border=2, shadow=3): shadow layers and
+    // outer border box must exclude the opaque interior rather than overdrawing it.
+    let mut ui = Ui::new();
+    let card = abs_box(&mut ui, spec::ROOT_ID, 40.0, 40.0, 200.0, 100.0);
+    ui.set_prop(card, spec::prop::RADIUS, 12.0);
+    ui.set_prop(card, spec::prop::BG_COLOR, bg_col as f64);
+    ui.set_prop(card, spec::prop::BORDER_WIDTH, 2.0);
+    ui.set_prop(card, spec::prop::BORDER_COLOR, border_col as f64);
+    ui.set_prop(card, spec::prop::SHADOW, 3.0);
+    ui.tick();
+    let dl = ui.draw();
+
+    // Without exclusion, 3 shadow layers cover ~3 * 200 * 100 = 60,000 px and
+    // the outer border box covers ~20,000 px. With exclusion only the outer rim
+    // strips remain.
+    let shadow_area = rect_area_by_color(&dl.words, &|c| {
+        (c & 0x00ff_ffff) == 0 && (c >> 24) > 0 && (c >> 24) < 255
+    });
+    let border_area = rect_area_by_color(&dl.words, &|c| c == border_col);
+    assert!(
+        shadow_area > 0 && shadow_area < 15_000,
+        "expected occluded shadow rim area < 15000, got {shadow_area}"
+    );
+    assert!(
+        border_area > 0 && border_area < 3_000,
+        "expected occluded border rim area < 3000, got {border_area}"
+    );
+
+    // A translucent card (opacity 0.5) must NOT exclude the shadow interior.
+    ui.set_prop(card, spec::prop::OPACITY, 0.5);
+    ui.tick();
+    let dl_trans = ui.draw();
+    let trans_shadow_area = rect_area_by_color(&dl_trans.words, &|c| {
+        (c & 0x00ff_ffff) == 0 && (c >> 24) > 0 && (c >> 24) < 255
+    });
+    assert!(
+        trans_shadow_area > 45_000,
+        "translucent card must keep full shadow area > 45000, got {trans_shadow_area}"
+    );
+}
