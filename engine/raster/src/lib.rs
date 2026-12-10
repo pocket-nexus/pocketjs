@@ -14,34 +14,6 @@
 //!     plain IEEE-754 add/mul/div on finite values (identical on every
 //!     platform; no transcendental calls, no NaN paths: every divisor is
 //!     checked > 0 first).
-//!
-//! Clipping: the core pre-clips every op to the screen AND to enclosing
-//! scissors, but per the documented core degradations GLYPH_RUN cells and
-//! (defensively) TEX_QUAD texels still rely on the backend scissor for
-//! partial overlap at clip edges — so we keep a scissor stack and pixel-clip
-//! EVERY op against the current rect (a no-op for the pre-clipped ones).
-//!
-//! RGBA framebuffer layout: row-major, top-left origin, 4 bytes/px R,G,B,A —
-//! which is exactly a little-endian ABGR u32 (0xAABBGGRR), the spec color
-//! format, so channel bytes map 1:1. The buffer is treated as opaque: the
-//! destination alpha is always written back as 255.
-//!
-//! [`render_scaled_argb`] emits the same pixels as B,G,R,A bytes instead —
-//! the little-endian memory layout of an ARGB8888 u32 word. Hosts whose blit
-//! engines consume ARGB8888 words can present the framebuffer without a
-//! per-frame reorder pass: byte placement is fused into the pixel writes, so
-//! it costs nothing extra.
-//!
-//! [`render_scaled_rgb565`] writes native little-endian RGB565 words — the
-//! low-bandwidth opaque target for 16-bit hosts. Hardware DrawList backends
-//! reuse it (via [`render_scaled_rgb565_over`]) as their ordered software
-//! fallback for ops their accelerator cannot express.
-//!
-//! [`render_scaled_premultiplied`] is the one target that keeps coverage: the
-//! buffer starts transparent and every pixel ends as premultiplied R,G,B with
-//! the alpha the DrawList's ops accumulated. A host that lays the interface
-//! over a scene of its own (a 3D frame) composites that buffer with
-//! `dst × (1 − a) + src`. Its colour bytes equal [`render_scaled`]'s.
 
 #![no_std]
 
@@ -54,6 +26,7 @@ use pocket_spec::{self as spec, draw_op};
 
 pub mod abi;
 pub mod incremental;
+pub(crate) mod scene;
 mod surface;
 #[cfg(test)]
 mod differential_tests;
@@ -68,19 +41,22 @@ pub use surface::{
     render_operation, render_surface, render_surface_regions, OperationResources, RasterRenderer,
 };
 
+use scene::{run_region, SceneIndex, StripDraw};
+
 pub const MAX_RENDER_SCALE: u32 = 4;
+
 /// Integer clip rect: x0/y0 inclusive, x1/y1 exclusive.
 #[derive(Clone, Copy)]
-struct Clip {
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
+pub(crate) struct Clip {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
 }
 
 impl Clip {
     #[inline]
-    fn intersect(&self, o: Clip) -> Clip {
+    pub fn intersect(&self, o: Clip) -> Clip {
         Clip {
             x0: self.x0.max(o.x0),
             y0: self.y0.max(o.y0),
@@ -90,7 +66,7 @@ impl Clip {
     }
 }
 
-// ---- word decoding -----------------------------------------------------------
+// ---- word decoding & exact division-free integer math ------------------------
 
 #[inline]
 fn xy(word: u32, scale: i32) -> (i32, i32) {
@@ -104,8 +80,8 @@ fn wh(word: u32, scale: i32) -> (i32, i32) {
     (width * scale, height * scale)
 }
 
-#[inline]
-fn channels(color: u32) -> (u32, u32, u32, u32) {
+#[inline(always)]
+pub(crate) fn channels(color: u32) -> (u32, u32, u32, u32) {
     (
         color & 0xff,
         (color >> 8) & 0xff,
@@ -114,7 +90,15 @@ fn channels(color: u32) -> (u32, u32, u32, u32) {
     )
 }
 
-#[inline]
+/// Exact `(x + 127) / 255` for all integers `0 <= x <= 65279` (`255 * 255 = 65025`)
+/// without hardware division.
+#[inline(always)]
+pub(crate) const fn div255(x: u32) -> u32 {
+    let t = x + 128;
+    (t + (t >> 8)) >> 8
+}
+
+#[inline(always)]
 fn pixel_bytes<const ARGB: bool>(r: u32, g: u32, b: u32) -> [u8; 4] {
     if ARGB {
         [b as u8, g as u8, r as u8, 255]
@@ -123,43 +107,41 @@ fn pixel_bytes<const ARGB: bool>(r: u32, g: u32, b: u32) -> [u8; 4] {
     }
 }
 
-/// `bytes` as its whole native words of `T` when it starts on a `T`
-/// boundary, for one load or store per pixel in place of one per byte.
-/// None for storage that starts elsewhere: the byte loops serve any slice.
+#[inline(always)]
+fn pixel_le_word<const ARGB: bool>(r: u32, g: u32, b: u32) -> u32 {
+    let (c0, c2) = if ARGB { (b, r) } else { (r, b) };
+    (c0 | (g << 8) | (c2 << 16) | 0xff00_0000).to_le()
+}
+
+/// `bytes` as its whole native words of `T` when it starts and ends on a `T`
+/// boundary.
 #[inline]
-fn aligned_words<T: Word>(bytes: &[u8]) -> Option<&[T]> {
-    // SAFETY: every bit pattern is a valid `u16` or `u32`, and `align_to`
-    // returns only whole, aligned words inside `bytes`.
-    let (before, words, _) = unsafe { bytes.align_to::<T>() };
-    (before.is_empty() && words.len() == bytes.len() / core::mem::size_of::<T>()).then_some(words)
+pub(crate) fn aligned_words<T: Word>(bytes: &[u8]) -> Option<&[T]> {
+    let (before, words, after) = unsafe { bytes.align_to::<T>() };
+    (before.is_empty() && after.is_empty()).then_some(words)
 }
 
 /// [`aligned_words`] for writing.
 #[inline]
-fn aligned_words_mut<T: Word>(bytes: &mut [u8]) -> Option<&mut [T]> {
-    // SAFETY: as in `aligned_words`; a word accepts every bit pattern.
-    let whole = bytes.len() / core::mem::size_of::<T>();
-    let (before, words, _) = unsafe { bytes.align_to_mut::<T>() };
-    (before.is_empty() && words.len() == whole).then_some(words)
+pub(crate) fn aligned_words_mut<T: Word>(bytes: &mut [u8]) -> Option<&mut [T]> {
+    let (before, words, after) = unsafe { bytes.align_to_mut::<T>() };
+    (before.is_empty() && after.is_empty()).then_some(words)
 }
 
-/// The integer types pixel storage is read and written as.
-trait Word: Copy {}
+pub(crate) trait Word: Copy {}
 impl Word for u16 {}
 impl Word for u32 {}
 
-/// Fill an opaque, whole-pixel byte span. Host framebuffers are in practice
-/// at least 4-byte aligned, so the hot path emits one native word per pixel
-/// instead of routing every pixel through alpha blending and four
-/// bounds-checked stores. The byte fallback keeps the API valid for any slice.
 #[inline]
-fn fill_opaque_span<const ARGB: bool>(span: &mut [u8], r: u32, g: u32, b: u32) {
+pub(crate) fn fill_opaque_span<const ARGB: bool>(span: &mut [u8], r: u32, g: u32, b: u32) {
     debug_assert_eq!(span.len() & 3, 0);
     let bytes = pixel_bytes::<ARGB>(r, g, b);
+    if bytes[0] == bytes[1] && bytes[1] == bytes[2] && bytes[2] == bytes[3] {
+        span.fill(bytes[0]);
+        return;
+    }
     if (span.as_ptr() as usize) & 3 == 0 {
         let pixel = u32::from_ne_bytes(bytes);
-        // SAFETY: alignment is checked above, the span length is a multiple
-        // of four, and the temporary word slice covers exactly this span.
         let words = unsafe {
             core::slice::from_raw_parts_mut(span.as_mut_ptr().cast::<u32>(), span.len() / 4)
         };
@@ -171,52 +153,51 @@ fn fill_opaque_span<const ARGB: bool>(span: &mut [u8], r: u32, g: u32, b: u32) {
     }
 }
 
-// ---- pixel targets --------------------------------------------------------------
-
-/// Opaque framebuffer target. `blend` performs integer src-over compositing;
-/// concrete targets differ only in storage format.
-///
-/// The span methods write consecutive pixels of one row and equal one
-/// `blend` call per pixel. A target maps the span to its storage once, so
-/// the interpreter's loops pay no address arithmetic or format dispatch per
-/// pixel.
-trait RenderTarget {
-    fn pixel_len(&self) -> usize;
-    fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32);
-    fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32);
-
-    /// Blend one colour over `len` pixels from `start`.
-    #[inline]
-    fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
-        for offset in start..start + len {
-            self.blend(offset, r, g, b, a);
-        }
-    }
-
-    /// Blend `colors` (`r | g << 8 | b << 16 | a << 24`, the DrawList colour
-    /// word) over the pixels from `start`.
-    #[inline]
-    fn blend_span(&mut self, start: usize, colors: &[u32]) {
-        for (index, &color) in colors.iter().enumerate() {
-            let (r, g, b, a) = channels(color);
-            self.blend(start + index, r, g, b, a);
-        }
-    }
-
-    #[inline]
-    fn clear_black(&mut self) {
-        let len = self.pixel_len();
-        self.fill_opaque(0, len, 0, 0, 0);
-    }
-}
-
-struct RgbaTarget<'a, const ARGB: bool> {
-    bytes: &'a mut [u8],
-}
-
-/// `RgbaTarget::blend` on one pixel's bytes.
 #[inline]
-fn blend_rgba_pixel<const ARGB: bool>(pixel: &mut [u8; 4], r: u32, g: u32, b: u32, a: u32) {
+pub(crate) fn fill_opaque_rgb565_bytes(span: &mut [u8], color: u16) {
+    let [low, high] = color.to_le_bytes();
+    if low == high {
+        span.fill(low);
+        return;
+    }
+    let ptr = span.as_ptr() as usize;
+    if (ptr & 1) == 0 {
+        // 16-bit aligned: align head to 32 bits, fill 2 pixels per u32, write tail.
+        let mut words16 =
+            unsafe { core::slice::from_raw_parts_mut(span.as_mut_ptr().cast::<u16>(), span.len() / 2) };
+        let c_le = color.to_le();
+        if !words16.is_empty() && ((words16.as_ptr() as usize) & 2) != 0 {
+            words16[0] = c_le;
+            words16 = &mut words16[1..];
+        }
+        let pair_len = words16.len() / 2;
+        if pair_len > 0 {
+            let pair_word = (c_le as u32) | ((c_le as u32) << 16);
+            let words32 = unsafe {
+                core::slice::from_raw_parts_mut(words16.as_mut_ptr().cast::<u32>(), pair_len)
+            };
+            words32.fill(pair_word);
+        }
+        if (words16.len() & 1) != 0 {
+            words16[words16.len() - 1] = c_le;
+        }
+    } else {
+        for pixel in span.as_chunks_mut::<2>().0.iter_mut() {
+            *pixel = [low, high];
+        }
+    }
+}
+
+// ---- 32-bit SWAR RGBA / ARGB / Premultiplied & LUT RGB565 helpers -----------
+
+#[inline(always)]
+pub(crate) fn blend_rgba_pixel<const ARGB: bool>(
+    pixel: &mut [u8; 4],
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+) {
     let (ri, gi, bi, ai) = if ARGB { (2, 1, 0, 3) } else { (0, 1, 2, 3) };
     if a >= 255 {
         pixel[ri] = r as u8;
@@ -229,11 +210,716 @@ fn blend_rgba_pixel<const ARGB: bool>(pixel: &mut [u8; 4], r: u32, g: u32, b: u3
         return;
     }
     let ia = 255 - a;
-    let mix = |s: u32, d: u8| ((s * a + d as u32 * ia + 127) / 255) as u8;
-    pixel[ri] = mix(r, pixel[ri]);
-    pixel[gi] = mix(g, pixel[gi]);
-    pixel[bi] = mix(b, pixel[bi]);
+    pixel[ri] = div255(r * a + pixel[ri] as u32 * ia) as u8;
+    pixel[gi] = div255(g * a + pixel[gi] as u32 * ia) as u8;
+    pixel[bi] = div255(b * a + pixel[bi] as u32 * ia) as u8;
     pixel[ai] = 255;
+}
+
+#[inline(always)]
+fn swar_blend_rgba_le<const ARGB: bool>(dst_le: u32, r: u32, g: u32, b: u32, a: u32) -> u32 {
+    let (c0, c2) = if ARGB { (b, r) } else { (r, b) };
+    if a >= 255 {
+        return (c0 | (g << 8) | (c2 << 16) | 0xff00_0000).to_le();
+    }
+    if a == 0 {
+        return dst_le;
+    }
+    let d = u32::from_le(dst_le);
+    let ia = 255 - a;
+    let t_rb = (c0 | (c2 << 16)) * a + (d & 0x00ff_00ff) * ia + 0x0080_0080;
+    let out_rb = ((t_rb + ((t_rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+    let out_g = div255(g * a + ((d >> 8) & 0xff) * ia);
+    (out_rb | (out_g << 8) | 0xff00_0000).to_le()
+}
+
+#[inline]
+pub(crate) fn blend_rgba_fill_span<const ARGB: bool>(
+    span: &mut [u8],
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+) {
+    if span.is_empty() || a == 0 {
+        return;
+    }
+    if a >= 255 {
+        fill_opaque_span::<ARGB>(span, r, g, b);
+        return;
+    }
+    if let Some(words) = aligned_words_mut::<u32>(span) {
+        let ia = 255 - a;
+        let (c0, c2) = if ARGB { (b, r) } else { (r, b) };
+        let sa_rb = (c0 | (c2 << 16)) * a + 0x0080_0080;
+        let sa_g = g * a + 128;
+        for w in words {
+            let d = u32::from_le(*w);
+            let t_rb = sa_rb + (d & 0x00ff_00ff) * ia;
+            let out_rb = ((t_rb + ((t_rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+            let t_g = sa_g + ((d >> 8) & 0xff) * ia;
+            let out_g = (t_g + (t_g >> 8)) >> 8;
+            *w = (out_rb | (out_g << 8) | 0xff00_0000).to_le();
+        }
+    } else {
+        for pixel in span.as_chunks_mut::<4>().0.iter_mut() {
+            blend_rgba_pixel::<ARGB>(pixel, r, g, b, a);
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn blend_rgba_span_colors<const ARGB: bool>(span: &mut [u8], colors: &[u32]) {
+    if colors.is_empty() {
+        return;
+    }
+    let mut or_c = 0u32;
+    let mut and_c = u32::MAX;
+    for &c in colors {
+        or_c |= c;
+        and_c &= c;
+    }
+    if (or_c >> 24) == 0 {
+        return;
+    }
+    if let Some(words) = aligned_words_mut::<u32>(span) {
+        if (and_c >> 24) == 255 {
+            if ARGB {
+                for (w, &color) in words.iter_mut().zip(colors) {
+                    let r = color & 0xff;
+                    let g_ = color & 0x0000_ff00;
+                    let b = (color >> 16) & 0xff;
+                    *w = (b | g_ | (r << 16) | 0xff00_0000).to_le();
+                }
+            } else {
+                for (w, &color) in words.iter_mut().zip(colors) {
+                    *w = color.to_le();
+                }
+            }
+            return;
+        }
+        // Branchless per-pixel SWAR blend: exact for a == 0, 1..254, and a == 255
+        // (preserving destination alpha when a == 0 for `render_scaled_over`).
+        for (w, &color) in words.iter_mut().zip(colors) {
+            let a = color >> 24;
+            let ia = 255 - a;
+            let r = color & 0xff;
+            let g = (color >> 8) & 0xff;
+            let b = (color >> 16) & 0xff;
+            let (c0, c2) = if ARGB { (b, r) } else { (r, b) };
+            let d = u32::from_le(*w);
+            let t_rb = (c0 | (c2 << 16)) * a + (d & 0x00ff_00ff) * ia + 0x0080_0080;
+            let out_rb = ((t_rb + ((t_rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+            let out_g = div255(g * a + ((d >> 8) & 0xff) * ia);
+            let out_a = if a == 0 { d & 0xff00_0000 } else { 0xff00_0000 };
+            *w = (out_rb | (out_g << 8) | out_a).to_le();
+        }
+    } else {
+        for (pixel, &color) in span.as_chunks_mut::<4>().0.iter_mut().zip(colors) {
+            let (r, g, b, a) = channels(color);
+            blend_rgba_pixel::<ARGB>(pixel, r, g, b, a);
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn blend_coverage_rgba_span<const ARGB: bool>(
+    span: &mut [u8],
+    coverages: &[u8],
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+) {
+    if coverages.is_empty() || a == 0 {
+        return;
+    }
+    let mut or_c = 0u8;
+    let mut and_c = 0xffu8;
+    for &c in coverages {
+        or_c |= c;
+        and_c &= c;
+    }
+    if or_c == 0 {
+        return;
+    }
+    if and_c == 255 {
+        blend_rgba_fill_span::<ARGB>(span, r, g, b, a);
+        return;
+    }
+    if let Some(words) = aligned_words_mut::<u32>(span) {
+        let (c0, c2) = if ARGB { (b, r) } else { (r, b) };
+        let src_rb = c0 | (c2 << 16);
+        if a >= 255 {
+            for (w, &cov) in words.iter_mut().zip(coverages) {
+                let eff_a = cov as u32;
+                let ia = 255 - eff_a;
+                let d = u32::from_le(*w);
+                let t_rb = src_rb * eff_a + (d & 0x00ff_00ff) * ia + 0x0080_0080;
+                let out_rb = ((t_rb + ((t_rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+                let out_g = div255(g * eff_a + ((d >> 8) & 0xff) * ia);
+                let out_a = if eff_a == 0 { d & 0xff00_0000 } else { 0xff00_0000 };
+                *w = (out_rb | (out_g << 8) | out_a).to_le();
+            }
+        } else {
+            for (w, &cov) in words.iter_mut().zip(coverages) {
+                let eff_a = div255(a * cov as u32);
+                let ia = 255 - eff_a;
+                let d = u32::from_le(*w);
+                let t_rb = src_rb * eff_a + (d & 0x00ff_00ff) * ia + 0x0080_0080;
+                let out_rb = ((t_rb + ((t_rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+                let out_g = div255(g * eff_a + ((d >> 8) & 0xff) * ia);
+                let out_a = if eff_a == 0 { d & 0xff00_0000 } else { 0xff00_0000 };
+                *w = (out_rb | (out_g << 8) | out_a).to_le();
+            }
+        }
+    } else {
+        for (px, &cov) in span.as_chunks_mut::<4>().0.iter_mut().zip(coverages) {
+            if cov != 0 {
+                let eff_a = if a >= 255 { cov as u32 } else { div255(a * cov as u32) };
+                blend_rgba_pixel::<ARGB>(px, r, g, b, eff_a);
+            }
+        }
+    }
+}
+
+/// 256-byte precomputed exact RGB565 channel blend lookup table for constant-color
+/// translucent spans and rectangles (zero multiplies and zero divisions per pixel).
+pub(crate) struct Rgb565BlendLut {
+    r: [u16; 32],
+    g: [u16; 64],
+    b: [u16; 32],
+}
+
+impl Rgb565BlendLut {
+    #[inline]
+    pub fn new(r: u32, g: u32, b: u32, a: u32) -> Self {
+        let ia = 255 - a;
+        let ra = r * a;
+        let ga = g * a;
+        let ba = b * a;
+        let mut lut_r = [0u16; 32];
+        let mut lut_g = [0u16; 64];
+        let mut lut_b = [0u16; 32];
+        let mut i = 0u32;
+        while i < 32 {
+            let d = (i << 3) | (i >> 2);
+            lut_r[i as usize] = ((div255(ra + d * ia) & 0xf8) << 8) as u16;
+            lut_b[i as usize] = (div255(ba + d * ia) >> 3) as u16;
+            i += 1;
+        }
+        let mut j = 0u32;
+        while j < 64 {
+            let d = (j << 2) | (j >> 4);
+            lut_g[j as usize] = ((div255(ga + d * ia) & 0xfc) << 3) as u16;
+            j += 1;
+        }
+        Self {
+            r: lut_r,
+            g: lut_g,
+            b: lut_b,
+        }
+    }
+
+    #[inline(always)]
+    pub fn blend_native(&self, px: u16) -> u16 {
+        self.r[(px >> 11) as usize]
+            | self.g[((px >> 5) & 0x3f) as usize]
+            | self.b[(px & 0x1f) as usize]
+    }
+}
+
+#[inline]
+pub(crate) fn blend_rgb565_lut_native(pixels: &mut [u16], lut: &Rgb565BlendLut) {
+    let mut slice = pixels;
+    if !slice.is_empty() && ((slice.as_ptr() as usize) & 2) != 0 {
+        slice[0] = lut.blend_native(slice[0]);
+        slice = &mut slice[1..];
+    }
+    let pairs = slice.len() / 2;
+    if pairs > 0 {
+        let words32 =
+            unsafe { core::slice::from_raw_parts_mut(slice.as_mut_ptr().cast::<u32>(), pairs) };
+        for w in words32 {
+            let pair = u32::from_le(*w);
+            let p0 = lut.blend_native(pair as u16) as u32;
+            let p1 = lut.blend_native((pair >> 16) as u16) as u32;
+            *w = (p0 | (p1 << 16)).to_le();
+        }
+    }
+    if (slice.len() & 1) != 0 {
+        let last = slice.len() - 1;
+        slice[last] = lut.blend_native(slice[last]);
+    }
+}
+
+#[inline]
+pub(crate) fn blend_rgb565_lut_words(words_le: &mut [u16], lut: &Rgb565BlendLut) {
+    let mut slice = words_le;
+    if !slice.is_empty() && ((slice.as_ptr() as usize) & 2) != 0 {
+        slice[0] = lut.blend_native(u16::from_le(slice[0])).to_le();
+        slice = &mut slice[1..];
+    }
+    let pairs = slice.len() / 2;
+    if pairs > 0 {
+        let words32 =
+            unsafe { core::slice::from_raw_parts_mut(slice.as_mut_ptr().cast::<u32>(), pairs) };
+        for w in words32 {
+            let pair = u32::from_le(*w);
+            let p0 = lut.blend_native(pair as u16) as u32;
+            let p1 = lut.blend_native((pair >> 16) as u16) as u32;
+            *w = (p0 | (p1 << 16)).to_le();
+        }
+    }
+    if (slice.len() & 1) != 0 {
+        let last = slice.len() - 1;
+        slice[last] = lut.blend_native(u16::from_le(slice[last])).to_le();
+    }
+}
+
+#[inline]
+pub(crate) fn blend_rgb565_lut_bytes(span: &mut [u8], lut: &Rgb565BlendLut) {
+    for px in span.as_chunks_mut::<2>().0.iter_mut() {
+        *px = lut.blend_native(u16::from_le_bytes(*px)).to_le_bytes();
+    }
+}
+
+pub(crate) const RGB565_LUT_MIN_PIXELS: usize = 192;
+
+#[inline]
+pub(crate) fn blend_rgb565_fill_native(
+    pixels: &mut [u16],
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+) {
+    let ia = 255 - a;
+    let sr_a = r * a + 128;
+    let sg_a = g * a + 128;
+    let sb_a = b * a + 128;
+    for px in pixels {
+        let (dr, dg, db) = unpack_rgb565(*px);
+        let tr = sr_a + dr * ia;
+        let tg = sg_a + dg * ia;
+        let tb = sb_a + db * ia;
+        let or = (tr + (tr >> 8)) >> 8;
+        let og = (tg + (tg >> 8)) >> 8;
+        let ob = (tb + (tb >> 8)) >> 8;
+        *px = pack_rgb565(or, og, ob);
+    }
+}
+
+#[inline]
+pub(crate) fn blend_rgb565_fill_words_le(
+    words_le: &mut [u16],
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+) {
+    let ia = 255 - a;
+    let sr_a = r * a + 128;
+    let sg_a = g * a + 128;
+    let sb_a = b * a + 128;
+    for w in words_le {
+        let (dr, dg, db) = unpack_rgb565(u16::from_le(*w));
+        let tr = sr_a + dr * ia;
+        let tg = sg_a + dg * ia;
+        let tb = sb_a + db * ia;
+        let or = (tr + (tr >> 8)) >> 8;
+        let og = (tg + (tg >> 8)) >> 8;
+        let ob = (tb + (tb >> 8)) >> 8;
+        *w = pack_rgb565(or, og, ob).to_le();
+    }
+}
+
+#[inline]
+fn blend_coverage_rgb565_native(
+    pixels: &mut [u16],
+    coverages: &[u8],
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+) {
+    let mut or_c = 0u8;
+    let mut and_c = 0xffu8;
+    for &c in coverages {
+        or_c |= c;
+        and_c &= c;
+    }
+    if or_c == 0 {
+        return;
+    }
+    if and_c == 255 {
+        if a >= 255 {
+            pixels.fill(pack_rgb565(r, g, b));
+        } else if pixels.len() >= RGB565_LUT_MIN_PIXELS {
+            let lut = Rgb565BlendLut::new(r, g, b, a);
+            blend_rgb565_lut_native(pixels, &lut);
+        } else {
+            blend_rgb565_fill_native(pixels, r, g, b, a);
+        }
+        return;
+    }
+    if a >= 255 {
+        for (px, &cov) in pixels.iter_mut().zip(coverages) {
+            *px = blend_rgb565_branchless(*px, r, g, b, cov as u32);
+        }
+    } else {
+        for (px, &cov) in pixels.iter_mut().zip(coverages) {
+            let eff_a = div255(a * cov as u32);
+            *px = blend_rgb565_branchless(*px, r, g, b, eff_a);
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn blend_coverage_rgb565_words(
+    words_le: &mut [u16],
+    coverages: &[u8],
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+) {
+    let mut or_c = 0u8;
+    let mut and_c = 0xffu8;
+    for &c in coverages {
+        or_c |= c;
+        and_c &= c;
+    }
+    if or_c == 0 {
+        return;
+    }
+    if and_c == 255 && a >= 255 {
+        words_le.fill(pack_rgb565(r, g, b).to_le());
+        return;
+    }
+    if a >= 255 {
+        for (w, &cov) in words_le.iter_mut().zip(coverages) {
+            *w = blend_rgb565_branchless(u16::from_le(*w), r, g, b, cov as u32).to_le();
+        }
+    } else {
+        for (w, &cov) in words_le.iter_mut().zip(coverages) {
+            let eff_a = div255(a * cov as u32);
+            *w = blend_rgb565_branchless(u16::from_le(*w), r, g, b, eff_a).to_le();
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn blend_coverage_rgb565_bytes(
+    span: &mut [u8],
+    coverages: &[u8],
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+) {
+    let solid_bytes = pack_rgb565(r, g, b).to_le_bytes();
+    let pixels = span.as_chunks_mut::<2>().0;
+    let len = coverages.len();
+    let mut i = 0usize;
+    while i < len {
+        while i + 4 <= len && coverages[i..i + 4] == [0, 0, 0, 0] {
+            i += 4;
+        }
+        if i >= len {
+            break;
+        }
+        let cov = coverages[i] as u32;
+        if cov != 0 {
+            let eff_a = if a >= 255 { cov } else { div255(a * cov) };
+            if eff_a >= 255 {
+                pixels[i] = solid_bytes;
+            } else if eff_a != 0 {
+                let mut v = u16::from_le_bytes(pixels[i]);
+                blend_rgb565_pixel(&mut v, r, g, b, eff_a);
+                pixels[i] = v.to_le_bytes();
+            }
+        }
+        i += 1;
+    }
+}
+
+#[inline(always)]
+pub(crate) const fn bgr565_to_rgb565(px16: u16) -> u16 {
+    ((px16 & 0x001f) << 11) | (px16 & 0x07e0) | ((px16 >> 11) & 0x001f)
+}
+
+#[inline]
+fn blit_psm5650_to_rgb565_native(dst: &mut [u16], src: &[u8]) {
+    if let Some(src16) = aligned_words::<u16>(src) {
+        let mut i = 0usize;
+        let len = dst.len();
+        if (((dst.as_ptr() as usize) | (src16.as_ptr() as usize)) & 2) == 0 {
+            let pairs = len / 2;
+            let dst32 =
+                unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u32>(), pairs) };
+            let src32 =
+                unsafe { core::slice::from_raw_parts(src16.as_ptr().cast::<u32>(), pairs) };
+            for (d, &s) in dst32.iter_mut().zip(src32) {
+                let w = u32::from_le(s);
+                let swapped =
+                    ((w & 0x001f_001f) << 11) | (w & 0x07e0_07e0) | ((w >> 11) & 0x001f_001f);
+                *d = swapped.to_le();
+            }
+            i = pairs * 2;
+        }
+        while i < len {
+            dst[i] = bgr565_to_rgb565(u16::from_le(src16[i]));
+            i += 1;
+        }
+    } else {
+        for (d, s) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
+            *d = bgr565_to_rgb565(u16::from_le_bytes(*s));
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn blit_psm5650_to_rgba_span<const ARGB: bool>(dst: &mut [u8], src: &[u8]) {
+    if let Some(dst32) = aligned_words_mut::<u32>(dst) {
+        for (d, s) in dst32.iter_mut().zip(src.as_chunks::<2>().0) {
+            let px16 = u16::from_le_bytes(*s) as u32;
+            let r5 = px16 & 0x1f;
+            let g6 = (px16 >> 5) & 0x3f;
+            let b5 = (px16 >> 11) & 0x1f;
+            let r = (r5 << 3) | (r5 >> 2);
+            let g = (g6 << 2) | (g6 >> 4);
+            let b = (b5 << 3) | (b5 >> 2);
+            *d = pixel_le_word::<ARGB>(r, g, b);
+        }
+    } else {
+        for (d, s) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<2>().0)
+        {
+            let px16 = u16::from_le_bytes(*s) as u32;
+            let r5 = px16 & 0x1f;
+            let g6 = (px16 >> 5) & 0x3f;
+            let b5 = (px16 >> 11) & 0x1f;
+            let r = (r5 << 3) | (r5 >> 2);
+            let g = (g6 << 2) | (g6 >> 4);
+            let b = (b5 << 3) | (b5 >> 2);
+            *d = pixel_bytes::<ARGB>(r, g, b);
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn blit_psm8888_to_rgba_span<const ARGB: bool>(dst: &mut [u8], src: &[u8]) {
+    let src_px = src.as_chunks::<4>().0;
+    let len = src_px.len();
+    if !ARGB {
+        let mut i = 0usize;
+        while i < len {
+            let a = src_px[i][3];
+            if a == 0 {
+                i += 1;
+                continue;
+            }
+            if a == 255 {
+                let run_start = i;
+                i += 1;
+                while i < len && src_px[i][3] == 255 {
+                    i += 1;
+                }
+                dst[run_start * 4..i * 4].copy_from_slice(&src[run_start * 4..i * 4]);
+                continue;
+            }
+            let p = src_px[i];
+            let chunk: &mut [u8; 4] = (&mut dst[i * 4..i * 4 + 4]).try_into().unwrap();
+            blend_rgba_pixel::<false>(chunk, p[0] as u32, p[1] as u32, p[2] as u32, a as u32);
+            i += 1;
+        }
+        return;
+    }
+    if let Some(dst32) = aligned_words_mut::<u32>(dst) {
+        for (d, p) in dst32.iter_mut().zip(src_px) {
+            let a = p[3] as u32;
+            if a == 0 {
+                continue;
+            }
+            if a >= 255 {
+                *d = pixel_le_word::<true>(p[0] as u32, p[1] as u32, p[2] as u32);
+            } else {
+                *d = swar_blend_rgba_le::<true>(*d, p[0] as u32, p[1] as u32, p[2] as u32, a);
+            }
+        }
+    } else {
+        for (d, p) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src_px) {
+            blend_rgba_pixel::<true>(d, p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
+        }
+    }
+}
+
+#[inline]
+fn blit_psm8888_to_rgb565_native(dst: &mut [u16], src: &[u8]) {
+    for (d, p) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+        let a = p[3] as u32;
+        if a == 0 {
+            continue;
+        }
+        if a >= 255 {
+            *d = pack_rgb565(p[0] as u32, p[1] as u32, p[2] as u32);
+        } else {
+            blend_rgb565_pixel(d, p[0] as u32, p[1] as u32, p[2] as u32, a);
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn blit_psm8888_to_rgb565_words(words_le: &mut [u16], src: &[u8]) {
+    for (d, p) in words_le.iter_mut().zip(src.as_chunks::<4>().0) {
+        let a = p[3] as u32;
+        if a == 0 {
+            continue;
+        }
+        if a >= 255 {
+            *d = pack_rgb565(p[0] as u32, p[1] as u32, p[2] as u32).to_le();
+        } else {
+            let mut v = u16::from_le(*d);
+            blend_rgb565_pixel(&mut v, p[0] as u32, p[1] as u32, p[2] as u32, a);
+            *d = v.to_le();
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn blit_psm8888_to_rgb565_bytes(dst: &mut [u8], src: &[u8]) {
+    for (d, p) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+        let a = p[3] as u32;
+        if a == 0 {
+            continue;
+        }
+        if a >= 255 {
+            *d = pack_rgb565(p[0] as u32, p[1] as u32, p[2] as u32).to_le_bytes();
+        } else {
+            let mut v = u16::from_le_bytes(*d);
+            blend_rgb565_pixel(&mut v, p[0] as u32, p[1] as u32, p[2] as u32, a);
+            *d = v.to_le_bytes();
+        }
+    }
+}
+
+// ---- pixel targets --------------------------------------------------------------
+
+/// Framebuffer target. Only `pixel_len`, `blend`, and `fill_opaque` are
+/// required (so `reference.rs` remains a pure per-pixel oracle); production
+/// targets override the vectorized span and blit methods.
+pub(crate) trait RenderTarget {
+    fn pixel_len(&self) -> usize;
+    fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32);
+    fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32);
+
+    #[inline]
+    fn clear_span(&mut self, start: usize, len: usize) {
+        if len > 0 {
+            self.fill_opaque(start, len, 0, 0, 0);
+        }
+    }
+
+    #[inline]
+    fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
+        for offset in start..start + len {
+            self.blend(offset, r, g, b, a);
+        }
+    }
+
+    #[inline]
+    fn fill_rect_translucent(
+        &mut self,
+        stride: i32,
+        c: Clip,
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        let row_pixels = (c.x1 - c.x0) as usize;
+        for y in c.y0..c.y1 {
+            self.blend_fill((y * stride + c.x0) as usize, row_pixels, r, g, b, a);
+        }
+    }
+
+    #[inline]
+    fn blend_span(&mut self, start: usize, colors: &[u32]) {
+        for (index, &color) in colors.iter().enumerate() {
+            let (r, g, b, a) = channels(color);
+            self.blend(start + index, r, g, b, a);
+        }
+    }
+
+    #[inline]
+    fn blend_coverage(
+        &mut self,
+        start: usize,
+        coverages: &[u8],
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        if a == 0 {
+            return;
+        }
+        for (index, &cov) in coverages.iter().enumerate() {
+            if cov != 0 {
+                let eff_a = if a >= 255 {
+                    cov as u32
+                } else {
+                    div255(a * cov as u32)
+                };
+                if eff_a != 0 {
+                    self.blend(start + index, r, g, b, eff_a);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        for (i, s) in src_bytes[..count * 2].as_chunks::<2>().0.iter().enumerate() {
+            let px16 = u16::from_le_bytes(*s) as u32;
+            let r5 = px16 & 0x1f;
+            let g6 = (px16 >> 5) & 0x3f;
+            let b5 = (px16 >> 11) & 0x1f;
+            self.blend(
+                start + i,
+                (r5 << 3) | (r5 >> 2),
+                (g6 << 2) | (g6 >> 4),
+                (b5 << 3) | (b5 >> 2),
+                255,
+            );
+        }
+    }
+
+    #[inline]
+    fn blit_psm8888(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        for (i, p) in src_bytes[..count * 4].as_chunks::<4>().0.iter().enumerate() {
+            self.blend(start + i, p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
+        }
+    }
+
+    #[inline]
+    fn copy_first_row(&mut self, _stride: i32, _c: Clip) -> bool {
+        false
+    }
+
+    #[inline]
+    fn clear_black(&mut self) {
+        let len = self.pixel_len();
+        self.clear_span(0, len);
+    }
+}
+
+pub(crate) struct RgbaTarget<'a, const ARGB: bool> {
+    pub bytes: &'a mut [u8],
 }
 
 impl<const ARGB: bool> RenderTarget for RgbaTarget<'_, ARGB> {
@@ -250,23 +936,8 @@ impl<const ARGB: bool> RenderTarget for RgbaTarget<'_, ARGB> {
     #[inline]
     fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32) {
         let o = offset * 4;
-        let (ri, gi, bi, ai) = if ARGB { (2, 1, 0, 3) } else { (0, 1, 2, 3) };
-        if a >= 255 {
-            self.bytes[o + ri] = r as u8;
-            self.bytes[o + gi] = g as u8;
-            self.bytes[o + bi] = b as u8;
-            self.bytes[o + ai] = 255;
-            return;
-        }
-        if a == 0 {
-            return;
-        }
-        let ia = 255 - a;
-        let mix = |s: u32, d: u8| ((s * a + d as u32 * ia + 127) / 255) as u8;
-        self.bytes[o + ri] = mix(r, self.bytes[o + ri]);
-        self.bytes[o + gi] = mix(g, self.bytes[o + gi]);
-        self.bytes[o + bi] = mix(b, self.bytes[o + bi]);
-        self.bytes[o + ai] = 255;
+        let pixel: &mut [u8; 4] = (&mut self.bytes[o..o + 4]).try_into().unwrap();
+        blend_rgba_pixel::<ARGB>(pixel, r, g, b, a);
     }
 
     #[inline]
@@ -277,32 +948,75 @@ impl<const ARGB: bool> RenderTarget for RgbaTarget<'_, ARGB> {
 
     #[inline]
     fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
-        let span = &mut self.bytes[start * 4..(start + len) * 4];
-        for pixel in span.as_chunks_mut::<4>().0.iter_mut() {
-            blend_rgba_pixel::<ARGB>(pixel, r, g, b, a);
-        }
+        blend_rgba_fill_span::<ARGB>(&mut self.bytes[start * 4..(start + len) * 4], r, g, b, a);
     }
 
     #[inline]
     fn blend_span(&mut self, start: usize, colors: &[u32]) {
-        let span = &mut self.bytes[start * 4..(start + colors.len()) * 4];
-        for (pixel, &color) in span.as_chunks_mut::<4>().0.iter_mut().zip(colors) {
-            let (r, g, b, a) = channels(color);
-            blend_rgba_pixel::<ARGB>(pixel, r, g, b, a);
+        blend_rgba_span_colors::<ARGB>(
+            &mut self.bytes[start * 4..(start + colors.len()) * 4],
+            colors,
+        );
+    }
+
+    #[inline]
+    fn blend_coverage(
+        &mut self,
+        start: usize,
+        coverages: &[u8],
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        blend_coverage_rgba_span::<ARGB>(
+            &mut self.bytes[start * 4..(start + coverages.len()) * 4],
+            coverages,
+            r,
+            g,
+            b,
+            a,
+        );
+    }
+
+    #[inline]
+    fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        blit_psm5650_to_rgba_span::<ARGB>(
+            &mut self.bytes[start * 4..(start + count) * 4],
+            &src_bytes[..count * 2],
+        );
+    }
+
+    #[inline]
+    fn blit_psm8888(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        blit_psm8888_to_rgba_span::<ARGB>(
+            &mut self.bytes[start * 4..(start + count) * 4],
+            &src_bytes[..count * 4],
+        );
+    }
+
+    #[inline]
+    fn copy_first_row(&mut self, stride: i32, c: Clip) -> bool {
+        let len = (c.x1 - c.x0) as usize;
+        if len == 0 || c.y1 - c.y0 <= 1 {
+            return true;
         }
+        let row_bytes = len * 4;
+        let src0 = (c.y0 * stride + c.x0) as usize * 4;
+        for py in (c.y0 + 1)..c.y1 {
+            let dst0 = (py * stride + c.x0) as usize * 4;
+            self.bytes.copy_within(src0..src0 + row_bytes, dst0);
+        }
+        true
     }
 }
 
-/// RGBA8 target that keeps coverage. The colour bytes are premultiplied: they
-/// follow the same integer src-over as [`RgbaTarget`] does over its black
-/// clear, so they are the bytes that target writes. Alpha follows
-/// `a + da × (1 − a)` with the same rounding.
-struct PremultipliedTarget<'a> {
-    bytes: &'a mut [u8],
+/// RGBA8 target that keeps coverage (premultiplied RGB + accumulated alpha).
+pub(crate) struct PremultipliedTarget<'a> {
+    pub bytes: &'a mut [u8],
 }
 
-/// `PremultipliedTarget::blend` on one pixel's bytes.
-#[inline]
+#[inline(always)]
 fn blend_premultiplied_pixel(pixel: &mut [u8; 4], r: u32, g: u32, b: u32, a: u32) {
     if a >= 255 {
         *pixel = [r as u8, g as u8, b as u8, 255];
@@ -312,11 +1026,10 @@ fn blend_premultiplied_pixel(pixel: &mut [u8; 4], r: u32, g: u32, b: u32, a: u32
         return;
     }
     let ia = 255 - a;
-    let mix = |s: u32, d: u8| ((s * a + d as u32 * ia + 127) / 255) as u8;
-    pixel[0] = mix(r, pixel[0]);
-    pixel[1] = mix(g, pixel[1]);
-    pixel[2] = mix(b, pixel[2]);
-    pixel[3] = mix(255, pixel[3]);
+    pixel[0] = div255(r * a + pixel[0] as u32 * ia) as u8;
+    pixel[1] = div255(g * a + pixel[1] as u32 * ia) as u8;
+    pixel[2] = div255(b * a + pixel[2] as u32 * ia) as u8;
+    pixel[3] = div255(255 * a + pixel[3] as u32 * ia) as u8;
 }
 
 impl RenderTarget for PremultipliedTarget<'_> {
@@ -331,24 +1044,15 @@ impl RenderTarget for PremultipliedTarget<'_> {
     }
 
     #[inline]
+    fn clear_span(&mut self, start: usize, len: usize) {
+        self.bytes[start * 4..(start + len) * 4].fill(0);
+    }
+
+    #[inline]
     fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32) {
         let o = offset * 4;
-        if a >= 255 {
-            self.bytes[o] = r as u8;
-            self.bytes[o + 1] = g as u8;
-            self.bytes[o + 2] = b as u8;
-            self.bytes[o + 3] = 255;
-            return;
-        }
-        if a == 0 {
-            return;
-        }
-        let ia = 255 - a;
-        let mix = |s: u32, d: u8| ((s * a + d as u32 * ia + 127) / 255) as u8;
-        self.bytes[o] = mix(r, self.bytes[o]);
-        self.bytes[o + 1] = mix(g, self.bytes[o + 1]);
-        self.bytes[o + 2] = mix(b, self.bytes[o + 2]);
-        self.bytes[o + 3] = mix(255, self.bytes[o + 3]);
+        let pixel: &mut [u8; 4] = (&mut self.bytes[o..o + 4]).try_into().unwrap();
+        blend_premultiplied_pixel(pixel, r, g, b, a);
     }
 
     #[inline]
@@ -359,36 +1063,88 @@ impl RenderTarget for PremultipliedTarget<'_> {
 
     #[inline]
     fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
+        if len == 0 || a == 0 {
+            return;
+        }
+        if a >= 255 {
+            self.fill_opaque(start, len, r, g, b);
+            return;
+        }
         let span = &mut self.bytes[start * 4..(start + len) * 4];
-        for pixel in span.as_chunks_mut::<4>().0.iter_mut() {
-            blend_premultiplied_pixel(pixel, r, g, b, a);
+        if let Some(words) = aligned_words_mut::<u32>(span) {
+            let ia = 255 - a;
+            let sa_rb = (r | (b << 16)) * a + 0x0080_0080;
+            let sa_ga = (g | (255 << 16)) * a + 0x0080_0080;
+            for w in words {
+                let d = u32::from_le(*w);
+                let t_rb = sa_rb + (d & 0x00ff_00ff) * ia;
+                let out_rb = ((t_rb + ((t_rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+                let t_ga = sa_ga + ((d >> 8) & 0x00ff_00ff) * ia;
+                let out_ga = (t_ga + ((t_ga >> 8) & 0x00ff_00ff)) & 0xff00_ff00;
+                *w = (out_rb | out_ga).to_le();
+            }
+        } else {
+            for pixel in span.as_chunks_mut::<4>().0.iter_mut() {
+                blend_premultiplied_pixel(pixel, r, g, b, a);
+            }
         }
     }
 
     #[inline]
     fn blend_span(&mut self, start: usize, colors: &[u32]) {
         let span = &mut self.bytes[start * 4..(start + colors.len()) * 4];
-        for (pixel, &color) in span.as_chunks_mut::<4>().0.iter_mut().zip(colors) {
-            let (r, g, b, a) = channels(color);
-            blend_premultiplied_pixel(pixel, r, g, b, a);
+        if let Some(words) = aligned_words_mut::<u32>(span) {
+            for (w, &color) in words.iter_mut().zip(colors) {
+                let a = color >> 24;
+                if a == 0 {
+                    continue;
+                }
+                if a >= 255 {
+                    *w = (color | 0xff00_0000).to_le();
+                    continue;
+                }
+                let (r, g, b, _) = channels(color);
+                let d = u32::from_le(*w);
+                let ia = 255 - a;
+                let t_rb = (r | (b << 16)) * a + (d & 0x00ff_00ff) * ia + 0x0080_0080;
+                let out_rb = ((t_rb + ((t_rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+                let t_ga = (g | (255 << 16)) * a + ((d >> 8) & 0x00ff_00ff) * ia + 0x0080_0080;
+                let out_ga = (t_ga + ((t_ga >> 8) & 0x00ff_00ff)) & 0xff00_ff00;
+                *w = (out_rb | out_ga).to_le();
+            }
+        } else {
+            for (pixel, &color) in span.as_chunks_mut::<4>().0.iter_mut().zip(colors) {
+                let (r, g, b, a) = channels(color);
+                blend_premultiplied_pixel(pixel, r, g, b, a);
+            }
         }
     }
 
-    /// The clear of this target is transparent: nothing is covered yet.
+    #[inline]
+    fn copy_first_row(&mut self, stride: i32, c: Clip) -> bool {
+        let len = (c.x1 - c.x0) as usize;
+        if len == 0 || c.y1 - c.y0 <= 1 {
+            return true;
+        }
+        let row_bytes = len * 4;
+        let src0 = (c.y0 * stride + c.x0) as usize * 4;
+        for py in (c.y0 + 1)..c.y1 {
+            let dst0 = (py * stride + c.x0) as usize * 4;
+            self.bytes.copy_within(src0..src0 + row_bytes, dst0);
+        }
+        true
+    }
+
     #[inline]
     fn clear_black(&mut self) {
         self.bytes.fill(0);
     }
 }
 
-struct Rgb565Target<'a> {
-    pixels: &'a mut [u16],
+pub(crate) struct Rgb565Target<'a> {
+    pub pixels: &'a mut [u16],
 }
 
-/// A tightly packed RGB565 window whose pixels retain their coordinates in the
-/// full viewport. The rasterizer continues to produce full-surface linear
-/// offsets so gradient, glyph, texture, and triangle sampling keep their global
-/// phase; this adapter maps those offsets into the compact backing slice.
 struct Rgb565WindowTarget<'a> {
     pixels: &'a mut [u16],
     full_stride: usize,
@@ -399,12 +1155,17 @@ struct Rgb565WindowTarget<'a> {
     height: usize,
 }
 
-#[inline]
+#[inline(always)]
 pub const fn pack_rgb565(r: u32, g: u32, b: u32) -> u16 {
     (((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3)) as u16
 }
 
-#[inline]
+#[inline(always)]
+pub(crate) const fn pack_rgb565_abgr(color: u32) -> u16 {
+    (((color << 8) & 0xf800) | ((color >> 5) & 0x07e0) | ((color >> 19) & 0x001f)) as u16
+}
+
+#[inline(always)]
 fn unpack_rgb565(pixel: u16) -> (u32, u32, u32) {
     let r5 = (pixel as u32 >> 11) & 0x1f;
     let g6 = (pixel as u32 >> 5) & 0x3f;
@@ -416,11 +1177,22 @@ fn unpack_rgb565(pixel: u16) -> (u32, u32, u32) {
     )
 }
 
-/// Blend one straight-alpha RGB888 source pixel over an RGB565 pixel. Shared
-/// by the full-frame and compact-window targets so a strip render stays
-/// bit-identical to the same window of a full render by construction.
-#[inline]
+/// Branchless straight-alpha RGB over RGB565 blend: algebraically exact for all
+/// `0 <= a <= 255` (including `a == 0` -> `dst` and `a == 255` -> `pack_rgb565`),
+/// enabling clean SIMD auto-vectorization and zero branch mispredictions.
+#[inline(always)]
+fn blend_rgb565_branchless(dst: u16, r: u32, g: u32, b: u32, a: u32) -> u16 {
+    let (dr, dg, db) = unpack_rgb565(dst);
+    let ia = 255 - a;
+    pack_rgb565(
+        div255(r * a + dr * ia),
+        div255(g * a + dg * ia),
+        div255(b * a + db * ia),
+    )
+}
+
 /// Blend straight-alpha RGB over one RGB565 pixel with the rasterizer's arithmetic.
+#[inline(always)]
 pub fn blend_rgb565_pixel(pixel: &mut u16, r: u32, g: u32, b: u32, a: u32) {
     if a >= 255 {
         *pixel = pack_rgb565(r, g, b);
@@ -429,10 +1201,59 @@ pub fn blend_rgb565_pixel(pixel: &mut u16, r: u32, g: u32, b: u32, a: u32) {
     if a == 0 {
         return;
     }
-    let (dr, dg, db) = unpack_rgb565(*pixel);
-    let ia = 255 - a;
-    let mix = |s: u32, d: u32| (s * a + d * ia + 127) / 255;
-    *pixel = pack_rgb565(mix(r, dr), mix(g, dg), mix(b, db));
+    *pixel = blend_rgb565_branchless(*pixel, r, g, b, a);
+}
+
+#[inline]
+pub(crate) fn blend_rgb565_span_native(pixels: &mut [u16], colors: &[u32]) {
+    if colors.is_empty() {
+        return;
+    }
+    let mut or_c = 0u32;
+    let mut and_c = u32::MAX;
+    for &c in colors {
+        or_c |= c;
+        and_c &= c;
+    }
+    if (or_c >> 24) == 0 {
+        return;
+    }
+    if (and_c >> 24) == 255 {
+        for (pixel, &color) in pixels.iter_mut().zip(colors) {
+            *pixel = pack_rgb565_abgr(color);
+        }
+        return;
+    }
+    for (pixel, &color) in pixels.iter_mut().zip(colors) {
+        let (r, g, b, a) = channels(color);
+        *pixel = blend_rgb565_branchless(*pixel, r, g, b, a);
+    }
+}
+
+#[inline]
+pub(crate) fn blend_rgb565_span_words_le(words_le: &mut [u16], colors: &[u32]) {
+    if colors.is_empty() {
+        return;
+    }
+    let mut or_c = 0u32;
+    let mut and_c = u32::MAX;
+    for &c in colors {
+        or_c |= c;
+        and_c &= c;
+    }
+    if (or_c >> 24) == 0 {
+        return;
+    }
+    if (and_c >> 24) == 255 {
+        for (word, &color) in words_le.iter_mut().zip(colors) {
+            *word = pack_rgb565_abgr(color).to_le();
+        }
+        return;
+    }
+    for (word, &color) in words_le.iter_mut().zip(colors) {
+        let (r, g, b, a) = channels(color);
+        *word = blend_rgb565_branchless(u16::from_le(*word), r, g, b, a).to_le();
+    }
 }
 
 impl RenderTarget for Rgb565Target<'_> {
@@ -452,21 +1273,111 @@ impl RenderTarget for Rgb565Target<'_> {
     }
 
     #[inline]
+    fn clear_span(&mut self, start: usize, len: usize) {
+        self.pixels[start..start + len].fill(0);
+    }
+
+    fn fill_rect_translucent(
+        &mut self,
+        stride: i32,
+        c: Clip,
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        let row_pixels = (c.x1 - c.x0) as usize;
+        let rows = (c.y1 - c.y0) as usize;
+        if row_pixels == 0 || rows == 0 || a == 0 {
+            return;
+        }
+        if row_pixels * rows >= RGB565_LUT_MIN_PIXELS {
+            let lut = Rgb565BlendLut::new(r, g, b, a);
+            for y in c.y0..c.y1 {
+                let start = (y * stride + c.x0) as usize;
+                blend_rgb565_lut_native(&mut self.pixels[start..start + row_pixels], &lut);
+            }
+            return;
+        }
+        for y in c.y0..c.y1 {
+            let start = (y * stride + c.x0) as usize;
+            blend_rgb565_fill_native(&mut self.pixels[start..start + row_pixels], r, g, b, a);
+        }
+    }
+
+    #[inline]
     fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
-        for pixel in &mut self.pixels[start..start + len] {
-            blend_rgb565_pixel(pixel, r, g, b, a);
+        if len == 0 || a == 0 {
+            return;
+        }
+        if a >= 255 {
+            self.fill_opaque(start, len, r, g, b);
+            return;
+        }
+        if len >= RGB565_LUT_MIN_PIXELS {
+            let lut = Rgb565BlendLut::new(r, g, b, a);
+            blend_rgb565_lut_native(&mut self.pixels[start..start + len], &lut);
+        } else {
+            blend_rgb565_fill_native(&mut self.pixels[start..start + len], r, g, b, a);
         }
     }
 
     #[inline]
     fn blend_span(&mut self, start: usize, colors: &[u32]) {
-        for (pixel, &color) in self.pixels[start..start + colors.len()]
-            .iter_mut()
-            .zip(colors)
-        {
-            let (r, g, b, a) = channels(color);
-            blend_rgb565_pixel(pixel, r, g, b, a);
+        blend_rgb565_span_native(&mut self.pixels[start..start + colors.len()], colors);
+    }
+
+    #[inline]
+    fn blend_coverage(
+        &mut self,
+        start: usize,
+        coverages: &[u8],
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        if coverages.is_empty() || a == 0 {
+            return;
         }
+        blend_coverage_rgb565_native(
+            &mut self.pixels[start..start + coverages.len()],
+            coverages,
+            r,
+            g,
+            b,
+            a,
+        );
+    }
+
+    #[inline]
+    fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        blit_psm5650_to_rgb565_native(
+            &mut self.pixels[start..start + count],
+            &src_bytes[..count * 2],
+        );
+    }
+
+    #[inline]
+    fn blit_psm8888(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        blit_psm8888_to_rgb565_native(
+            &mut self.pixels[start..start + count],
+            &src_bytes[..count * 4],
+        );
+    }
+
+    #[inline]
+    fn copy_first_row(&mut self, stride: i32, c: Clip) -> bool {
+        let len = (c.x1 - c.x0) as usize;
+        if len == 0 || c.y1 - c.y0 <= 1 {
+            return true;
+        }
+        let src0 = (c.y0 * stride + c.x0) as usize;
+        for py in (c.y0 + 1)..c.y1 {
+            let dst0 = (py * stride + c.x0) as usize;
+            self.pixels.copy_within(src0..src0 + len, dst0);
+        }
+        true
     }
 }
 
@@ -485,7 +1396,6 @@ impl Rgb565WindowTarget<'_> {
         (y - self.origin_y) * self.width + (x - self.origin_x)
     }
 
-    /// `local_offset` of the first of `len` pixels that lie in one window row.
     #[inline]
     fn span_offset(&self, start: usize, len: usize) -> usize {
         let full_x = start % self.full_stride;
@@ -501,9 +1411,6 @@ impl Rgb565WindowTarget<'_> {
 impl RenderTarget for Rgb565WindowTarget<'_> {
     #[inline]
     fn pixel_len(&self) -> usize {
-        // This is the virtual target length used by full-viewport coordinate
-        // calculations. The actual compact slice is validated by the window
-        // entry point below.
         self.full_pixel_len
     }
 
@@ -515,23 +1422,56 @@ impl RenderTarget for Rgb565WindowTarget<'_> {
 
     #[inline]
     fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32) {
-        let full_x = start % self.full_stride;
-        let local = self.local_offset(start);
-        assert!(
-            len <= self.origin_x + self.width - full_x,
-            "raster span crossed a compact RGB565 window row"
-        );
-        self.pixels[local..local + len].fill(pack_rgb565(r, g, b));
-    }
-
-    #[inline]
-    fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
         if len == 0 {
             return;
         }
         let local = self.span_offset(start, len);
-        for pixel in &mut self.pixels[local..local + len] {
-            blend_rgb565_pixel(pixel, r, g, b, a);
+        self.pixels[local..local + len].fill(pack_rgb565(r, g, b));
+    }
+
+    fn fill_rect_translucent(
+        &mut self,
+        stride: i32,
+        c: Clip,
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        let row_pixels = (c.x1 - c.x0) as usize;
+        let rows = (c.y1 - c.y0) as usize;
+        if row_pixels == 0 || rows == 0 || a == 0 {
+            return;
+        }
+        if row_pixels * rows >= RGB565_LUT_MIN_PIXELS {
+            let lut = Rgb565BlendLut::new(r, g, b, a);
+            for y in c.y0..c.y1 {
+                let local = self.span_offset((y * stride + c.x0) as usize, row_pixels);
+                blend_rgb565_lut_native(&mut self.pixels[local..local + row_pixels], &lut);
+            }
+            return;
+        }
+        for y in c.y0..c.y1 {
+            let local = self.span_offset((y * stride + c.x0) as usize, row_pixels);
+            blend_rgb565_fill_native(&mut self.pixels[local..local + row_pixels], r, g, b, a);
+        }
+    }
+
+    #[inline]
+    fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
+        if len == 0 || a == 0 {
+            return;
+        }
+        if a >= 255 {
+            self.fill_opaque(start, len, r, g, b);
+            return;
+        }
+        let local = self.span_offset(start, len);
+        if len >= RGB565_LUT_MIN_PIXELS {
+            let lut = Rgb565BlendLut::new(r, g, b, a);
+            blend_rgb565_lut_native(&mut self.pixels[local..local + len], &lut);
+        } else {
+            blend_rgb565_fill_native(&mut self.pixels[local..local + len], r, g, b, a);
         }
     }
 
@@ -541,13 +1481,69 @@ impl RenderTarget for Rgb565WindowTarget<'_> {
             return;
         }
         let local = self.span_offset(start, colors.len());
-        for (pixel, &color) in self.pixels[local..local + colors.len()]
-            .iter_mut()
-            .zip(colors)
-        {
-            let (r, g, b, a) = channels(color);
-            blend_rgb565_pixel(pixel, r, g, b, a);
+        blend_rgb565_span_native(&mut self.pixels[local..local + colors.len()], colors);
+    }
+
+    #[inline]
+    fn blend_coverage(
+        &mut self,
+        start: usize,
+        coverages: &[u8],
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        if coverages.is_empty() || a == 0 {
+            return;
         }
+        let local = self.span_offset(start, coverages.len());
+        blend_coverage_rgb565_native(
+            &mut self.pixels[local..local + coverages.len()],
+            coverages,
+            r,
+            g,
+            b,
+            a,
+        );
+    }
+
+    #[inline]
+    fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        if count == 0 {
+            return;
+        }
+        let local = self.span_offset(start, count);
+        blit_psm5650_to_rgb565_native(
+            &mut self.pixels[local..local + count],
+            &src_bytes[..count * 2],
+        );
+    }
+
+    #[inline]
+    fn blit_psm8888(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        if count == 0 {
+            return;
+        }
+        let local = self.span_offset(start, count);
+        blit_psm8888_to_rgb565_native(
+            &mut self.pixels[local..local + count],
+            &src_bytes[..count * 4],
+        );
+    }
+
+    #[inline]
+    fn copy_first_row(&mut self, stride: i32, c: Clip) -> bool {
+        let len = (c.x1 - c.x0) as usize;
+        if len == 0 || c.y1 - c.y0 <= 1 {
+            return true;
+        }
+        let src0 = self.span_offset((c.y0 * stride + c.x0) as usize, len);
+        for py in (c.y0 + 1)..c.y1 {
+            let dst0 = self.span_offset((py * stride + c.x0) as usize, len);
+            self.pixels.copy_within(src0..src0 + len, dst0);
+        }
+        true
     }
 }
 
@@ -565,15 +1561,12 @@ fn fill_rect<T: RenderTarget>(target: &mut T, stride: i32, c: Clip, color: u32) 
         }
         return;
     }
-    let row_pixels = (c.x1 - c.x0) as usize;
-    for y in c.y0..c.y1 {
-        target.blend_fill((y * stride + c.x0) as usize, row_pixels, r, g, b, a);
-    }
+    target.fill_rect_translucent(stride, c, r, g, b, a);
 }
 
 /// Integer lerp of two packed ABGR colors at f in `[0,1]` (round-to-nearest;
 /// f itself is a deterministic f32 pixel-center fraction).
-#[inline]
+#[inline(always)]
 pub fn lerp_color(from: u32, to: u32, f: f32) -> u32 {
     let mix = |a: u32, b: u32| {
         let af = a as f32;
@@ -586,20 +1579,10 @@ pub fn lerp_color(from: u32, to: u32, f: f32) -> u32 {
 
 // ---- the interpreter --------------------------------------------------------------
 
-/// Execute `words` into the UI's logical viewport at one sample per pixel.
-/// The stock viewport remains 480x272, preserving the legacy golden output.
 pub fn render(ui: &(impl RenderResources + ?Sized), words: &[u32], fb: &mut [u8]) {
     render_scaled(ui, words, fb, 1);
 }
 
-/// Execute `words` (a full DrawList) directly into an integer-scaled physical
-/// surface. `fb` must contain exactly `viewport_width*scale ×
-/// viewport_height*scale` RGBA8 pixels. Geometry, clips and gradient/triangle
-/// sample points are evaluated at physical resolution; textures are sampled
-/// over that destination and font coverage accounts for the atlas's own raster
-/// density.
-/// `ui` supplies font atlases and textures. The framebuffer is cleared to
-/// opaque black first (the PSP host clears the draw buffer the same way).
 pub fn render_scaled(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -610,12 +1593,6 @@ pub fn render_scaled(
     render_scaled_impl(ui, words, &mut target, scale, true);
 }
 
-/// Same as [`render_scaled`] but emits B,G,R,A bytes per pixel — the
-/// little-endian in-memory layout of an ARGB8888 u32 word, for hosts that
-/// present ARGB8888 directly. Byte-identical to shuffling the RGBA output,
-/// but fused into the rasterizer so hosts skip a per-frame reorder copy.
-/// Output determinism matches the RGBA path pixel-for-pixel; only the byte
-/// placement differs.
 pub fn render_scaled_argb(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -626,11 +1603,6 @@ pub fn render_scaled_argb(
     render_scaled_impl(ui, words, &mut target, scale, true);
 }
 
-/// Execute `words` into an RGBA8 buffer that keeps coverage. `fb` has the size
-/// [`render_scaled`] takes. The buffer is cleared to transparent first; each
-/// pixel ends as premultiplied R,G,B and the alpha its ops accumulated:
-/// 0 where the DrawList draws nothing, 255 under an opaque op. The R,G,B bytes
-/// equal [`render_scaled`]'s for the same DrawList.
 pub fn render_scaled_premultiplied(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -641,7 +1613,6 @@ pub fn render_scaled_premultiplied(
     render_scaled_impl(ui, words, &mut target, scale, true);
 }
 
-/// Execute a complete DrawList into a little-endian RGB565 framebuffer.
 pub fn render_scaled_rgb565(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -652,10 +1623,6 @@ pub fn render_scaled_rgb565(
     render_scaled_impl(ui, words, &mut target, scale, true);
 }
 
-/// Execute DrawList words over an existing RGBA8 framebuffer without
-/// clearing it. Render backends composite these into their own scene.
-/// Uncovered pixels retain their original alpha; the clearing variants
-/// paint the full-frame opaque-black background.
 pub fn render_scaled_over(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -666,8 +1633,6 @@ pub fn render_scaled_over(
     render_scaled_impl(ui, words, &mut target, scale, false);
 }
 
-/// Execute DrawList words over an existing RGB565 framebuffer without
-/// clearing it. Hardware backends use this for ordered fallback segments.
 pub fn render_scaled_rgb565_over(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -678,15 +1643,6 @@ pub fn render_scaled_rgb565_over(
     render_scaled_impl(ui, words, &mut target, scale, false);
 }
 
-/// Execute DrawList words over a tightly packed RGB565 sub-window without
-/// clearing it.
-///
-/// `window` is expressed in global logical viewport coordinates with half-open
-/// bounds. `fb` must contain exactly
-/// `(window.width * scale) * (window.height * scale)` pixels. Raster sampling
-/// remains anchored to the full viewport; only storage is translated to the
-/// compact window. Hardware backends use this for ordered software fallback
-/// while rendering a dirty strip.
 pub fn render_scaled_rgb565_window_over(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -734,11 +1690,6 @@ pub fn render_scaled_rgb565_window_over(
     render_scaled_clipped(ui, words, &mut target, full_width, scale_i, physical);
 }
 
-/// Clear and repaint only the supplied logical damage rectangles into an
-/// existing RGBA8 framebuffer.
-///
-/// Each region replays the complete DrawList under an additional root clip,
-/// preserving painter order for unchanged translucent operations.
 pub fn render_scaled_regions(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -750,7 +1701,6 @@ pub fn render_scaled_regions(
     render_scaled_regions_impl(ui, words, &mut target, scale, regions);
 }
 
-/// ARGB/BGRA-memory equivalent of [`render_scaled_regions`].
 pub fn render_scaled_argb_regions(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -762,7 +1712,6 @@ pub fn render_scaled_argb_regions(
     render_scaled_regions_impl(ui, words, &mut target, scale, regions);
 }
 
-/// RGB565 equivalent of [`render_scaled_regions`].
 pub fn render_scaled_rgb565_regions(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -774,6 +1723,108 @@ pub fn render_scaled_rgb565_regions(
     render_scaled_regions_impl(ui, words, &mut target, scale, regions);
 }
 
+#[inline]
+pub(crate) fn render_rect_batch<T: RenderTarget>(
+    words: &[u32],
+    at: usize,
+    count: usize,
+    target: &mut T,
+    width: i32,
+    scale: i32,
+    clip: Clip,
+) {
+    let end = at.saturating_add(count.saturating_mul(4));
+    if end > words.len() {
+        return;
+    }
+    if scale == 1 {
+        for chunk in words[at..end].as_chunks::<4>().0 {
+            let xy_w = chunk[1];
+            let y = (xy_w >> 16) as u16 as i16 as i32;
+            if y >= clip.y1 {
+                continue;
+            }
+            let wh_w = chunk[2];
+            let h = (wh_w >> 16) as i32;
+            let y1 = (y + h).min(clip.y1);
+            let y0 = y.max(clip.y0);
+            if y0 >= y1 {
+                continue;
+            }
+            let x = xy_w as u16 as i16 as i32;
+            if x >= clip.x1 {
+                continue;
+            }
+            let w = (wh_w & 0xffff) as i32;
+            let x1 = (x + w).min(clip.x1);
+            let x0 = x.max(clip.x0);
+            if x0 < x1 {
+                fill_rect(target, width, Clip { x0, y0, x1, y1 }, chunk[3]);
+            }
+        }
+        return;
+    }
+    for chunk in words[at..end].as_chunks::<4>().0 {
+        let (x, y) = xy(chunk[1], scale);
+        let (w, h) = wh(chunk[2], scale);
+        let y0 = y.max(clip.y0);
+        let y1 = (y + h).min(clip.y1);
+        if y0 >= y1 {
+            continue;
+        }
+        let x0 = x.max(clip.x0);
+        let x1 = (x + w).min(clip.x1);
+        if x0 < x1 {
+            fill_rect(
+                target,
+                width,
+                Clip { x0, y0, x1, y1 },
+                chunk[3],
+            );
+        }
+    }
+}
+
+#[inline]
+fn draw_lenient_strip_op<T: RenderTarget>(
+    ui: &(impl RenderResources + ?Sized),
+    words: &[u32],
+    scene: &SceneIndex,
+    draw: StripDraw,
+    target: &mut T,
+    stride: i32,
+    scale_i: i32,
+) {
+    let indexed = scene.op(draw.op_index as usize);
+    let at = indexed.start();
+    let rect_count = indexed.rect_count();
+    if rect_count > 1 {
+        if draw.has_hole() {
+            let (left, right) = draw.left_right_clips();
+            render_rect_batch(words, at, rect_count, target, stride, scale_i, left);
+            render_rect_batch(words, at, rect_count, target, stride, scale_i, right);
+        } else {
+            render_rect_batch(
+                words,
+                at,
+                rect_count,
+                target,
+                stride,
+                scale_i,
+                draw.full_clip(),
+            );
+        }
+        return;
+    }
+    if draw.has_hole() {
+        let (left, right) = draw.left_right_clips();
+        render_record(ui, words, at, target, stride, scale_i, left);
+        render_record(ui, words, at, target, stride, scale_i, right);
+    } else {
+        render_record(ui, words, at, target, stride, scale_i, draw.full_clip());
+    }
+}
+
 fn render_scaled_impl<T: RenderTarget>(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -781,11 +1832,29 @@ fn render_scaled_impl<T: RenderTarget>(
     scale: u32,
     clear: bool,
 ) {
-    let (width, _height, screen) = target_geometry(ui, target, scale);
+    let (width, height, screen) = target_geometry(ui, target, scale);
+    let scale_i = scale as i32;
+    if SceneIndex::can_index(width, height, words.len()) {
+        let viewport = DamageRect::new(0, 0, width / scale_i, height / scale_i);
+        let mut scene = SceneIndex::new();
+        scene.prepare_lenient(ui, words, viewport, scale);
+        let _ = run_region::<T, ()>(
+            &scene,
+            target,
+            width,
+            clear,
+            screen,
+            |target, draw| {
+                draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale_i);
+                Ok(())
+            },
+        );
+        return;
+    }
     if clear {
         target.clear_black();
     }
-    render_scaled_clipped(ui, words, target, width, scale as i32, screen);
+    render_scaled_clipped_unindexed(ui, words, target, width, scale_i, screen);
 }
 
 fn render_scaled_regions_impl<T: RenderTarget>(
@@ -823,13 +1892,6 @@ fn target_geometry<T: RenderTarget>(
     (width, height, screen)
 }
 
-/// Validate a tightly packed framebuffer and return its physical dimensions.
-/// Presentation uses this before planning damage, preserving the raster API's
-/// validation order. `pixel_count` counts pixels rather than bytes.
-///
-/// # Panics
-/// Panics for scales outside 1 through 4, nonpositive viewport dimensions, or
-/// a pixel count that does not match the scaled viewport.
 pub fn validate_framebuffer(
     ui: &(impl RenderResources + ?Sized),
     pixel_count: usize,
@@ -866,7 +1928,43 @@ fn render_damage_regions<T: RenderTarget>(
     screen: Clip,
     regions: &[DamageRect],
 ) {
+    if regions.is_empty() {
+        return;
+    }
     let logical_screen = DamageRect::new(0, 0, width / scale, height / scale);
+    if SceneIndex::can_index(width, height, words.len()) {
+        let mut scene = SceneIndex::new();
+        scene.prepare_lenient(ui, words, logical_screen, scale as u32);
+        for &region in regions {
+            let region = region.intersect(logical_screen);
+            if region.is_empty() {
+                continue;
+            }
+            let physical = Clip {
+                x0: region.x0 * scale,
+                y0: region.y0 * scale,
+                x1: region.x1 * scale,
+                y1: region.y1 * scale,
+            }
+            .intersect(screen);
+            if physical.x0 >= physical.x1 || physical.y0 >= physical.y1 {
+                continue;
+            }
+            let _ = run_region::<T, ()>(
+                &scene,
+                target,
+                width,
+                true,
+                physical,
+                |target, draw| {
+                    draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale);
+                    Ok(())
+                },
+            );
+        }
+        return;
+    }
+
     for &region in regions {
         let region = region.intersect(logical_screen);
         if region.is_empty() {
@@ -883,19 +1981,61 @@ fn render_damage_regions<T: RenderTarget>(
             continue;
         }
         clear_black_rect(target, width, physical);
-        render_scaled_clipped(ui, words, target, width, scale, physical);
+        render_scaled_clipped_unindexed(ui, words, target, width, scale, physical);
     }
 }
 
-fn clear_black_rect<T: RenderTarget>(target: &mut T, stride: i32, rect: Clip) {
+pub(crate) fn clear_black_rect<T: RenderTarget>(target: &mut T, stride: i32, rect: Clip) {
     let row_pixels = (rect.x1 - rect.x0) as usize;
     for y in rect.y0..rect.y1 {
         let start = (y * stride + rect.x0) as usize;
-        target.fill_opaque(start, row_pixels, 0, 0, 0);
+        target.clear_span(start, row_pixels);
     }
 }
 
-fn render_scaled_clipped<T: RenderTarget>(
+pub(crate) fn render_scaled_clipped<T: RenderTarget>(
+    ui: &(impl RenderResources + ?Sized),
+    words: &[u32],
+    target: &mut T,
+    width: i32,
+    scale: i32,
+    screen: Clip,
+) {
+    if screen.x0 >= screen.x1 || screen.y0 >= screen.y1 {
+        return;
+    }
+    let (vw, vh) = ui.viewport();
+    let vp_w = vw as i32;
+    let vp_h = vh as i32;
+    let phys_h = vp_h.saturating_mul(scale);
+    if scale >= 1
+        && vp_w.saturating_mul(scale) == width
+        && screen.x0 >= 0
+        && screen.y0 >= 0
+        && screen.x1 <= width
+        && screen.y1 <= phys_h
+        && SceneIndex::can_index(width, phys_h, words.len())
+    {
+        let viewport = DamageRect::new(0, 0, vp_w, vp_h);
+        let mut scene = SceneIndex::new();
+        scene.prepare_lenient(ui, words, viewport, scale as u32);
+        let _ = run_region::<T, ()>(
+            &scene,
+            target,
+            width,
+            false,
+            screen,
+            |target, draw| {
+                draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale);
+                Ok(())
+            },
+        );
+        return;
+    }
+    render_scaled_clipped_unindexed(ui, words, target, width, scale, screen);
+}
+
+fn render_scaled_clipped_unindexed<T: RenderTarget>(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
     target: &mut T,
@@ -918,8 +2058,6 @@ fn render_scaled_clipped<T: RenderTarget>(
                 depth += 1;
                 let (x, y) = xy(words[i + 1], scale);
                 let (w, h) = wh(words[i + 2], scale);
-                // The core emits scissor rects already intersected with every
-                // enclosing scissor — SET (still guard against the screen).
                 clip = screen.intersect(Clip {
                     x0: x,
                     y0: y,
@@ -946,13 +2084,8 @@ fn render_scaled_clipped<T: RenderTarget>(
 }
 
 /// Draw the record at `words[at..]`, which is not a scissor, under `clip`.
-/// Returns the index of the next record; None stops the stream (a truncated
-/// record or an unknown opcode).
-///
-/// The surface entry points decode the DrawList themselves and call this
-/// once per record, without the scissor stack of [`render_scaled_clipped`].
 #[inline]
-fn render_record<T: RenderTarget>(
+pub(crate) fn render_record<T: RenderTarget>(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
     at: usize,
@@ -1043,28 +2176,21 @@ fn render_record<T: RenderTarget>(
             tex_tri(ui, target, width, scale, clip, &words[i + 1..i + 12]);
             Some(i + 12)
         }
-        draw_op::TEXT_RUN => {
-            // Native-text op (host text system shapes the run); the
-            // software rasterizer has no shaper, so hosts that raster run
-            // with baked measurement and never receive it. Skipped, not a
-            // stop: the op is a known member of the closed set. Variable
-            // length: 8 header words + the packed UTF-8 payload.
-            if i + 8 > words.len() {
+        draw_op::TEXT_RUN | draw_op::TEXT_RUN_XF => {
+            let header = if words[i] == draw_op::TEXT_RUN { 8 } else { 12 };
+            if i + header > words.len() {
                 return None;
             }
             let payload = (words[i + 7] as usize).div_ceil(4);
-            Some(i + 8 + payload)
+            let next = i.checked_add(header)?.checked_add(payload)?;
+            (next <= words.len()).then_some(next)
         }
-        // The op set is closed per DrawList version; anything else means
-        // corrupt data — stop instead of misinterpreting the stream.
         _ => None,
     }
 }
 
 // ---- GRAD_RECT: per-axis gouraud lerp ---------------------------------------------
 
-/// Pixels the interpreter shades into a stack buffer before one
-/// `RenderTarget::blend_span` call.
 const SPAN: usize = 64;
 
 #[allow(clippy::too_many_arguments)]
@@ -1092,16 +2218,48 @@ fn grad_rect<T: RenderTarget>(
     if c.x0 >= c.x1 || c.y0 >= c.y1 {
         return;
     }
+    if from == to {
+        fill_rect(target, stride, c, from);
+        return;
+    }
     let horizontal = dir == spec::GradDir::ToLeft as u32 || dir == spec::GradDir::ToRight as u32;
-    // "from" sits at the axis start for ToBottom/ToRight, at the axis end for
-    // ToTop/ToLeft (matches core draw.rs corner_color()).
     let reversed = dir == spec::GradDir::ToTop as u32 || dir == spec::GradDir::ToLeft as u32;
     let (a, b) = if reversed { (to, from) } else { (from, to) };
     if horizontal {
-        // One colour per column: shade a band of columns once, then blend
-        // it over every row. A colour without alpha blends nothing.
         let inv = 1.0f32 / w as f32;
         let mut colors = [0u32; SPAN];
+        let both_opaque = (a >> 24) == 255 && (b >> 24) == 255;
+        if both_opaque && c.y1 - c.y0 > 1 {
+            // Shade the first row into target, then replicate to remaining rows via memcpy.
+            let mut band = c.x0;
+            while band < c.x1 {
+                let count = ((c.x1 - band) as usize).min(SPAN);
+                for (index, color) in colors[..count].iter_mut().enumerate() {
+                    let px = band + index as i32;
+                    let f = ((px - x) as f32 + 0.5) * inv;
+                    *color = lerp_color(a, b, f);
+                }
+                target.blend_span((c.y0 * stride + band) as usize, &colors[..count]);
+                band += count as i32;
+            }
+            if target.copy_first_row(stride, c) {
+                return;
+            }
+            let mut band = c.x0;
+            while band < c.x1 {
+                let count = ((c.x1 - band) as usize).min(SPAN);
+                for (index, color) in colors[..count].iter_mut().enumerate() {
+                    let px = band + index as i32;
+                    let f = ((px - x) as f32 + 0.5) * inv;
+                    *color = lerp_color(a, b, f);
+                }
+                for py in (c.y0 + 1)..c.y1 {
+                    target.blend_span((py * stride + band) as usize, &colors[..count]);
+                }
+                band += count as i32;
+            }
+            return;
+        }
         let mut band = c.x0;
         while band < c.x1 {
             let count = ((c.x1 - band) as usize).min(SPAN);
@@ -1135,22 +2293,20 @@ fn grad_rect<T: RenderTarget>(
     }
 }
 
-// ---- TRI: barycentric gouraud fill --------------------------------------------------
+// ---- TRI: 32-bit native edge walker & mulhu division-free gouraud ------------
 
-/// Exact integer edge function at doubled coordinates:
-/// cross(b - a, p - a) where all inputs are 2x integer screen coords.
 #[inline]
-fn orient(ax: i64, ay: i64, bx: i64, by: i64, px: i64, py: i64) -> i64 {
+pub(crate) fn orient(ax: i64, ay: i64, bx: i64, by: i64, px: i64, py: i64) -> i64 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 }
 
-/// Smallest edge weight a covered pixel centre may have on edge `u -> v` of a
-/// counter-clockwise triangle (top-left rule): 0 on a left edge (the weight
-/// grows with x) or a top edge (horizontal, the weight grows with y), 1 on
-/// every other edge. A centre exactly on an edge shared by two triangles is
-/// covered by one of them, so a fanned quad blends each pixel once.
 #[inline]
-fn edge_bias(u: (i64, i64), v: (i64, i64)) -> i64 {
+fn orient32(ax: i32, ay: i32, bx: i32, by: i32, px: i32, py: i32) -> i32 {
+    (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+}
+
+#[inline]
+pub(crate) fn edge_bias(u: (i64, i64), v: (i64, i64)) -> i64 {
     let left = v.1 < u.1;
     let top = v.1 == u.1 && v.0 > u.0;
     if left || top {
@@ -1160,10 +2316,17 @@ fn edge_bias(u: (i64, i64), v: (i64, i64)) -> i64 {
     }
 }
 
-/// `n / d` for `n >= 0` and `d > 0`. Operands that fit 32 bits divide as
-/// such: a 32-bit target has no 64-bit divide instruction.
 #[inline]
-fn div_nonnegative(n: i64, d: i64) -> i64 {
+fn edge_bias32(u: (i32, i32), v: (i32, i32)) -> i32 {
+    if v.1 < u.1 || (v.1 == u.1 && v.0 > u.0) {
+        0
+    } else {
+        1
+    }
+}
+
+#[inline]
+pub(crate) fn div_nonnegative(n: i64, d: i64) -> i64 {
     if n <= u32::MAX as i64 && d <= u32::MAX as i64 {
         (n as u32 / d as u32) as i64
     } else {
@@ -1171,20 +2334,22 @@ fn div_nonnegative(n: i64, d: i64) -> i64 {
     }
 }
 
-/// Exact covered interval on one pixel row of a counter-clockwise triangle.
-/// Each doubled-coordinate edge is linear in x. Intersect the half-line where
-/// it reaches its `edge_bias` with the clip, then advance the original integer
-/// weights by addition. Thin rotated images no longer scan their whole
-/// bounding box.
-struct TriangleRow {
-    x: i32,
-    end: i32,
-    weights: [i64; 3],
-    step: [i64; 3],
+pub(crate) struct TriangleRow {
+    pub x: i32,
+    pub end: i32,
+    pub weights: [i64; 3],
+    pub step: [i64; 3],
 }
 
 impl TriangleRow {
-    fn new(a: (i64, i64), b: (i64, i64), c: (i64, i64), y: i32, min_x: i32, max_x: i32) -> Self {
+    pub fn new(
+        a: (i64, i64),
+        b: (i64, i64),
+        c: (i64, i64),
+        y: i32,
+        min_x: i32,
+        max_x: i32,
+    ) -> Self {
         let sx = 2 * min_x as i64 + 1;
         let sy = 2 * y as i64 + 1;
         let weights = [
@@ -1197,10 +2362,7 @@ impl TriangleRow {
         Self::from_weights(weights, step, bias, min_x, max_x)
     }
 
-    /// The row whose edge weights at the centre of pixel `min_x` are
-    /// `weights` and change by `step` per pixel; a covered centre has at
-    /// least `bias` on every edge.
-    fn from_weights(
+    pub fn from_weights(
         mut weights: [i64; 3],
         step: [i64; 3],
         bias: [i64; 3],
@@ -1212,7 +2374,6 @@ impl TriangleRow {
         for ((&w, &dx), &bias) in weights.iter().zip(&step).zip(&bias) {
             if dx > 0 {
                 if w < bias {
-                    // bias - w >= 1: the numerator is positive.
                     first = first.max(div_nonnegative(bias - w + dx - 1, dx));
                 }
             } else if dx < 0 {
@@ -1261,21 +2422,24 @@ impl Iterator for TriangleRow {
     }
 }
 
-/// The rows of one triangle from a first row down. An edge function is
-/// linear in y as in x, so the weights at the clip's first column advance
-/// from row to row by one addition each. The `edge_bias` of an edge is the
-/// same on every row.
-struct TriangleRows {
-    weights: [i64; 3],
-    step: [i64; 3],
-    row_step: [i64; 3],
-    bias: [i64; 3],
-    min_x: i32,
-    max_x: i32,
+pub(crate) struct TriangleRows {
+    pub weights: [i64; 3],
+    pub step: [i64; 3],
+    pub row_step: [i64; 3],
+    pub bias: [i64; 3],
+    pub min_x: i32,
+    pub max_x: i32,
 }
 
 impl TriangleRows {
-    fn new(a: (i64, i64), b: (i64, i64), c: (i64, i64), y: i32, min_x: i32, max_x: i32) -> Self {
+    pub fn new(
+        a: (i64, i64),
+        b: (i64, i64),
+        c: (i64, i64),
+        y: i32,
+        min_x: i32,
+        max_x: i32,
+    ) -> Self {
         let sx = 2 * min_x as i64 + 1;
         let sy = 2 * y as i64 + 1;
         Self {
@@ -1292,9 +2456,8 @@ impl TriangleRows {
         }
     }
 
-    /// The covered interval of the current row; moves to the row below.
     #[inline]
-    fn next_row(&mut self) -> TriangleRow {
+    pub fn next_row(&mut self) -> TriangleRow {
         let row = TriangleRow::from_weights(
             self.weights,
             self.step,
@@ -1309,13 +2472,178 @@ impl TriangleRows {
     }
 }
 
+/// Pure 32-bit `i32` triangle edge walker used whenever the triangle + clip
+/// coordinate span fits within `<= 16,000` physical pixels (zero `i64` ops on
+/// 32-bit ESP32-S3 Xtensa and ESP32-P4 RISC-V).
+struct TriangleRow32 {
+    x: i32,
+    end: i32,
+    weights: [i32; 3],
+}
+
+struct TriangleRows32 {
+    weights: [i32; 3],
+    step: [i32; 3],
+    row_step: [i32; 3],
+    bias: [i32; 3],
+    min_x: i32,
+    max_x: i32,
+}
+
+impl TriangleRows32 {
+    #[inline]
+    fn can_use(
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    ) -> bool {
+        let lo_x = x0.min(x1).min(x2).min(min_x);
+        let hi_x = x0.max(x1).max(x2).max(max_x);
+        let lo_y = y0.min(y1).min(y2).min(min_y);
+        let hi_y = y0.max(y1).max(y2).max(max_y);
+        (hi_x as i64 - lo_x as i64) <= 16_000 && (hi_y as i64 - lo_y as i64) <= 16_000
+    }
+
+    #[inline]
+    fn new(
+        a: (i32, i32),
+        b: (i32, i32),
+        c: (i32, i32),
+        y: i32,
+        min_x: i32,
+        max_x: i32,
+    ) -> Self {
+        let sx = 2 * min_x + 1;
+        let sy = 2 * y + 1;
+        Self {
+            weights: [
+                orient32(b.0, b.1, c.0, c.1, sx, sy),
+                orient32(c.0, c.1, a.0, a.1, sx, sy),
+                orient32(a.0, a.1, b.0, b.1, sx, sy),
+            ],
+            step: [-2 * (c.1 - b.1), -2 * (a.1 - c.1), -2 * (b.1 - a.1)],
+            row_step: [2 * (c.0 - b.0), 2 * (a.0 - c.0), 2 * (b.0 - a.0)],
+            bias: [edge_bias32(b, c), edge_bias32(c, a), edge_bias32(a, b)],
+            min_x,
+            max_x,
+        }
+    }
+
+    #[inline(always)]
+    fn next_row(&mut self) -> TriangleRow32 {
+        let mut weights = self.weights;
+        for (w, &dy) in self.weights.iter_mut().zip(&self.row_step) {
+            *w += dy;
+        }
+        let mut first = 0u32;
+        let mut end = (self.max_x - self.min_x).max(0) as u32;
+        for i in 0..3 {
+            let w = weights[i];
+            let dx = self.step[i];
+            let b = self.bias[i];
+            if dx > 0 {
+                if w < b {
+                    let num = (b - w) as u32 + (dx as u32 - 1);
+                    first = first.max(num / dx as u32);
+                }
+            } else if dx < 0 {
+                if w < b {
+                    end = 0;
+                    break;
+                } else {
+                    let ndx = (-dx) as u32;
+                    end = end.min(((w - b) as u32 / ndx) + 1);
+                }
+            } else if w < b {
+                end = 0;
+                break;
+            }
+        }
+        if first >= end {
+            return TriangleRow32 {
+                x: self.min_x,
+                end: self.min_x,
+                weights,
+            };
+        }
+        if first > 0 {
+            let f = first as i32;
+            weights[0] += f * self.step[0];
+            weights[1] += f * self.step[1];
+            weights[2] += f * self.step[2];
+        }
+        TriangleRow32 {
+            x: self.min_x + first as i32,
+            end: self.min_x + end as i32,
+            weights,
+        }
+    }
+}
+
+/// Exact division `n / area` for `0 <= n < 256 * area` and `1 <= area <= 8_388_608`
+/// using a single 32x32->64 high-half multiply (`mulhu` on 32-bit RISC-V/Xtensa)
+/// and right shift.
+#[derive(Clone, Copy)]
+enum ExactDivArea {
+    Shift(u32),
+    Magic { magic: u32, shift: u32 },
+    Fallback(u32),
+}
+
+impl ExactDivArea {
+    #[inline]
+    fn new(area: u32) -> Self {
+        debug_assert!(area >= 1);
+        if area.is_power_of_two() {
+            Self::Shift(area.trailing_zeros())
+        } else if area <= 8_388_608 {
+            let k = 31 - area.leading_zeros();
+            let s = 32 + k;
+            let m = ((1u64 << s) + area as u64 - 1) / area as u64;
+            Self::Magic {
+                magic: m as u32,
+                shift: k,
+            }
+        } else {
+            Self::Fallback(area)
+        }
+    }
+
+    #[inline(always)]
+    fn div(self, n: u32) -> u32 {
+        match self {
+            Self::Shift(k) => n >> k,
+            Self::Magic { magic, shift } => {
+                let hi = ((n as u64 * magic as u64) >> 32) as u32;
+                hi >> shift
+            }
+            Self::Fallback(d) => n / d,
+        }
+    }
+}
+
 fn tri<T: RenderTarget>(target: &mut T, stride: i32, scale: i32, clip: Clip, p: &[u32]) {
     let (x0, y0) = xy(p[0], scale);
-    let (x1, y1) = xy(p[1], scale);
-    let (x2, y2) = xy(p[2], scale);
+    let (mut x1, mut y1) = xy(p[1], scale);
+    let (mut x2, mut y2) = xy(p[2], scale);
     let c0 = p[3];
     let (mut c1, mut c2) = (p[4], p[5]);
-    // Doubled coords: vertices at 2*v, sample points at 2*px+1 (pixel center).
+
+    let min_x = x0.min(x1).min(x2).max(clip.x0);
+    let max_x = x0.max(x1).max(x2).min(clip.x1);
+    let min_y = y0.min(y1).min(y2).max(clip.y0);
+    let max_y = y0.max(y1).max(y2).min(clip.y1);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+
     let (ax, ay) = (2 * x0 as i64, 2 * y0 as i64);
     let (mut bx, mut by) = (2 * x1 as i64, 2 * y1 as i64);
     let (mut cx, mut cy) = (2 * x2 as i64, 2 * y2 as i64);
@@ -1324,31 +2652,64 @@ fn tri<T: RenderTarget>(target: &mut T, stride: i32, scale: i32, clip: Clip, p: 
         return;
     }
     if area < 0 {
-        // Wind CCW-positive so all edge functions share the sign of `area`.
         core::mem::swap(&mut bx, &mut cx);
         core::mem::swap(&mut by, &mut cy);
+        core::mem::swap(&mut x1, &mut x2);
+        core::mem::swap(&mut y1, &mut y2);
         core::mem::swap(&mut c1, &mut c2);
         area = -area;
     }
-    let min_x = x0.min(x1).min(x2).max(clip.x0);
-    let max_x = x0.max(x1).max(x2).min(clip.x1);
-    let min_y = y0.min(y1).min(y2).max(clip.y0);
-    let max_y = y0.max(y1).max(y2).min(clip.y1);
+
     let (r0, g0, b0, a0) = channels(c0);
     let (r1, g1, b1, a1) = channels(c1);
     let (r2, g2, b2, a2) = channels(c2);
-    if min_x >= max_x || min_y >= max_y {
-        // Outside the clip: most triangles of a frame on a strip target.
+    if a0 == 0 && a1 == 0 && a2 == 0 {
         return;
     }
     let flat = c0 == c1 && c1 == c2;
-    let half = area / 2;
-    let mut rows = TriangleRows::new((ax, ay), (bx, by), (cx, cy), min_y, min_x, max_x);
+    let use_32 = TriangleRows32::can_use(x0, y0, x1, y1, x2, y2, min_x, max_x, min_y, max_y);
+
     if flat {
-        // One colour: every covered row is one span.
-        if a0 == 0 {
+        if use_32 {
+            let mut rows = TriangleRows32::new(
+                (2 * x0, 2 * y0),
+                (2 * x1, 2 * y1),
+                (2 * x2, 2 * y2),
+                min_y,
+                min_x,
+                max_x,
+            );
+            if a0 >= 255 {
+                for py in min_y..max_y {
+                    let row = rows.next_row();
+                    if row.x < row.end {
+                        target.fill_opaque(
+                            (py * stride + row.x) as usize,
+                            (row.end - row.x) as usize,
+                            r0,
+                            g0,
+                            b0,
+                        );
+                    }
+                }
+            } else {
+                for py in min_y..max_y {
+                    let row = rows.next_row();
+                    if row.x < row.end {
+                        target.blend_fill(
+                            (py * stride + row.x) as usize,
+                            (row.end - row.x) as usize,
+                            r0,
+                            g0,
+                            b0,
+                            a0,
+                        );
+                    }
+                }
+            }
             return;
         }
+        let mut rows = TriangleRows::new((ax, ay), (bx, by), (cx, cy), min_y, min_x, max_x);
         for py in min_y..max_y {
             let row = rows.next_row();
             if row.x >= row.end {
@@ -1364,20 +2725,122 @@ fn tri<T: RenderTarget>(target: &mut T, stride: i32, scale: i32, clip: Clip, p: 
         }
         return;
     }
-    // Integer barycentric interpolation, round-to-nearest:
-    // (v0*w0 + v1*w1 + v2*w2 + half) / area per channel. A covered centre
-    // has every weight at or above its `edge_bias` (0 or 1), so the weights
-    // are nonnegative, and they sum to `area`: the numerator is at most
-    // 255 * area + half. When that fits 32 bits (every triangle below
-    // two million pixels) the numerators step by addition along the row
-    // and divide as u32: the same quotients without 64-bit arithmetic.
+
+    let half = area / 2;
     if area
         .checked_mul(255)
         .and_then(|numerator| numerator.checked_add(half))
         .is_some_and(|numerator| numerator <= u32::MAX as i64)
     {
-        let (area, half) = (area as u32, half as u32);
+        let (area_u, half_u) = (area as u32, half as u32);
+        let divider = ExactDivArea::new(area_u);
         let channel = [(r0, r1, r2), (g0, g1, g2), (b0, b1, b2), (a0, a1, a2)];
+
+        if use_32 {
+            let mut rows = TriangleRows32::new(
+                (2 * x0, 2 * y0),
+                (2 * x1, 2 * y1),
+                (2 * x2, 2 * y2),
+                min_y,
+                min_x,
+                max_x,
+            );
+            let step = rows.step;
+            let numerator_step = channel.map(|(v0, v1, v2)| {
+                (v0 as i64 * step[0] as i64
+                    + v1 as i64 * step[1] as i64
+                    + v2 as i64 * step[2] as i64) as u32
+            });
+            let mut colors = [0u32; SPAN];
+            match divider {
+                ExactDivArea::Magic { magic, shift } => {
+                    let m64 = magic as u64;
+                    for py in min_y..max_y {
+                        let row = rows.next_row();
+                        if row.x >= row.end {
+                            continue;
+                        }
+                        let [w0, w1, w2] = row.weights.map(|w| w as u32);
+                        let mut num =
+                            channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
+                        let mut px = row.x;
+                        while px < row.end {
+                            let count = ((row.end - px) as usize).min(SPAN);
+                            for color in &mut colors[..count] {
+                                let q0 = (((num[0] as u64 * m64) >> 32) as u32) >> shift;
+                                let q1 = (((num[1] as u64 * m64) >> 32) as u32) >> shift;
+                                let q2 = (((num[2] as u64 * m64) >> 32) as u32) >> shift;
+                                let q3 = (((num[3] as u64 * m64) >> 32) as u32) >> shift;
+                                *color = q0 | (q1 << 8) | (q2 << 16) | (q3 << 24);
+                                num[0] = num[0].wrapping_add(numerator_step[0]);
+                                num[1] = num[1].wrapping_add(numerator_step[1]);
+                                num[2] = num[2].wrapping_add(numerator_step[2]);
+                                num[3] = num[3].wrapping_add(numerator_step[3]);
+                            }
+                            target.blend_span((py * stride + px) as usize, &colors[..count]);
+                            px += count as i32;
+                        }
+                    }
+                }
+                ExactDivArea::Shift(k) => {
+                    for py in min_y..max_y {
+                        let row = rows.next_row();
+                        if row.x >= row.end {
+                            continue;
+                        }
+                        let [w0, w1, w2] = row.weights.map(|w| w as u32);
+                        let mut num =
+                            channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
+                        let mut px = row.x;
+                        while px < row.end {
+                            let count = ((row.end - px) as usize).min(SPAN);
+                            for color in &mut colors[..count] {
+                                *color = (num[0] >> k)
+                                    | ((num[1] >> k) << 8)
+                                    | ((num[2] >> k) << 16)
+                                    | ((num[3] >> k) << 24);
+                                num[0] = num[0].wrapping_add(numerator_step[0]);
+                                num[1] = num[1].wrapping_add(numerator_step[1]);
+                                num[2] = num[2].wrapping_add(numerator_step[2]);
+                                num[3] = num[3].wrapping_add(numerator_step[3]);
+                            }
+                            target.blend_span((py * stride + px) as usize, &colors[..count]);
+                            px += count as i32;
+                        }
+                    }
+                }
+                ExactDivArea::Fallback(d) => {
+                    for py in min_y..max_y {
+                        let row = rows.next_row();
+                        if row.x >= row.end {
+                            continue;
+                        }
+                        let [w0, w1, w2] = row.weights.map(|w| w as u32);
+                        let mut num =
+                            channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
+                        let mut px = row.x;
+                        while px < row.end {
+                            let count = ((row.end - px) as usize).min(SPAN);
+                            for color in &mut colors[..count] {
+                                *color = (num[0] / d)
+                                    | ((num[1] / d) << 8)
+                                    | ((num[2] / d) << 16)
+                                    | ((num[3] / d) << 24);
+                                num[0] = num[0].wrapping_add(numerator_step[0]);
+                                num[1] = num[1].wrapping_add(numerator_step[1]);
+                                num[2] = num[2].wrapping_add(numerator_step[2]);
+                                num[3] = num[3].wrapping_add(numerator_step[3]);
+                            }
+                            target.blend_span((py * stride + px) as usize, &colors[..count]);
+                            px += count as i32;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        let mut rows = TriangleRows::new((ax, ay), (bx, by), (cx, cy), min_y, min_x, max_x);
         let step = rows.step;
         let numerator_step = channel.map(|(v0, v1, v2)| {
             (v0 as i64 * step[0] + v1 as i64 * step[1] + v2 as i64 * step[2]) as u32
@@ -1386,23 +2849,21 @@ fn tri<T: RenderTarget>(target: &mut T, stride: i32, scale: i32, clip: Clip, p: 
         for py in min_y..max_y {
             let row = rows.next_row();
             if row.x >= row.end {
-                // The weights of a row without a covered pixel are not
-                // barycentric.
                 continue;
             }
             let [w0, w1, w2] = row.weights.map(|w| w as u32);
-            let mut numerator =
-                channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half);
+            let mut num =
+                channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
             let mut px = row.x;
             while px < row.end {
                 let count = ((row.end - px) as usize).min(SPAN);
                 for color in &mut colors[..count] {
-                    *color = (numerator[0] / area)
-                        | ((numerator[1] / area) << 8)
-                        | ((numerator[2] / area) << 16)
-                        | ((numerator[3] / area) << 24);
-                    for (n, &step) in numerator.iter_mut().zip(&numerator_step) {
-                        *n = n.wrapping_add(step);
+                    *color = divider.div(num[0])
+                        | (divider.div(num[1]) << 8)
+                        | (divider.div(num[2]) << 16)
+                        | (divider.div(num[3]) << 24);
+                    for (n, &s) in num.iter_mut().zip(&numerator_step) {
+                        *n = n.wrapping_add(s);
                     }
                 }
                 target.blend_span((py * stride + px) as usize, &colors[..count]);
@@ -1411,6 +2872,8 @@ fn tri<T: RenderTarget>(target: &mut T, stride: i32, scale: i32, clip: Clip, p: 
         }
         return;
     }
+
+    let mut rows = TriangleRows::new((ax, ay), (bx, by), (cx, cy), min_y, min_x, max_x);
     for py in min_y..max_y {
         for (px, [w0, w1, w2]) in rows.next_row() {
             let mix = |v0: u32, v1: u32, v2: u32| {
@@ -1427,11 +2890,8 @@ fn tri<T: RenderTarget>(target: &mut T, stride: i32, scale: i32, clip: Clip, p: 
     }
 }
 
-// ---- GLYPH_RUN: coverage atlas cells -----------------------------------------------
+// ---- GLYPH_RUN: direct A8 coverage blending ---------------------------------------
 
-/// Map a scaled destination pixel (relative to its glyph cell origin) to the
-/// atlas coverage row/column it samples. Shared with hardware DrawList
-/// backends so their glyph masks reproduce the software fallback exactly.
 #[inline]
 pub fn coverage_index(
     destination_px: i32,
@@ -1439,10 +2899,6 @@ pub fn coverage_index(
     atlas_density: i32,
     limit: i32,
 ) -> usize {
-    // Nearest-neighbour at destination pixel centers. This is identical to a
-    // 1:1 lookup when output_scale == atlas_density, duplicates coverage when
-    // the output is denser, and samples the center of each source interval
-    // when a high-density atlas is rendered onto a lower-density surface.
     ((((2 * destination_px + 1) * atlas_density) / (2 * output_scale)).clamp(0, limit - 1)) as usize
 }
 
@@ -1460,26 +2916,53 @@ fn glyph_run<T: RenderTarget>(
     let Some(atlas) = ui.font_atlas(slot) else {
         return;
     };
-    let (_, _, _, a) = channels(color);
+    let (r, g, b, a) = channels(color);
     if a == 0 {
         return;
     }
-    let rgb = color & 0x00ff_ffff;
     let cell_w = atlas.cell_w as i32 * output_scale;
     let cell_h = atlas.cell_h as i32 * output_scale;
     let atlas_density = atlas.raster_density as i32;
     let coverage_w = atlas.coverage_width() as i32;
     let coverage_h = atlas.coverage_height() as i32;
     let bpr = atlas.bytes_per_row();
+    let direct_1to1 = output_scale == atlas_density;
+
+    if direct_1to1 {
+        for pair in glyphs.as_chunks::<2>().0.iter() {
+            let (gx, gy) = xy(pair[0], output_scale);
+            let gid = (pair[1] & 0xffff) as u16;
+            if gid >= atlas.glyph_count {
+                continue;
+            }
+            let x0 = gx.max(clip.x0);
+            let x1 = (gx + cell_w).min(clip.x1);
+            let y0 = gy.max(clip.y0);
+            let y1 = (gy + cell_h).min(clip.y1);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let rows = atlas.glyph_rows(gid);
+            let cx0 = (x0 - gx) as usize;
+            let cx1 = (x1 - gx) as usize;
+            for py in y0..y1 {
+                let sy = (py - gy) as usize;
+                let row_off = sy * bpr;
+                let cov_slice = &rows[row_off + cx0..row_off + cx1];
+                target.blend_coverage((py * stride + x0) as usize, cov_slice, r, g, b, a);
+            }
+        }
+        return;
+    }
+
     let mut columns = [0usize; SPAN];
-    let mut colors = [0u32; SPAN];
+    let mut cov_buf = [0u8; SPAN];
     for pair in glyphs.as_chunks::<2>().0.iter() {
         let (gx, gy) = xy(pair[0], output_scale);
         let gid = (pair[1] & 0xffff) as u16;
         if gid >= atlas.glyph_count {
             continue;
         }
-        // Cell-vs-clip pixel window (partial glyphs at scissor edges clip here).
         let x0 = gx.max(clip.x0);
         let x1 = (gx + cell_w).min(clip.x1);
         let y0 = gy.max(clip.y0);
@@ -1488,8 +2971,6 @@ fn glyph_run<T: RenderTarget>(
             continue;
         }
         let rows = atlas.glyph_rows(gid);
-        // The coverage column of a pixel is the same on every row: look a
-        // band of columns up once, then shade and blend it row by row.
         let mut band = x0;
         while band < x1 {
             let count = ((x1 - band) as usize).min(SPAN);
@@ -1500,16 +2981,10 @@ fn glyph_run<T: RenderTarget>(
             for py in y0..y1 {
                 let sy = coverage_index(py - gy, output_scale, atlas_density, coverage_h);
                 let row = &rows[sy * bpr..];
-                for (color, &cx) in colors[..count].iter_mut().zip(&columns[..count]) {
-                    let cov = row[cx] as u32;
-                    // No coverage leaves the alpha at zero: nothing blends.
-                    *color = if cov != 0 {
-                        rgb | (((a * cov + 127) / 255) << 24)
-                    } else {
-                        0
-                    };
+                for (dst_cov, &cx) in cov_buf[..count].iter_mut().zip(&columns[..count]) {
+                    *dst_cov = row[cx];
                 }
-                target.blend_span((py * stride + band) as usize, &colors[..count]);
+                target.blend_coverage((py * stride + band) as usize, &cov_buf[..count], r, g, b, a);
             }
             band += count as i32;
         }
@@ -1518,15 +2993,10 @@ fn glyph_run<T: RenderTarget>(
 
 // ---- texel fetch + samplers ----------------------------------------------------------
 
-/// Fetch texel `idx` (row-major) as (r, g, b, a) channels 0..255. None for
-/// an unknown psm (corrupt stream — callers abort the op, matching the old
-/// inline `_ => return` arms byte-for-byte on the known formats).
 #[inline]
 pub fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> {
     match view.psm {
         spec::psm::PSM_5650 => {
-            // PSP PSM 5650: u16 LE, B5:G6:R5 (red in the low bits). Always
-            // opaque — there is no alpha channel to expand.
             let o = idx * 2;
             let px16 = view.pixels[o] as u32 | ((view.pixels[o + 1] as u32) << 8);
             let r5 = px16 & 0x1f;
@@ -1549,7 +3019,6 @@ pub fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> {
             ))
         }
         spec::psm::PSM_4444 => {
-            // u16 LE, nibbles A<<12 | B<<8 | G<<4 | R; expand n -> n*17.
             let o = idx * 2;
             let px16 = view.pixels[o] as u32 | ((view.pixels[o + 1] as u32) << 8);
             Some((
@@ -1560,9 +3029,6 @@ pub fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> {
             ))
         }
         spec::psm::PSM_T8 => {
-            // CLUT8: one palette index/px; palette bytes are RGBA in memory
-            // (same byte order as 8888 pixels). Index * 4 <= 1020 < 1024, so
-            // the lookup can never leave the 1024-byte CLUT.
             let pal = view.palette?;
             let o = view.pixels[idx] as usize * 4;
             Some((
@@ -1576,10 +3042,6 @@ pub fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> {
     }
 }
 
-/// Coordinate selection shared by software and hardware-assisted texture
-/// paths. Texel coordinates are 24.8 fixed point centered on texel centers
-/// (`uf = u*w*256 - 128`). Clamp the base coordinate before selecting its
-/// second neighbor so every backend preserves the core's edge sampling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinearSample {
     pub x0: u32,
@@ -1595,24 +3057,26 @@ pub fn linear_sample_coordinates(width: u32, height: u32, u: f32, v: f32) -> Opt
     if width == 0 || height == 0 {
         return None;
     }
+    Some(linear_sample_unchecked(width, height, u, v))
+}
+
+#[inline(always)]
+fn linear_sample_unchecked(width: u32, height: u32, u: f32, v: f32) -> LinearSample {
     let (tw_max, th_max) = (width as i32 - 1, height as i32 - 1);
     let uf = (u * width as f32 * 256.0) as i32 - 128;
     let vf = (v * height as f32 * 256.0) as i32 - 128;
     let x0 = (uf >> 8).clamp(0, tw_max);
     let y0 = (vf >> 8).clamp(0, th_max);
-    Some(LinearSample {
+    LinearSample {
         x0: x0 as u32,
         y0: y0 as u32,
         x1: (x0 + 1).min(tw_max) as u32,
         y1: (y0 + 1).min(th_max) as u32,
         fx: (uf & 255) as u32,
         fy: (vf & 255) as u32,
-    })
+    }
 }
 
-/// Deterministic integer bilinear sample at normalized (u, v). The four
-/// clamp-addressed neighbors blend with 8-bit weights, horizontal first then
-/// vertical — integer math only, so byte-exact on every host.
 #[inline]
 fn sample_linear(view: &TexView, u: f32, v: f32) -> Option<(u32, u32, u32, u32)> {
     let sample = linear_sample_coordinates(view.w, view.h, u, v)?;
@@ -1637,187 +3101,289 @@ fn sample_linear(view: &TexView, u: f32, v: f32) -> Option<(u32, u32, u32, u32)>
     ))
 }
 
-// ---- validated views: one fetch per pixel format ----------------------------------
+#[inline]
+fn is_white_alpha_clut(palette: &[u8]) -> bool {
+    if palette.len() < 1024 {
+        return false;
+    }
+    if let Some(words) = aligned_words::<u32>(&palette[..1024]) {
+        let mut expected = 0x00ff_ffffu32;
+        for &w in words {
+            if u32::from_le(w) != expected {
+                return false;
+            }
+            expected = expected.wrapping_add(0x0100_0000);
+        }
+        true
+    } else {
+        for (i, chunk) in palette[..1024].chunks_exact(4).enumerate() {
+            if *chunk != [255, 255, 255, i as u8] {
+                return false;
+            }
+        }
+        true
+    }
+}
 
-/// The storage of a view whose every texel has its bytes: the loops below
-/// fetch without the per-texel format match of [`texel`], and no fetch can
-/// leave the storage. Other views take the per-pixel loops, which keep the
-/// behaviour of [`texel`] for them.
 #[derive(Clone, Copy)]
 enum Texels<'a> {
     Rgb565(&'a [u8]),
     Rgba8888(&'a [u8]),
     Rgba4444(&'a [u8]),
+    WhiteAlpha(&'a [u8]),
     Indexed(&'a [u8], &'a [u8]),
 }
 
 impl<'a> Texels<'a> {
-    /// None for an unknown format, a view without texels, T8 without a
-    /// whole palette, more texels than an `i32` index reaches, or fewer
-    /// bytes than `w * h` texels need.
     fn new(view: &TexView<'a>) -> Option<Self> {
         let texels = (view.w as usize).checked_mul(view.h as usize)?;
         if texels == 0 || texels > i32::MAX as usize {
             return None;
         }
-        let holds = |bytes_per_texel: usize| {
-            texels
-                .checked_mul(bytes_per_texel)
-                .is_some_and(|bytes| bytes <= view.pixels.len())
+        let slice_for = |bpp: usize| -> Option<&'a [u8]> {
+            let bytes = texels.checked_mul(bpp)?;
+            view.pixels.get(..bytes)
         };
         match view.psm {
-            spec::psm::PSM_5650 if holds(2) => Some(Self::Rgb565(view.pixels)),
-            spec::psm::PSM_8888 if holds(4) => Some(Self::Rgba8888(view.pixels)),
-            spec::psm::PSM_4444 if holds(2) => Some(Self::Rgba4444(view.pixels)),
-            spec::psm::PSM_T8 if holds(1) => {
-                let palette = view.palette.filter(|palette| palette.len() >= 1024)?;
-                Some(Self::Indexed(view.pixels, palette))
+            spec::psm::PSM_5650 => Some(Self::Rgb565(slice_for(2)?)),
+            spec::psm::PSM_8888 => Some(Self::Rgba8888(slice_for(4)?)),
+            spec::psm::PSM_4444 => Some(Self::Rgba4444(slice_for(2)?)),
+            spec::psm::PSM_T8 => {
+                let pixels = slice_for(1)?;
+                let palette = view.palette.and_then(|pal| pal.get(..1024))?;
+                if is_white_alpha_clut(palette) {
+                    Some(Self::WhiteAlpha(pixels))
+                } else {
+                    Some(Self::Indexed(pixels, palette))
+                }
             }
             _ => None,
         }
     }
 }
 
-/// Texel `index` (row-major) as a packed colour, `r | g << 8 | b << 16 |
-/// a << 24`: the channels [`texel`] returns for the format.
 trait Fetch: Copy {
     fn fetch(self, index: usize) -> u32;
 }
 
-/// A format's storage: its bytes and, when they start on a word boundary,
-/// the same texels as words. Both hold at least `w * h` texels.
 #[derive(Clone, Copy)]
-struct FetchRgb565<'a>(&'a [u8], Option<&'a [u16]>);
+struct FetchRgb565Words<'a>(&'a [u16]);
 #[derive(Clone, Copy)]
-struct FetchRgba8888<'a>(&'a [u8], Option<&'a [u32]>);
+struct FetchRgb565Bytes<'a>(&'a [u8]);
 #[derive(Clone, Copy)]
-struct FetchRgba4444<'a>(&'a [u8], Option<&'a [u16]>);
+struct FetchRgba8888Words<'a>(&'a [u32]);
 #[derive(Clone, Copy)]
-struct FetchIndexed<'a>(&'a [u8], &'a [u8], Option<&'a [u32]>);
+struct FetchRgba8888Bytes<'a>(&'a [u8]);
+#[derive(Clone, Copy)]
+struct FetchRgba4444Words<'a>(&'a [u16]);
+#[derive(Clone, Copy)]
+struct FetchRgba4444Bytes<'a>(&'a [u8]);
+#[derive(Clone, Copy)]
+struct FetchIndexedLut<'a>(&'a [u8], &'a [u32; 256]);
 
-/// The little-endian 16-bit texel `index` of `bytes`, from `words` when the
-/// storage is aligned.
 #[inline(always)]
-fn texel16(bytes: &[u8], words: Option<&[u16]>, index: usize) -> u32 {
-    match words {
-        Some(words) => u16::from_le(words[index]) as u32,
-        None => {
-            let texel = &bytes[index * 2..index * 2 + 2];
-            texel[0] as u32 | ((texel[1] as u32) << 8)
-        }
-    }
+fn expand_psm5650(px16: u32) -> u32 {
+    let r5 = px16 & 0x1f;
+    let g6 = (px16 >> 5) & 0x3f;
+    let b5 = (px16 >> 11) & 0x1f;
+    ((r5 << 3) | (r5 >> 2))
+        | (((g6 << 2) | (g6 >> 4)) << 8)
+        | (((b5 << 3) | (b5 >> 2)) << 16)
+        | 0xff00_0000
 }
 
-/// The four bytes at `index * 4` as a packed colour, from `words` when the
-/// storage is aligned.
 #[inline(always)]
-fn texel32(bytes: &[u8], words: Option<&[u32]>, index: usize) -> u32 {
-    match words {
-        Some(words) => u32::from_le(words[index]),
-        None => {
-            let texel = &bytes[index * 4..index * 4 + 4];
-            u32::from_le_bytes([texel[0], texel[1], texel[2], texel[3]])
-        }
-    }
+fn expand_psm4444(px16: u32) -> u32 {
+    ((px16 & 0xf) * 17)
+        | ((((px16 >> 4) & 0xf) * 17) << 8)
+        | ((((px16 >> 8) & 0xf) * 17) << 16)
+        | ((((px16 >> 12) & 0xf) * 17) << 24)
 }
 
-impl Fetch for FetchRgb565<'_> {
+impl Fetch for FetchRgb565Words<'_> {
     #[inline(always)]
     fn fetch(self, index: usize) -> u32 {
-        let px16 = texel16(self.0, self.1, index);
-        let r5 = px16 & 0x1f;
-        let g6 = (px16 >> 5) & 0x3f;
-        let b5 = (px16 >> 11) & 0x1f;
-        ((r5 << 3) | (r5 >> 2))
-            | (((g6 << 2) | (g6 >> 4)) << 8)
-            | (((b5 << 3) | (b5 >> 2)) << 16)
-            | (255 << 24)
+        expand_psm5650(u16::from_le(self.0[index]) as u32)
     }
 }
 
-impl Fetch for FetchRgba8888<'_> {
+impl Fetch for FetchRgb565Bytes<'_> {
     #[inline(always)]
     fn fetch(self, index: usize) -> u32 {
-        texel32(self.0, self.1, index)
+        let o = index * 2;
+        expand_psm5650(u16::from_le_bytes([self.0[o], self.0[o + 1]]) as u32)
     }
 }
 
-impl Fetch for FetchRgba4444<'_> {
+impl Fetch for FetchRgba8888Words<'_> {
     #[inline(always)]
     fn fetch(self, index: usize) -> u32 {
-        let px16 = texel16(self.0, self.1, index);
-        ((px16 & 0xf) * 17)
-            | ((((px16 >> 4) & 0xf) * 17) << 8)
-            | ((((px16 >> 8) & 0xf) * 17) << 16)
-            | ((((px16 >> 12) & 0xf) * 17) << 24)
+        u32::from_le(self.0[index])
     }
 }
 
-impl Fetch for FetchIndexed<'_> {
+impl Fetch for FetchRgba8888Bytes<'_> {
     #[inline(always)]
     fn fetch(self, index: usize) -> u32 {
-        texel32(self.1, self.2, self.0[index] as usize)
+        let o = index * 4;
+        u32::from_le_bytes([self.0[o], self.0[o + 1], self.0[o + 2], self.0[o + 3]])
     }
 }
 
-/// Run `$body` with `$fetch` bound to the fetch of `$texels`' format: one
-/// copy of the loop per format, selected once per operation.
-macro_rules! with_fetch {
-    ($texels:expr, $fetch:ident => $body:expr) => {
-        match $texels {
-            Texels::Rgb565(pixels) => {
-                let $fetch = FetchRgb565(pixels, aligned_words(pixels));
-                $body
-            }
-            Texels::Rgba8888(pixels) => {
-                let $fetch = FetchRgba8888(pixels, aligned_words(pixels));
-                $body
-            }
-            Texels::Rgba4444(pixels) => {
-                let $fetch = FetchRgba4444(pixels, aligned_words(pixels));
-                $body
-            }
-            Texels::Indexed(pixels, palette) => {
-                // A whole palette is 256 entries; the index is one byte.
-                let $fetch = FetchIndexed(pixels, palette, aligned_words(palette));
-                $body
-            }
-        }
-    };
+impl Fetch for FetchRgba4444Words<'_> {
+    #[inline(always)]
+    fn fetch(self, index: usize) -> u32 {
+        expand_psm4444(u16::from_le(self.0[index]) as u32)
+    }
 }
 
-/// The blend of [`sample_linear`] over four fetched neighbours. Two
-/// channels share a word, eight bits apart: `a * (256 - f) + b * f` is at
-/// most 255 * 256, so no lane carries into the next.
+impl Fetch for FetchRgba4444Bytes<'_> {
+    #[inline(always)]
+    fn fetch(self, index: usize) -> u32 {
+        let o = index * 2;
+        expand_psm4444(u16::from_le_bytes([self.0[o], self.0[o + 1]]) as u32)
+    }
+}
+
+impl Fetch for FetchIndexedLut<'_> {
+    #[inline(always)]
+    fn fetch(self, index: usize) -> u32 {
+        self.1[self.0[index] as usize]
+    }
+}
+
+#[inline]
+fn decode_clut_u32(palette: &[u8]) -> [u32; 256] {
+    let mut lut = [0u32; 256];
+    for (dst, chunk) in lut.iter_mut().zip(palette[..1024].chunks_exact(4)) {
+        *dst = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    }
+    lut
+}
+
+#[inline]
+fn modulate_color(color: u32, [mr, mg, mb, ma]: [u32; 4]) -> u32 {
+    let (r, g, b, a) = channels(color);
+    div255(r * mr) | (div255(g * mg) << 8) | (div255(b * mb) << 16) | (div255(a * ma) << 24)
+}
+
+#[inline]
+fn modulate_span(colors: &mut [u32], m: [u32; 4]) {
+    for color in colors {
+        *color = modulate_color(*color, m);
+    }
+}
+
+#[inline(always)]
+fn lerp_horiz(c0: u32, c1: u32, fx: u32) -> u32 {
+    if c0 == c1 || fx == 0 {
+        return c0;
+    }
+    if ((c0 | c1) >> 24) == 0 {
+        return 0;
+    }
+    const LANES: u32 = 0x00ff_00ff;
+    let ifx = 256 - fx;
+    let rb = (((c0 & LANES) * ifx + (c1 & LANES) * fx) >> 8) & LANES;
+    let ga = (((c0 >> 8) & LANES) * ifx + ((c1 >> 8) & LANES) * fx) & 0xff00_ff00;
+    rb | ga
+}
+
 #[inline(always)]
 fn lerp_neighbours(c00: u32, c01: u32, c10: u32, c11: u32, fx: u32, fy: u32) -> u32 {
-    const LANES: u32 = 0x00ff_00ff;
-    let lerp = |a: u32, b: u32, f: u32| ((a * (256 - f) + b * f) >> 8) & LANES;
-    let mix = |shift: u32| {
-        lerp(
-            lerp((c00 >> shift) & LANES, (c01 >> shift) & LANES, fx),
-            lerp((c10 >> shift) & LANES, (c11 >> shift) & LANES, fx),
-            fy,
-        )
-    };
-    mix(0) | (mix(8) << 8)
-}
-
-/// The integer modulate of TEX_QUAD and TEX_TRI, round-to-nearest, on every
-/// colour of a shaded span.
-#[inline]
-fn modulate_span(colors: &mut [u32], [mr, mg, mb, ma]: [u32; 4]) {
-    for color in colors {
-        let (r, g, b, a) = channels(*color);
-        *color = ((r * mr + 127) / 255)
-            | (((g * mg + 127) / 255) << 8)
-            | (((b * mb + 127) / 255) << 16)
-            | (((a * ma + 127) / 255) << 24);
+    if ((c00 | c01 | c10 | c11) >> 24) == 0 {
+        return 0;
     }
+    if c00 == c01 && c00 == c10 && c00 == c11 {
+        return c00;
+    }
+    if fy == 0 {
+        return lerp_horiz(c00, c01, fx);
+    }
+    const LANES: u32 = 0x00ff_00ff;
+    let ifx = 256 - fx;
+    let ify = 256 - fy;
+    let lerp = |a: u32, b: u32, inv_f: u32, f: u32| ((a * inv_f + b * f) >> 8) & LANES;
+    let rb = lerp(
+        lerp(c00 & LANES, c01 & LANES, ifx, fx),
+        lerp(c10 & LANES, c11 & LANES, ifx, fx),
+        ify,
+        fy,
+    );
+    let ga = lerp(
+        lerp((c00 >> 8) & LANES, (c01 >> 8) & LANES, ifx, fx),
+        lerp((c10 >> 8) & LANES, (c11 >> 8) & LANES, ifx, fx),
+        ify,
+        fy,
+    ) << 8;
+    rb | ga
 }
 
-// ---- TEX_TRI: barycentric textured triangle (affine UV; nearest, or integer
-//      bilinear when the texture carries the linear flag) --------------------
+#[inline(always)]
+fn lerp_alpha_neighbours(a00: u8, a01: u8, a10: u8, a11: u8, fx: u32, fy: u32) -> u8 {
+    let or_all = a00 | a01 | a10 | a11;
+    if or_all == 0 {
+        return 0;
+    }
+    if (a00 & a01 & a10 & a11) == 255 {
+        return 255;
+    }
+    let ifx = 256 - fx;
+    let top = (a00 as u32 * ifx + a01 as u32 * fx) >> 8;
+    if fy == 0 {
+        return top as u8;
+    }
+    let bot = (a10 as u32 * ifx + a11 as u32 * fx) >> 8;
+    ((top * (256 - fy) + bot * fy) >> 8) as u8
+}
+
+macro_rules! with_rgba_fetch {
+    ($texels:expr, $mod_opt:expr, $fetch:ident, $post_mod:ident => $body:expr) => {
+        match $texels {
+            Texels::Rgb565(pixels) => {
+                let $post_mod = $mod_opt;
+                if let Some(words) = aligned_words::<u16>(pixels) {
+                    let $fetch = FetchRgb565Words(words);
+                    $body
+                } else {
+                    let $fetch = FetchRgb565Bytes(pixels);
+                    $body
+                }
+            }
+            Texels::Rgba8888(pixels) => {
+                let $post_mod = $mod_opt;
+                if let Some(words) = aligned_words::<u32>(pixels) {
+                    let $fetch = FetchRgba8888Words(words);
+                    $body
+                } else {
+                    let $fetch = FetchRgba8888Bytes(pixels);
+                    $body
+                }
+            }
+            Texels::Rgba4444(pixels) => {
+                let $post_mod = $mod_opt;
+                if let Some(words) = aligned_words::<u16>(pixels) {
+                    let $fetch = FetchRgba4444Words(words);
+                    $body
+                } else {
+                    let $fetch = FetchRgba4444Bytes(pixels);
+                    $body
+                }
+            }
+            Texels::Indexed(pixels, palette) => {
+                let lut = decode_clut_u32(palette);
+                // Pre-modulating the CLUT is ONLY exact for `nearest` sampling
+                // (bilinear must lerp unmodulated texels first, then modulate).
+                let $post_mod = $mod_opt;
+                let $fetch = FetchIndexedLut(pixels, &lut);
+                $body
+            }
+            Texels::WhiteAlpha(_) => unreachable!("handled by white-alpha fast path"),
+        }
+    };
+}
+
+// ---- TEX_TRI: monomorphized barycentric textured triangle --------------------
 
 fn tex_tri<T: RenderTarget>(
     ui: &(impl RenderResources + ?Sized),
@@ -1830,14 +3396,25 @@ fn tex_tri<T: RenderTarget>(
     let handle = p[0] as i32;
     let (x0, y0) = xy(p[1], scale);
     let (u0, v0) = (f32::from_bits(p[2]), f32::from_bits(p[3]));
-    let (x1, y1) = xy(p[4], scale);
+    let (mut x1, mut y1) = xy(p[4], scale);
     let (mut u1, mut v1) = (f32::from_bits(p[5]), f32::from_bits(p[6]));
-    let (x2, y2) = xy(p[7], scale);
+    let (mut x2, mut y2) = xy(p[7], scale);
     let (mut u2, mut v2) = (f32::from_bits(p[8]), f32::from_bits(p[9]));
     let modulate = p[10];
     let Some(view) = ui.texture(handle) else {
         return;
     };
+    let min_x = x0.min(x1).min(x2).max(clip.x0);
+    let max_x = x0.max(x1).max(x2).min(clip.x1);
+    let min_y = y0.min(y1).min(y2).max(clip.y0);
+    let max_y = y0.max(y1).max(y2).min(clip.y1);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+    let (mr, mg, mb, ma) = channels(modulate);
+    if ma == 0 {
+        return;
+    }
     let (ax, ay) = (2 * x0 as i64, 2 * y0 as i64);
     let (mut bx, mut by) = (2 * x1 as i64, 2 * y1 as i64);
     let (mut cx, mut cy) = (2 * x2 as i64, 2 * y2 as i64);
@@ -1848,33 +3425,42 @@ fn tex_tri<T: RenderTarget>(
     if area < 0 {
         core::mem::swap(&mut bx, &mut cx);
         core::mem::swap(&mut by, &mut cy);
+        core::mem::swap(&mut x1, &mut x2);
+        core::mem::swap(&mut y1, &mut y2);
         core::mem::swap(&mut u1, &mut u2);
         core::mem::swap(&mut v1, &mut v2);
         area = -area;
     }
-    let min_x = x0.min(x1).min(x2).max(clip.x0);
-    let max_x = x0.max(x1).max(x2).min(clip.x1);
-    let min_y = y0.min(y1).min(y2).max(clip.y0);
-    let max_y = y0.max(y1).max(y2).min(clip.y1);
-    if min_x >= max_x || min_y >= max_y {
-        // Outside the clip: no row is covered, and the reciprocal below is
-        // a software division on targets without a float divider.
-        return;
-    }
-    let (mr, mg, mb, ma) = channels(modulate);
     let identity = modulate == 0xffff_ffff;
     let (twf, thf) = (view.w as f32, view.h as f32);
     let (tw_max, th_max) = (view.w as i32 - 1, view.h as i32 - 1);
     let inv_area = 1.0f32 / area as f32;
-    // Covered weights are in 0..=area. The narrow conversion has the same
-    // IEEE-754 result and avoids software i64-to-f32 helpers on Cortex-M.
     let narrow = area <= i32::MAX as i64;
     if narrow {
         if let Some(texels) = Texels::new(&view) {
-            // The common case: shade each covered row into a span with the
-            // format's fetch, the weights stepping as i32.
+            let rows = if TriangleRows32::can_use(
+                x0, y0, x1, y1, x2, y2, min_x, max_x, min_y, max_y,
+            ) {
+                TexTriRows::Rows32(TriangleRows32::new(
+                    (2 * x0, 2 * y0),
+                    (2 * x1, 2 * y1),
+                    (2 * x2, 2 * y2),
+                    min_y,
+                    min_x,
+                    max_x,
+                ))
+            } else {
+                TexTriRows::Rows64(TriangleRows::new(
+                    (ax, ay),
+                    (bx, by),
+                    (cx, cy),
+                    min_y,
+                    min_x,
+                    max_x,
+                ))
+            };
             let triangle = TexTriangle {
-                rows: TriangleRows::new((ax, ay), (bx, by), (cx, cy), min_y, min_x, max_x),
+                rows,
                 min_y,
                 max_y,
                 u: [u0, u1, u2],
@@ -1882,13 +3468,32 @@ fn tex_tri<T: RenderTarget>(
                 inv_area,
                 width: view.w,
                 height: view.h,
-                modulate: (!identity).then_some([mr, mg, mb, ma]),
             };
-            let target: &mut dyn RenderTarget = target;
+            let mod_opt = (!identity).then_some([mr, mg, mb, ma]);
+            if let Texels::WhiteAlpha(alphas) = texels {
+                if view.linear {
+                    tex_tri_white_alpha_linear(target, stride, triangle, alphas, [mr, mg, mb, ma]);
+                } else {
+                    tex_tri_white_alpha_nearest(target, stride, triangle, alphas, [mr, mg, mb, ma]);
+                }
+                return;
+            }
             if view.linear {
-                with_fetch!(texels, fetch => tex_tri_linear(target, stride, triangle, fetch));
+                with_rgba_fetch!(texels, mod_opt, fetch, post_mod => {
+                    tex_tri_linear(target, stride, triangle, fetch, post_mod)
+                });
+            } else if let Texels::Indexed(pixels, palette) = texels {
+                let mut lut = decode_clut_u32(palette);
+                if let Some(m) = mod_opt {
+                    for entry in &mut lut {
+                        *entry = modulate_color(*entry, m);
+                    }
+                }
+                tex_tri_nearest(target, stride, triangle, FetchIndexedLut(pixels, &lut), None);
             } else {
-                with_fetch!(texels, fetch => tex_tri_nearest(target, stride, triangle, fetch));
+                with_rgba_fetch!(texels, mod_opt, fetch, post_mod => {
+                    tex_tri_nearest(target, stride, triangle, fetch, post_mod)
+                });
             }
             return;
         }
@@ -1910,8 +3515,6 @@ fn tex_tri<T: RenderTarget>(
             };
             let u = u0 * f0 + u1 * f1 + u2 * f2;
             let v = v0 * f0 + v1 * f1 + v2 * f2;
-            // Nearest is the golden-pinned default path; linear is opt-in
-            // per texture (spec::img::FLAG_LINEAR).
             let sample = if view.linear {
                 sample_linear(&view, u, v)
             } else {
@@ -1923,20 +3526,48 @@ fn tex_tri<T: RenderTarget>(
                 return;
             };
             if !identity {
-                r = (r * mr + 127) / 255;
-                g = (g * mg + 127) / 255;
-                b = (b * mb + 127) / 255;
-                a = (a * ma + 127) / 255;
+                r = div255(r * mr);
+                g = div255(g * mg);
+                b = div255(b * mb);
+                a = div255(a * ma);
             }
             target.blend((py * stride + px) as usize, r, g, b, a);
         }
     }
 }
 
-/// One textured triangle over a validated view, wound counter-clockwise,
-/// with weights that fit `i32`.
+enum TexTriRows {
+    Rows32(TriangleRows32),
+    Rows64(TriangleRows),
+}
+
+impl TexTriRows {
+    #[inline(always)]
+    fn step32(&self) -> [i32; 3] {
+        match self {
+            Self::Rows32(r) => r.step,
+            Self::Rows64(r) => r.step.map(|s| s as i32),
+        }
+    }
+
+    #[inline(always)]
+    fn next_row32(&mut self) -> TriangleRow32 {
+        match self {
+            Self::Rows32(r) => r.next_row(),
+            Self::Rows64(r) => {
+                let row = r.next_row();
+                TriangleRow32 {
+                    x: row.x,
+                    end: row.end,
+                    weights: row.weights.map(|w| w as i32),
+                }
+            }
+        }
+    }
+}
+
 struct TexTriangle {
-    rows: TriangleRows,
+    rows: TexTriRows,
     min_y: i32,
     max_y: i32,
     u: [f32; 3],
@@ -1944,12 +3575,9 @@ struct TexTriangle {
     inv_area: f32,
     width: u32,
     height: u32,
-    modulate: Option<[u32; 4]>,
 }
 
 impl TexTriangle {
-    /// The texture coordinate at weights `w`: the expression of the
-    /// per-pixel loop, operation for operation.
     #[inline(always)]
     fn uv(&self, w: [i32; 3]) -> (f32, f32) {
         let f0 = w[0] as f32 * self.inv_area;
@@ -1960,82 +3588,188 @@ impl TexTriangle {
         (u, v)
     }
 
-    /// Shade every covered row with `sample` and blend it span by span.
     #[inline(always)]
-    fn draw(mut self, target: &mut dyn RenderTarget, stride: i32, sample: impl Fn(f32, f32) -> u32) {
-        let step = self.rows.step.map(|step| step as i32);
+    fn draw<T: RenderTarget>(
+        mut self,
+        target: &mut T,
+        stride: i32,
+        post_mod: Option<[u32; 4]>,
+        sample: impl Fn(f32, f32) -> u32,
+    ) {
+        let step = self.rows.step32();
         let mut colors = [0u32; SPAN];
         for py in self.min_y..self.max_y {
-            let row = self.rows.next_row();
+            let row = self.rows.next_row32();
             if row.x >= row.end {
                 continue;
             }
-            // Exact at every covered pixel, where a weight is in 0..=area.
-            let mut w = row.weights.map(|weight| weight as i32);
+            let mut w = row.weights;
             let mut px = row.x;
             while px < row.end {
                 let count = ((row.end - px) as usize).min(SPAN);
-                for color in &mut colors[..count] {
-                    let (u, v) = self.uv(w);
-                    *color = sample(u, v);
-                    for (weight, &step) in w.iter_mut().zip(&step) {
-                        *weight = weight.wrapping_add(step);
+                if let Some(m) = post_mod {
+                    for color in &mut colors[..count] {
+                        let (u, v) = self.uv(w);
+                        *color = modulate_color(sample(u, v), m);
+                        w[0] = w[0].wrapping_add(step[0]);
+                        w[1] = w[1].wrapping_add(step[1]);
+                        w[2] = w[2].wrapping_add(step[2]);
                     }
-                }
-                if let Some(modulate) = self.modulate {
-                    modulate_span(&mut colors[..count], modulate);
+                } else {
+                    for color in &mut colors[..count] {
+                        let (u, v) = self.uv(w);
+                        *color = sample(u, v);
+                        w[0] = w[0].wrapping_add(step[0]);
+                        w[1] = w[1].wrapping_add(step[1]);
+                        w[2] = w[2].wrapping_add(step[2]);
+                    }
                 }
                 target.blend_span((py * stride + px) as usize, &colors[..count]);
                 px += count as i32;
             }
         }
     }
+
+    #[inline(always)]
+    fn draw_coverage<T: RenderTarget>(
+        mut self,
+        target: &mut T,
+        stride: i32,
+        [mr, mg, mb, ma]: [u32; 4],
+        sample_alpha: impl Fn(f32, f32) -> u8,
+    ) {
+        let step = self.rows.step32();
+        let mut covs = [0u8; SPAN];
+        for py in self.min_y..self.max_y {
+            let row = self.rows.next_row32();
+            if row.x >= row.end {
+                continue;
+            }
+            let mut w = row.weights;
+            let mut px = row.x;
+            while px < row.end {
+                let count = ((row.end - px) as usize).min(SPAN);
+                for cov in &mut covs[..count] {
+                    let (u, v) = self.uv(w);
+                    *cov = sample_alpha(u, v);
+                    w[0] = w[0].wrapping_add(step[0]);
+                    w[1] = w[1].wrapping_add(step[1]);
+                    w[2] = w[2].wrapping_add(step[2]);
+                }
+                target.blend_coverage((py * stride + px) as usize, &covs[..count], mr, mg, mb, ma);
+                px += count as i32;
+            }
+        }
+    }
 }
 
-fn tex_tri_nearest<F: Fetch>(
-    target: &mut dyn RenderTarget,
+fn tex_tri_nearest<T: RenderTarget, F: Fetch>(
+    target: &mut T,
     stride: i32,
     triangle: TexTriangle,
     fetch: F,
+    post_mod: Option<[u32; 4]>,
 ) {
     let (twf, thf) = (triangle.width as f32, triangle.height as f32);
     let (tw_max, th_max) = (triangle.width as i32 - 1, triangle.height as i32 - 1);
     let width = triangle.width as i32;
-    triangle.draw(target, stride, #[inline(always)]
-    |u, v| {
-        let tx = ((u * twf) as i32).clamp(0, tw_max);
-        let ty = ((v * thf) as i32).clamp(0, th_max);
-        fetch.fetch((ty * width + tx) as usize)
-    });
+    triangle.draw(
+        target,
+        stride,
+        post_mod,
+        #[inline(always)]
+        |u, v| {
+            let tx = ((u * twf) as i32).clamp(0, tw_max);
+            let ty = ((v * thf) as i32).clamp(0, th_max);
+            fetch.fetch((ty * width + tx) as usize)
+        },
+    );
 }
 
-fn tex_tri_linear<F: Fetch>(
-    target: &mut dyn RenderTarget,
+fn tex_tri_linear<T: RenderTarget, F: Fetch>(
+    target: &mut T,
     stride: i32,
     triangle: TexTriangle,
     fetch: F,
+    post_mod: Option<[u32; 4]>,
 ) {
     let (width, height) = (triangle.width, triangle.height);
     let row = width as usize;
-    triangle.draw(target, stride, #[inline(always)]
-    |u, v| {
-        // A validated view has texels: the coordinates always exist.
-        let Some(sample) = linear_sample_coordinates(width, height, u, v) else {
-            return 0;
-        };
-        lerp_neighbours(
-            fetch.fetch(sample.y0 as usize * row + sample.x0 as usize),
-            fetch.fetch(sample.y0 as usize * row + sample.x1 as usize),
-            fetch.fetch(sample.y1 as usize * row + sample.x0 as usize),
-            fetch.fetch(sample.y1 as usize * row + sample.x1 as usize),
-            sample.fx,
-            sample.fy,
-        )
-    });
+    triangle.draw(
+        target,
+        stride,
+        post_mod,
+        #[inline(always)]
+        |u, v| {
+            let sample = linear_sample_unchecked(width, height, u, v);
+            let r0 = sample.y0 as usize * row;
+            let r1 = sample.y1 as usize * row;
+            lerp_neighbours(
+                fetch.fetch(r0 + sample.x0 as usize),
+                fetch.fetch(r0 + sample.x1 as usize),
+                fetch.fetch(r1 + sample.x0 as usize),
+                fetch.fetch(r1 + sample.x1 as usize),
+                sample.fx,
+                sample.fy,
+            )
+        },
+    );
 }
 
-// ---- TEX_QUAD: textured rect (nearest, or integer bilinear when the texture
-//      carries the linear flag) --------------------------------------------------------
+fn tex_tri_white_alpha_nearest<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    triangle: TexTriangle,
+    alphas: &[u8],
+    modulate: [u32; 4],
+) {
+    let (twf, thf) = (triangle.width as f32, triangle.height as f32);
+    let (tw_max, th_max) = (triangle.width as i32 - 1, triangle.height as i32 - 1);
+    let width = triangle.width as i32;
+    triangle.draw_coverage(
+        target,
+        stride,
+        modulate,
+        #[inline(always)]
+        |u, v| {
+            let tx = ((u * twf) as i32).clamp(0, tw_max);
+            let ty = ((v * thf) as i32).clamp(0, th_max);
+            alphas[(ty * width + tx) as usize]
+        },
+    );
+}
+
+fn tex_tri_white_alpha_linear<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    triangle: TexTriangle,
+    alphas: &[u8],
+    modulate: [u32; 4],
+) {
+    let (width, height) = (triangle.width, triangle.height);
+    let row = width as usize;
+    triangle.draw_coverage(
+        target,
+        stride,
+        modulate,
+        #[inline(always)]
+        |u, v| {
+            let s = linear_sample_unchecked(width, height, u, v);
+            let r0 = s.y0 as usize * row;
+            let r1 = s.y1 as usize * row;
+            lerp_alpha_neighbours(
+                alphas[r0 + s.x0 as usize],
+                alphas[r0 + s.x1 as usize],
+                alphas[r1 + s.x0 as usize],
+                alphas[r1 + s.x1 as usize],
+                s.fx,
+                s.fy,
+            )
+        },
+    );
+}
+
+// ---- TEX_QUAD: monomorphized textured rect + 1:1 & white-alpha fast paths ----
 
 fn tex_quad<T: RenderTarget>(
     ui: &(impl RenderResources + ?Sized),
@@ -2069,14 +3803,16 @@ fn tex_quad<T: RenderTarget>(
         return;
     }
     let (mr, mg, mb, ma) = channels(modulate);
+    if ma == 0 {
+        return;
+    }
     let identity = modulate == 0xffff_ffff;
     let (twf, thf) = (view.w as f32, view.h as f32);
     let (tw_max, th_max) = (view.w as i32 - 1, view.h as i32 - 1);
     let inv_w = 1.0f32 / w as f32;
     let inv_h = 1.0f32 / h as f32;
+
     if let Some(texels) = Texels::new(&view) {
-        // The common case: the texel column of a pixel is the same on every
-        // row and the texel row the same on every column.
         let quad = TexQuad {
             clip: c,
             x,
@@ -2089,23 +3825,52 @@ fn tex_quad<T: RenderTarget>(
             inv_h,
             width: view.w,
             height: view.h,
-            modulate: (!identity).then_some([mr, mg, mb, ma]),
         };
-        let target: &mut dyn RenderTarget = target;
+        let mod_opt = (!identity).then_some([mr, mg, mb, ma]);
+        if let Texels::WhiteAlpha(alphas) = texels {
+            if view.linear {
+                tex_quad_white_alpha_linear(target, stride, &quad, alphas, [mr, mg, mb, ma]);
+            } else {
+                tex_quad_white_alpha_nearest(target, stride, &quad, alphas, [mr, mg, mb, ma]);
+            }
+            return;
+        }
         if view.linear {
-            with_fetch!(texels, fetch => tex_quad_linear(target, stride, &quad, fetch));
+            with_rgba_fetch!(texels, mod_opt, fetch, post_mod => {
+                tex_quad_linear(target, stride, &quad, fetch, post_mod)
+            });
         } else {
-            with_fetch!(texels, fetch => tex_quad_nearest(target, stride, &quad, fetch));
+            match texels {
+                Texels::Rgb565(pixels) if identity => {
+                    tex_quad_nearest_5650_identity(target, stride, &quad, pixels);
+                }
+                Texels::Rgba8888(pixels) if identity => {
+                    tex_quad_nearest_8888_identity(target, stride, &quad, pixels);
+                }
+                Texels::Indexed(pixels, palette) => {
+                    let mut lut = decode_clut_u32(palette);
+                    if let Some(m) = mod_opt {
+                        for entry in &mut lut {
+                            *entry = modulate_color(*entry, m);
+                        }
+                    }
+                    tex_quad_nearest(target, stride, &quad, FetchIndexedLut(pixels, &lut), None);
+                }
+                _ => {
+                    with_rgba_fetch!(texels, mod_opt, fetch, post_mod => {
+                        tex_quad_nearest(target, stride, &quad, fetch, post_mod)
+                    });
+                }
+            }
         }
         return;
     }
+
     for py in c.y0..c.y1 {
         let v = v0 + (v1 - v0) * ((py - y) as f32 + 0.5) * inv_h;
         let ty = ((v * thf) as i32).clamp(0, th_max);
         for px in c.x0..c.x1 {
             let u = u0 + (u1 - u0) * ((px - x) as f32 + 0.5) * inv_w;
-            // Nearest is the golden-pinned default path; linear is opt-in
-            // per texture (spec::img::FLAG_LINEAR).
             let sample = if view.linear {
                 sample_linear(&view, u, v)
             } else {
@@ -2116,18 +3881,16 @@ fn tex_quad<T: RenderTarget>(
                 return;
             };
             if !identity {
-                // Integer modulate, round-to-nearest (includes alpha).
-                r = (r * mr + 127) / 255;
-                g = (g * mg + 127) / 255;
-                b = (b * mb + 127) / 255;
-                a = (a * ma + 127) / 255;
+                r = div255(r * mr);
+                g = div255(g * mg);
+                b = div255(b * mb);
+                a = div255(a * ma);
             }
             target.blend((py * stride + px) as usize, r, g, b, a);
         }
     }
 }
 
-/// One textured rectangle over a validated view.
 struct TexQuad {
     clip: Clip,
     x: i32,
@@ -2140,12 +3903,9 @@ struct TexQuad {
     inv_h: f32,
     width: u32,
     height: u32,
-    modulate: Option<[u32; 4]>,
 }
 
 impl TexQuad {
-    /// The texture coordinates of column `px` and of row `py`: the
-    /// expressions of the per-pixel loop, operation for operation.
     #[inline(always)]
     fn u(&self, px: i32) -> f32 {
         self.u0 + (self.u1 - self.u0) * ((px - self.x) as f32 + 0.5) * self.inv_w
@@ -2157,11 +3917,134 @@ impl TexQuad {
     }
 }
 
-fn tex_quad_nearest<F: Fetch>(
-    target: &mut dyn RenderTarget,
+#[inline]
+fn is_unit_step_i32(xs: &[i32]) -> bool {
+    let mut i = 1usize;
+    while i < xs.len() {
+        if xs[i] != xs[i - 1] + 1 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn tex_quad_nearest_5650_identity<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    quad: &TexQuad,
+    pixels: &[u8],
+) {
+    let c = quad.clip;
+    let (twf, thf) = (quad.width as f32, quad.height as f32);
+    let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
+    let width = quad.width as usize;
+    let mut columns = [0i32; SPAN];
+    let mut colors = [0u32; SPAN];
+    let fetch_words = aligned_words::<u16>(pixels);
+    let mut band = c.x0;
+    while band < c.x1 {
+        let count = ((c.x1 - band) as usize).min(SPAN);
+        for (index, tx) in columns[..count].iter_mut().enumerate() {
+            *tx = ((quad.u(band + index as i32) * twf) as i32).clamp(0, tw_max);
+        }
+        if is_unit_step_i32(&columns[..count]) {
+            let tx0 = columns[0] as usize;
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let byte_off = (ty * width + tx0) * 2;
+                target.blit_psm5650(
+                    (py * stride + band) as usize,
+                    &pixels[byte_off..byte_off + count * 2],
+                    count,
+                );
+            }
+        } else if let Some(words) = fetch_words {
+            let fetch = FetchRgb565Words(words);
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let row = ty * width;
+                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
+                    *color = fetch.fetch(row + tx as usize);
+                }
+                target.blend_span((py * stride + band) as usize, &colors[..count]);
+            }
+        } else {
+            let fetch = FetchRgb565Bytes(pixels);
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let row = ty * width;
+                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
+                    *color = fetch.fetch(row + tx as usize);
+                }
+                target.blend_span((py * stride + band) as usize, &colors[..count]);
+            }
+        }
+        band += count as i32;
+    }
+}
+
+fn tex_quad_nearest_8888_identity<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    quad: &TexQuad,
+    pixels: &[u8],
+) {
+    let c = quad.clip;
+    let (twf, thf) = (quad.width as f32, quad.height as f32);
+    let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
+    let width = quad.width as usize;
+    let mut columns = [0i32; SPAN];
+    let mut colors = [0u32; SPAN];
+    let fetch_words = aligned_words::<u32>(pixels);
+    let mut band = c.x0;
+    while band < c.x1 {
+        let count = ((c.x1 - band) as usize).min(SPAN);
+        for (index, tx) in columns[..count].iter_mut().enumerate() {
+            *tx = ((quad.u(band + index as i32) * twf) as i32).clamp(0, tw_max);
+        }
+        if is_unit_step_i32(&columns[..count]) {
+            let tx0 = columns[0] as usize;
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let byte_off = (ty * width + tx0) * 4;
+                target.blit_psm8888(
+                    (py * stride + band) as usize,
+                    &pixels[byte_off..byte_off + count * 4],
+                    count,
+                );
+            }
+        } else if let Some(words) = fetch_words {
+            let fetch = FetchRgba8888Words(words);
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let row = ty * width;
+                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
+                    *color = fetch.fetch(row + tx as usize);
+                }
+                target.blend_span((py * stride + band) as usize, &colors[..count]);
+            }
+        } else {
+            let fetch = FetchRgba8888Bytes(pixels);
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let row = ty * width;
+                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
+                    *color = fetch.fetch(row + tx as usize);
+                }
+                target.blend_span((py * stride + band) as usize, &colors[..count]);
+            }
+        }
+        band += count as i32;
+    }
+}
+
+fn tex_quad_nearest<T: RenderTarget, F: Fetch>(
+    target: &mut T,
     stride: i32,
     quad: &TexQuad,
     fetch: F,
+    post_mod: Option<[u32; 4]>,
 ) {
     let c = quad.clip;
     let (twf, thf) = (quad.width as f32, quad.height as f32);
@@ -2176,14 +4059,101 @@ fn tex_quad_nearest<F: Fetch>(
             let u = quad.u(band + index as i32);
             *tx = ((u * twf) as i32).clamp(0, tw_max);
         }
+        let unit_step = is_unit_step_i32(&columns[..count]);
+        let tx0 = columns[0] as usize;
         for py in c.y0..c.y1 {
             let v = quad.v(py);
             let ty = ((v * thf) as i32).clamp(0, th_max);
             let row = ty * width;
-            for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
-                *color = fetch.fetch((row + tx) as usize);
+            if unit_step {
+                let base = row as usize + tx0;
+                if let Some(m) = post_mod {
+                    for (i, color) in colors[..count].iter_mut().enumerate() {
+                        *color = modulate_color(fetch.fetch(base + i), m);
+                    }
+                } else {
+                    for (i, color) in colors[..count].iter_mut().enumerate() {
+                        *color = fetch.fetch(base + i);
+                    }
+                }
+            } else if let Some(m) = post_mod {
+                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
+                    *color = modulate_color(fetch.fetch((row + tx) as usize), m);
+                }
+            } else {
+                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
+                    *color = fetch.fetch((row + tx) as usize);
+                }
             }
-            if let Some(modulate) = quad.modulate {
+            target.blend_span((py * stride + band) as usize, &colors[..count]);
+        }
+        band += count as i32;
+    }
+}
+
+fn tex_quad_linear<T: RenderTarget, F: Fetch>(
+    target: &mut T,
+    stride: i32,
+    quad: &TexQuad,
+    fetch: F,
+    post_mod: Option<[u32; 4]>,
+) {
+    let c = quad.clip;
+    let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
+    let width = quad.width as usize;
+    let twf = quad.width as f32;
+    let thf = quad.height as f32;
+    let mut columns = [(0u16, 0u16, 0u16); SPAN];
+    let mut colors = [0u32; SPAN];
+    let mut band = c.x0;
+    while band < c.x1 {
+        let count = ((c.x1 - band) as usize).min(SPAN);
+        let mut all_fx_zero = true;
+        for (index, column) in columns[..count].iter_mut().enumerate() {
+            let u = quad.u(band + index as i32);
+            let uf = (u * twf * 256.0) as i32 - 128;
+            let x0 = (uf >> 8).clamp(0, tw_max);
+            let fx = (uf & 255) as u16;
+            all_fx_zero &= fx == 0;
+            *column = (x0 as u16, (x0 + 1).min(tw_max) as u16, fx);
+        }
+        for py in c.y0..c.y1 {
+            let v = quad.v(py);
+            let vf = (v * thf * 256.0) as i32 - 128;
+            let y0 = (vf >> 8).clamp(0, th_max);
+            let y1 = (y0 + 1).min(th_max);
+            let fy = (vf & 255) as u32;
+            let row0 = y0 as usize * width;
+            if fy == 0 || y0 == y1 {
+                if all_fx_zero {
+                    for (color, &(x0, _, _)) in colors[..count].iter_mut().zip(&columns[..count]) {
+                        *color = fetch.fetch(row0 + x0 as usize);
+                    }
+                } else {
+                    for (color, &(x0, x1, fx)) in colors[..count].iter_mut().zip(&columns[..count])
+                    {
+                        *color = lerp_horiz(
+                            fetch.fetch(row0 + x0 as usize),
+                            fetch.fetch(row0 + x1 as usize),
+                            fx as u32,
+                        );
+                    }
+                }
+            } else {
+                let row1 = y1 as usize * width;
+                for (color, &(x0, x1, fx)) in colors[..count].iter_mut().zip(&columns[..count]) {
+                    let (x0, x1) = (x0 as usize, x1 as usize);
+                    *color = lerp_neighbours(
+                        fetch.fetch(row0 + x0),
+                        fetch.fetch(row0 + x1),
+                        fetch.fetch(row1 + x0),
+                        fetch.fetch(row1 + x1),
+                        fx as u32,
+                        fy,
+                    );
+                }
+            }
+            if let Some(modulate) = post_mod {
                 modulate_span(&mut colors[..count], modulate);
             }
             target.blend_span((py * stride + band) as usize, &colors[..count]);
@@ -2192,54 +4162,138 @@ fn tex_quad_nearest<F: Fetch>(
     }
 }
 
-fn tex_quad_linear<F: Fetch>(
-    target: &mut dyn RenderTarget,
+fn tex_quad_white_alpha_nearest<T: RenderTarget>(
+    target: &mut T,
     stride: i32,
     quad: &TexQuad,
-    fetch: F,
+    alphas: &[u8],
+    [mr, mg, mb, ma]: [u32; 4],
+) {
+    let c = quad.clip;
+    let (twf, thf) = (quad.width as f32, quad.height as f32);
+    let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
+    let width = quad.width as usize;
+    let mut columns = [0i32; SPAN];
+    let mut covs = [0u8; SPAN];
+    let mut band = c.x0;
+    while band < c.x1 {
+        let count = ((c.x1 - band) as usize).min(SPAN);
+        for (index, tx) in columns[..count].iter_mut().enumerate() {
+            *tx = ((quad.u(band + index as i32) * twf) as i32).clamp(0, tw_max);
+        }
+        if is_unit_step_i32(&columns[..count]) {
+            let tx0 = columns[0] as usize;
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let off = ty * width + tx0;
+                target.blend_coverage(
+                    (py * stride + band) as usize,
+                    &alphas[off..off + count],
+                    mr,
+                    mg,
+                    mb,
+                    ma,
+                );
+            }
+        } else {
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let row = ty * width;
+                for (cov, &tx) in covs[..count].iter_mut().zip(&columns[..count]) {
+                    *cov = alphas[row + tx as usize];
+                }
+                target.blend_coverage((py * stride + band) as usize, &covs[..count], mr, mg, mb, ma);
+            }
+        }
+        band += count as i32;
+    }
+}
+
+fn tex_quad_white_alpha_linear<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    quad: &TexQuad,
+    alphas: &[u8],
+    [mr, mg, mb, ma]: [u32; 4],
 ) {
     let c = quad.clip;
     let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
     let width = quad.width as usize;
-    // Per column: the two texel columns and their weight, the horizontal
-    // half of `linear_sample_coordinates`.
-    let mut columns = [(0usize, 0usize, 0u32); SPAN];
-    let mut colors = [0u32; SPAN];
+    let twf = quad.width as f32;
+    let thf = quad.height as f32;
+    let mut columns = [(0u16, 0u16, 0u16); SPAN];
+    let mut covs = [0u8; SPAN];
     let mut band = c.x0;
     while band < c.x1 {
         let count = ((c.x1 - band) as usize).min(SPAN);
+        let mut all_fx_zero = true;
+        let mut unit_x = true;
+        let mut prev_x0 = 0u16;
         for (index, column) in columns[..count].iter_mut().enumerate() {
             let u = quad.u(band + index as i32);
-            let uf = (u * quad.width as f32 * 256.0) as i32 - 128;
+            let uf = (u * twf * 256.0) as i32 - 128;
             let x0 = (uf >> 8).clamp(0, tw_max);
-            *column = (
-                x0 as usize,
-                (x0 + 1).min(tw_max) as usize,
-                (uf & 255) as u32,
-            );
+            let fx = (uf & 255) as u16;
+            all_fx_zero &= fx == 0;
+            let x0_u = x0 as u16;
+            if index > 0 && x0_u != prev_x0.wrapping_add(1) {
+                unit_x = false;
+            }
+            prev_x0 = x0_u;
+            *column = (x0_u, (x0 + 1).min(tw_max) as u16, fx);
         }
         for py in c.y0..c.y1 {
-            // The vertical half.
             let v = quad.v(py);
-            let vf = (v * quad.height as f32 * 256.0) as i32 - 128;
+            let vf = (v * thf * 256.0) as i32 - 128;
             let y0 = (vf >> 8).clamp(0, th_max);
             let y1 = (y0 + 1).min(th_max);
             let fy = (vf & 255) as u32;
-            let (row0, row1) = (y0 as usize * width, y1 as usize * width);
-            for (color, &(x0, x1, fx)) in colors[..count].iter_mut().zip(&columns[..count]) {
-                *color = lerp_neighbours(
-                    fetch.fetch(row0 + x0),
-                    fetch.fetch(row0 + x1),
-                    fetch.fetch(row1 + x0),
-                    fetch.fetch(row1 + x1),
-                    fx,
-                    fy,
+            let row0 = y0 as usize * width;
+            if (fy == 0 || y0 == y1) && all_fx_zero && unit_x {
+                // Zero-copy 1:1 white-alpha linear fast path (every density-1
+                // rounded-corner disc and border mask!).
+                let off = row0 + columns[0].0 as usize;
+                target.blend_coverage(
+                    (py * stride + band) as usize,
+                    &alphas[off..off + count],
+                    mr,
+                    mg,
+                    mb,
+                    ma,
                 );
+                continue;
             }
-            if let Some(modulate) = quad.modulate {
-                modulate_span(&mut colors[..count], modulate);
+            if fy == 0 || y0 == y1 {
+                for (cov, &(x0, x1, fx)) in covs[..count].iter_mut().zip(&columns[..count]) {
+                    let a0 = alphas[row0 + x0 as usize];
+                    let a1 = alphas[row0 + x1 as usize];
+                    *cov = if (a0 | a1) == 0 {
+                        0
+                    } else if a0 == a1 {
+                        a0
+                    } else {
+                        let fx = fx as u32;
+                        (((a0 as u32) * (256 - fx) + (a1 as u32) * fx) >> 8) as u8
+                    };
+                }
+            } else {
+                let row1 = y1 as usize * width;
+                for (cov, &(x0, x1, fx)) in covs[..count].iter_mut().zip(&columns[..count]) {
+                    let (x0, x1) = (x0 as usize, x1 as usize);
+                    let a00 = alphas[row0 + x0];
+                    let a01 = alphas[row0 + x1];
+                    let a10 = alphas[row1 + x0];
+                    let a11 = alphas[row1 + x1];
+                    *cov = if (a00 | a01 | a10 | a11) == 0 {
+                        0
+                    } else if a00 == a01 && a00 == a10 && a00 == a11 {
+                        a00
+                    } else {
+                        lerp_alpha_neighbours(a00, a01, a10, a11, fx as u32, fy)
+                    };
+                }
             }
-            target.blend_span((py * stride + band) as usize, &colors[..count]);
+            target.blend_coverage((py * stride + band) as usize, &covs[..count], mr, mg, mb, ma);
         }
         band += count as i32;
     }
