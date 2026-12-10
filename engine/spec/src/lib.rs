@@ -119,6 +119,7 @@ pub mod op {
     pub const CAPTURED_TEXTS: u8 = 61;
     pub const SET_HOVER: u8 = 62;
     pub const LAYOUT_OF: u8 = 63;
+    pub const NODE_RECT: u8 = 64;
 }
 
 /// Property ids (u8, stable, append-only). Groups:
