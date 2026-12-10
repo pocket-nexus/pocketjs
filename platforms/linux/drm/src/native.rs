@@ -31,9 +31,117 @@ impl AsFd for Card {
 }
 impl Device for Card {}
 impl ControlDevice for Card {}
+#[repr(C)]
+struct DrmModeMapDumb {
+    handle: u32,
+    pad: u32,
+    offset: u64,
+}
+// Linux UAPI `_IOWR('d', 0xB3, struct drm_mode_map_dumb)`.
+const DRM_IOCTL_MODE_MAP_DUMB: u32 = 0xc010_64b3;
+
+/// Persistent `MAP_SHARED` mapping of a DRM dumb buffer.
+struct DumbMap {
+    ptr: *mut libc::c_void,
+    len: usize,
+}
+impl DumbMap {
+    fn map(card: &Card, dumb: &DumbBuffer) -> io::Result<Self> {
+        let min_pitch = (dumb.size().0 as usize)
+            .checked_mul(4)
+            .ok_or_else(|| io::Error::other("invalid dumb buffer width"))?;
+        if (dumb.pitch() as usize) < min_pitch {
+            return Err(io::Error::other("dumb buffer pitch smaller than row width"));
+        }
+        let len = (dumb.pitch() as usize)
+            .checked_mul(dumb.size().1 as usize)
+            .filter(|n| *n > 0 && *n <= isize::MAX as usize)
+            .ok_or_else(|| io::Error::other("invalid dumb buffer size"))?;
+        let mut req = DrmModeMapDumb {
+            handle: u32::from(dumb.handle()),
+            pad: 0,
+            offset: 0,
+        };
+        loop {
+            let rc = unsafe {
+                libc::ioctl(
+                    card.file.as_raw_fd(),
+                    DRM_IOCTL_MODE_MAP_DUMB as _,
+                    &mut req,
+                )
+            };
+            if rc == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        let offset = libc::off64_t::try_from(req.offset)
+            .map_err(|_| io::Error::other("dumb buffer mmap offset out of range"))?;
+        let ptr = unsafe {
+            libc::mmap64(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                card.file.as_raw_fd(),
+                offset,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { ptr, len })
+    }
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `ptr` is a valid `MAP_SHARED` mapping of `len` bytes owned
+        // exclusively by this `DumbMap` until `Drop` unmaps it.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.cast::<u8>(), self.len) }
+    }
+}
+impl Drop for DumbMap {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.ptr, self.len);
+        }
+    }
+}
+
 struct BufferPair {
+    map: DumbMap,
     dumb: DumbBuffer,
     fb: framebuffer::Handle,
+}
+
+fn copy_damage_rects(
+    dst: &mut [u8],
+    dst_pitch: usize,
+    src: &[u8],
+    src_pitch: usize,
+    width: u32,
+    damage: &[Rect],
+) {
+    for r in damage {
+        if r.width == 0 || r.height == 0 {
+            continue;
+        }
+        if dst_pitch == src_pitch && r.x == 0 && r.width == width {
+            let offset = r.y as usize * src_pitch;
+            let len = r.height as usize * src_pitch;
+            dst[offset..offset + len].copy_from_slice(&src[offset..offset + len]);
+        } else {
+            let x_bytes = r.x as usize * 4;
+            let row_bytes = r.width as usize * 4;
+            for y in r.y..r.y + r.height {
+                let source = y as usize * src_pitch + x_bytes;
+                let dest = y as usize * dst_pitch + x_bytes;
+                dst[dest..dest + row_bytes].copy_from_slice(&src[source..source + row_bytes]);
+            }
+        }
+    }
 }
 pub struct NativeScanout {
     card: Option<Rc<Card>>,
@@ -143,7 +251,7 @@ impl NativeScanout {
         };
         for _ in 0..2 {
             let card = output.card.as_ref().unwrap();
-            let mut dumb = card.create_dumb_buffer((size[0], size[1]), DrmFourcc::Xrgb8888, 32)?;
+            let dumb = card.create_dumb_buffer((size[0], size[1]), DrmFourcc::Xrgb8888, 32)?;
             let fb = match card.add_framebuffer(&dumb, 24, 32) {
                 Ok(fb) => fb,
                 Err(error) => {
@@ -151,10 +259,16 @@ impl NativeScanout {
                     return Err(error);
                 }
             };
-            // Register ownership before another ioctl can fail.
-            output.buffers.push(BufferPair { dumb, fb });
-            dumb = output.buffers.last().unwrap().dumb;
-            card.map_dumb_buffer(&mut dumb)?.fill(0);
+            let mut map = match DumbMap::map(card, &dumb) {
+                Ok(map) => map,
+                Err(error) => {
+                    let _ = card.destroy_framebuffer(fb);
+                    let _ = card.destroy_dumb_buffer(dumb);
+                    return Err(error);
+                }
+            };
+            map.as_mut_slice().fill(0);
+            output.buffers.push(BufferPair { map, dumb, fb });
         }
         output.card.as_ref().unwrap().set_crtc(
             crtc,
@@ -192,17 +306,14 @@ impl Scanout for NativeScanout {
             .ok_or_else(|| io::Error::other("unknown scanout slot"))?;
         let pitch = pair.dumb.pitch() as usize;
         let source_pitch = self.size[0] as usize * 4;
-        {
-            let mut mapping = card.map_dumb_buffer(&mut pair.dumb)?;
-            for r in damage {
-                for y in r.y..r.y + r.height {
-                    let source = y as usize * source_pitch + r.x as usize * 4;
-                    let dest = y as usize * pitch + r.x as usize * 4;
-                    let len = r.width as usize * 4;
-                    mapping[dest..dest + len].copy_from_slice(&pixels[source..source + len]);
-                }
-            }
-        }
+        copy_damage_rects(
+            pair.map.as_mut_slice(),
+            pitch,
+            pixels,
+            source_pitch,
+            self.size[0],
+            damage,
+        );
         card.page_flip(self.old.handle(), pair.fb, PageFlipFlags::EVENT, None)?;
         self.pending = true;
         Ok(())
@@ -280,6 +391,7 @@ impl Scanout for NativeScanout {
             let _ = card.set_crtc(self.old.handle(), None, (0, 0), &[], None);
         }
         for pair in self.buffers.drain(..) {
+            drop(pair.map);
             let _ = card.destroy_framebuffer(pair.fb);
             let _ = card.destroy_dumb_buffer(pair.dumb);
         }
@@ -326,4 +438,79 @@ pub fn open_outputs(
         displays.push(Display::new(scanout, output.size)?.with_role(output.role));
     }
     Ok(displays)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drm_mode_map_dumb_layout_matches_uapi() {
+        assert_eq!(size_of::<DrmModeMapDumb>(), 16);
+        assert_eq!(std::mem::offset_of!(DrmModeMapDumb, handle), 0);
+        assert_eq!(std::mem::offset_of!(DrmModeMapDumb, pad), 4);
+        assert_eq!(std::mem::offset_of!(DrmModeMapDumb, offset), 8);
+    }
+
+    #[test]
+    fn copy_damage_rects_handles_full_width_and_strided_subrects() {
+        let width = 4u32;
+        let height = 4u32;
+        let src_pitch = width as usize * 4;
+        let src: Vec<u8> = (0..(height as usize * src_pitch))
+            .map(|i| (i as u8).wrapping_add(1))
+            .collect();
+
+        // Contiguous fast path: dst_pitch == src_pitch, full-width band (rows 1..3).
+        let mut dst = vec![0xaa; height as usize * src_pitch];
+        copy_damage_rects(
+            &mut dst,
+            src_pitch,
+            &src,
+            src_pitch,
+            width,
+            &[Rect::new(0, 1, width, 2)],
+        );
+        assert_eq!(&dst[..src_pitch], &vec![0xaa; src_pitch]);
+        assert_eq!(
+            &dst[src_pitch..3 * src_pitch],
+            &src[src_pitch..3 * src_pitch]
+        );
+        assert_eq!(&dst[3 * src_pitch..], &vec![0xaa; src_pitch]);
+
+        // Padded scanout stride: dst_pitch > src_pitch must preserve stride padding
+        // for both sub-rects and full-width rects.
+        let dst_pitch = src_pitch + 8;
+        let mut padded = vec![0x55; height as usize * dst_pitch];
+        copy_damage_rects(
+            &mut padded,
+            dst_pitch,
+            &src,
+            src_pitch,
+            width,
+            &[Rect::new(1, 0, 2, 2), Rect::new(0, 3, width, 1)],
+        );
+        for y in 0..height as usize {
+            assert_eq!(
+                &padded[y * dst_pitch + src_pitch..(y + 1) * dst_pitch],
+                &[0x55; 8]
+            );
+        }
+        for y in 0..2usize {
+            assert_eq!(&padded[y * dst_pitch..y * dst_pitch + 4], &[0x55; 4]);
+            assert_eq!(
+                &padded[y * dst_pitch + 4..y * dst_pitch + 12],
+                &src[y * src_pitch + 4..y * src_pitch + 12]
+            );
+            assert_eq!(&padded[y * dst_pitch + 12..y * dst_pitch + 16], &[0x55; 4]);
+        }
+        assert_eq!(
+            &padded[2 * dst_pitch..2 * dst_pitch + src_pitch],
+            &vec![0x55; src_pitch]
+        );
+        assert_eq!(
+            &padded[3 * dst_pitch..3 * dst_pitch + src_pitch],
+            &src[3 * src_pitch..4 * src_pitch]
+        );
+    }
 }
