@@ -1,5 +1,5 @@
 use pocket_drivers::*;
-use pocket_runtime::coordinator::{Coordinator, RendererId};
+use pocket_runtime::coordinator::{Coordinator, PresentError, RendererId};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 /// A coordinator with the software rasterizer in slot 0, as a program
@@ -348,4 +348,130 @@ fn panic_during_second_flush_drains_both_buffers_before_disabling_display() {
     assert_eq!(facts.borrow().pending, 0);
     assert_eq!(facts.borrow().drops, 1);
     assert!(coordinator.present(&scene(1), None, &Resources).is_err());
+}
+
+struct MultiBuffer {
+    buffers: Vec<Vec<u8>>,
+    double_buffered: bool,
+    buffer_count: u8,
+    facts: Rc<RefCell<Facts>>,
+}
+
+impl DisplayOutput for MultiBuffer {
+    type Token = usize;
+    fn descriptor(&self) -> DisplayDescriptor {
+        let mut descriptor = DisplayDescriptor::new(
+            DisplayRole::Primary,
+            8,
+            8,
+            PixelFormat::Rgba8888,
+            32,
+            TargetOwnership::CpuVisible,
+        );
+        descriptor.double_buffered = self.double_buffered;
+        descriptor.buffer_count = self.buffer_count;
+        descriptor.partial_refresh = true;
+        descriptor
+    }
+    fn frame_identity(&mut self) -> Result<Option<BufferIdentity>, DisplayError> {
+        let facts = self.facts.borrow();
+        Ok(Some(BufferIdentity {
+            buffer: facts.selected as u64,
+            generation: facts.generation,
+        }))
+    }
+    fn acquire(&mut self, region: Rect) -> Result<Target<'_>, DisplayError> {
+        let index = self.facts.borrow().selected;
+        Ok(Target::CpuVisible(Surface::new(
+            &mut self.buffers[index],
+            region,
+            32,
+            PixelFormat::Rgba8888,
+        )?))
+    }
+    fn flush(&mut self, regions: &[Rect]) -> Result<usize, DisplayError> {
+        let mut facts = self.facts.borrow_mut();
+        facts.flushed.push(regions.to_vec());
+        Ok(facts.selected)
+    }
+    fn wait(&mut self, token: usize) -> Result<(), DisplayError> {
+        let mut facts = self.facts.borrow_mut();
+        facts.pixels = self.buffers[token].clone();
+        Ok(())
+    }
+    fn vsync(&mut self) -> VsyncSource {
+        VsyncSource::None
+    }
+}
+
+#[test]
+fn triple_buffered_display_retains_per_buffer_damage_histories_and_budget() {
+    let facts = Rc::new(RefCell::new(Facts::default()));
+
+    // A 2-buffer budget (512 B) must reject a 3-buffer display (3 * 256 = 768 B).
+    let mut too_small = software(1, 512);
+    assert_eq!(
+        too_small
+            .add_display(
+                MultiBuffer {
+                    buffers: vec![vec![0; 256]; 3],
+                    double_buffered: false,
+                    buffer_count: 3,
+                    facts: facts.clone(),
+                },
+                RendererId::SOFTWARE,
+            )
+            .unwrap_err(),
+        PresentError::BudgetExceeded
+    );
+
+    // Contradictory descriptor (double_buffered=true with buffer_count=1) is rejected.
+    let mut invalid = software(1, 768);
+    assert_eq!(
+        invalid
+            .add_display(
+                MultiBuffer {
+                    buffers: vec![vec![0; 256]; 1],
+                    double_buffered: true,
+                    buffer_count: 1,
+                    facts: facts.clone(),
+                },
+                RendererId::SOFTWARE,
+            )
+            .unwrap_err(),
+        PresentError::InvalidDisplayDescriptor
+    );
+
+    // With 3-buffer budget, cycling through slots 0, 1, 2 keeps all 3 damage histories
+    // without evicting slot 0.
+    let mut coordinator = software(1, 768);
+    coordinator
+        .add_display(
+            MultiBuffer {
+                buffers: vec![vec![0; 256]; 3],
+                double_buffered: false,
+                buffer_count: 3,
+                facts: facts.clone(),
+            },
+            RendererId::SOFTWARE,
+        )
+        .unwrap();
+    assert_eq!(coordinator.reserved_frame_buffer_bytes(), 768);
+
+    let first = scene(1);
+    for selected in [0, 1, 2, 0, 1, 2] {
+        facts.borrow_mut().selected = selected;
+        coordinator.present(&first, None, &Resources).unwrap();
+    }
+    // Only the initial paint of each of the 3 buffers should flush; the second pass is a no-op.
+    assert_eq!(facts.borrow().flushed.len(), 3);
+
+    let second = scene(4);
+    for selected in [0, 1, 2] {
+        facts.borrow_mut().selected = selected;
+        coordinator.present(&second, None, &Resources).unwrap();
+        assert_eq!(facts.borrow().pixels, reference(&second));
+        let regions = facts.borrow().flushed.last().unwrap().clone();
+        assert!(regions.iter().map(|r| r.width * r.height).sum::<u32>() < 64);
+    }
 }
