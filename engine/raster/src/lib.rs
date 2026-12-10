@@ -916,6 +916,22 @@ pub(crate) trait RenderTarget {
         let len = self.pixel_len();
         self.clear_span(0, len);
     }
+
+    /// Validated native-endian RGB565 base pointer `(row0_at_min_x, row_stride_u16)`
+    /// for a clipped rectangle `[min_x..max_x) x [min_y..max_y)`. Validated once
+    /// per triangle so scanline loops advance a row pointer with one addition and
+    /// fuse texel decode + RGB565 write without an intermediate RGBA8888 buffer.
+    #[inline(always)]
+    fn rgb565_rect_ptr(
+        &mut self,
+        _min_x: i32,
+        _max_x: i32,
+        _min_y: i32,
+        _max_y: i32,
+        _stride: i32,
+    ) -> Option<(*mut u16, usize)> {
+        None
+    }
 }
 
 pub(crate) struct RgbaTarget<'a, const ARGB: bool> {
@@ -1379,6 +1395,35 @@ impl RenderTarget for Rgb565Target<'_> {
         }
         true
     }
+
+    #[inline(always)]
+    fn rgb565_rect_ptr(
+        &mut self,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        stride: i32,
+    ) -> Option<(*mut u16, usize)> {
+        if min_x < 0
+            || min_y < 0
+            || stride <= 0
+            || min_x >= max_x
+            || min_y >= max_y
+            || max_x > stride
+        {
+            return None;
+        }
+        let s = stride as usize;
+        let start = (min_y as usize).checked_mul(s)?.checked_add(min_x as usize)?;
+        let last_end = ((max_y - 1) as usize)
+            .checked_mul(s)?
+            .checked_add(max_x as usize)?;
+        if last_end > self.pixels.len() {
+            return None;
+        }
+        Some((unsafe { self.pixels.as_mut_ptr().add(start) }, s))
+    }
 }
 
 impl Rgb565WindowTarget<'_> {
@@ -1544,6 +1589,38 @@ impl RenderTarget for Rgb565WindowTarget<'_> {
             self.pixels.copy_within(src0..src0 + len, dst0);
         }
         true
+    }
+
+    #[inline(always)]
+    fn rgb565_rect_ptr(
+        &mut self,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        _stride: i32,
+    ) -> Option<(*mut u16, usize)> {
+        if min_x < 0 || min_y < 0 || min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+        let (x0, x1, y0, y1) = (min_x as usize, max_x as usize, min_y as usize, max_y as usize);
+        if x0 < self.origin_x
+            || x1 - self.origin_x > self.width
+            || y0 < self.origin_y
+            || y1 - self.origin_y > self.height
+        {
+            return None;
+        }
+        let start = (y0 - self.origin_y)
+            .checked_mul(self.width)?
+            .checked_add(x0 - self.origin_x)?;
+        let last_end = (y1 - 1 - self.origin_y)
+            .checked_mul(self.width)?
+            .checked_add(x1 - self.origin_x)?;
+        if last_end > self.pixels.len() {
+            return None;
+        }
+        Some((unsafe { self.pixels.as_mut_ptr().add(start) }, self.width))
     }
 }
 
@@ -2585,6 +2662,42 @@ impl TriangleRows32 {
             weights,
         }
     }
+
+    /// Covered `[first, end)` offset relative to `self.min_x` for the current
+    /// row, advancing `self.weights` to the next row without computing per-row
+    /// barycentric start weights (used by affine fixed-point UV steppers).
+    #[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+    #[inline(always)]
+    fn next_span(&mut self) -> (i32, i32) {
+        let weights = self.weights;
+        for (w, &dy) in self.weights.iter_mut().zip(&self.row_step) {
+            *w += dy;
+        }
+        let mut first = 0u32;
+        let mut end = (self.max_x - self.min_x).max(0) as u32;
+        let mut i = 0usize;
+        while i < 3 {
+            let w = weights[i];
+            let dx = self.step[i];
+            let b = self.bias[i];
+            if dx > 0 {
+                if w < b {
+                    let num = (b - w) as u32 + (dx as u32 - 1);
+                    first = first.max(num / dx as u32);
+                }
+            } else if dx < 0 {
+                if w < b {
+                    return (0, 0);
+                }
+                let ndx = (-dx) as u32;
+                end = end.min(((w - b) as u32 / ndx) + 1);
+            } else if w < b {
+                return (0, 0);
+            }
+            i += 1;
+        }
+        (first as i32, end as i32)
+    }
 }
 
 /// Exact division `n / area` for `0 <= n < 256 * area` and `1 <= area <= 8_388_608`
@@ -3432,12 +3545,73 @@ fn tex_tri<T: RenderTarget>(
         area = -area;
     }
     let identity = modulate == 0xffff_ffff;
+    let alpha_only_mod = mr == 255 && mg == 255 && mb == 255;
     let (twf, thf) = (view.w as f32, view.h as f32);
     let (tw_max, th_max) = (view.w as i32 - 1, view.h as i32 - 1);
     let inv_area = 1.0f32 / area as f32;
     let narrow = area <= i32::MAX as i64;
     if narrow {
         if let Some(texels) = Texels::new(&view) {
+            #[cfg(any(target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+            if !view.linear && alpha_only_mod {
+                let fixed_input = FixedTriInput {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    min_x,
+                    max_x,
+                    min_y,
+                    max_y,
+                    u: [u0, u1, u2],
+                    v: [v0, v1, v2],
+                    inv_area,
+                    width: view.w,
+                    height: view.h,
+                    mod_alpha: ma,
+                };
+                match texels {
+                    Texels::Rgba4444(pixels) => {
+                        if let Some(words) = aligned_words::<u16>(pixels) {
+                            if tex_tri_nearest_rgba4444_rgb565_fixed16(
+                                target,
+                                stride,
+                                &fixed_input,
+                                words,
+                            ) {
+                                return;
+                            }
+                        }
+                    }
+                    Texels::Rgba8888(pixels) => {
+                        if let Some(words) = aligned_words::<u32>(pixels) {
+                            if tex_tri_nearest_rgba8888_rgb565_fixed16(
+                                target,
+                                stride,
+                                &fixed_input,
+                                words,
+                            ) {
+                                return;
+                            }
+                        }
+                    }
+                    Texels::Rgb565(pixels) if identity => {
+                        if let Some(words) = aligned_words::<u16>(pixels) {
+                            if tex_tri_nearest_psm5650_rgb565_fixed16(
+                                target,
+                                stride,
+                                &fixed_input,
+                                words,
+                            ) {
+                                return;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let rows = if TriangleRows32::can_use(
                 x0, y0, x1, y1, x2, y2, min_x, max_x, min_y, max_y,
             ) {
@@ -3461,6 +3635,8 @@ fn tex_tri<T: RenderTarget>(
             };
             let triangle = TexTriangle {
                 rows,
+                min_x,
+                max_x,
                 min_y,
                 max_y,
                 u: [u0, u1, u2],
@@ -3491,6 +3667,35 @@ fn tex_tri<T: RenderTarget>(
                 }
                 tex_tri_nearest(target, stride, triangle, FetchIndexedLut(pixels, &lut), None);
             } else {
+                if alpha_only_mod {
+                    match texels {
+                        Texels::Rgba4444(pixels) => {
+                            if let Some(words) = aligned_words::<u16>(pixels) {
+                                if let Some((row_ptr, row_stride)) =
+                                    target.rgb565_rect_ptr(min_x, max_x, min_y, max_y, stride)
+                                {
+                                    tex_tri_nearest_rgba4444_rgb565(
+                                        row_ptr, row_stride, triangle, words, ma,
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+                        Texels::Rgb565(pixels) if identity => {
+                            if let Some(words) = aligned_words::<u16>(pixels) {
+                                if let Some((row_ptr, row_stride)) =
+                                    target.rgb565_rect_ptr(min_x, max_x, min_y, max_y, stride)
+                                {
+                                    tex_tri_nearest_psm5650_rgb565(
+                                        row_ptr, row_stride, triangle, words,
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 with_rgba_fetch!(texels, mod_opt, fetch, post_mod => {
                     tex_tri_nearest(target, stride, triangle, fetch, post_mod)
                 });
@@ -3566,8 +3771,10 @@ impl TexTriRows {
     }
 }
 
-struct TexTriangle {
+pub(crate) struct TexTriangle {
     rows: TexTriRows,
+    min_x: i32,
+    max_x: i32,
     min_y: i32,
     max_y: i32,
     u: [f32; 3],
@@ -3597,6 +3804,119 @@ impl TexTriangle {
         sample: impl Fn(f32, f32) -> u32,
     ) {
         let step = self.rows.step32();
+        if let Some((mut row_ptr, row_stride)) =
+            target.rgb565_rect_ptr(self.min_x, self.max_x, self.min_y, self.max_y, stride)
+        {
+            #[cfg(target_pointer_width = "32")]
+            {
+                for _ in self.min_y..self.max_y {
+                    let row = self.rows.next_row32();
+                    let cur_row = row_ptr;
+                    row_ptr = unsafe { row_ptr.add(row_stride) };
+                    if row.x >= row.end {
+                        continue;
+                    }
+                    let dst = unsafe {
+                        core::slice::from_raw_parts_mut(
+                            cur_row.add((row.x - self.min_x) as usize),
+                            (row.end - row.x) as usize,
+                        )
+                    };
+                    let mut w = row.weights;
+                    if let Some(m) = post_mod {
+                        for pixel in dst {
+                            let (u, v) = self.uv(w);
+                            w[0] = w[0].wrapping_add(step[0]);
+                            w[1] = w[1].wrapping_add(step[1]);
+                            w[2] = w[2].wrapping_add(step[2]);
+                            let c = modulate_color(sample(u, v), m);
+                            let a = c >> 24;
+                            if a == 0 {
+                                continue;
+                            }
+                            if a >= 255 {
+                                *pixel = pack_rgb565_abgr(c);
+                            } else {
+                                *pixel = blend_rgb565_branchless(
+                                    *pixel,
+                                    c & 0xff,
+                                    (c >> 8) & 0xff,
+                                    (c >> 16) & 0xff,
+                                    a,
+                                );
+                            }
+                        }
+                    } else {
+                        for pixel in dst {
+                            let (u, v) = self.uv(w);
+                            w[0] = w[0].wrapping_add(step[0]);
+                            w[1] = w[1].wrapping_add(step[1]);
+                            w[2] = w[2].wrapping_add(step[2]);
+                            let c = sample(u, v);
+                            let a = c >> 24;
+                            if a == 0 {
+                                continue;
+                            }
+                            if a >= 255 {
+                                *pixel = pack_rgb565_abgr(c);
+                            } else {
+                                *pixel = blend_rgb565_branchless(
+                                    *pixel,
+                                    c & 0xff,
+                                    (c >> 8) & 0xff,
+                                    (c >> 16) & 0xff,
+                                    a,
+                                );
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            #[cfg(not(target_pointer_width = "32"))]
+            {
+                let mut colors = [0u32; SPAN];
+                for _ in self.min_y..self.max_y {
+                    let row = self.rows.next_row32();
+                    let cur_row = row_ptr;
+                    row_ptr = unsafe { row_ptr.add(row_stride) };
+                    if row.x >= row.end {
+                        continue;
+                    }
+                    let mut w = row.weights;
+                    let mut px = row.x;
+                    while px < row.end {
+                        let count = ((row.end - px) as usize).min(SPAN);
+                        if let Some(m) = post_mod {
+                            for color in &mut colors[..count] {
+                                let (u, v) = self.uv(w);
+                                *color = modulate_color(sample(u, v), m);
+                                w[0] = w[0].wrapping_add(step[0]);
+                                w[1] = w[1].wrapping_add(step[1]);
+                                w[2] = w[2].wrapping_add(step[2]);
+                            }
+                        } else {
+                            for color in &mut colors[..count] {
+                                let (u, v) = self.uv(w);
+                                *color = sample(u, v);
+                                w[0] = w[0].wrapping_add(step[0]);
+                                w[1] = w[1].wrapping_add(step[1]);
+                                w[2] = w[2].wrapping_add(step[2]);
+                            }
+                        }
+                        let dst = unsafe {
+                            core::slice::from_raw_parts_mut(
+                                cur_row.add((px - self.min_x) as usize),
+                                count,
+                            )
+                        };
+                        blend_rgb565_span_native(dst, &colors[..count]);
+                        px += count as i32;
+                    }
+                }
+                return;
+            }
+        }
         let mut colors = [0u32; SPAN];
         for py in self.min_y..self.max_y {
             let row = self.rows.next_row32();
@@ -3663,7 +3983,859 @@ impl TexTriangle {
     }
 }
 
-fn tex_tri_nearest<T: RenderTarget, F: Fetch>(
+/// Bit-exact `RGBA4444` -> `RGB565` conversion (identical to expanding each
+/// 4-bit channel by `* 17` and packing 5-6-5) using the `0x0861` LSB
+/// replication identity.
+#[inline(always)]
+pub(crate) const fn pack_rgba4444_to_rgb565(px16: u32) -> u16 {
+    let r4 = px16 & 0xf;
+    let g4 = (px16 >> 4) & 0xf;
+    let b4 = (px16 >> 8) & 0xf;
+    let top = (r4 << 12) | (g4 << 7) | (b4 << 1);
+    (top | ((top >> 4) & 0x0861)) as u16
+}
+
+/// Fused single-pass nearest `RGBA4444` -> `RGB565` triangle loop (100%
+/// bit-exact with the per-pixel `f32` barycentric oracle, zero intermediate
+/// `RGBA8888` span buffer, direct `0x0861` 4444->565 conversion for opaque
+/// texels).
+fn tex_tri_nearest_rgba4444_rgb565(
+    mut row_ptr: *mut u16,
+    row_stride: usize,
+    mut triangle: TexTriangle,
+    words: &[u16],
+    mod_alpha: u32,
+) {
+    let step = triangle.rows.step32();
+    let (twf, thf) = (triangle.width as f32, triangle.height as f32);
+    let (tw_max, th_max) = (triangle.width as i32 - 1, triangle.height as i32 - 1);
+    let width = triangle.width as i32;
+    let mut raw16 = [0u16; SPAN];
+    for _ in triangle.min_y..triangle.max_y {
+        let row = triangle.rows.next_row32();
+        let cur_row = row_ptr;
+        row_ptr = unsafe { row_ptr.add(row_stride) };
+        if row.x >= row.end {
+            continue;
+        }
+        let mut w = row.weights;
+        let mut px = row.x;
+        while px < row.end {
+            let count = ((row.end - px) as usize).min(SPAN);
+            let mut or_px = 0u16;
+            let mut and_px = 0xffffu16;
+            for slot in &mut raw16[..count] {
+                let (u, v) = triangle.uv(w);
+                w[0] = w[0].wrapping_add(step[0]);
+                w[1] = w[1].wrapping_add(step[1]);
+                w[2] = w[2].wrapping_add(step[2]);
+                let tx = ((u * twf) as i32).clamp(0, tw_max);
+                let ty = ((v * thf) as i32).clamp(0, th_max);
+                let px16 = u16::from_le(words[(ty * width + tx) as usize]);
+                *slot = px16;
+                or_px |= px16;
+                and_px &= px16;
+            }
+            if (or_px >> 12) != 0 {
+                let dst = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        cur_row.add((px - triangle.min_x) as usize),
+                        count,
+                    )
+                };
+                if mod_alpha >= 255 && (and_px >> 12) == 15 {
+                    for (pixel, &px16) in dst.iter_mut().zip(&raw16[..count]) {
+                        *pixel = pack_rgba4444_to_rgb565(px16 as u32);
+                    }
+                } else if mod_alpha >= 255 {
+                    for (pixel, &px16) in dst.iter_mut().zip(&raw16[..count]) {
+                        let p = px16 as u32;
+                        *pixel = blend_rgb565_branchless(
+                            *pixel,
+                            (p & 0xf) * 17,
+                            ((p >> 4) & 0xf) * 17,
+                            ((p >> 8) & 0xf) * 17,
+                            (p >> 12) * 17,
+                        );
+                    }
+                } else {
+                    for (pixel, &px16) in dst.iter_mut().zip(&raw16[..count]) {
+                        let p = px16 as u32;
+                        *pixel = blend_rgb565_branchless(
+                            *pixel,
+                            (p & 0xf) * 17,
+                            ((p >> 4) & 0xf) * 17,
+                            ((p >> 8) & 0xf) * 17,
+                            div255((p >> 12) * 17 * mod_alpha),
+                        );
+                    }
+                }
+            }
+            px += count as i32;
+        }
+    }
+}
+
+/// Fused single-pass nearest `PSM_5650` -> `RGB565` triangle loop (100%
+/// bit-exact with the per-pixel `f32` barycentric oracle, direct R/B swap
+/// without `RGBA8888` unpack/repack).
+fn tex_tri_nearest_psm5650_rgb565(
+    mut row_ptr: *mut u16,
+    row_stride: usize,
+    mut triangle: TexTriangle,
+    words: &[u16],
+) {
+    let step = triangle.rows.step32();
+    let (twf, thf) = (triangle.width as f32, triangle.height as f32);
+    let (tw_max, th_max) = (triangle.width as i32 - 1, triangle.height as i32 - 1);
+    let width = triangle.width as i32;
+    for _ in triangle.min_y..triangle.max_y {
+        let row = triangle.rows.next_row32();
+        let cur_row = row_ptr;
+        row_ptr = unsafe { row_ptr.add(row_stride) };
+        if row.x >= row.end {
+            continue;
+        }
+        let dst = unsafe {
+            core::slice::from_raw_parts_mut(
+                cur_row.add((row.x - triangle.min_x) as usize),
+                (row.end - row.x) as usize,
+            )
+        };
+        let mut w = row.weights;
+        for pixel in dst {
+            let (u, v) = triangle.uv(w);
+            w[0] = w[0].wrapping_add(step[0]);
+            w[1] = w[1].wrapping_add(step[1]);
+            w[2] = w[2].wrapping_add(step[2]);
+            let tx = ((u * twf) as i32).clamp(0, tw_max);
+            let ty = ((v * thf) as i32).clamp(0, th_max);
+            *pixel = bgr565_to_rgb565(u16::from_le(words[(ty * width + tx) as usize]));
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+pub(crate) struct FixedTriInput {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+    pub x2: i32,
+    pub y2: i32,
+    pub min_x: i32,
+    pub max_x: i32,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub u: [f32; 3],
+    pub v: [f32; 3],
+    pub inv_area: f32,
+    pub width: u32,
+    pub height: u32,
+    pub mod_alpha: u32,
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+struct FixedTriSetup {
+    rows: TriangleRows32,
+    u_row: i32,
+    v_row: i32,
+    du_dx: i32,
+    dv_dx: i32,
+    du_dy: i32,
+    dv_dy: i32,
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+impl FixedTriSetup {
+    #[inline]
+    fn new(inp: &FixedTriInput) -> Option<Self> {
+        if !TriangleRows32::can_use(
+            inp.x0, inp.y0, inp.x1, inp.y1, inp.x2, inp.y2, inp.min_x, inp.max_x, inp.min_y,
+            inp.max_y,
+        ) {
+            return None;
+        }
+        if inp.width > 16_384 || inp.height > 16_384 {
+            return None;
+        }
+        let rows = TriangleRows32::new(
+            (2 * inp.x0, 2 * inp.y0),
+            (2 * inp.x1, 2 * inp.y1),
+            (2 * inp.x2, 2 * inp.y2),
+            inp.min_y,
+            inp.min_x,
+            inp.max_x,
+        );
+        let u_scale = inp.width as f32 * 65536.0 * inp.inv_area;
+        let v_scale = inp.height as f32 * 65536.0 * inp.inv_area;
+        let [u0, u1, u2] = inp.u;
+        let [v0, v1, v2] = inp.v;
+        let u_origin_f = (u0 * rows.weights[0] as f32
+            + u1 * rows.weights[1] as f32
+            + u2 * rows.weights[2] as f32)
+            * u_scale;
+        let v_origin_f = (v0 * rows.weights[0] as f32
+            + v1 * rows.weights[1] as f32
+            + v2 * rows.weights[2] as f32)
+            * v_scale;
+        let du_dx_f = (u0 * rows.step[0] as f32
+            + u1 * rows.step[1] as f32
+            + u2 * rows.step[2] as f32)
+            * u_scale;
+        let dv_dx_f = (v0 * rows.step[0] as f32
+            + v1 * rows.step[1] as f32
+            + v2 * rows.step[2] as f32)
+            * v_scale;
+        let du_dy_f = (u0 * rows.row_step[0] as f32
+            + u1 * rows.row_step[1] as f32
+            + u2 * rows.row_step[2] as f32)
+            * u_scale;
+        let dv_dy_f = (v0 * rows.row_step[0] as f32
+            + v1 * rows.row_step[1] as f32
+            + v2 * rows.row_step[2] as f32)
+            * v_scale;
+        let span_w = (inp.max_x - inp.min_x).max(1) as f32;
+        let span_h = (inp.max_y - inp.min_y).max(1) as f32;
+        let max_fp = (i32::MAX / 4) as f32;
+        if !(u_origin_f.abs() < max_fp
+            && v_origin_f.abs() < max_fp
+            && du_dx_f.abs() * span_w < max_fp
+            && dv_dx_f.abs() * span_w < max_fp
+            && du_dy_f.abs() * span_h < max_fp
+            && dv_dy_f.abs() * span_h < max_fp)
+        {
+            return None;
+        }
+        Some(Self {
+            rows,
+            u_row: u_origin_f as i32,
+            v_row: v_origin_f as i32,
+            du_dx: du_dx_f as i32,
+            dv_dx: dv_dx_f as i32,
+            du_dy: du_dy_f as i32,
+            dv_dy: dv_dy_f as i32,
+        })
+    }
+}
+
+/// Fast 1-multiply 3-channel packed `RGB565` round-to-nearest alpha blend
+/// (`a5` in `0..=32`). Expands `5-6-5` into `0_G6_00000_R5_000000_B5`
+/// (`0x07e0_f81f`) so all three channels blend in one 32-bit multiply with
+/// zero carry between lanes (`+ 0x0200_8010` adds half-ULP `16` per lane) and
+/// zero function calls inside the pixel loop (unlocking Xtensa `loopnez`).
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline(always)]
+const fn blend_rgb565_packed(dst: u16, src: u16, a5: u32) -> u16 {
+    let d = ((dst as u32) | ((dst as u32) << 16)) & 0x07e0_f81f;
+    let s = ((src as u32) | ((src as u32) << 16)) & 0x07e0_f81f;
+    let inv = 32 - a5;
+    let r = ((s
+        .wrapping_mul(a5)
+        .wrapping_add(d.wrapping_mul(inv))
+        .wrapping_add(0x0200_8010))
+        >> 5)
+        & 0x07e0_f81f;
+    (r | (r >> 16)) as u16
+}
+
+/// Tiny leaf span rasterizer for proven-in-bounds power-of-two `RGBA4444` ->
+/// `RGB565`. Counted loop with zero function calls and zero bounds checks so
+/// 32-bit MCUs emit hardware zero-overhead loops (`loopnez`) with zero spills.
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+unsafe fn raster_span_rgba4444_rgb565_inbounds(
+    dst: *mut u16,
+    len: usize,
+    tex: *const u16,
+    w_shift: u32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+) {
+    let mut p = dst;
+    for _ in 0..len {
+        let tx = (u_fp as u32) >> 16;
+        let ty = (v_fp as u32) >> 16;
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let px16 = unsafe { u16::from_le(*tex.add(((ty << w_shift) | tx) as usize)) } as u32;
+        if px16 >= 0xf000 {
+            unsafe {
+                *p = pack_rgba4444_to_rgb565(px16);
+            }
+        } else if px16 >= 0x1000 {
+            let a4 = px16 >> 12;
+            let a5 = (a4 << 1) + (a4 >> 2);
+            let src = pack_rgba4444_to_rgb565(px16);
+            let dst_px = unsafe { *p };
+            unsafe {
+                *p = blend_rgb565_packed(dst_px, src, a5);
+            }
+        }
+        p = unsafe { p.add(1) };
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn raster_span_rgba4444_rgb565_clamped(
+    dst: &mut [u16],
+    words: &[u16],
+    width: i32,
+    tw_max: i32,
+    th_max: i32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+) {
+    for pixel in dst.iter_mut() {
+        let tx = (u_fp >> 16).clamp(0, tw_max);
+        let ty = (v_fp >> 16).clamp(0, th_max);
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let px16 = u16::from_le(words[(ty * width + tx) as usize]) as u32;
+        if px16 >= 0xf000 {
+            *pixel = pack_rgba4444_to_rgb565(px16);
+        } else if px16 >= 0x1000 {
+            let a4 = px16 >> 12;
+            let a5 = (a4 << 1) + (a4 >> 2);
+            let src = pack_rgba4444_to_rgb565(px16);
+            *pixel = blend_rgb565_packed(*pixel, src, a5);
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+unsafe fn raster_span_rgba4444_rgb565_mod_alpha_inbounds(
+    dst: *mut u16,
+    len: usize,
+    tex: *const u16,
+    w_shift: u32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+    mod_alpha: u32,
+) {
+    let mut p = dst;
+    for _ in 0..len {
+        let tx = (u_fp as u32) >> 16;
+        let ty = (v_fp as u32) >> 16;
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let px16 = unsafe { u16::from_le(*tex.add(((ty << w_shift) | tx) as usize)) } as u32;
+        if px16 >= 0x1000 {
+            let a8 = div255((px16 >> 12) * 17 * mod_alpha);
+            let a5 = (a8 + 4) >> 3;
+            if a5 > 0 {
+                let src = pack_rgba4444_to_rgb565(px16);
+                let dst_px = unsafe { *p };
+                unsafe {
+                    *p = blend_rgb565_packed(dst_px, src, a5);
+                }
+            }
+        }
+        p = unsafe { p.add(1) };
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+unsafe fn raster_span_rgba8888_rgb565_inbounds(
+    dst: *mut u16,
+    len: usize,
+    tex: *const u32,
+    w_shift: u32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+) {
+    let mut p = dst;
+    for _ in 0..len {
+        let tx = (u_fp as u32) >> 16;
+        let ty = (v_fp as u32) >> 16;
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let c = unsafe { u32::from_le(*tex.add(((ty << w_shift) | tx) as usize)) };
+        if c >= 0xff00_0000 {
+            unsafe {
+                *p = pack_rgb565_abgr(c);
+            }
+        } else if c >= 0x0100_0000 {
+            let a5 = ((c >> 24) + 4) >> 3;
+            if a5 > 0 {
+                let src = pack_rgb565_abgr(c);
+                let dst_px = unsafe { *p };
+                unsafe {
+                    *p = blend_rgb565_packed(dst_px, src, a5);
+                }
+            }
+        }
+        p = unsafe { p.add(1) };
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+unsafe fn raster_span_rgba8888_rgb565_mod_alpha_inbounds(
+    dst: *mut u16,
+    len: usize,
+    tex: *const u32,
+    w_shift: u32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+    mod_alpha: u32,
+) {
+    let mut p = dst;
+    for _ in 0..len {
+        let tx = (u_fp as u32) >> 16;
+        let ty = (v_fp as u32) >> 16;
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let c = unsafe { u32::from_le(*tex.add(((ty << w_shift) | tx) as usize)) };
+        if c >= 0x0100_0000 {
+            let a8 = div255((c >> 24) * mod_alpha);
+            let a5 = (a8 + 4) >> 3;
+            if a5 > 0 {
+                let src = pack_rgb565_abgr(c);
+                let dst_px = unsafe { *p };
+                unsafe {
+                    *p = blend_rgb565_packed(dst_px, src, a5);
+                }
+            }
+        }
+        p = unsafe { p.add(1) };
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn raster_span_rgba8888_rgb565_clamped(
+    dst: &mut [u16],
+    words: &[u32],
+    width: i32,
+    tw_max: i32,
+    th_max: i32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+    mod_alpha: u32,
+) {
+    for pixel in dst.iter_mut() {
+        let tx = (u_fp >> 16).clamp(0, tw_max);
+        let ty = (v_fp >> 16).clamp(0, th_max);
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let c = u32::from_le(words[(ty * width + tx) as usize]);
+        if c < 0x0100_0000 {
+            continue;
+        }
+        if mod_alpha >= 255 && c >= 0xff00_0000 {
+            *pixel = pack_rgb565_abgr(c);
+        } else {
+            let a8 = if mod_alpha >= 255 {
+                c >> 24
+            } else {
+                div255((c >> 24) * mod_alpha)
+            };
+            let a5 = (a8 + 4) >> 3;
+            if a5 > 0 {
+                let src = pack_rgb565_abgr(c);
+                *pixel = blend_rgb565_packed(*pixel, src, a5);
+            }
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+unsafe fn raster_span_psm5650_rgb565_inbounds(
+    dst: *mut u16,
+    len: usize,
+    tex: *const u16,
+    w_shift: u32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+) {
+    let mut p = dst;
+    for _ in 0..len {
+        let tx = (u_fp as u32) >> 16;
+        let ty = (v_fp as u32) >> 16;
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let px16 = unsafe { u16::from_le(*tex.add(((ty << w_shift) | tx) as usize)) };
+        unsafe {
+            *p = bgr565_to_rgb565(px16);
+            p = p.add(1);
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn raster_span_psm5650_rgb565_clamped(
+    dst: &mut [u16],
+    words: &[u16],
+    width: i32,
+    tw_max: i32,
+    th_max: i32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+) {
+    for pixel in dst.iter_mut() {
+        let tx = (u_fp >> 16).clamp(0, tw_max);
+        let ty = (v_fp >> 16).clamp(0, th_max);
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        *pixel = bgr565_to_rgb565(u16::from_le(words[(ty * width + tx) as usize]));
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline(always)]
+fn span_uv_in_bounds(
+    u_fp: i32,
+    v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+    span_len: usize,
+    u_limit: i32,
+    v_limit: i32,
+) -> bool {
+    let span_m1 = (span_len as i32) - 1;
+    // `FixedTriSetup::new` proved `|u_origin| + |du_dx|*span_w + |du_dy|*span_h`
+    // stays below `3 * (i32::MAX / 4)`, so `u_end`/`v_end` cannot wrap `i32`.
+    let u_end = u_fp.wrapping_add(du_fp.wrapping_mul(span_m1));
+    let v_end = v_fp.wrapping_add(dv_fp.wrapping_mul(span_m1));
+    (u_fp as u32) < (u_limit as u32)
+        && (u_end as u32) < (u_limit as u32)
+        && (v_fp as u32) < (v_limit as u32)
+        && (v_end as u32) < (v_limit as u32)
+}
+
+/// Pure-integer 16.16 fixed-point affine UV scanline stepper for `RGBA4444` ->
+/// `RGB565` on 32-bit MCU targets (`xtensa` / `riscv32` / `arm`): zero floats,
+/// zero `i64` arithmetic, and zero per-row bounds checks in the scanline loop.
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    inp: &FixedTriInput,
+    words: &[u16],
+) -> bool {
+    let Some(mut setup) = FixedTriSetup::new(inp) else {
+        return false;
+    };
+    let Some((mut row_ptr, row_stride)) =
+        target.rgb565_rect_ptr(inp.min_x, inp.max_x, inp.min_y, inp.max_y, stride)
+    else {
+        return false;
+    };
+    let w_shift = inp.width.trailing_zeros();
+    let pow2_ok = inp.width.is_power_of_two() && words.len() >= ((inp.height as usize) << w_shift);
+    let u_limit = (inp.width as i32) << 16;
+    let v_limit = (inp.height as i32) << 16;
+    let width = inp.width as i32;
+    let tw_max = width - 1;
+    let th_max = inp.height as i32 - 1;
+    let tex_ptr = words.as_ptr();
+    let mod_alpha = inp.mod_alpha;
+
+    for _ in inp.min_y..inp.max_y {
+        let (first, end) = setup.rows.next_span();
+        let cur_row = row_ptr;
+        row_ptr = unsafe { row_ptr.add(row_stride) };
+        let u_row = setup.u_row;
+        let v_row = setup.v_row;
+        setup.u_row = u_row.wrapping_add(setup.du_dy);
+        setup.v_row = v_row.wrapping_add(setup.dv_dy);
+        if first >= end {
+            continue;
+        }
+        let len = (end - first) as usize;
+        let span_ptr = unsafe { cur_row.add(first as usize) };
+        let u_fp = u_row.wrapping_add(setup.du_dx.wrapping_mul(first));
+        let v_fp = v_row.wrapping_add(setup.dv_dx.wrapping_mul(first));
+        if pow2_ok
+            && span_uv_in_bounds(
+                u_fp,
+                v_fp,
+                setup.du_dx,
+                setup.dv_dx,
+                len,
+                u_limit,
+                v_limit,
+            )
+        {
+            if mod_alpha >= 255 {
+                unsafe {
+                    raster_span_rgba4444_rgb565_inbounds(
+                        span_ptr,
+                        len,
+                        tex_ptr,
+                        w_shift,
+                        u_fp,
+                        v_fp,
+                        setup.du_dx,
+                        setup.dv_dx,
+                    );
+                }
+            } else {
+                unsafe {
+                    raster_span_rgba4444_rgb565_mod_alpha_inbounds(
+                        span_ptr,
+                        len,
+                        tex_ptr,
+                        w_shift,
+                        u_fp,
+                        v_fp,
+                        setup.du_dx,
+                        setup.dv_dx,
+                        mod_alpha,
+                    );
+                }
+            }
+        } else {
+            let dst = unsafe { core::slice::from_raw_parts_mut(span_ptr, len) };
+            if mod_alpha >= 255 {
+                raster_span_rgba4444_rgb565_clamped(
+                    dst,
+                    words,
+                    width,
+                    tw_max,
+                    th_max,
+                    u_fp,
+                    v_fp,
+                    setup.du_dx,
+                    setup.dv_dx,
+                );
+            } else {
+                let mut u = u_fp;
+                let mut v = v_fp;
+                for pixel in dst.iter_mut() {
+                    let tx = (u >> 16).clamp(0, tw_max);
+                    let ty = (v >> 16).clamp(0, th_max);
+                    u = u.wrapping_add(setup.du_dx);
+                    v = v.wrapping_add(setup.dv_dx);
+                    let px16 = u16::from_le(words[(ty * width + tx) as usize]) as u32;
+                    if px16 >= 0x1000 {
+                        let a8 = div255((px16 >> 12) * 17 * mod_alpha);
+                        let a5 = (a8 + 4) >> 3;
+                        if a5 > 0 {
+                            let src = pack_rgba4444_to_rgb565(px16);
+                            *pixel = blend_rgb565_packed(*pixel, src, a5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Pure-integer 16.16 fixed-point affine UV scanline stepper for `RGBA8888` ->
+/// `RGB565` on 32-bit MCU targets (`xtensa` / `riscv32` / `arm`).
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+pub(crate) fn tex_tri_nearest_rgba8888_rgb565_fixed16<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    inp: &FixedTriInput,
+    words: &[u32],
+) -> bool {
+    let Some(mut setup) = FixedTriSetup::new(inp) else {
+        return false;
+    };
+    let Some((mut row_ptr, row_stride)) =
+        target.rgb565_rect_ptr(inp.min_x, inp.max_x, inp.min_y, inp.max_y, stride)
+    else {
+        return false;
+    };
+    let w_shift = inp.width.trailing_zeros();
+    let pow2_ok = inp.width.is_power_of_two() && words.len() >= ((inp.height as usize) << w_shift);
+    let u_limit = (inp.width as i32) << 16;
+    let v_limit = (inp.height as i32) << 16;
+    let width = inp.width as i32;
+    let tw_max = width - 1;
+    let th_max = inp.height as i32 - 1;
+    let tex_ptr = words.as_ptr();
+    let mod_alpha = inp.mod_alpha;
+
+    for _ in inp.min_y..inp.max_y {
+        let (first, end) = setup.rows.next_span();
+        let cur_row = row_ptr;
+        row_ptr = unsafe { row_ptr.add(row_stride) };
+        let u_row = setup.u_row;
+        let v_row = setup.v_row;
+        setup.u_row = u_row.wrapping_add(setup.du_dy);
+        setup.v_row = v_row.wrapping_add(setup.dv_dy);
+        if first >= end {
+            continue;
+        }
+        let len = (end - first) as usize;
+        let span_ptr = unsafe { cur_row.add(first as usize) };
+        let u_fp = u_row.wrapping_add(setup.du_dx.wrapping_mul(first));
+        let v_fp = v_row.wrapping_add(setup.dv_dx.wrapping_mul(first));
+        if pow2_ok
+            && span_uv_in_bounds(
+                u_fp,
+                v_fp,
+                setup.du_dx,
+                setup.dv_dx,
+                len,
+                u_limit,
+                v_limit,
+            )
+        {
+            if mod_alpha >= 255 {
+                unsafe {
+                    raster_span_rgba8888_rgb565_inbounds(
+                        span_ptr,
+                        len,
+                        tex_ptr,
+                        w_shift,
+                        u_fp,
+                        v_fp,
+                        setup.du_dx,
+                        setup.dv_dx,
+                    );
+                }
+            } else {
+                unsafe {
+                    raster_span_rgba8888_rgb565_mod_alpha_inbounds(
+                        span_ptr,
+                        len,
+                        tex_ptr,
+                        w_shift,
+                        u_fp,
+                        v_fp,
+                        setup.du_dx,
+                        setup.dv_dx,
+                        mod_alpha,
+                    );
+                }
+            }
+        } else {
+            let dst = unsafe { core::slice::from_raw_parts_mut(span_ptr, len) };
+            raster_span_rgba8888_rgb565_clamped(
+                dst,
+                words,
+                width,
+                tw_max,
+                th_max,
+                u_fp,
+                v_fp,
+                setup.du_dx,
+                setup.dv_dx,
+                mod_alpha,
+            );
+        }
+    }
+    true
+}
+
+/// Pure-integer 16.16 fixed-point affine UV scanline stepper for opaque
+/// `PSM_5650` -> `RGB565` on 32-bit MCU targets (`xtensa` / `riscv32` / `arm`).
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+pub(crate) fn tex_tri_nearest_psm5650_rgb565_fixed16<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    inp: &FixedTriInput,
+    words: &[u16],
+) -> bool {
+    let Some(mut setup) = FixedTriSetup::new(inp) else {
+        return false;
+    };
+    let Some((mut row_ptr, row_stride)) =
+        target.rgb565_rect_ptr(inp.min_x, inp.max_x, inp.min_y, inp.max_y, stride)
+    else {
+        return false;
+    };
+    let w_shift = inp.width.trailing_zeros();
+    let pow2_ok = inp.width.is_power_of_two() && words.len() >= ((inp.height as usize) << w_shift);
+    let u_limit = (inp.width as i32) << 16;
+    let v_limit = (inp.height as i32) << 16;
+    let width = inp.width as i32;
+    let tw_max = width - 1;
+    let th_max = inp.height as i32 - 1;
+    let tex_ptr = words.as_ptr();
+
+    for _ in inp.min_y..inp.max_y {
+        let (first, end) = setup.rows.next_span();
+        let cur_row = row_ptr;
+        row_ptr = unsafe { row_ptr.add(row_stride) };
+        let u_row = setup.u_row;
+        let v_row = setup.v_row;
+        setup.u_row = u_row.wrapping_add(setup.du_dy);
+        setup.v_row = v_row.wrapping_add(setup.dv_dy);
+        if first >= end {
+            continue;
+        }
+        let len = (end - first) as usize;
+        let span_ptr = unsafe { cur_row.add(first as usize) };
+        let u_fp = u_row.wrapping_add(setup.du_dx.wrapping_mul(first));
+        let v_fp = v_row.wrapping_add(setup.dv_dx.wrapping_mul(first));
+        if pow2_ok
+            && span_uv_in_bounds(
+                u_fp,
+                v_fp,
+                setup.du_dx,
+                setup.dv_dx,
+                len,
+                u_limit,
+                v_limit,
+            )
+        {
+            unsafe {
+                raster_span_psm5650_rgb565_inbounds(
+                    span_ptr,
+                    len,
+                    tex_ptr,
+                    w_shift,
+                    u_fp,
+                    v_fp,
+                    setup.du_dx,
+                    setup.dv_dx,
+                );
+            }
+        } else {
+            let dst = unsafe { core::slice::from_raw_parts_mut(span_ptr, len) };
+            raster_span_psm5650_rgb565_clamped(
+                dst,
+                words,
+                width,
+                tw_max,
+                th_max,
+                u_fp,
+                v_fp,
+                setup.du_dx,
+                setup.dv_dx,
+            );
+        }
+    }
+    true
+}
+
+pub(crate) fn tex_tri_nearest<T: RenderTarget, F: Fetch>(
     target: &mut T,
     stride: i32,
     triangle: TexTriangle,

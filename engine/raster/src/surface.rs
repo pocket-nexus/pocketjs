@@ -852,6 +852,23 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<T> {
         };
         self.inner.copy_first_row(stride, shifted)
     }
+
+    #[inline(always)]
+    fn rgb565_rect_ptr(
+        &mut self,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        stride: i32,
+    ) -> Option<(*mut u16, usize)> {
+        if stride <= 0 {
+            return None;
+        }
+        let row_y0 = (self.base / stride as usize) as i32;
+        self.inner
+            .rgb565_rect_ptr(min_x, max_x, min_y - row_y0, max_y - row_y0, stride)
+    }
 }
 
 fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
@@ -1265,6 +1282,32 @@ fn render_one(
     .intersect(root);
     if clip.x0 >= clip.x1 || clip.y0 >= clip.y1 {
         return Ok(());
+    }
+    // Strip-level AABB early reject for triangles before texture lookup and UV
+    // validation: on strip displays (or ESP-PPA per-operation software fallback),
+    // ~80% of mesh triangles do not intersect the active strip.
+    if operation.opcode == draw_op::TEX_TRI && operation.words.len() == 12 {
+        let (x0, y0) = super::xy(operation.words[2], scale);
+        let (x1, y1) = super::xy(operation.words[5], scale);
+        let (x2, y2) = super::xy(operation.words[8], scale);
+        if x0.max(x1).max(x2) <= clip.x0
+            || x0.min(x1).min(x2) >= clip.x1
+            || y0.max(y1).max(y2) <= clip.y0
+            || y0.min(y1).min(y2) >= clip.y1
+        {
+            return Ok(());
+        }
+    } else if operation.opcode == draw_op::TRI && operation.words.len() == 7 {
+        let (x0, y0) = super::xy(operation.words[1], scale);
+        let (x1, y1) = super::xy(operation.words[2], scale);
+        let (x2, y2) = super::xy(operation.words[3], scale);
+        if x0.max(x1).max(x2) <= clip.x0
+            || x0.min(x1).min(x2) >= clip.x1
+            || y0.max(y1).max(y2) <= clip.y0
+            || y0.min(y1).min(y2) >= clip.y1
+        {
+            return Ok(());
+        }
     }
     let resources = OperationResources::new(resources, operation, scale as u32)?;
     render_record(
@@ -1819,5 +1862,40 @@ impl RenderTarget for SurfaceTarget<'_> {
                 .copy_within(src_local..src_local + row_bytes, dst_local);
         }
         true
+    }
+
+    #[cfg(target_endian = "little")]
+    #[inline(always)]
+    fn rgb565_rect_ptr(
+        &mut self,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        _stride: i32,
+    ) -> Option<(*mut u16, usize)> {
+        if self.format != PixelFormat::Rgb565
+            || (self.stride & 1) != 0
+            || (self.pixels.as_ptr() as usize & 1) != 0
+            || min_x >= max_x
+            || min_y >= max_y
+        {
+            return None;
+        }
+        let region = self.geometry.region;
+        if min_x < region.x0 || max_x > region.x1 || min_y < region.y0 || max_y > region.y1 {
+            return None;
+        }
+        let row0 = ((min_y - region.y0) as usize)
+            .checked_mul(self.stride)?
+            .checked_add(((min_x - region.x0) as usize).checked_mul(2)?)?;
+        let last_end = ((max_y - 1 - region.y0) as usize)
+            .checked_mul(self.stride)?
+            .checked_add(((max_x - region.x0) as usize).checked_mul(2)?)?;
+        if last_end > self.pixels.len() {
+            return None;
+        }
+        let ptr = unsafe { self.pixels.as_mut_ptr().add(row0).cast::<u16>() };
+        Some((ptr, self.stride >> 1))
     }
 }
