@@ -701,3 +701,146 @@ fn each_operation_draws_from_the_same_resource_view_that_was_validated() {
     assert_eq!(resources.calls.get(), 1);
     assert_eq!(&pixels[..8], &[255; 8]);
 }
+
+/// An RGB565 texture, and an RGBA8888 texture and a T8 palette with
+/// opaque, transparent and translucent entries, for the RGB565 surface fast
+/// paths.
+struct Kit {
+    rgb565: Vec<u8>,
+    rgba: Vec<u8>,
+    indices: Vec<u8>,
+    palette: Vec<u8>,
+}
+
+impl Kit {
+    fn new() -> Self {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        };
+        let rgb565 = (0..24 * 16 * 2).map(|_| next()).collect();
+        let indices = (0..20 * 12).map(|_| next()).collect();
+        let mut palette: Vec<u8> = (0..1024).map(|_| next()).collect();
+        for (index, entry) in palette.chunks_exact_mut(4).enumerate() {
+            entry[3] = [0, 255, entry[3]][index % 3];
+        }
+        let mut rgba: Vec<u8> = (0..18 * 14 * 4).map(|_| next()).collect();
+        for (index, texel) in rgba.chunks_exact_mut(4).enumerate() {
+            texel[3] = [0, 255, 0, texel[3]][index % 4];
+        }
+        Self {
+            rgb565,
+            rgba,
+            indices,
+            palette,
+        }
+    }
+}
+
+impl RenderResources for Kit {
+    fn viewport(&self) -> (f32, f32) {
+        (64.0, 40.0)
+    }
+    fn raster_revision(&self) -> u64 {
+        0
+    }
+    fn texture(&self, handle: i32) -> Option<TexView<'_>> {
+        match handle {
+            0 => Some(TexView {
+                pixels: &self.rgb565,
+                w: 24,
+                h: 16,
+                psm: psm::PSM_5650,
+                palette: None,
+                linear: false,
+            }),
+            1 => Some(TexView {
+                pixels: &self.indices,
+                w: 20,
+                h: 12,
+                psm: psm::PSM_T8,
+                palette: Some(&self.palette),
+                linear: false,
+            }),
+            2 => Some(TexView {
+                pixels: &self.rgba,
+                w: 18,
+                h: 14,
+                psm: psm::PSM_8888,
+                palette: None,
+                linear: false,
+            }),
+            _ => None,
+        }
+    }
+    fn font_atlas(&self, _slot: u8) -> Option<FontView<'_>> {
+        None
+    }
+}
+
+fn quad(handle: u32, x: i16, y: i16, w: u16, h: u16) -> [u32; 9] {
+    [
+        draw_op::TEX_QUAD,
+        handle,
+        xy(x, y),
+        wh(w, h),
+        0,
+        0,
+        1.0f32.to_bits(),
+        1.0f32.to_bits(),
+        0xffff_ffff,
+    ]
+}
+
+#[test]
+fn rgb565_surface_word_path_matches_the_unaligned_path() {
+    // Aligned storage takes the word path (one run per row for an unscaled
+    // quad); the same surface one byte later takes the per-pixel path.
+    let resources = Kit::new();
+    let mut words = vec![draw_op::RECT, xy(0, 0), wh(64, 40), 0xff40_3020];
+    words.extend(quad(0, 3, 5, 24, 16)); // 1:1, integer offset
+    words.extend(quad(1, 30, 2, 20, 12)); // T8, 1:1
+    words.extend(quad(0, -7, 20, 24, 16)); // 1:1, clipped on the left
+    words.extend(quad(0, 50, 30, 24, 16)); // 1:1, clipped right and bottom
+    words.extend(quad(0, 28, 18, 48, 32)); // scaled 2x
+    words.extend(quad(1, 6, 24, 13, 9)); // T8, scaled down
+    words.extend(quad(2, 40, 12, 18, 14)); // RGBA8888, 1:1
+    words.extend(quad(2, -5, 30, 36, 28)); // RGBA8888, scaled 2x, clipped
+    words.extend([draw_op::SCISSOR, xy(10, 8), wh(30, 20)]);
+    words.extend(quad(0, 4, 4, 24, 16));
+    words.push(draw_op::SCISSOR_POP);
+    let mut list = DrawList::new();
+    list.words = words;
+    let region = Rect::new(0, 0, 64, 40);
+    let stride = 64 * 2;
+    let needed = 40 * stride;
+    let mut storage = vec![0u8; needed + 2];
+    let aligned = storage.as_ptr().align_offset(2);
+    let render = |storage: &mut Vec<u8>, at: usize, damage: &[Rect]| {
+        storage.fill(0x79);
+        let surface = Surface::new(
+            &mut storage[at..at + needed],
+            region,
+            stride,
+            PixelFormat::Rgb565,
+        )
+        .unwrap();
+        let mut frame = FrameInput::new(&list, &resources, damage, Target::CpuVisible(surface));
+        let mut renderer = RasterRenderer::new(1).unwrap();
+        renderer.render(&mut frame).unwrap();
+        renderer.wait(&()).unwrap();
+        renderer.retire(());
+        storage[at..at + needed].to_vec()
+    };
+    for damage in [
+        &[][..],
+        &[Rect::new(5, 3, 31, 29), Rect::new(40, 20, 24, 20)][..],
+    ] {
+        let fast = render(&mut storage, aligned, damage);
+        let slow = render(&mut storage, aligned + 1, damage);
+        assert_eq!(fast, slow, "damage {damage:?}");
+    }
+}

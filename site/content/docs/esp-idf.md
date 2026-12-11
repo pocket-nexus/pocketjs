@@ -260,6 +260,21 @@ multiple of the DMA cache line renders in software.** Each strip repaints the
 frame's damage rectangles and no other pixels. The A8 mask staging budget is
 separate from display pixel storage.
 
+**The software rasterizer writes a nearest-sampled RGB565, RGBA8888 or T8
+image without a modulate colour into an RGB565 frame with no RGBA word per
+pixel** when the frame is little-endian storage with a 2-byte aligned base
+and an even stride (a display's frame buffer or strip). An RGB565 texel is its
+frame pixel with red and blue exchanged, and an image drawn at its own size
+copies each row's run of texels. An RGBA8888 texel is classified by its alpha
+as it is read. A T8 image draw builds a table of its palette's 256 frame
+pixels and alphas before its first row. An opaque texel is stored, a
+transparent one leaves the pixel, and one with partial alpha is blended with
+the general path's arithmetic, so the frame pixels equal those of the general
+path. An image in RGBA4444, with linear sampling, with an opacity below 1 or
+drawn as a rotated quad takes the general path. A view that
+redraws large images every frame selects `"psm": 0` or `"psm": 5` for them in
+`images.json`.
+
 ## Scheduling and destruction
 
 A product can call `pocket_runtime_tick` from its owner task at the cadence
