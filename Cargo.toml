@@ -116,6 +116,7 @@ default-members = [
     "engine/modules/media",
     "engine/package",
     "engine/physics",
+    "engine/diorama",
     "engine/pocket3d/crates/pocket3d",
     "engine/pocket3d/crates/pocket3d-anim",
     "engine/pocket3d/crates/pocket3d-mesh",
