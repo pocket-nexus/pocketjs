@@ -163,6 +163,22 @@ static void copy_rows(const pocket_display_esp_lcd *d, uint8_t *to,
       memcpy(to, from, row_bytes);
   }
 }
+/* The first refresh that began after the flush of `b`. When the presenter
+ * was still sending the previous frame at that instant (the rows of a
+ * frame's bottom eighth go out up to `guard` after the next refresh begins),
+ * last_refresh reports it and the rows follow its scan; otherwise
+ * wait_refresh blocks until it begins. */
+static bool next_refresh(pocket_display_esp_lcd *d, const buffer *b,
+                         pocket_display_esp_lcd_refresh *refresh) {
+  const pocket_display_esp_lcd_config *c = &d->config;
+  if (!c->wait_refresh)
+    return false;
+  if (c->last_refresh && c->last_refresh(c->refresh_context, refresh) &&
+      refresh->period_us && refresh->start_us >= b->flushed_us)
+    return true;
+  return c->wait_refresh(c->refresh_context, REFRESH_TIMEOUT_MS, refresh) &&
+         refresh->period_us;
+}
 /* Send the flushed windows of a staged buffer through the transfer buffers,
  * transfer_rows rows of one window at a time. The next transfer is of the
  * window whose first unsent row is the highest on the panel, so the rows of
@@ -176,15 +192,13 @@ static void copy_rows(const pocket_display_esp_lcd *d, uint8_t *to,
  * passed them, so it shows the previous frame in every row. The scan after
  * it reads `row` no earlier than start_us + period + row * (period - guard) /
  * height; a transfer that starts within `guard` of that instant is counted
- * as late. */
+ * as late. The refresh is the first that began after the flush
+ * (`next_refresh`). */
 static bool present(pocket_display_esp_lcd *d, buffer *b) {
   const pocket_display_esp_lcd_config *c = &d->config;
   const size_t stride = (size_t)c->width * 2;
   pocket_display_esp_lcd_refresh refresh = {0};
-  const bool synced =
-      c->wait_refresh &&
-      c->wait_refresh(c->refresh_context, REFRESH_TIMEOUT_MS, &refresh) &&
-      refresh.period_us;
+  const bool synced = next_refresh(d, b, &refresh);
   const int64_t guard = refresh.period_us / 8;
   bool late = false;
   /* The windows are in row order: those before `first` are sent, those from
