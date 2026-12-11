@@ -9,9 +9,12 @@ Painting, clipping and hit testing reuse the retained tree, and motion never
 runs layout.
 
 An app lists the feature `ui.physics`. The wasm core behind the web and
-sim hosts, the Nintendo 3DS host, the iPod touch 4 host and the Nokia E7 host implement it; the contract is the five
+sim hosts, the Nintendo 3DS host, the iPod touch 4 host, the Nokia E7 host and
+the ESP-IDF runtime archive implement it; the contract is the five
 optional ops 52–56 in [Native contract](/docs/native-contract/), with every key,
 command, event, query and fixed constant pinned in `contracts/spec/physics.ts`.
+The wasm core and the ESP-IDF archive install the [diorama](/docs/diorama/)
+engine, which wraps this one and adds baked layers driven from the same ops.
 
 ```ts
 app: { /* … */ features: ["ui.physics"] }
@@ -205,7 +208,12 @@ inside.onEnter((body) => swallow(body));
   count, { angle, spread, speed })` and `stream(rate, x, y, w, h)`. Each
   particle takes a texture from `textures` (up to 16), and the core writes its
   translate, rotate, scale and opacity, hiding the node with opacity 0 when the
-  particle ends. Destroying the emitter gives every pool node its own texture
+  particle ends. With the `minOpacity` key a dead particle rests at that
+  opacity and a live one never goes below it, and an `angle` key sets every
+  particle's starting angle: a pool with `minOpacity`, the constant scale
+  curve and no spin keeps one unturned image draw per node, so a presenter
+  that diffs draw lists repaints the particles' boxes and never the whole
+  screen. Destroying the emitter gives every pool node its own texture
   and styled pose back. Scale curves are `constant`, `pop` and `shrink`; alpha
   curves `constant`, `fade` and `twinkle`.
 
@@ -217,6 +225,145 @@ pickable body under a surface point; bodies grabbed last are on top.
 
 Options past a limit (views, pool, chain points, textures) throw when the
 object is created.
+
+## Tilt, holes and fast bodies
+
+- **`tilt: true` on a world makes gravity follow the tilt input channel**:
+  acceleration samples in g that the host program sends
+  (`pocket_runtime_physics_input`, `Ui::physics_input`, or an `input` command
+  on handle 0). The world maps the sensor axes with `tiltAxisX/Y/Z`, smooths
+  the sample at `tiltSmoothing` (1/s), takes the part of gravity in the plane
+  normal to the level pose, subtracts `tiltDeadzone` (g), scales by `tiltGain`
+  (px/s² per g) and clamps to `tiltMax`. The `calibrate` command makes the
+  current pose level; `tilt` switches it on and off. The `gravityX` and
+  `gravityY` queries read the result.
+- **A zone with `pull` accelerates a body whose centre is inside it toward its
+  centre; with `sinkRadius` it captures a body that comes that close slower
+  than `sinkSpeed`.** The captured body parks (no integration, no contacts)
+  and the zone emits `sink` (a = zone, b = body, (x, y) the body, (nx, ny)
+  the centre). A motion command such as `teleport` wakes it.
+- **`maxTravel` on a world bounds how far a body moves in one substep**: a
+  tick whose fastest awake body would move farther runs more substeps, at most
+  16, so a fast small body meets a thin wall instead of passing it.
+
+## Heights, nets and seeking
+
+The 2.5D additions serve ball and throwing games seen through a baked
+camera ([dioramas](/docs/diorama/#projected-layers)). Lengths are world
+units: a game in metres sets gravity and speeds in metres.
+
+- **A body created with `ballistic: 1` has a height above a ground plane at
+  z = 0.** It keeps its 2D motion and adds the height of its centre
+  (`altitude`, at least its radius), a vertical velocity `vz` and a
+  `topspin` (degrees per second about the horizontal axis across its motion,
+  positive when its top turns forward). Each substep vz falls by the world's
+  `gravityZ` plus `magnus · topspin · |v|` (topspin in rad/s), and loses
+  `linearDamping` like the horizontal velocity; topspin loses
+  `topspinDamping` per second.
+- **A body that comes down to its radius bounces.** vz returns
+  `groundRestitution` of the impact speed. A friction impulse acts on the
+  slip `|v| − topspin · r` of the bottom point, at most
+  `groundFriction · (1 + restitution) · impact`, with the inertia of a thin
+  shell (I = 2/3 m r²): it slows the body and spins it up, so a topspin ball
+  keeps more of its speed and a backspin ball checks. A rebound that would
+  rise less than **5 % of the radius** ends the bouncing: the body rolls at
+  z = r and loses `groundDamping` of its speed per second until a `loft`.
+- **`bounce`** reports the touchdown: a = body, (x, y) the point where it
+  touched, interpolated inside the substep, (nx, ny) the horizontal velocity
+  after the bounce, speed = the vertical impact speed, and b = the zone of
+  highest `landing` priority that contains the point (0 = none). Landing
+  zones make line calls native: a court's halves at priority 1 and its
+  service boxes at 2 report a box where they overlap.
+- **A collider with a `top` is a wall of that height for ballistic
+  bodies.** A body whose bottom is above the top passes over it. A body
+  whose centre is above the top but whose bottom is below it grazes the top
+  once: it keeps `cordKeep` of its horizontal speed, the lost share lifts it
+  (`vz` gains 0.3 of the lost speed), it passes over, and the collider
+  reports `graze` (a = body, b = collider, nx = the height, speed = the
+  horizontal speed before). A lower body meets the collider in 2D and
+  reports `hit` as usual: a net stops it. Body pairs do not compare heights.
+- **`loft (z, vz, topspin)`** sets the height state (NaN keeps a value) and
+  wakes the body; **`park`** stops any body where it is, velocities and
+  height state cleared, until a motion command; `teleport` clears vz and
+  topspin and keeps the height. The `altitude`, `vz` and `topspin` queries
+  read the state; `Physics::body_height` gives it to a wrapping engine.
+- **A body with `seekSpeed` moves itself to the target of its last `seek
+  (x, y)` command.** Each substep it wants the velocity toward the target at
+  min(seekSpeed, √(2 · seekAccel · d), d / h) for a distance d and substep
+  h, and its velocity moves toward that by at most `seekAccel · h`, so it
+  arrives at rest without overshoot. The target moves by the world's
+  gravity times (`seekTiltX`, `seekTiltY`) and is clamped to
+  `seekMinX`..`seekMaxX`, `seekMinY`..`seekMaxY`: with tilt gravity,
+  tilting the device shifts where the body stands without a guest call.
+  `seek` with NaN x brakes it to rest.
+
+## Drives, kicks, layers and nudges
+
+These parts make a pinball table; each is a key or command any world can use.
+
+- **A body with `drive` is a kinematic part moved toward a target, not by
+  forces**: `turn` rotates it about its position between `driveRest` and
+  `driveActive` degrees, `slide` moves it along `driveAngle` between
+  `driveRest` and `driveActive` px. It is at the active end while one of its
+  `driveButtons` bits is held in the **`buttons` input channel** or the
+  `drive` command holds it, and returns to rest otherwise; `bind` changes
+  the bits. Each substep the position moves at `driveStiffness` × distance,
+  capped by `driveSpeed` toward the active end and `driveReturn` toward
+  rest (stiffness 0: always at the cap), and never past the target.
+- **The runtime sends the held buttons before every frame's ticks**
+  (`Runtime::advance`, both guest and AOT builds; the simulator does the
+  same), so a flipper bound to a key moves in the frame the key is read,
+  with no guest call. A guest that wants a part under its own control sends
+  `drive` commands instead.
+- **A driven body hands its contact-point velocity to what it meets**: a
+  contact reads v + ω × (point − position) for a driven body, and the body
+  is immovable (no mass). `shapeX`/`shapeY` place the shape off the point it
+  turns about (a flipper's capsule beside its pivot). A circle meets a driven
+  body's exact shape, not its sample circles.
+- **A turning drive counts toward `maxTravel`** with the sweep of its
+  farthest point (drive speed × reach): a flipper swinging at 1500 °/s with a
+  52 px reach splits a 60 Hz tick into 6 substeps, so a ball cannot pass
+  through it.
+- Edges of a drive's input emit **`drive`** (speed 1) and **`release`**
+  (speed = the share of the stroke reached, a plunger's pull).
+- **A collider with `kick` adds that velocity along the contact normal** to a
+  body meeting it at `kickSpeed` or faster, at most once per `kickCooldown`,
+  and emits **`kick`** (a = collider, b = body, (x, y) contact, (nx, ny)
+  normal, speed = approach speed): bumpers, slingshots and targets.
+- **A zone with `toLayer`/`toMask` gives a body whose centre is inside it
+  that collision layer and mask**, checked every substep: a ramp's entrance
+  moves the ball to the ramp's colliders and its exit back. The `layer`
+  command sets them from a model; the `layer` query reads them.
+- **A world with `nudge` turns jolts of the tilt channel into impulses**: the
+  latest sample minus a slow average (`nudgeSmoothing`, 1/s), in the board
+  plane, past `nudgeThreshold` g and at most once per `nudgeCooldown`, gives
+  every awake body with mass −`nudge` × jolt px/s and emits **`nudge`**
+  (a = world, (nx, ny) the impulse direction, speed = jolt in g). Nudges work
+  with or without tilt gravity.
+
+## Contract index
+
+`contracts/spec/physics.ts` holds the numbers; the framework's
+`@pocketjs/framework/physics` and the diorama helpers write them by name.
+Keys past the base set, grouped by the object that reads them:
+
+| Object | Keys |
+|---|---|
+| World | `maxTravel`, `tilt`, `tiltGain`, `tiltDeadzone`, `tiltSmoothing`, `tiltMax`, `tiltAxisX/Y/Z`, `gravityZ`, `nudge`, `nudgeThreshold`, `nudgeCooldown`, `nudgeSmoothing` |
+| Body | `ballistic`, `altitude`, `vz`, `groundRestitution`, `groundFriction`, `groundDamping`, `topspin`, `magnus`, `topspinDamping`, `seekSpeed`, `seekAccel`, `seekTiltX/Y`, `seekMinX`, `seekMaxX`, `seekMinY`, `seekMaxY`, `drive`, `driveButtons`, `driveRest`, `driveActive`, `driveSpeed`, `driveReturn`, `driveStiffness`, `driveAngle`, `shapeX`, `shapeY` |
+| Collider | `ownerSpeed`, `top`, `cordKeep`, `kick`, `kickSpeed`, `kickCooldown` |
+| Zone | `pull`, `sinkRadius`, `sinkSpeed`, `landing`, `toLayer`, `toMask` |
+| Emitter | `minOpacity` (and `angle` as the starting angle) |
+
+| Table | Entries |
+|---|---|
+| Commands | `impulse`, `velocity`, `teleport`, `launch`, `hop`, `kick`, `grab`, `drag`, `release`, `press`, `settle`, `gravity`, `burst`, `stream`, `anchor`, `wake`, `listen`, `calibrate`, `tilt`, `input`, `tape`, `loft`, `park`, `seek`, `drive`, `bind`, `layer` |
+| Events | `land`, `hit`, `enter`, `leave`, `clear`, `overflow`, `sink`, `bounce`, `graze`, `kick`, `drive`, `release`, `nudge` |
+| Queries | `pick`, `x`, `y`, `angle`, `vx`, `vy`, `spin`, `speed`, `grounded`, `airborne`, `mode`, `particles`, `anchorX`, `anchorY`, `gravityX`, `gravityY`, `altitude`, `vz`, `topspin`, `layer` |
+| Input channels | `tilt` (three values, g), `buttons` (the host's button bits) |
+
+**Tables are append-only, and code names the generated constants, not the
+numbers.**
 
 ## Fixed behaviour
 
@@ -235,6 +382,9 @@ These constants are part of the contract, not parameters:
 | `carry` pointer smoothing | 41.6 /s |
 | Impact caps | squash kick 5.5 per contact, lean kick 172 °/s, dents below 0.035 ignored |
 | `anchor.free` grace | 0.15 s without floor contact |
+| Ballistic roll | a rebound under 5 % of the radius ends the bouncing |
+| Ballistic bounce inertia | thin shell, I = 2/3 m r² |
+| Graze lift | vz gains 0.3 of the horizontal speed the graze takes |
 
 ## The 3DS Pocket Nexus scene
 

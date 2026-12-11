@@ -186,7 +186,10 @@ export const UI_BINDING_PROFILES = {
   idf: { missingNumbers: "zero", nonnegative: "uint32", strings: "strict", buffers: "uint8Array" },
 } as const;
 
-export const UI_IDF_OPS = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,24,25,26,27,28,29,39,40,41,42,43] as const;
+// Ops 52..56 are the physics ops (capability ui.physics): the ESP-IDF runtime
+// archive installs the physics engine, so the IDF guest binds them when the
+// admitted plan enables the capability.
+export const UI_IDF_OPS = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,24,25,26,27,28,29,39,40,41,42,43,52,53,54,55,56] as const;
 
 export function validateUiOps(): void {
   const names = new Set<string>(), ids = new Set<number>();

@@ -275,6 +275,10 @@ impl Ui {
     pub fn register_image(&mut self, name: &str, texture: i32) {
         self.images.insert(name.into(), texture);
     }
+    /// The texture `register_image` bound to an image name.
+    pub fn image_texture(&self, name: &str) -> Option<i32> {
+        self.images.get(name).copied()
+    }
     pub fn set_image_asset(&mut self, node: NodeId, name: &str) {
         self.core
             .write()

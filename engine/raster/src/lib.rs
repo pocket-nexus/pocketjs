@@ -208,6 +208,14 @@ trait RenderTarget {
         let len = self.pixel_len();
         self.fill_opaque(0, len, 0, 0, 0);
     }
+
+    /// The stored pixels of the span of `len` pixels from `start`, for a
+    /// target stored as RGB565; `None` for other targets. Writing a pixel
+    /// `pack_rgb565` gave equals `blend` with that colour at full alpha.
+    #[inline]
+    fn rgb565_span(&mut self, _start: usize, _len: usize) -> Option<&mut [u16]> {
+        None
+    }
 }
 
 struct RgbaTarget<'a, const ARGB: bool> {
@@ -468,6 +476,11 @@ impl RenderTarget for Rgb565Target<'_> {
             blend_rgb565_pixel(pixel, r, g, b, a);
         }
     }
+
+    #[inline]
+    fn rgb565_span(&mut self, start: usize, len: usize) -> Option<&mut [u16]> {
+        Some(&mut self.pixels[start..start + len])
+    }
 }
 
 impl Rgb565WindowTarget<'_> {
@@ -548,6 +561,15 @@ impl RenderTarget for Rgb565WindowTarget<'_> {
             let (r, g, b, a) = channels(color);
             blend_rgb565_pixel(pixel, r, g, b, a);
         }
+    }
+
+    #[inline]
+    fn rgb565_span(&mut self, start: usize, len: usize) -> Option<&mut [u16]> {
+        if len == 0 {
+            return Some(&mut []);
+        }
+        let local = self.span_offset(start, len);
+        Some(&mut self.pixels[local..local + len])
     }
 }
 
@@ -2094,7 +2116,7 @@ fn tex_quad<T: RenderTarget>(
         let target: &mut dyn RenderTarget = target;
         if view.linear {
             with_fetch!(texels, fetch => tex_quad_linear(target, stride, &quad, fetch));
-        } else {
+        } else if !(identity && tex_quad_nearest_rgb565(target, stride, &quad, texels)) {
             with_fetch!(texels, fetch => tex_quad_nearest(target, stride, &quad, fetch));
         }
         return;
@@ -2190,6 +2212,114 @@ fn tex_quad_nearest<F: Fetch>(
         }
         band += count as i32;
     }
+}
+
+/// `tex_quad_nearest` without a modulate colour for an RGB565, RGBA8888 or
+/// T8 view into an RGB565 target, with no RGBA span per row: an RGB565 texel
+/// is its target pixel with red and blue exchanged (an unscaled quad copies
+/// each row's run of texels), an RGBA8888 texel is classified by its alpha
+/// as it is read, and a T8 texel looks up its palette entry's target pixel
+/// and alpha in a table built once per quad. An opaque texel stores the
+/// pixel `pack_rgb565` gives, a transparent one leaves the target and the
+/// others take `blend_rgb565_pixel`, so the pixels equal those of
+/// `tex_quad_nearest`. Returns false, having written nothing, for another
+/// target or format.
+fn tex_quad_nearest_rgb565(
+    target: &mut dyn RenderTarget,
+    stride: i32,
+    quad: &TexQuad,
+    texels: Texels<'_>,
+) -> bool {
+    let c = quad.clip;
+    let first = ((c.x1 - c.x0) as usize).min(SPAN);
+    if !matches!(
+        texels,
+        Texels::Rgb565(_) | Texels::Rgba8888(_) | Texels::Indexed(..)
+    ) || target.rgb565_span((c.y0 * stride + c.x0) as usize, first).is_none()
+    {
+        return false;
+    }
+    let rgb565_words = match texels {
+        Texels::Rgb565(bytes) => aligned_words(bytes),
+        _ => None,
+    };
+    let rgba_words = match texels {
+        Texels::Rgba8888(bytes) => aligned_words(bytes),
+        _ => None,
+    };
+    let mut pixel = [0u16; 256];
+    let mut alpha = [0u8; 256];
+    let mut palette_words = None;
+    if let Texels::Indexed(_, palette) = texels {
+        let words = aligned_words(palette);
+        for (index, (pixel, alpha)) in pixel.iter_mut().zip(alpha.iter_mut()).enumerate() {
+            let (r, g, b, a) = channels(texel32(palette, words, index));
+            *pixel = pack_rgb565(r, g, b);
+            *alpha = a as u8;
+        }
+        palette_words = words;
+    }
+    let (twf, thf) = (quad.width as f32, quad.height as f32);
+    let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
+    let width = quad.width as i32;
+    let mut columns = [0usize; SPAN];
+    let mut band = c.x0;
+    while band < c.x1 {
+        let count = ((c.x1 - band) as usize).min(SPAN);
+        for (index, tx) in columns[..count].iter_mut().enumerate() {
+            let u = quad.u(band + index as i32);
+            *tx = ((u * twf) as i32).clamp(0, tw_max) as usize;
+        }
+        // Consecutive texel columns: the quad samples its texture 1:1.
+        let contiguous = columns[..count].windows(2).all(|pair| pair[1] == pair[0] + 1);
+        for py in c.y0..c.y1 {
+            let v = quad.v(py);
+            let row = (((v * thf) as i32).clamp(0, th_max) * width) as usize;
+            let Some(span) = target.rgb565_span((py * stride + band) as usize, count) else {
+                continue;
+            };
+            match texels {
+                Texels::Rgb565(bytes) => {
+                    if let (true, Some(words)) = (contiguous, rgb565_words) {
+                        // An unscaled quad: the band's texels are one run of
+                        // the texture row, converted word by word.
+                        let source = &words[row + columns[0]..row + columns[0] + count];
+                        for (out, &word) in span.iter_mut().zip(source) {
+                            let texel = u16::from_le(word);
+                            *out = (texel << 11) | (texel & 0x07e0) | (texel >> 11);
+                        }
+                        continue;
+                    }
+                    for (out, &tx) in span.iter_mut().zip(&columns[..count]) {
+                        let texel = texel16(bytes, rgb565_words, row + tx);
+                        *out = (((texel & 0x1f) << 11) | (texel & 0x07e0) | (texel >> 11)) as u16;
+                    }
+                }
+                Texels::Rgba8888(bytes) => {
+                    for (out, &tx) in span.iter_mut().zip(&columns[..count]) {
+                        let (r, g, b, a) = channels(texel32(bytes, rgba_words, row + tx));
+                        blend_rgb565_pixel(out, r, g, b, a);
+                    }
+                }
+                Texels::Indexed(indices, palette) => {
+                    for (out, &tx) in span.iter_mut().zip(&columns[..count]) {
+                        let index = indices[row + tx] as usize;
+                        match alpha[index] {
+                            255 => *out = pixel[index],
+                            0 => {}
+                            a => {
+                                let (r, g, b, _) = channels(texel32(palette, palette_words, index));
+                                blend_rgb565_pixel(out, r, g, b, a as u32);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        band += count as i32;
+    }
+    true
 }
 
 fn tex_quad_linear<F: Fetch>(

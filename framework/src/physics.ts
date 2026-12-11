@@ -71,8 +71,10 @@ class Params {
     if (value !== undefined) this.values.push(key, typeof value === "boolean" ? (value ? 1 : 0) : value);
     return this;
   }
-  buffer(): ArrayBuffer {
-    return new Float64Array(this.values).buffer;
+  /** The pairs as little-endian f64 bytes, viewed as a Uint8Array: the
+   *  byte form every binding profile admits, ESP-IDF's included. */
+  buffer(): Uint8Array {
+    return new Uint8Array(new Float64Array(this.values).buffer);
   }
 }
 
@@ -587,7 +589,7 @@ export class World {
 }
 
 function apply(handle: number, cmd: number, ...args: number[]): void {
-  physicsOps().physicsApply(new Float64Array([handle, cmd, args.length, ...args]).buffer);
+  physicsOps().physicsApply(new Uint8Array(new Float64Array([handle, cmd, args.length, ...args]).buffer));
 }
 
 /** Add a handler to a set, counting it as a listener of `world`. */

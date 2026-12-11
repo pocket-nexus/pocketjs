@@ -27,6 +27,7 @@ export const DOC_NAV: DocSection[] = [
       { slug: "reactivity", title: "Reactivity" },
       { slug: "animation", title: "Animation" },
       { slug: "physics", title: "Physics" },
+      { slug: "diorama", title: "Dioramas" },
       { slug: "input-focus", title: "Input & focus" },
       { slug: "touch-gestures", title: "Touch & gestures" },
       { slug: "app-shell", title: "App shell & overlays" },

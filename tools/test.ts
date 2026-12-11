@@ -77,6 +77,7 @@ const SUITE: readonly Stage[] = [
       "tests/bundle.test.ts",
       "tests/package-admission.test.ts",
       "tests/idf-host-profile.test.ts",
+      "tests/idf-binding-profile.test.ts",
       "tests/idf-embed.test.ts",
       "tests/idf-incremental.test.ts",
       "tests/idf-release.test.ts",

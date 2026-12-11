@@ -37,6 +37,18 @@ struct Capture {
     transparent: Vec<u8>,
     auxiliary: Vec<u8>,
     damage: pocket_render::damage::DamageTracker<{ pocket_render::damage::DEFAULT_DAMAGE_REGIONS }>,
+    /// Row spans and pixels the incremental captures (mode 1) repainted since
+    /// `web_repaint_clear`, for test drivers that measure damage.
+    repaint_spans: Vec<(i32, i32)>,
+    repaint_area: u64,
+}
+fn repainted(spans: &mut Vec<(i32, i32)>, area: &mut u64, regions: &[DamageRect]) {
+    for r in regions {
+        if r.x1 > r.x0 && r.y1 > r.y0 {
+            spans.push((r.y0, r.y1));
+            *area += (r.x1 - r.x0) as u64 * (r.y1 - r.y0) as u64;
+        }
+    }
 }
 fn core_context(size: [u32; 2], density: u32, auxiliary: Option<[u32; 2]>) -> OpContext {
     let mut ui = Ui::new_with_raster_density(density);
@@ -44,7 +56,7 @@ fn core_context(size: [u32; 2], density: u32, auxiliary: Option<[u32; 2]>) -> Op
     if let Some([w, h]) = auxiliary {
         ui.create_auxiliary_surface(w as f32, h as f32);
     }
-    ui.set_physics(Box::new(pocket_physics::Physics::new()));
+    ui.set_physics(Box::new(pocket_diorama::Diorama::new()));
     let ops = OpContext::from_ui(ui);
     ops.set_physics_enabled(true).unwrap();
     ops
@@ -406,6 +418,34 @@ impl RenderResources for Auxiliary<'_> {
 /// Modes: 1 incremental, 2 premultiplied, 4 auxiliary; any other renders
 /// the opaque full frame.
 /// Captures use the same retained core as Runtime and keep their own buffers.
+/// Rows of the logical surface the incremental captures repainted since
+/// `web_repaint_clear`.
+#[no_mangle]
+pub extern "C" fn web_repaint_rows(h: &WasmHost) -> u32 {
+    let mut spans = h.capture.borrow().repaint_spans.clone();
+    spans.sort_unstable();
+    let (mut rows, mut end) = (0i32, i32::MIN);
+    for (y0, y1) in spans {
+        let start = y0.max(end);
+        if y1 > start {
+            rows += y1 - start;
+        }
+        end = end.max(y1);
+    }
+    rows as u32
+}
+/// Pixels the incremental captures repainted since `web_repaint_clear`
+/// (overlapping regions count twice).
+#[no_mangle]
+pub extern "C" fn web_repaint_area(h: &WasmHost) -> u32 {
+    h.capture.borrow().repaint_area.min(u32::MAX as u64) as u32
+}
+#[no_mangle]
+pub extern "C" fn web_repaint_clear(h: &WasmHost) {
+    let mut capture = h.capture.borrow_mut();
+    capture.repaint_spans.clear();
+    capture.repaint_area = 0;
+}
 #[no_mangle]
 pub extern "C" fn web_capture(h: &WasmHost, scale: u32, mode: u32) -> *const u8 {
     let result = (|| {
@@ -436,20 +476,23 @@ pub extern "C" fn web_capture(h: &WasmHost, scale: u32, mode: u32) -> *const u8 
             return Ok(capture.transparent.as_ptr());
         }
         resize(&mut capture.opaque, len)?;
-        let Capture { opaque, damage, .. } = &mut *capture;
+        let Capture { opaque, damage, repaint_spans, repaint_area, .. } = &mut *capture;
         if mode == 1 {
-            if pocket_raster::incremental::render_scaled_incremental(
+            match pocket_raster::incremental::render_scaled_incremental(
                 &c.ui,
                 words,
                 opaque,
                 scale,
                 damage,
                 pocket_render::damage::DamagePolicy::default(),
-            )
-            .is_err()
-            {
-                pocket_raster::render_scaled(&c.ui, words, opaque, scale);
-                damage.invalidate();
+            ) {
+                Ok(plan) => repainted(repaint_spans, repaint_area, plan.regions()),
+                Err(_) => {
+                    pocket_raster::render_scaled(&c.ui, words, opaque, scale);
+                    damage.invalidate();
+                    let [w, height] = size;
+                    repainted(repaint_spans, repaint_area, &[DamageRect::new(0, 0, w as i32, height as i32)]);
+                }
             }
         } else {
             pocket_raster::render_scaled(&c.ui, words, opaque, scale);

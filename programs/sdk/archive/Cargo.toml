@@ -23,10 +23,10 @@ external-runtime = []
 # pocket_raster_draw_op draws; without it renderer 0 is empty and the
 # function returns POCKET_STATUS_UNSUPPORTED.
 software-renderer = ["dep:pocket-raster"]
-# pocket_runtime_create installs pocket-physics, so ui.physics plans are
+# pocket_runtime_create installs pocket-diorama (over pocket-physics), so ui.physics plans are
 # admitted where the profile declares the capability. Archives that leave it
 # off do not link pocket-physics and report ops 52..56 unsupported.
-physics = ["dep:pocket-physics"]
+physics = ["dep:pocket-physics", "dep:pocket-diorama", "dep:pocketjs-core"]
 
 [dependencies]
 pocket-runtime = { workspace = true, default-features = true }
@@ -35,3 +35,5 @@ pocket-raster = { workspace = true, default-features = true, optional = true }
 pocket-render = { workspace = true, default-features = true }
 pocket-spec = { workspace = true, default-features = true }
 pocket-physics = { workspace = true, default-features = true, optional = true }
+pocket-diorama = { workspace = true, default-features = true, optional = true }
+pocketjs-core = { workspace = true, default-features = true, optional = true }

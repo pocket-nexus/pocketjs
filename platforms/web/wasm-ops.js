@@ -186,7 +186,7 @@ export function createWasmUiSync(wasm, options = {}) {
     layout(id){control();return withBytes(new Uint8Array(32),p=>{if(!ex.web_layout(handle,id,p))throw new Error(`Missing node ${id}`);return Array.from(new Float32Array(ex.memory.buffer,p,8));});},
     setLayoutMode(id,mode,x,y,w,h){control();ex.web_layout_mode(handle,id,mode,x,y,w,h);},
     drawHash(){control();return ex.web_draw_hash(handle,0);},drawHashAuxiliary(){control();return ex.web_draw_hash(handle,1);},
-    render(){return booted&&renderScale===1 ? present() : capture(1,0);},renderScaled(scale){return booted&&renderScale===scale ? present() : capture(scale,0);},renderIncremental(){return booted&&renderScale===1 ? present() : capture(1,1);},renderScaledIncremental(scale){return booted&&renderScale===scale ? present() : capture(scale,1);},
+    render(){return booted&&renderScale===1 ? present() : capture(1,0);},repaint(){if(!ex.web_repaint_rows)return null;const r={rows:ex.web_repaint_rows(handle),area:ex.web_repaint_area(handle)};ex.web_repaint_clear(handle);return r;},renderScaled(scale){return booted&&renderScale===scale ? present() : capture(scale,0);},renderIncremental(){return booted&&renderScale===1 ? present() : capture(1,1);},renderScaledIncremental(scale){return booted&&renderScale===scale ? present() : capture(scale,1);},
     renderPremultiplied(scale=1){return capture(scale,2);},renderAuxiliary(){if(!auxiliary)throw new Error("No auxiliary display");return capture(1,4);},
   };
   return api;

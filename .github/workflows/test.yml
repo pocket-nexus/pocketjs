@@ -118,6 +118,21 @@ jobs:
           cargo test --locked --manifest-path Cargo.toml -p pocket-native-program -p pocket-archive -p pocket-gles -p pocket-gles1 -p pocket-gles2
           cargo test --locked --manifest-path Cargo.toml -p microts --features runtime
           cargo check --locked --manifest-path Cargo.toml -p pocket-web-wgpu --target wasm32-unknown-unknown
+      # The ESP-IDF display adapter against FreeRTOS and esp_lcd stand-ins
+      # (tests/esp-idf/host): budgets, waits, staged presentation behind the
+      # panel's scan. esp-idf.yml builds the same tests with CMake on demand.
+      - name: ESP-IDF display adapter host tests
+        run: |
+          mkdir -p .pocket-build/display-host
+          for test in display display_staged; do
+            cc -O1 -Wall -Wextra -Werror -D_GNU_SOURCE \
+              -I tests/esp-idf/host/include -I contracts/generated \
+              -I platforms/esp-idf/pocket_display_esp_lcd/include \
+              tests/esp-idf/host/$test.c tests/esp-idf/host/alloc.c \
+              platforms/esp-idf/pocket_display_esp_lcd/src/display.c \
+              -lpthread -o .pocket-build/display-host/$test
+            .pocket-build/display-host/$test
+          done
       - name: Portable text wasm
         run: bun tools/text-wasm.ts
       - name: Compiled GBA presentation against its exported profile

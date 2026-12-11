@@ -201,6 +201,11 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
   "model/tasks": { file: "framework/src/model-tasks.ts" },
   "model/animation": { file: "framework/src/model-animation.ts" },
   physics: { file: "framework/src/physics.ts", aliases: TWINS },
+  // Dioramas: tapes for the native diorama engine, in the compiled model
+  // subset, and the guest-side pump (contracts/spec/diorama.ts).
+  diorama: { file: "framework/src/diorama/diorama.ts", aliases: TWINS },
+  "diorama/constants": { file: "framework/src/diorama/constants.ts", aliases: TWINS },
+  "diorama/host": { file: "framework/src/diorama/host.ts", aliases: TWINS },
   game2d: { file: { solid: "framework/src/game2d/index.ts" }, npmFile: "framework/src/game2d/index.ts" },
   // PocketUI: semantic parts, themes that paint and arrange them (docs/POCKETUI.md). Solid only.
   ui: { file: { solid: "framework/src/pocketui/index.ts" }, npmFile: "framework/src/pocketui/index.ts" },
