@@ -1499,6 +1499,67 @@ impl Ui {
         true
     }
 
+    /// A texture of `w × h` zeroed texels in `psm` (PSM_5650, PSM_4444 or
+    /// PSM_8888; power-of-two sides), for pixels a program writes later with
+    /// [`Ui::with_texture_pixels`]. -1 on a bad size or format, or when the
+    /// arena has no room.
+    pub fn create_texture(&mut self, w: u32, h: u32, psm: u32) -> i32 {
+        let bpp = match psm {
+            spec::psm::PSM_5650 | spec::psm::PSM_4444 => 2usize,
+            spec::psm::PSM_8888 => 4usize,
+            _ => return -1,
+        };
+        let pow2 = |v: u32| v > 0 && v <= spec::TEX_MAX_DIM && v & (v - 1) == 0;
+        if !pow2(w) || !pow2(h) {
+            return -1;
+        }
+        let byte_len = w as usize * h as usize * bpp;
+        let Some(chunks) = try_zeroed_aligned(byte_len) else {
+            return -1;
+        };
+        let tex = Texture {
+            data: core::cell::OnceCell::from(chunks),
+            source: None,
+            used: core::cell::Cell::new(0),
+            byte_len,
+            w,
+            h,
+            psm,
+            palette: None,
+            linear: false,
+            revision: 0,
+        };
+        let handle = tex_alloc(&mut self.textures, &mut self.tex_free, tex);
+        if handle >= 0 {
+            self.bump_raster_revision();
+        }
+        handle
+    }
+
+    /// Call `write(pixels, w, h, psm)` on the bytes of a live non-T8
+    /// texture, in place, and record the change as an in-place update (the
+    /// damage tracker repaints the draws of that texture). None, without a
+    /// call, for stale handles, T8 textures or pixels that cannot be decoded.
+    pub fn with_texture_pixels<R>(
+        &mut self,
+        handle: i32,
+        write: impl FnOnce(&mut [u8], u32, u32, u32) -> R,
+    ) -> Option<R> {
+        let slot = tex_resolve(&self.textures, handle)?;
+        let tex = self.textures[slot as usize].tex.as_mut()?;
+        if tex.psm == spec::psm::PSM_T8 {
+            return None;
+        }
+        let (w, h, psm, byte_len) = (tex.w, tex.h, tex.psm, tex.byte_len);
+        let data = tex.data_mut()?;
+        // SAFETY: the Vec<u128> owns at least byte_len initialized bytes.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(data.as_mut_ptr() as *mut u8, byte_len) };
+        let result = write(bytes, w, h, psm);
+        tex.revision = tex.revision.wrapping_add(1);
+        self.bump_texture_content();
+        Some(result)
+    }
+
     /// Overwrite the rectangle `x, y, w, h` of a live non-T8 texture IN PLACE
     /// with `pixels`, `w * h` texels in the texture's own format, rows packed
     /// (a host's camera or video plane: the handle and its image bindings
@@ -2169,7 +2230,9 @@ impl Ui {
         }
         self.anims.publish_completions();
         self.tick_timelines();
-        if let Some(physics) = self.physics.as_mut().filter(|physics| !physics.is_idle()) {
+        let stepping = self.physics.as_ref().is_some_and(|physics| !physics.is_idle());
+        let presenting = stepping || self.physics.as_ref().is_some_and(|physics| physics.has_scene());
+        if stepping {
             // Anchors and node colliders read layout, so it must be current.
             if self.layout.needs() {
                 layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
@@ -2186,7 +2249,17 @@ impl Ui {
                 }
             }
             let aux_root = self.auxiliary.as_ref().map_or(0, |auxiliary| auxiliary.root);
-            physics.step(self.dt, &mut self.tree, aux_root);
+            if let Some(physics) = self.physics.as_mut() {
+                physics.step(self.dt, &mut self.tree, aux_root);
+            }
+        }
+        if presenting {
+            // The engine poses and repaints what it owns through the Ui's own
+            // methods; it is out of the Ui for the call.
+            if let Some(mut physics) = self.physics.take() {
+                physics.present(self);
+                self.physics = Some(physics);
+            }
         }
         if self.layout.needs() {
             layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
@@ -2234,6 +2307,48 @@ impl Ui {
             Some(physics) => physics.take_events(out),
             None => out.clear(),
         }
+    }
+
+    /// One sample of a native input channel (`PHYSICS_INPUT`), from the
+    /// host program between ticks. No-op without an installed engine.
+    pub fn physics_input(&mut self, channel: u32, values: &[f32]) {
+        if let Some(physics) = self.physics.as_mut() {
+            physics.input(channel, values);
+        }
+    }
+
+    /// Move the host feedback records the engine queued into `out`
+    /// (`DIORAMA_FEEDBACK_WORDS` f32 each); `out` is empty without an engine.
+    pub fn physics_take_feedback(&mut self, out: &mut Vec<f32>) {
+        match self.physics.as_mut() {
+            Some(physics) => physics.take_feedback(out),
+            None => out.clear(),
+        }
+    }
+
+    /// Write one prop of a node's physics layer (`Node::physics_values`).
+    /// For engines that pose nodes from [`Physics::present`].
+    pub fn set_physics_value(&mut self, id: i32, prop: u8, value: f32) {
+        if let Some(node) = self.tree.get_mut(id) {
+            tree::Node::put_entry(&mut node.physics_values, prop, value.to_bits());
+        }
+    }
+
+    /// Clear a node's physics layer: it shows its styled pose again.
+    pub fn clear_physics_values(&mut self, id: i32) {
+        if let Some(node) = self.tree.get_mut(id) {
+            node.physics_values.clear();
+        }
+    }
+
+    /// The first child of `id`, or 0 for a leaf or a stale id.
+    pub fn first_child(&self, id: i32) -> i32 {
+        self.tree.get(id).and_then(|node| node.children.first().copied()).unwrap_or(0)
+    }
+
+    /// Seconds one `tick()` advances.
+    pub fn tick_seconds(&self) -> f32 {
+        self.dt
     }
 
     /// Whether `physicsEvents()` would return records.

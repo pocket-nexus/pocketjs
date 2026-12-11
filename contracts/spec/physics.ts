@@ -167,7 +167,8 @@ export const PHYSICS_KEY = {
   viewOffsetY: 6, //    [0]
   x: 7, //              initial / static position [0]
   y: 8, //              [0]
-  angle: 9, //          initial angle, degrees [0]
+  angle: 9, //          initial angle, degrees [0]; emitters: the angle every
+  //                    particle starts at [random]
   shape: 10, //         PHYSICS_SHAPE [none]
   radius: 11, //        circle radius; chain thickness [0]
   halfWidth: 12, //     box half extents [0]
@@ -280,6 +281,104 @@ export const PHYSICS_KEY = {
   //                    not grabbed, no floor contact for 0.15 s [0]
   // -- collider, continued ----------------------------------------------------
   ownerSpeed: 100, //   impact speed below which the owner is left alone [0]
+  // -- world, continued -------------------------------------------------------
+  maxTravel: 101, //    px a body may move in one substep. A tick whose fastest
+  //                    awake body would move farther runs more substeps, up to
+  //                    PHYSICS_MAX_SUBSTEPS; 0 = off [0]
+  tilt: 102, //         1 = gravity follows the tilt input channel
+  //                    (PHYSICS_INPUT.tilt) every tick [0]
+  tiltGain: 103, //     px/s² of gravity per g of tilt in the board plane [900]
+  tiltDeadzone: 104, // g of in-plane tilt mapped to zero gravity; above it the
+  //                    tilt is reduced by this amount [0.02]
+  tiltSmoothing: 105, // low-pass rate of the tilt sample, 1/s; 0 = none [12]
+  tiltMax: 106, //      |gravity| clamp, px/s² [2400]
+  tiltAxisX: 107, //    input axis (1, 2, 3; negative = reversed) that is the
+  //                    board x axis (right) [1]
+  tiltAxisY: 108, //    the board y axis (down) [2]
+  tiltAxisZ: 109, //    the board z axis (out of the screen) [3]
+  // -- zone, continued --------------------------------------------------------
+  pull: 110, //         px/s² toward the zone centre for a body whose centre is
+  //                    inside the zone [0]
+  sinkRadius: 111, //   a body whose centre comes within this distance of the
+  //                    zone centre slower than sinkSpeed is captured: it parks
+  //                    where it is and the zone emits `sink`; 0 = never [0]
+  sinkSpeed: 112, //    px/s [1e9]
+  // -- heights (2.5D): world, body, collider, zone ------------------------------
+  gravityZ: 113, //     world: downward acceleration of body heights, units/s² [0]
+  ballistic: 114, //    body: 1 = the body has a height above a ground plane at 0:
+  //                    it falls under gravityZ, bounces on the ground, passes over
+  //                    colliders lower than it and reports `bounce` [0]
+  altitude: 115, //     body: initial height of the centre [radius]; diorama
+  //                    actors: height of the drawn point above the followed one
+  vz: 116, //           body: initial vertical velocity, units/s, up positive [0]
+  groundRestitution: 117, // body: share of the vertical speed a bounce returns [0.7]
+  groundFriction: 118, // body: Coulomb coefficient of a bounce's slip [0.4]
+  groundDamping: 119, // body: horizontal speed lost per second while it rolls [0.6]
+  topspin: 120, //      body: initial spin about the horizontal axis across its
+  //                    motion, degrees/s, positive = the top turns forward [0]
+  magnus: 121, //       body: downward acceleration per (rad/s of topspin ×
+  //                    unit/s of horizontal speed) in flight [0]
+  topspinDamping: 122, // body: topspin lost per second [0]
+  top: 123, //          collider: height of its top edge; a ballistic body whose
+  //                    bottom is above it passes over, one whose centre is above
+  //                    it grazes it [0 = unbounded]
+  cordKeep: 124, //     collider: share of the horizontal speed a grazing body
+  //                    keeps [0.6]
+  landing: 125, //      zone: priority as a `bounce` landing zone; the highest
+  //                    one containing the bounce is reported [0 = none]
+  seekSpeed: 126, //    body: top speed toward the `seek` target, units/s [0 = off]
+  seekAccel: 127, //    body: acceleration limit of the seek, units/s² [1e9]
+  seekTiltX: 128, //    body: units the seek target moves per unit of world
+  seekTiltY: 129, //    gravity x / y (tilt gravity) [0]
+  seekMinX: 130, //     body: bounds of the effective seek target [-1e9]
+  seekMaxX: 131, //     [1e9]
+  seekMinY: 132, //     [-1e9]
+  seekMaxY: 133, //     [1e9]
+  // -- emitter, continued -----------------------------------------------------
+  minOpacity: 134, //   opacity of a dead particle and least opacity of a live
+  //                    one: above 0 every pool node keeps its draw operation,
+  //                    so a burst repaints the particles' boxes and never the
+  //                    whole screen of a presenter that diffs draw lists. Use
+  //                    the constant scale curve and an `angle` with no spin:
+  //                    scale 0 drops the draw, a turned image draws as other
+  //                    operations [0]
+  // -- body, drive --------------------------------------------------------------
+  drive: 135, //        PHYSICS_DRIVE: the body is moved by its drive, not by
+  //                    forces: a kinematic part (a flipper, a plunger) that
+  //                    hands its contact-point velocity to the bodies it
+  //                    meets [none]
+  driveButtons: 136, // bits of the buttons input channel (PHYSICS_INPUT.
+  //                    buttons) that push the drive to its active end, read
+  //                    natively before every tick [0]
+  driveRest: 137, //    rest position: degrees (turn) or px along the slide
+  //                    axis from the creation position (slide) [turn: the
+  //                    initial angle; slide: 0]
+  driveActive: 138, //  active position, same units [driveRest]
+  driveSpeed: 139, //   fastest motion toward the active end, deg/s or px/s [1000]
+  driveReturn: 140, //  fastest motion back to rest [driveSpeed]
+  driveStiffness: 141, // speed = stiffness × distance to the target, capped by
+  //                    the speed above, 1/s; 0 = always at the cap [0]
+  driveAngle: 142, //   slide axis, degrees (0 = +x, 90 = +y) [0]
+  // -- collider, kick ---------------------------------------------------------
+  kick: 143, //         px/s added along the contact normal to a body that
+  //                    meets the collider at kickSpeed or faster [0]
+  kickSpeed: 144, //    approach speed that fires the kick, px/s [0 = any
+  //                    approaching contact]
+  kickCooldown: 145, // seconds before the collider kicks again [0.1]
+  // -- zone, continued --------------------------------------------------------
+  toLayer: 146, //      a body whose centre enters the zone takes this
+  //                    collision layer [unchanged]
+  toMask: 147, //       ... and this mask [unchanged]
+  // -- world, nudge -------------------------------------------------------------
+  nudge: 148, //        px/s of impulse per g of jolt the tilt input reports
+  //                    (the sample minus its slow average, in the board
+  //                    plane), given to every awake free body; 0 = off [0]
+  nudgeThreshold: 149, // g of jolt that counts as a nudge [0.35]
+  nudgeCooldown: 150, // seconds between two nudges [0.3]
+  nudgeSmoothing: 151, // rate of the slow average, 1/s [3]
+  // -- body, continued --------------------------------------------------------
+  shapeX: 152, //       centre of the shape in the body frame, px from the
+  shapeY: 153, //       body position, which a turn drive turns about [0]
 } as const;
 
 /**
@@ -322,6 +421,23 @@ export const PHYSICS_CMD = {
   //               rest angle
   wake: 16, //     () start integrating a parked body in place
   listen: 17, //   (on) world: record events while on [on]
+  calibrate: 18, // () world: the current tilt sample becomes level; without
+  //               a sample, the next one does
+  tilt: 19, //     (on) world: gravity follows the tilt channel while on
+  input: 20, //    (channel, v0, v1, v2) on handle 0: one sample of a native
+  //               input channel (PHYSICS_INPUT), sent by the host program
+  tape: 21, //     () on handle 0, as the first record: the rest of the buffer
+  //               is a diorama tape (contracts/spec/diorama.ts)
+  loft: 22, //     (z, vz, topspin°/s) a ballistic body's height state; NaN
+  //               keeps a value; wakes the body
+  park: 23, //     () stop a body where it is (velocities, vz and topspin 0)
+  //               until a motion command
+  seek: 24, //     (x, y) move toward a point at seekSpeed, arriving at rest;
+  //               NaN x stops seeking
+  drive: 25, //    (on) body: hold the drive at its active end while on, as
+  //               its buttons do; the two combine with OR
+  bind: 26, //     (buttons) body: the input bits that push its drive
+  layer: 27, //    (layer, mask) body: collision layer and mask
 } as const;
 
 /** Event record: [type, a, b, x, y, nx, ny, speed]. */
@@ -350,6 +466,31 @@ export const PHYSICS_EVENT = {
   /** Records dropped this tick past PHYSICS_EVENT_MAX or the backlog; speed =
    *  the count. */
   overflow: 6,
+  /** A zone's sink captured a body, which is now parked. a = zone, b = body,
+   *  (x, y) the body's position, (nx, ny) the zone centre, speed = the body's
+   *  speed at capture. */
+  sink: 7,
+  /** A ballistic body came down on the ground. a = body, b = the landing zone
+   *  of highest `landing` priority containing the point (0 = none), (x, y)
+   *  where it touched, (nx, ny) its horizontal velocity after the bounce,
+   *  speed = the vertical speed it came down at. */
+  bounce: 8,
+  /** A ballistic body grazed the top of a collider with `top` and passed over
+   *  it, slowed. a = body, b = collider, (x, y) its position, nx = its
+   *  height, speed = its horizontal speed before. */
+  graze: 9,
+  /** A collider's kick fired. a = collider, b = body, (x, y) contact point,
+   *  (nx, ny) normal toward the body, speed = approach speed. */
+  kick: 10,
+  /** A drive turned on (buttons or the `drive` command). a = body, (x, y)
+   *  position, speed = 1. */
+  drive: 11,
+  /** A drive turned off. a = body, (x, y) position, speed = the share of the
+   *  stroke from rest it had reached, 0..1 (a plunger's pull). */
+  release: 12,
+  /** The tilt input jolted past nudgeThreshold. a = world, (nx, ny) the unit
+   *  direction of the impulse the bodies got, speed = the jolt in g. */
+  nudge: 13,
 } as const;
 
 /** `physicsQuery(query, handle, a, b, c, d)`. */
@@ -379,7 +520,41 @@ export const PHYSICS_QUERY = {
    *  first view for a layout anchor. NaN until the layout is known. */
   anchorX: 13,
   anchorY: 14,
+  /** World gravity, px/s², as the last tick applied it (tilt included). */
+  gravityX: 15,
+  gravityY: 16,
+  /** A ballistic body's height, vertical velocity and topspin (degrees/s). */
+  altitude: 17,
+  vz: 18,
+  topspin: 19,
+  /** A body's collision layer bits (a layer zone or the layer command
+   *  changes them). */
+  layer: 20,
 } as const;
+
+/** Native input channels (`input` command, `Ui::physics_input`). */
+export const PHYSICS_INPUT = {
+  /** Acceleration in g, three values in the board's sensor axes (mapped by
+   *  tiltAxisX/Y/Z). At rest it points away from the ground. */
+  tilt: 1,
+  /** Held buttons, one value: the host's button bits (spec.ts BTN). The
+   *  runtime sends it before every frame's ticks; drives read it. */
+  buttons: 2,
+} as const;
+
+/** `drive` values. */
+export const PHYSICS_DRIVE = {
+  none: 0,
+  /** The body turns about its position between driveRest and driveActive
+   *  degrees; its shape sits at (shapeX, shapeY) in the body frame. */
+  turn: 1,
+  /** The body slides along driveAngle between driveRest and driveActive px
+   *  from its creation position. */
+  slide: 2,
+} as const;
+
+/** Most substeps one tick runs when `maxTravel` adds them. */
+export const PHYSICS_MAX_SUBSTEPS = 16;
 
 /** Per-body view limit, emitter pool limit, chain vertex limit, emitter
  *  texture limit. Creation past a limit is refused (handle 0). */

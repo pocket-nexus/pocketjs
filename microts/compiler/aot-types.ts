@@ -83,6 +83,8 @@ export function createTypeEnvironment(files: Map<string, string>, entry = files.
       "@pocketjs/framework/solid/std": [resolve(base, "framework/src/std-microts.ts")],
       "@pocketjs/framework/solid/lifecycle": [resolve(base, "framework/src/lifecycle.ts")],
       "@pocketjs/framework/input": [resolve(base, "framework/src/input-api.ts")],
+      "@pocketjs/framework/diorama": [resolve(base, "framework/src/diorama/diorama.ts")],
+      "@pocketjs/framework/diorama/constants": [resolve(base, "framework/src/diorama/constants.ts")],
       "@pocketjs/framework/vue-vapor/components": [resolve(base, "framework/src/components-vue-vapor.ts")],
       "@pocketjs/framework/vue-vapor/std": [resolve(base, "framework/src/std-microts.ts")],
     },

@@ -36,6 +36,20 @@ bun tools/packaging/esp-idf/native.ts --target esp32c3
 bun tools/packaging/esp-idf/native.ts --target esp32c6
 ```
 
+The archive is built with the `physics` feature of `pocket-archive`: every
+runtime `pocket_runtime_create` returns has the diorama engine (`ui.physics`,
+[Physics](/docs/physics/), [Dioramas](/docs/diorama/)) installed. Its two
+native ports are declared in `pocket/physics.h`:
+`pocket_runtime_physics_input(runtime, POCKET_PHYSICS_INPUT_TILT, xyz, 3)`
+sends an accelerometer sample between ticks, and
+`pocket_runtime_physics_feedback(runtime, out, capacity)` takes the motor and
+tone records the engine's feedback rules queued, four floats each. Neither
+crosses the guest. The QuickJS guest binds the physics ops 52–56 (the IDF
+binding profile, `UI_IDF_OPS` in `contracts/spec/ui-ops.ts`) when the admitted
+plan enables `ui.physics`; like every byte argument of that profile, their
+records must be a `Uint8Array`, which `@pocketjs/framework/physics` and the
+diorama pump pass.
+
 The P4 command uses the pinned RISC-V compiler. S3 requires the supplied Xtensa
 compiler. The output is `libpocket_idf_runtime.a` under
 `platforms/esp-idf/pocket_runtime/lib/<target>/`, beside its receipt.

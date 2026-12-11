@@ -27,3 +27,4 @@ log = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 pocketjs-core = { workspace = true, default-features = true }
+pocket-diorama = { workspace = true, default-features = true }

@@ -33,6 +33,8 @@ import { unpack } from "../../framework/compiler/pak.ts";
 import type { AxisDelta } from "../../framework/src/relative-axis.ts";
 import type { MotionState } from "../../framework/src/motion.ts";
 import { missingHostWasm } from "../../tools/wasm.ts";
+import { PHYSICS_CMD, PHYSICS_INPUT } from "../../contracts/spec/physics.ts";
+import { UI_IDF_OPS, UI_OPS } from "../../contracts/spec/ui-ops.ts";
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url))); // PocketJS/
 const DIST = join(ROOT, "dist/");
@@ -338,6 +340,37 @@ export interface BundleOptions {
   /** Host-flavored op extensions (appTable/appLaunch, …), installed on the ui
    *  namespace before the bundle evaluates — bootWorld's `mutateOps`. */
   ops?: (ops: Record<string, unknown>) => void;
+  /** The guest binding profile to present (contracts/spec/ui-ops.ts).
+   *  `idf` binds only UI_IDF_OPS and rejects a byte argument that is not a
+   *  Uint8Array, as the ESP-IDF QuickJS guest does. Default `canonical`. */
+  binding?: "canonical" | "idf";
+}
+
+/** The ui namespace an ESP-IDF guest sees: the ops outside UI_IDF_OPS are
+ *  absent and byte arguments must be Uint8Array views. */
+function idfNamespace(ops: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = Object.create(Object.getPrototypeOf(ops));
+  for (const key of Object.getOwnPropertyNames(ops)) {
+    Object.defineProperty(out, key, Object.getOwnPropertyDescriptor(ops, key)!);
+  }
+  const bound = new Set<number>(UI_IDF_OPS);
+  for (const op of UI_OPS) {
+    if (op.id === null || !(op.name in out)) continue;
+    if (!bound.has(op.id)) {
+      delete out[op.name];
+      continue;
+    }
+    const bytes = op.args.flatMap((arg, i) => (arg.kind === "bytes" ? [i] : []));
+    const original = out[op.name];
+    if (!bytes.length || typeof original !== "function") continue;
+    out[op.name] = (...args: unknown[]) => {
+      for (const i of bytes) {
+        if (!(args[i] instanceof Uint8Array)) throw new TypeError("expected Uint8Array");
+      }
+      return (original as (...a: unknown[]) => unknown).apply(ops, args);
+    };
+  }
+  return out;
 }
 
 /** A guest exception: thrown while the bundle evaluated (`boot`) or inside a frame. */
@@ -377,6 +410,8 @@ export interface StepInput {
   text?: readonly SimTextEvent[];
   /** The frame's pointer (capability input.pointer), as a desktop host reports it: where it is, the buttons held, and the frame's wheel or trackpad scrolling in logical px. Absent: the host reports no pointer this frame. */
   pointer?: SimPointer;
+  /** An accelerometer sample in g (x, y, z), sent to the physics engine's tilt channel before the frame's ticks, as a host program sends its sensor (`pocket_runtime_physics_input`). Absent: no sample this frame. */
+  tilt?: readonly [number, number, number];
 }
 
 /** A mouse or trackpad pointer, in logical pixels of the surface it is on. */
@@ -463,10 +498,21 @@ export interface BundleWorld {
   step(input?: StepInput): boolean;
   /** What a surface shows now. */
   pixels(surface?: SimSurface): SimPixels;
+  /** What the primary surface shows now, rendered incrementally: only the
+   *  damage the core's tracker plans since the last incremental render
+   *  (the regions a board repaints) is repainted. */
+  pixelsIncremental(): SimPixels;
+  /** The rows and pixels the incremental renders repainted since the last
+   *  call, or null from a core without the measure. */
+  repaint(): { rows: number; area: number } | null;
   /** The retained tree under a surface's root, with each node's box. */
   tree(surface?: SimSurface): SimNode | null;
   /** A live-viewport host's window takes a new logical size (display.viewport.live): the core lays out at it and the guest's resize hook runs, as the browser host does it. */
   resize(width: number, height: number): void;
+  /** `physicsQuery` against the core, for test drivers that read a body's state (ui.physics); 0 without the capability. */
+  physicsQuery(query: number, handle: number, a?: number, b?: number, c?: number, d?: number): number;
+  /** `physicsApply` against the core, for test drivers that set up a state (a ball placed for a shot); a no-op without ui.physics. */
+  physicsApply(records: ArrayBuffer | Uint8Array): void;
 }
 
 const NODE_TYPE_NAMES = ["view", "text", "image", "surface"] as const;
@@ -559,8 +605,8 @@ export async function bootBundle(options: BundleOptions): Promise<BundleWorld> {
     }
     fonts.sort((a, b) => a.slot - b.slot);
   }
-  g.ui = wasm.ops;
   options.ops?.(wasm.ops as unknown as Record<string, unknown>);
+  g.ui = options.binding === "idf" ? idfNamespace(wasm.ops as unknown as Record<string, unknown>) : wasm.ops;
   g.__pak = pak;
   g.frame = undefined;
   g.offload = undefined;
@@ -660,6 +706,14 @@ export async function bootBundle(options: BundleOptions): Promise<BundleWorld> {
             ? { surface: input.pointer.surface === "auxiliary" ? 1 : 0, x: input.pointer.x, y: input.pointer.y, buttons: input.pointer.buttons ?? 0, scrollX: input.pointer.scrollX ?? 0, scrollY: input.pointer.scrollY ?? 0 }
             : null;
           appFrame(input.buttons ?? 0, input.analog ?? 0x8080, touches, hitFacts(touches), touches?.map(() => surface), undefined, undefined, undefined, packTextEvents(input.text), pointer);
+          const apply = (wasm.ops as unknown as { physicsApply?: (records: ArrayBuffer) => void }).physicsApply;
+          if (input.tilt) {
+            // PHYSICS_CMD.input on handle 0: [channel tilt = 1, x, y, z].
+            apply?.(new Float64Array([0, 20, 4, 1, input.tilt[0], input.tilt[1], input.tilt[2]]).buffer);
+          }
+          // The held buttons reach the physics engine's drives before the
+          // ticks, as the native runtime sends them (engine/runtime).
+          apply?.(new Float64Array([0, PHYSICS_CMD.input, 2, PHYSICS_INPUT.buttons, input.buttons ?? 0]).buffer);
           for (let t = 0; t < ticksPerFrame; t++) wasm.tick();
           for (const armed of armedCaptures) {
             if (armed === 1) wasm.drawHashAuxiliary?.();
@@ -686,6 +740,13 @@ export async function bootBundle(options: BundleOptions): Promise<BundleWorld> {
         rgba: (density === 1 ? wasm.render() : wasm.renderScaled(density)).slice(),
       };
     },
+    pixelsIncremental() {
+      const w = wasm as unknown as { renderIncremental(): Uint8Array };
+      return { width: ops.__viewport.w, height: ops.__viewport.h, rgba: w.renderIncremental().slice() };
+    },
+    repaint() {
+      return (wasm as unknown as { repaint?: () => { rows: number; area: number } | null }).repaint?.() ?? null;
+    },
     resize(width, height) {
       if (failure) return;
       (wasm as unknown as { resizeViewport(w: number, h: number): void }).resizeViewport(width, height);
@@ -694,6 +755,14 @@ export async function bootBundle(options: BundleOptions): Promise<BundleWorld> {
       } catch (error) {
         failure = failureOf(error, "frame", frames);
       }
+    },
+    physicsApply(records) {
+      const ops = wasm.ops as unknown as { physicsApply?: (r: ArrayBuffer | Uint8Array) => void };
+      ops.physicsApply?.(records);
+    },
+    physicsQuery(query, handle, a = 0, b = 0, c = 0, d = 0) {
+      const ops = wasm.ops as unknown as { physicsQuery?: (q: number, h: number, a: number, b: number, c: number, d: number) => number };
+      return ops.physicsQuery?.(query, handle, a, b, c, d) ?? 0;
     },
     tree(which = "primary") {
       const auxiliary = which === "auxiliary";

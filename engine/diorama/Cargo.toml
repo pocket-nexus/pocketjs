@@ -1,0 +1,22 @@
+# pocket-diorama — baked scenes and natively driven actors on top of
+# pocket-physics (contracts/spec/diorama.ts). `Diorama` implements the core's
+# `Physics` trait by wrapping `pocket_physics::Physics`, so a program that
+# admits ui.physics installs it in place of the plain engine. Not published.
+[package]
+name = "pocket-diorama"
+edition = "2021"
+publish = false
+description = "Baked plates, frame-set actors, sphere impostors and feedback rules for PocketJS ui.physics"
+
+version.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pocketjs-core = { workspace = true, default-features = true }
+pocket-physics = { workspace = true, default-features = true }
+
+[dev-dependencies]
+pocket-raster = { workspace = true, default-features = true }
+pocket-render = { workspace = true }

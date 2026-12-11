@@ -151,6 +151,9 @@
     "./model/tasks": "./framework/src/model-tasks.ts",
     "./model/animation": "./framework/src/model-animation.ts",
     "./physics": "./framework/src/physics.ts",
+    "./diorama": "./framework/src/diorama/diorama.ts",
+    "./diorama/constants": "./framework/src/diorama/constants.ts",
+    "./diorama/host": "./framework/src/diorama/host.ts",
     "./game2d": "./framework/src/game2d/index.ts",
     "./ui": "./framework/src/pocketui/index.ts",
     "./solid": "./framework/src/index.ts",
@@ -180,7 +183,10 @@
     "./vue-vapor/input": "./framework/src/input-api-vue-vapor.ts",
     "./vue-vapor/kinetics": "./framework/src/kinetics.vue-vapor.ts",
     "./vue-vapor/renderer": "./framework/src/renderer-vue-vapor.ts",
-    "./vue-vapor/physics": "./framework/src/physics.ts"
+    "./vue-vapor/physics": "./framework/src/physics.ts",
+    "./vue-vapor/diorama": "./framework/src/diorama/diorama.ts",
+    "./vue-vapor/diorama/constants": "./framework/src/diorama/constants.ts",
+    "./vue-vapor/diorama/host": "./framework/src/diorama/host.ts"
   },
   "description": "Bringing modern JavaScript UI everywhere: an open-source native UI runtime with SolidJS built in by default and an open Adapter SDK for bringing modern JavaScript frameworks to devices of all shapes, sizes, and capabilities.",
   "scripts": {
