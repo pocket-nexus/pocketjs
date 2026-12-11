@@ -1,0 +1,10 @@
+version: "0.1.0"
+description: Dual-core software lane renderer for multi-core ESP-IDF targets
+license: MIT
+repository: https://github.com/pocket-nexus/pocketjs
+targets:
+  - esp32s3
+  - esp32p4
+dependencies:
+  idf: ">=6.0,<6.3"
+  pocket-nexus/pocket_runtime: "0.1.0"

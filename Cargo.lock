@@ -2107,6 +2107,7 @@ dependencies = [
  "pocket-archive",
  "pocket-drivers",
  "pocket-package",
+ "pocket-raster",
  "pocket-render-esp-ppa",
  "pocket-runtime",
  "pocket-spec",

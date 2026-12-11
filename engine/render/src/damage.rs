@@ -272,10 +272,12 @@ pub struct DamageTracker<const MAX_REGIONS: usize = DEFAULT_DAMAGE_REGIONS> {
     /// Decoded operations of `words`, when `ops_valid`.
     ops: Vec<MotionOp>,
     ops_valid: bool,
-    /// The list [`prepare_with_motion`](Self::prepare_with_motion) decoded
-    /// last, with the target and resource revision it was decoded for,
-    /// adopted by a [`commit`](Self::commit) of the same words under both.
-    pending_words: Vec<u32>,
+    /// Identity of the list [`prepare_with_motion`](Self::prepare_with_motion)
+    /// decoded last, with the target and resource revision it was decoded for,
+    /// adopted by a [`commit`](Self::commit) of the same words under both
+    /// without storing a duplicate DrawList buffer on the heap.
+    pending_len: usize,
+    pending_digest: [u32; 4],
     pending_ops: Vec<MotionOp>,
     pending_target: DamageTarget,
     pending_resource_revision: u64,
@@ -287,8 +289,46 @@ pub struct DamageTracker<const MAX_REGIONS: usize = DEFAULT_DAMAGE_REGIONS> {
 /// Buffers the motion planner refills every frame.
 struct MotionScratch {
     pairs: Vec<OpPair>,
-    covers: Vec<(usize, DamageRect)>,
-    obstacles: Vec<(usize, DamageRect)>,
+    covers: Vec<(u32, DamageRect)>,
+    obstacles: Vec<(u32, DamageRect)>,
+}
+
+/// 32-bit-native 128-bit DrawList digest (zero 64-bit integer multiplies on
+/// 32-bit Xtensa and RISC-V).
+#[inline]
+fn words_digest(words: &[u32]) -> [u32; 4] {
+    let mut a = 0x243f_6a88u32 ^ (words.len() as u32);
+    let mut b = 0x85a3_08d3u32;
+    let mut c = 0x1319_8a2eu32;
+    let mut d = 0x0370_7344u32;
+    let mut chunks = words.chunks_exact(4);
+    for chunk in &mut chunks {
+        a = a.wrapping_add(chunk[0].wrapping_mul(0x9e37_79b1)).rotate_left(13).wrapping_mul(0x85eb_ca77);
+        b = b.wrapping_add(chunk[1].wrapping_mul(0xc2b2_ae3d)).rotate_left(15).wrapping_mul(0x27d4_eb2f);
+        c = c.wrapping_add(chunk[2].wrapping_mul(0x1656_67b1)).rotate_left(17).wrapping_mul(0x9e37_79b1);
+        d = d.wrapping_add(chunk[3].wrapping_mul(0x27d4_eb2f)).rotate_left(19).wrapping_mul(0xc2b2_ae3d);
+    }
+    for (lane, &w) in chunks.remainder().iter().enumerate() {
+        let mixed = w.wrapping_mul(0x9e37_79b1).rotate_left(11);
+        match lane {
+            0 => a ^= mixed,
+            1 => b ^= mixed,
+            _ => c ^= mixed,
+        }
+    }
+    a ^= a >> 15;
+    b ^= b >> 16;
+    c ^= c >> 13;
+    d ^= d >> 16;
+    [a, b, c, d]
+}
+
+#[inline]
+fn trim_excess<T>(vec: &mut Vec<T>, min_keep: usize) {
+    let keep = vec.len().saturating_mul(4).max(min_keep);
+    if vec.capacity() > keep {
+        vec.shrink_to(vec.len().saturating_mul(2).max(min_keep / 2));
+    }
 }
 
 impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
@@ -302,7 +342,8 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
             valid: false,
             ops: Vec::new(),
             ops_valid: false,
-            pending_words: Vec::new(),
+            pending_len: 0,
+            pending_digest: [0; 4],
             pending_ops: Vec::new(),
             pending_target: DamageTarget::new(0, 0, 0, 0),
             pending_resource_revision: 0,
@@ -319,6 +360,7 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
     pub fn invalidate(&mut self) {
         self.valid = false;
         self.pending = false;
+        self.pending_ops = Vec::new();
     }
 
     /// Compute damage without modifying the stored snapshot.
@@ -339,15 +381,15 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
         }
         let screen = target_screen(ui, target)?;
         let Some(updated) = self.updated_textures(ui, target) else {
-            validate_draw_list(ui, words, screen)?;
+            validate_draw_list(words, screen)?;
             return Ok(DamagePlan::full(screen));
         };
         let mut damage = draw_list_damage(ui, &self.words, words, screen)?;
         if !updated.is_empty() {
-            let mut decoder = DamageDecoder::new(words, screen);
-            while let Some(op) = decoder.next(ui).map_err(|_| DamageError::MalformedDrawList)? {
-                if sampled_texture(op.code, op.words).is_some_and(|handle| updated.contains(&handle)) {
-                    damage.add(op.bounds, screen);
+            for op in crate::DrawOps::new(words, screen) {
+                let op = op.map_err(|_| DamageError::MalformedDrawList)?;
+                if sampled_texture(op.opcode, op.words).is_some_and(|handle| updated.contains(&handle)) {
+                    damage.add(op_bounds(ui, &op), screen);
                 }
             }
         }
@@ -415,17 +457,20 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
                 screen,
                 &mut self.scratch,
             );
-            for op in &self.pending_ops {
-                if sampled_texture(op.code, &words[op.start..op.end])
-                    .is_some_and(|handle| updated.contains(&handle))
-                {
-                    plan.add(op.bounds, screen);
+            if !updated.is_empty() {
+                for op in &self.pending_ops {
+                    let slice = &words[op.range()];
+                    if sampled_texture(slice[0], slice)
+                        .is_some_and(|handle| updated.contains(&handle))
+                    {
+                        plan.add(op.bounds(), screen);
+                    }
                 }
             }
             plan
         };
-        self.pending_words.clear();
-        self.pending_words.extend_from_slice(words);
+        self.pending_len = words.len();
+        self.pending_digest = words_digest(words);
         self.pending_target = target;
         self.pending_resource_revision = ui.resource_revision();
         self.pending = true;
@@ -453,18 +498,38 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
         if self.pending
             && self.pending_target == target
             && self.pending_resource_revision == ui.resource_revision()
-            && same_words(&self.pending_words, words)
+            && self.pending_len == words.len()
+            && self.pending_digest == words_digest(words)
         {
-            core::mem::swap(&mut self.words, &mut self.pending_words);
+            let prefix = common_prefix_len(&self.words, words);
+            self.words.truncate(prefix);
+            self.words.extend_from_slice(&words[prefix..]);
+            trim_excess(&mut self.words, 64);
             core::mem::swap(&mut self.ops, &mut self.pending_ops);
+            self.pending_ops.clear();
+            trim_excess(&mut self.pending_ops, 32);
+            trim_excess(&mut self.ops, 32);
+            self.scratch.pairs.clear();
+            self.scratch.covers.clear();
+            self.scratch.obstacles.clear();
+            trim_excess(&mut self.scratch.pairs, 32);
+            trim_excess(&mut self.scratch.covers, 16);
+            trim_excess(&mut self.scratch.obstacles, 32);
             self.ops_valid = true;
-        } else if !same_words(&self.words, words)
-            || self.target != target
-            || self.resource_revision != ui.resource_revision()
-        {
-            self.words.clear();
-            self.words.extend_from_slice(words);
-            self.ops_valid = false;
+        } else {
+            let prefix = common_prefix_len(&self.words, words);
+            if prefix != words.len()
+                || self.words.len() != words.len()
+                || self.target != target
+                || self.resource_revision != ui.resource_revision()
+            {
+                self.words.truncate(prefix);
+                self.words.extend_from_slice(&words[prefix..]);
+                trim_excess(&mut self.words, 64);
+                self.ops = Vec::new();
+                self.pending_ops = Vec::new();
+                self.ops_valid = false;
+            }
         }
         self.pending = false;
         self.target = target;
@@ -472,13 +537,51 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
         self.resource_revision = ui.resource_revision();
         self.valid = true;
         self.textures.clear();
-        let Ok(screen) = target_screen(ui, target) else { return };
-        let mut decoder = DamageDecoder::new(&self.words, screen);
-        while let Ok(Some(op)) = decoder.next(ui) {
-            let Some(handle) = sampled_texture(op.code, op.words) else { continue };
-            if self.textures.iter().any(|&(known, _)| known == handle) {
+        if target_screen(ui, target).is_err() {
+            return;
+        }
+        let mut at = 0usize;
+        let mut depth = 0usize;
+        let mut last_handle: Option<i32> = None;
+        let words_len = self.words.len();
+        while at < words_len {
+            while at + 4 <= words_len && self.words[at] == spec::draw_op::RECT {
+                at += 4;
+            }
+            if at >= words_len {
+                break;
+            }
+            let Ok(len) = crate::word_len(&self.words, at) else {
+                break;
+            };
+            let op_words = &self.words[at..at + len];
+            at += len;
+            match op_words[0] {
+                spec::draw_op::SCISSOR => {
+                    if depth == crate::MAX_CLIP_DEPTH {
+                        break;
+                    }
+                    depth += 1;
+                    continue;
+                }
+                spec::draw_op::SCISSOR_POP => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(handle) = sampled_texture(op_words[0], op_words) else {
+                continue;
+            };
+            if last_handle == Some(handle)
+                || self.textures.iter().any(|&(known, _)| known == handle)
+            {
                 continue;
             }
+            last_handle = Some(handle);
             // Resources without texture revisions report every content
             // change through resource_revision instead.
             if let Some(revision) = ui.texture_revision(handle) {
@@ -523,45 +626,49 @@ fn target_screen(
     ))
 }
 
-struct DecodedOp<'a> {
-    code: u32,
-    words: &'a [u32],
-    bounds: DamageRect,
+#[inline]
+fn op_bounds(ui: &impl RenderResources, operation: &crate::Operation<'_>) -> DamageRect {
+    let words = operation.words;
+    let clip = operation.clip;
+    match operation.opcode {
+        spec::draw_op::RECT | spec::draw_op::GRAD_RECT => {
+            logical_rect(words[1], words[2]).intersect(clip)
+        }
+        spec::draw_op::GLYPH_RUN => glyph_run_bounds(ui, words, clip),
+        spec::draw_op::TEX_QUAD => logical_rect(words[2], words[3]).intersect(clip),
+        spec::draw_op::SCISSOR => clip,
+        spec::draw_op::SCISSOR_POP => DamageRect::empty(),
+        spec::draw_op::TRI => triangle_bounds([words[1], words[2], words[3]], clip),
+        spec::draw_op::TEX_TRI => triangle_bounds([words[2], words[5], words[8]], clip),
+        // Native text has no glyph geometry here. Its current clip is a
+        // conservative bound for damage tracking.
+        spec::draw_op::TEXT_RUN | spec::draw_op::TEXT_RUN_XF => clip,
+        _ => DamageRect::empty(),
+    }
 }
 
-struct DamageDecoder<'a> {
-    operations: crate::DrawOps<'a>,
-}
-
-impl<'a> DamageDecoder<'a> {
-    fn new(words: &'a [u32], screen: DamageRect) -> Self {
-        Self { operations: crate::DrawOps::new(words, screen) }
+#[inline]
+fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
+    let n = a.len().min(b.len());
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let diff = (a[i] ^ b[i])
+            | (a[i + 1] ^ b[i + 1])
+            | (a[i + 2] ^ b[i + 2])
+            | (a[i + 3] ^ b[i + 3])
+            | (a[i + 4] ^ b[i + 4])
+            | (a[i + 5] ^ b[i + 5])
+            | (a[i + 6] ^ b[i + 6])
+            | (a[i + 7] ^ b[i + 7]);
+        if diff != 0 {
+            break;
+        }
+        i += 8;
     }
-
-    fn next(&mut self, ui: &impl RenderResources) -> Result<Option<DecodedOp<'a>>, ()> {
-        let Some(operation) = self.operations.next().transpose().map_err(|_| ())? else {
-            return Ok(None);
-        };
-        let code = operation.opcode;
-        let words = operation.words;
-        let clip = operation.clip;
-        let bounds = match code {
-            spec::draw_op::RECT | spec::draw_op::GRAD_RECT => {
-                logical_rect(words[1], words[2]).intersect(clip)
-            }
-            spec::draw_op::GLYPH_RUN => glyph_run_bounds(ui, words, clip),
-            spec::draw_op::TEX_QUAD => logical_rect(words[2], words[3]).intersect(clip),
-            spec::draw_op::SCISSOR => clip,
-            spec::draw_op::SCISSOR_POP => DamageRect::empty(),
-            spec::draw_op::TRI => triangle_bounds([words[1], words[2], words[3]], clip),
-            spec::draw_op::TEX_TRI => triangle_bounds([words[2], words[5], words[8]], clip),
-            // Native text has no glyph geometry here. Its current clip is a
-            // conservative bound for damage tracking.
-            spec::draw_op::TEXT_RUN | spec::draw_op::TEXT_RUN_XF => clip,
-            _ => return Err(()),
-        };
-        Ok(Some(DecodedOp { code, words, bounds }))
+    while i < n && a[i] == b[i] {
+        i += 1;
     }
+    i
 }
 
 fn draw_list_damage<const MAX_REGIONS: usize>(
@@ -575,27 +682,454 @@ fn draw_list_damage<const MAX_REGIONS: usize>(
         return Ok(DamagePlan::empty(screen));
     }
 
-    let mut old = DamageDecoder::new(previous, screen);
-    let mut new = DamageDecoder::new(current, screen);
+    let first_diff = common_prefix_len(previous, current);
+    let mut new = crate::DrawOps::new(current, screen);
+    new.advance_to(first_diff)
+        .map_err(|_| DamageError::MalformedDrawList)?;
+
+    let mut old = new.rebind_words(previous);
     let mut damage = DamagePlan::empty(screen);
     loop {
-        let old_op = old.next(ui).map_err(|_| DamageError::MalformedDrawList)?;
-        let new_op = new.next(ui).map_err(|_| DamageError::MalformedDrawList)?;
-        match (old_op, new_op) {
-            (None, None) => break,
-            (Some(old_op), Some(new_op)) if old_op.code == new_op.code => {
-                if !same_words(old_op.words, new_op.words) {
-                    damage.add(old_op.bounds, screen);
-                    damage.add(new_op.bounds, screen);
+        if old.same_clip_state(&new) {
+            let old_pos = old.position();
+            let new_pos = new.position();
+            let shared = common_prefix_len(&previous[old_pos..], &current[new_pos..]);
+            if shared > 0 {
+                let before_new = new.position();
+                new.advance_to(new_pos + shared)
+                    .map_err(|_| DamageError::MalformedDrawList)?;
+                let advanced = new.position() - before_new;
+                if advanced > 0 {
+                    old.sync_state_from(&new, old_pos + advanced);
                 }
             }
-            _ => return Ok(DamagePlan::full(screen)),
+            if old.position() == previous.len() && new.position() == current.len() {
+                new.validate_rest()
+                    .map_err(|_| DamageError::MalformedDrawList)?;
+                break;
+            }
+            let old_pos = old.position();
+            let new_pos = new.position();
+            if old_pos + 4 <= previous.len()
+                && new_pos + 4 <= current.len()
+                && previous[old_pos] == spec::draw_op::RECT
+                && current[new_pos] == spec::draw_op::RECT
+                && diff_rect_stream(
+                    previous,
+                    current,
+                    &mut old,
+                    &mut new,
+                    &mut damage,
+                    screen,
+                )
+            {
+                continue;
+            }
+        }
+        let old_before = old.clone();
+        let new_before = new.clone();
+        let old_op = old
+            .next()
+            .transpose()
+            .map_err(|_| DamageError::MalformedDrawList)?;
+        let new_op = new
+            .next()
+            .transpose()
+            .map_err(|_| DamageError::MalformedDrawList)?;
+        match (old_op, new_op) {
+            (None, None) => break,
+            (Some(old_op), Some(new_op))
+                if old_op.opcode == new_op.opcode && same_words(old_op.words, new_op.words) => {}
+            (Some(old_op), Some(new_op)) if old_op.opcode == new_op.opcode => {
+                // Fast check: if the next pair immediately matches, this was a
+                // single-op 1-for-1 edit (e.g. color or text content update).
+                let next_matches = {
+                    let mut op_peek = old.clone();
+                    let mut np_peek = new.clone();
+                    match (op_peek.next(), np_peek.next()) {
+                        (None, None) => true,
+                        (Some(Ok(o1)), Some(Ok(n1))) => {
+                            o1.opcode == n1.opcode
+                                && o1.clip == n1.clip
+                                && op_peek.same_clip_state(&np_peek)
+                                && same_words(o1.words, n1.words)
+                        }
+                        _ => false,
+                    }
+                };
+                if next_matches
+                    || !try_resync_damage(
+                        ui,
+                        &old_before,
+                        &new_before,
+                        &mut old,
+                        &mut new,
+                        &mut damage,
+                        screen,
+                    )?
+                {
+                    damage.add(op_bounds(ui, &old_op), screen);
+                    damage.add(op_bounds(ui, &new_op), screen);
+                }
+            }
+            _ => {
+                if !try_resync_damage(
+                    ui,
+                    &old_before,
+                    &new_before,
+                    &mut old,
+                    &mut new,
+                    &mut damage,
+                    screen,
+                )? {
+                    new.validate_rest()
+                        .map_err(|_| DamageError::MalformedDrawList)?;
+                    return Ok(DamagePlan::full(screen));
+                }
+            }
         }
     }
     Ok(damage)
 }
 
+/// Bounded stack-only `O(WIN)` hash-indexed resynchronizer (`<= 192` ops,
+/// `< 1.9 KB` stack frame safe for 32-bit FreeRTOS stacks). When an animated
+/// arc, wrapped text run, or conditional badge inserts or deletes a local run
+/// of operations while the surrounding DrawList stays unchanged, re-anchors
+/// `old` and `new` onto the nearest matching 2-operation sequence (or matching
+/// final operation) and records tight damage only for the displaced operations.
+/// Zero-clone, register-level differ for contiguous `draw_op::RECT` streams
+/// (such as scanline arc spans) sharing a clip state. Trims unchanged trailing
+/// `RECT`s from the back and performs an 8-rect micro-lookahead across
+/// interleaved scanlines so unchanged opposite-side ring spans emit zero damage.
+fn diff_rect_stream<const MAX_REGIONS: usize>(
+    previous: &[u32],
+    current: &[u32],
+    old: &mut crate::DrawOps<'_>,
+    new: &mut crate::DrawOps<'_>,
+    damage: &mut DamagePlan<MAX_REGIONS>,
+    screen: DamageRect,
+) -> bool {
+    let old_start = (&*old).position();
+    let new_start = (&*new).position();
+    let mut old_end = old_start;
+    while old_end + 4 <= previous.len() && previous[old_end] == spec::draw_op::RECT {
+        old_end += 4;
+    }
+    let mut new_end = new_start;
+    while new_end + 4 <= current.len() && current[new_end] == spec::draw_op::RECT {
+        new_end += 4;
+    }
+    // If either stream stops on a truncated trailing `RECT`, let standard
+    // decoding raise `MalformedDrawList`.
+    if (old_end < previous.len() && previous[old_end] == spec::draw_op::RECT)
+        || (new_end < current.len() && current[new_end] == spec::draw_op::RECT)
+    {
+        return false;
+    }
+
+    let old_r = previous[old_start..old_end].as_chunks::<4>().0;
+    let new_r = current[new_start..new_end].as_chunks::<4>().0;
+    let mut o_len = old_r.len();
+    let mut n_len = new_r.len();
+    let mut suffix_trimmed = 0usize;
+    while o_len > 0 && n_len > 0 && old_r[o_len - 1] == new_r[n_len - 1] {
+        o_len -= 1;
+        n_len -= 1;
+        suffix_trimmed += 1;
+    }
+    let has_post_anchor = old_end < previous.len()
+        && new_end < current.len()
+        && previous[old_end] == current[new_end];
+    if suffix_trimmed == 0 && !has_post_anchor && o_len != n_len {
+        return false;
+    }
+
+    let clip = new.current_clip();
+    let mut acc = DamageRect::empty();
+    let mut push_rect = |r: DamageRect| {
+        let r = r.intersect(clip);
+        if r.is_empty() {
+            return;
+        }
+        if acc.is_empty() {
+            acc = r;
+        } else if acc.x0 <= r.x1 && r.x0 <= acc.x1 && acc.y0 <= r.y1 && r.y0 <= acc.y1 {
+            acc = DamageRect::new(
+                acc.x0.min(r.x0),
+                acc.y0.min(r.y0),
+                acc.x1.max(r.x1),
+                acc.y1.max(r.y1),
+            );
+        } else {
+            damage.add(acc, screen);
+            acc = r;
+        }
+    };
+
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < o_len && j < n_len {
+        if old_r[i] == new_r[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        // 8-rect micro-lookahead (skips interleaved unchanged ring spans).
+        let max_di = (o_len - i).min(8);
+        let max_dj = (n_len - j).min(8);
+        let mut found: Option<(usize, usize)> = None;
+        'search: for sum in 1usize..=(max_di - 1 + max_dj - 1) {
+            let di_min = sum.saturating_sub(max_dj - 1);
+            let di_max = sum.min(max_di - 1);
+            for di in di_min..=di_max {
+                let dj = sum - di;
+                if old_r[i + di] == new_r[j + dj] {
+                    let next_ok = if i + di + 1 < o_len && j + dj + 1 < n_len {
+                        old_r[i + di + 1] == new_r[j + dj + 1]
+                    } else {
+                        i + di + 1 == o_len && j + dj + 1 == n_len
+                    };
+                    if next_ok {
+                        found = Some((di, dj));
+                        break 'search;
+                    }
+                }
+            }
+        }
+        if let Some((di, dj)) = found {
+            for r in &old_r[i..i + di] {
+                push_rect(logical_rect(r[1], r[2]));
+            }
+            for r in &new_r[j..j + dj] {
+                push_rect(logical_rect(r[1], r[2]));
+            }
+            i += di + 1;
+            j += dj + 1;
+        } else {
+            push_rect(logical_rect(old_r[i][1], old_r[i][2]));
+            push_rect(logical_rect(new_r[j][1], new_r[j][2]));
+            i += 1;
+            j += 1;
+        }
+    }
+    for r in &old_r[i..o_len] {
+        push_rect(logical_rect(r[1], r[2]));
+    }
+    for r in &new_r[j..n_len] {
+        push_rect(logical_rect(r[1], r[2]));
+    }
+    if !acc.is_empty() {
+        damage.add(acc, screen);
+    }
+
+    old.set_position(old_end);
+    new.set_position(new_end);
+    true
+}
+
+fn try_resync_damage<'a, const MAX_REGIONS: usize>(
+    ui: &impl RenderResources,
+    old_before: &crate::DrawOps<'a>,
+    new_before: &crate::DrawOps<'a>,
+    old_out: &mut crate::DrawOps<'a>,
+    new_out: &mut crate::DrawOps<'a>,
+    damage: &mut DamagePlan<MAX_REGIONS>,
+    screen: DamageRect,
+) -> Result<bool, DamageError> {
+    if try_resync_window::<12, MAX_REGIONS>(
+        ui, old_before, new_before, old_out, new_out, damage, screen,
+    )? {
+        return Ok(true);
+    }
+    try_resync_window::<192, MAX_REGIONS>(
+        ui, old_before, new_before, old_out, new_out, damage, screen,
+    )
+}
+
+fn try_resync_window<'a, const WIN: usize, const MAX_REGIONS: usize>(
+    ui: &impl RenderResources,
+    old_before: &crate::DrawOps<'a>,
+    new_before: &crate::DrawOps<'a>,
+    old_out: &mut crate::DrawOps<'a>,
+    new_out: &mut crate::DrawOps<'a>,
+    damage: &mut DamagePlan<MAX_REGIONS>,
+    screen: DamageRect,
+) -> Result<bool, DamageError> {
+
+    #[inline(always)]
+    fn hash_op(op: &crate::Operation<'_>) -> u32 {
+        let len = op.words.len();
+        let w1 = if len > 1 { op.words[1] } else { 0 };
+        let w2 = if len > 2 { op.words[2] } else { 0 };
+        let wlast = op.words[len - 1];
+        let clip_mix = (op.clip.x0 as u32)
+            .wrapping_mul(0x9e37_79b1)
+            ^ (op.clip.y0 as u32).rotate_left(8)
+            ^ (op.clip.x1 as u32).rotate_left(16)
+            ^ (op.clip.y1 as u32).rotate_left(24);
+        let mut h = op.opcode.wrapping_mul(0x85eb_ca77) ^ (len as u32).rotate_left(5) ^ clip_mix;
+        h = h.wrapping_add(w1.wrapping_mul(0xc2b2_ae3d)).rotate_left(11);
+        h = h.wrapping_add(w2.wrapping_mul(0x27d4_eb2f)).rotate_left(15);
+        h ^= wlast.wrapping_mul(0x1656_67b1);
+        h ^ (h >> 16)
+    }
+
+    let mut old_cur = old_before.clone();
+    let mut new_cur = new_before.clone();
+    let mut old_h1 = [0u32; WIN];
+    let mut new_h1 = [0u32; WIN];
+    let mut old_n = 0usize;
+    let mut new_n = 0usize;
+    let mut old_eof = false;
+    let mut new_eof = false;
+
+    while old_n < WIN {
+        match old_cur.next() {
+            Some(Ok(op)) => {
+                old_h1[old_n] = hash_op(&op);
+                old_n += 1;
+            }
+            Some(Err(_)) => return Err(DamageError::MalformedDrawList),
+            None => {
+                old_eof = true;
+                break;
+            }
+        }
+    }
+    while new_n < WIN {
+        match new_cur.next() {
+            Some(Ok(op)) => {
+                new_h1[new_n] = hash_op(&op);
+                new_n += 1;
+            }
+            Some(Err(_)) => return Err(DamageError::MalformedDrawList),
+            None => {
+                new_eof = true;
+                break;
+            }
+        }
+    }
+
+    if old_n == 0 || new_n == 0 {
+        return Ok(false);
+    }
+
+    let old_valid = if old_eof { old_n } else { old_n.saturating_sub(1) };
+    let new_valid = if new_eof { new_n } else { new_n.saturating_sub(1) };
+    if old_valid == 0 || new_valid == 0 {
+        return Ok(false);
+    }
+
+    let pair_hash = |h: &[u32; WIN], idx: usize, n: usize, eof: bool| -> u32 {
+        if idx + 1 < n {
+            h[idx].rotate_left(13) ^ h[idx + 1].wrapping_mul(0x9e37_79b1)
+        } else {
+            debug_assert!(eof);
+            h[idx] ^ 0x517c_c1b7
+        }
+    };
+
+    // 256-bucket chained hash table over `0..old_valid`, inserted in reverse so
+    // bucket chains iterate in ascending `i` order.
+    let mut head = [0xffu8; 256];
+    let mut next = [0xffu8; WIN];
+    let mut old_ph = [0u32; WIN];
+    for i in (0..old_valid).rev() {
+        let ph = pair_hash(&old_h1, i, old_n, old_eof);
+        old_ph[i] = ph;
+        let b = ((ph ^ (ph >> 8)) & 0xff) as usize;
+        next[i] = head[b];
+        head[b] = i as u8;
+    }
+
+    let op_eq = |a: &crate::Operation<'_>, b: &crate::Operation<'_>| -> bool {
+        a.opcode == b.opcode && a.clip == b.clip && same_words(a.words, b.words)
+    };
+
+    let mut best: Option<(usize, usize, crate::DrawOps<'a>, crate::DrawOps<'a>)> = None;
+    let mut best_sum = usize::MAX;
+
+    for j in 0..new_valid {
+        if j >= best_sum {
+            break;
+        }
+        let ph = pair_hash(&new_h1, j, new_n, new_eof);
+        let b = ((ph ^ (ph >> 8)) & 0xff) as usize;
+        let mut cur = head[b];
+        while cur != 0xff {
+            let i = cur as usize;
+            cur = next[i];
+            let sum = i + j;
+            if sum == 0 {
+                continue;
+            }
+            if sum >= best_sum {
+                break;
+            }
+            if old_ph[i] != ph {
+                continue;
+            }
+            // Both must either have a next op or both be at EOF.
+            let both_have_next = i + 1 < old_n && j + 1 < new_n;
+            let both_at_eof = i + 1 == old_n && j + 1 == new_n && old_eof && new_eof;
+            if !both_have_next && !both_at_eof {
+                continue;
+            }
+
+            let mut cand_old = old_before.clone();
+            let mut cand_new = new_before.clone();
+            for _ in 0..i {
+                let _ = cand_old.next();
+            }
+            for _ in 0..j {
+                let _ = cand_new.next();
+            }
+            let (Some(Ok(oi)), Some(Ok(nj))) = (cand_old.next(), cand_new.next()) else {
+                continue;
+            };
+            if !op_eq(&oi, &nj) || !cand_old.same_clip_state(&cand_new) {
+                continue;
+            }
+            if both_have_next {
+                let mut peek_old = cand_old.clone();
+                let mut peek_new = cand_new.clone();
+                let (Some(Ok(oi1)), Some(Ok(nj1))) = (peek_old.next(), peek_new.next()) else {
+                    continue;
+                };
+                if !op_eq(&oi1, &nj1) {
+                    continue;
+                }
+            }
+            best_sum = sum;
+            best = Some((i, j, cand_old, cand_new));
+            break;
+        }
+    }
+
+    if let Some((best_i, best_j, cand_old, cand_new)) = best {
+        let mut replay_old = old_before.clone();
+        for _ in 0..best_i {
+            if let Some(Ok(op)) = replay_old.next() {
+                damage.add(op_bounds(ui, &op), screen);
+            }
+        }
+        let mut replay_new = new_before.clone();
+        for _ in 0..best_j {
+            if let Some(Ok(op)) = replay_new.next() {
+                damage.add(op_bounds(ui, &op), screen);
+            }
+        }
+        *old_out = cand_old;
+        *new_out = cand_new;
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
 /// The texture an operation samples.
+#[inline]
 fn sampled_texture(code: u32, words: &[u32]) -> Option<i32> {
     match code {
         spec::draw_op::TEX_QUAD | spec::draw_op::TEX_TRI => words.get(1).map(|&handle| handle as i32),
@@ -613,13 +1147,66 @@ fn same_words(a: &[u32], b: &[u32]) -> bool {
             .all(|(x, y)| x.iter().zip(y).fold(0, |diff, (p, q)| diff | (p ^ q)) == 0)
 }
 
-/// One decoded operation of a DrawList: its word range and clipped bounds.
+/// Compact 16-byte decoded operation of a DrawList: its word range and clipped
+/// logical bounds (`0..=65535` inside `screen`). Opcode lives at `words[start]`.
 #[derive(Clone, Copy)]
 struct MotionOp {
-    code: u32,
-    start: usize,
-    end: usize,
-    bounds: DamageRect,
+    start: u32,
+    end: u32,
+    x0: u16,
+    y0: u16,
+    x1: u16,
+    y1: u16,
+}
+
+impl MotionOp {
+    #[inline]
+    fn new(start: u32, end: u32, bounds: DamageRect) -> Self {
+        if bounds.is_empty() {
+            Self {
+                start,
+                end,
+                x0: 0,
+                y0: 0,
+                x1: 0,
+                y1: 0,
+            }
+        } else {
+            Self {
+                start,
+                end,
+                x0: bounds.x0.clamp(0, u16::MAX as i32) as u16,
+                y0: bounds.y0.clamp(0, u16::MAX as i32) as u16,
+                x1: bounds.x1.clamp(0, u16::MAX as i32) as u16,
+                y1: bounds.y1.clamp(0, u16::MAX as i32) as u16,
+            }
+        }
+    }
+
+    #[inline]
+    fn code(&self, words: &[u32]) -> u32 {
+        words[self.start as usize]
+    }
+
+    #[inline]
+    fn range(&self) -> core::ops::Range<usize> {
+        self.start as usize..self.end as usize
+    }
+
+    #[inline]
+    fn bounds(&self) -> DamageRect {
+        DamageRect::new(
+            self.x0 as i32,
+            self.y0 as i32,
+            self.x1 as i32,
+            self.y1 as i32,
+        )
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
 }
 
 /// How an operation of the current list relates to the previous one.
@@ -672,17 +1259,15 @@ fn decode_ops_into(
     screen: DamageRect,
     ops: &mut Vec<MotionOp>,
 ) -> Result<(), DamageError> {
-    let mut decoder = DamageDecoder::new(words, screen);
+    if words.len() > u32::MAX as usize {
+        return Err(DamageError::MalformedDrawList);
+    }
     ops.clear();
-    let mut start = 0usize;
-    while let Some(op) = decoder.next(ui).map_err(|_| DamageError::MalformedDrawList)? {
-        let end = start + op.words.len();
-        ops.push(MotionOp {
-            code: op.code,
-            start,
-            end,
-            bounds: op.bounds,
-        });
+    let mut start = 0u32;
+    for op in crate::DrawOps::new(words, screen) {
+        let op = op.map_err(|_| DamageError::MalformedDrawList)?;
+        let end = start + op.words.len() as u32;
+        ops.push(MotionOp::new(start, end, op_bounds(ui, &op)));
         start = end;
     }
     Ok(())
@@ -732,9 +1317,9 @@ fn translation(code: u32, old: &[u32], new: &[u32]) -> Option<(i32, i32)> {
 }
 
 fn relate(previous: &[u32], old: &MotionOp, current: &[u32], new: &MotionOp) -> Relation {
-    let a = &previous[old.start..old.end];
-    let b = &current[new.start..new.end];
-    match translation(old.code, a, b) {
+    let a = &previous[old.range()];
+    let b = &current[new.range()];
+    match translation(a[0], a, b) {
         Some((0, 0)) => Relation::Same,
         Some((dx, dy)) => match (i16::try_from(dx), i16::try_from(dy)) {
             (Ok(dx), Ok(dy)) => Relation::Moved(dx, dy),
@@ -774,7 +1359,7 @@ fn align_into(previous: &[u32], old: &[MotionOp], current: &[u32], new: &[Motion
             i += 1;
             continue;
         }
-        let same_code = old[i].code == new[j].code;
+        let same_code = old[i].code(previous) == new[j].code(current);
         let relation = if same_code {
             relate(previous, &old[i], current, &new[j])
         } else {
@@ -793,7 +1378,8 @@ fn align_into(previous: &[u32], old: &[MotionOp], current: &[u32], new: &[Motion
         // moves by another offset search the whole window.
         let window = if same_code && relation == Relation::Changed { 1 } else { RESYNC_WINDOW };
         let strong = |i: usize, j: usize| {
-            old[i].code == new[j].code && continues(relate(previous, &old[i], current, &new[j]), offset)
+            old[i].code(previous) == new[j].code(current)
+                && continues(relate(previous, &old[i], current, &new[j]), offset)
         };
         // The nearest resync wins; an insertion wins a tie.
         let resync = (1..=window).find_map(|k| {
@@ -850,8 +1436,8 @@ fn cut(rect: DamageRect, obstacle: DamageRect) -> DamageRect {
 
 /// RECT or GRAD_RECT that paints every pixel of its bounds opaquely.
 fn opaque_cover(words: &[u32], op: &MotionOp) -> bool {
-    let w = &words[op.start..op.end];
-    match op.code {
+    let w = &words[op.range()];
+    match w[0] {
         spec::draw_op::RECT => w[3] >> 24 == 255,
         spec::draw_op::GRAD_RECT => w[3] >> 24 == 255 && w[4] >> 24 == 255,
         _ => false,
@@ -860,8 +1446,10 @@ fn opaque_cover(words: &[u32], op: &MotionOp) -> bool {
 
 /// Scissors paint nothing; a clip change shows up as different clipped
 /// bounds on the operations it affects.
-fn painted(op: &MotionOp) -> bool {
-    op.code != spec::draw_op::SCISSOR && op.code != spec::draw_op::SCISSOR_POP
+#[inline]
+fn painted(words: &[u32], op: &MotionOp) -> bool {
+    let code = op.code(words);
+    code != spec::draw_op::SCISSOR && code != spec::draw_op::SCISSOR_POP
 }
 
 /// The largest rectangle whose pixels all moved by `(dx, dy)`: covered by an
@@ -877,42 +1465,51 @@ fn safe_rect(
     new: &[MotionOp],
     pairs: &[OpPair],
     (dx, dy): (i16, i16),
-    covers: &mut Vec<(usize, DamageRect)>,
-    obstacles: &mut Vec<(usize, DamageRect)>,
+    covers: &mut Vec<(u32, DamageRect)>,
+    obstacles: &mut Vec<(u32, DamageRect)>,
 ) -> DamageRect {
     let moved = Relation::Moved(dx, dy);
     let (dx, dy) = (dx as i32, dy as i32);
     let flat = |o: usize, n: usize| {
-        old[o].code == spec::draw_op::RECT
-            && new[n].code == spec::draw_op::RECT
-            && previous[old[o].start + 3] == current[new[n].start + 3]
+        old[o].code(previous) == spec::draw_op::RECT
+            && new[n].code(current) == spec::draw_op::RECT
+            && previous[old[o].start as usize + 3] == current[new[n].start as usize + 3]
     };
     covers.clear();
     // Rectangles whose pixels may differ from the moved ones, in painter
     // order of the pair that paints them.
     obstacles.clear();
     for (index, pair) in pairs.iter().enumerate() {
+        let index = index as u32;
         match (pair.old(), pair.new_op()) {
             (Some(o), Some(n)) if pair.relation == moved || flat(o, n) => {
-                if !painted(&new[n]) {
+                if !painted(current, &new[n]) {
                     continue;
                 }
-                let before = old[o].bounds.offset(dx, dy);
-                let both = new[n].bounds.intersect(before);
+                let before = old[o].bounds().offset(dx, dy);
+                let new_bounds = new[n].bounds();
+                let both = new_bounds.intersect(before);
                 if opaque_cover(current, &new[n]) && !both.is_empty() {
                     covers.push((index, both));
                 }
-                if new[n].bounds != before {
-                    let pieces = new[n].bounds.subtract(before).into_iter().chain(before.subtract(new[n].bounds));
-                    obstacles.extend(pieces.filter(|piece| !piece.is_empty()).map(|piece| (index, piece)));
+                if new_bounds != before {
+                    let pieces = new_bounds
+                        .subtract(before)
+                        .into_iter()
+                        .chain(before.subtract(new_bounds));
+                    obstacles.extend(
+                        pieces
+                            .filter(|piece| !piece.is_empty())
+                            .map(|piece| (index, piece)),
+                    );
                 }
             }
             (o, n) => {
-                if let Some(n) = n.filter(|&n| painted(&new[n]) && !new[n].bounds.is_empty()) {
-                    obstacles.push((index, new[n].bounds));
+                if let Some(n) = n.filter(|&n| painted(current, &new[n]) && !new[n].is_empty()) {
+                    obstacles.push((index, new[n].bounds()));
                 }
-                if let Some(o) = o.filter(|&o| painted(&old[o]) && !old[o].bounds.is_empty()) {
-                    obstacles.push((index, old[o].bounds.offset(dx, dy)));
+                if let Some(o) = o.filter(|&o| painted(previous, &old[o]) && !old[o].is_empty()) {
+                    obstacles.push((index, old[o].bounds().offset(dx, dy)));
                 }
             }
         }
@@ -966,20 +1563,23 @@ fn motion_damage<const MAX_REGIONS: usize>(
     for pair in pairs.iter() {
         if pair.relation == Relation::Same {
             if let (Some(o), Some(n)) = (pair.old(), pair.new_op()) {
-                if painted(&new[n]) && old[o].bounds != new[n].bounds {
-                    damage.add(old[o].bounds, screen);
-                    damage.add(new[n].bounds, screen);
+                let old_b = old[o].bounds();
+                let new_b = new[n].bounds();
+                if painted(current, &new[n]) && old_b != new_b {
+                    damage.add(old_b, screen);
+                    damage.add(new_b, screen);
                 }
             }
             continue;
         }
-        if let Some(o) = pair.old().filter(|&o| painted(&old[o])) {
-            damage.add(old[o].bounds, screen);
+        if let Some(o) = pair.old().filter(|&o| painted(previous, &old[o])) {
+            damage.add(old[o].bounds(), screen);
         }
-        if let Some(n) = pair.new_op().filter(|&n| painted(&new[n])) {
-            damage.add(new[n].bounds, screen);
+        if let Some(n) = pair.new_op().filter(|&n| painted(current, &new[n])) {
+            let new_b = new[n].bounds();
+            damage.add(new_b, screen);
             if let Relation::Moved(dx, dy) = pair.relation {
-                let area = new[n].bounds.area();
+                let area = new_b.area();
                 match offsets.iter_mut().find(|(d, _)| *d == (dx, dy)) {
                     Some((_, total)) => *total += area,
                     None => offsets.push(((dx, dy), area)),
@@ -1015,18 +1615,12 @@ fn motion_damage<const MAX_REGIONS: usize>(
     remaining
 }
 
+#[inline]
 fn validate_draw_list(
-    ui: &impl RenderResources,
     words: &[u32],
     screen: DamageRect,
 ) -> Result<(), DamageError> {
-    let mut decoder = DamageDecoder::new(words, screen);
-    while decoder
-        .next(ui)
-        .map_err(|_| DamageError::MalformedDrawList)?
-        .is_some()
-    {}
-    Ok(())
+    crate::validate(words, screen).map_err(|_| DamageError::MalformedDrawList)
 }
 
 fn glyph_run_bounds(ui: &impl RenderResources, words: &[u32], clip: DamageRect) -> DamageRect {

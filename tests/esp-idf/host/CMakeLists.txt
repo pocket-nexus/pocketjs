@@ -45,3 +45,12 @@ target_compile_options(display_staged PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(display_staged PRIVATE _GNU_SOURCE)
 target_link_libraries(display_staged PRIVATE pthread)
 add_test(NAME display_staged COMMAND display_staged)
+add_executable(render_lanes render_lanes.c alloc.c
+ "${COMPONENTS}/pocket_runtime/src/hooks.c"
+ "${COMPONENTS}/pocket_render_lanes/src/lanes.c")
+target_include_directories(render_lanes PRIVATE include "${ROOT}/contracts/generated"
+ "${COMPONENTS}/pocket_runtime/include" "${COMPONENTS}/pocket_render_lanes/include")
+target_compile_options(render_lanes PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(render_lanes PRIVATE _GNU_SOURCE)
+target_link_libraries(render_lanes PRIVATE "${POCKET_RUNTIME_ARCHIVE}" pthread)
+add_test(NAME render_lanes COMMAND render_lanes)

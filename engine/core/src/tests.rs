@@ -922,10 +922,12 @@ fn rounded_boxes_emit_subpixel_edge_coverage() {
     }
     assert_eq!(corner_quads, 4, "four corner sprites per rounded box");
     let view = ui.texture(disc_tex.unwrap()).expect("baked disc texture");
-    assert_eq!(view.psm, spec::psm::PSM_8888);
+    assert_eq!(view.psm, spec::psm::PSM_T8);
+    let palette = view.palette.expect("baked disc carries white-alpha CLUT");
+    assert_eq!(palette.len(), 1024);
     let mut partial = false;
-    for px in view.pixels.chunks_exact(4).take((view.w * view.w) as usize) {
-        if px[3] > 0 && px[3] < 255 {
+    for &cov in view.pixels.iter().take((view.w * view.h) as usize) {
+        if cov > 0 && cov < 255 {
             partial = true;
             break;
         }
@@ -6081,4 +6083,250 @@ fn hover_cursor_is_the_nearest_cursor_on_the_hovered_chain() {
     assert_eq!(ui.hover_cursor(), spec::Cursor::Text as u8);
     ui.set_hover(0);
     assert_eq!(ui.hover_cursor(), spec::Cursor::Default as u8);
+}
+
+#[test]
+fn analytic_arc_span_solver_matches_brute_force_supersampling() {
+    use crate::fmath::{clampf, cosf, sinf, sqrtf, PI};
+    use crate::layout::{floorf, roundf};
+
+    let ceilf = |x: f32| -floorf(-x);
+    let xy_word = |x: f32, y: f32| {
+        let xi = (roundf(x) as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u32;
+        let yi = (roundf(y) as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u32;
+        xi | (yi << 16)
+    };
+    let wh_word = |w: f32, h: f32| {
+        let wi = (roundf(w).max(0.0) as u32).min(0xffff);
+        let hi = (roundf(h).max(0.0) as u32).min(0xffff);
+        wi | (hi << 16)
+    };
+    let scale_alpha = |c: u32, factor: f32| {
+        let a = ((c >> 24) & 0xff) as f32;
+        let na = (clampf(a * factor, 0.0, 255.0) + 0.5) as u32;
+        (c & 0x00ff_ffff) | (na << 24)
+    };
+
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next_u32 = || -> u32 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 32) as u32
+    };
+
+    let mut ui = Ui::new();
+    ui.set_viewport(240.0, 240.0);
+    let n = ui.create_node(0);
+    ui.set_prop(
+        n,
+        spec::prop::POS_TYPE,
+        spec::PosType::Absolute as u32 as f64,
+    );
+    ui.insert_before(spec::ROOT_ID, n, 0);
+
+    for case in 0..300 {
+        let x = (next_u32() % 120) as i32 - 20;
+        let y = (next_u32() % 120) as i32 - 20;
+        let w = 8 + (next_u32() % 160) as i32;
+        let h = 8 + (next_u32() % 160) as i32;
+        let arc_w = 1.0 + (next_u32() % 40) as f32 * 0.5;
+        let start = (next_u32() % 720) as f32 - 360.0;
+        let sweep = match case % 7 {
+            0 => 360.0,
+            1 => -360.0,
+            2 => 0.5 + (next_u32() % 20) as f32 * 0.25,
+            3 => 180.0,
+            _ => {
+                let s = (next_u32() % 700) as f32 - 350.0;
+                if s == 0.0 { 17.5 } else { s }
+            }
+        };
+        let color = abgr(
+            (next_u32() & 0xff) as u8,
+            ((next_u32() >> 8) & 0xff) as u8,
+            ((next_u32() >> 16) & 0xff) as u8,
+            64 + (next_u32() % 192) as u8,
+        );
+
+        ui.set_prop(n, spec::prop::INSET_L, x as f64);
+        ui.set_prop(n, spec::prop::INSET_T, y as f64);
+        ui.set_prop(n, spec::prop::WIDTH, w as f64);
+        ui.set_prop(n, spec::prop::HEIGHT, h as f64);
+        ui.set_prop(n, spec::prop::ARC_WIDTH, arc_w as f64);
+        ui.set_prop(n, spec::prop::ARC_START, start as f64);
+        ui.set_prop(n, spec::prop::ARC_SWEEP, sweep as f64);
+        ui.set_prop(n, spec::prop::BG_COLOR, color as f64);
+        ui.tick();
+        let actual = ui.draw().words.clone();
+
+        // Brute-force 2x2 supersampling oracle over every column of every row.
+        let mut expected = Vec::new();
+        let cx = x as f32 + w as f32 * 0.5;
+        let cy = y as f32 + h as f32 * 0.5;
+        let outer = (w.min(h) as f32) * 0.5;
+        let width = arc_w.min(outer);
+        let rmid = outer - width * 0.5;
+        let half = width * 0.5;
+        let ring_in = (rmid - half).max(0.0);
+        let ring_in2 = ring_in * ring_in;
+        let ring_out = rmid + half;
+        let ring_out2 = ring_out * ring_out;
+        let c_sweep = clampf(sweep, -360.0, 360.0);
+        let (a0, asweep) = if c_sweep < 0.0 {
+            (start + c_sweep, -c_sweep)
+        } else {
+            (start, c_sweep)
+        };
+        if asweep > 0.0 {
+            let full = asweep >= 360.0;
+            let major = asweep > 180.0;
+            let dir = |deg: f32| {
+                let rad = deg * (PI / 180.0);
+                (sinf(rad), -cosf(rad))
+            };
+            let (svx, svy) = dir(a0);
+            let (evx, evy) = dir(a0 + asweep);
+            let cap0 = (cx + svx * rmid, cy + svy * rmid);
+            let cap1 = (cx + evx * rmid, cy + evy * rmid);
+            let half2 = half * half;
+            let ix0 = floorf(clampf(cx - outer, 0.0, 240.0)) as i32;
+            let ix1 = ceilf(clampf(cx + outer, 0.0, 240.0)) as i32;
+            let iy0 = floorf(clampf(cy - outer, 0.0, 240.0)) as i32;
+            let iy1 = ceilf(clampf(cy + outer, 0.0, 240.0)) as i32;
+            if ix0 < ix1 && iy0 < iy1 {
+                for row in iy0..iy1 {
+                    let dy = row as f32 + 0.5 - cy;
+                    if dy * dy > ring_out2 + ring_out + 1.0 {
+                        continue;
+                    }
+                    let half_span = sqrtf((ring_out2 - dy * dy).max(0.0)) + 1.0;
+                    let rx0 = (floorf(cx - half_span) as i32).max(ix0);
+                    let rx1 = (ceilf(cx + half_span) as i32).min(ix1);
+                    if rx0 >= rx1 {
+                        continue;
+                    }
+                    let dy2 = dy * dy;
+                    let hole_span = if dy2 < ring_in2 {
+                        sqrtf(ring_in2 - dy2) - 1.0
+                    } else {
+                        -1.0
+                    };
+                    let (hole_x0, hole_x1) = if hole_span > 1.0 {
+                        ((cx - hole_span) as i32, (cx + hole_span) as i32)
+                    } else {
+                        (i32::MAX, i32::MIN)
+                    };
+                    let mut run_start = rx0;
+                    let mut run_cov = 0u32;
+                    for col in rx0..rx1 {
+                        let mut cov = 0u32;
+                        if !(col >= hole_x0 && col < hole_x1) {
+                            for sy in [0.25f32, 0.75] {
+                                let py = row as f32 + sy;
+                                let sdy = py - cy;
+                                for sx in [0.25f32, 0.75] {
+                                    let px = col as f32 + sx;
+                                    let sdx = px - cx;
+                                    let d2 = sdx * sdx + sdy * sdy;
+                                    let in_ring = d2 >= ring_in2 && d2 <= ring_out2;
+                                    let in_wedge = full || {
+                                        let cross_s = svx * sdy - svy * sdx;
+                                        let cross_e = evx * sdy - evy * sdx;
+                                        if major {
+                                            cross_s >= 0.0 || cross_e <= 0.0
+                                        } else {
+                                            cross_s >= 0.0 && cross_e <= 0.0
+                                        }
+                                    };
+                                    let in_cap = !full && {
+                                        let d0x = px - cap0.0;
+                                        let d0y = py - cap0.1;
+                                        let d1x = px - cap1.0;
+                                        let d1y = py - cap1.1;
+                                        d0x * d0x + d0y * d0y <= half2
+                                            || d1x * d1x + d1y * d1y <= half2
+                                    };
+                                    if (in_ring && in_wedge) || in_cap {
+                                        cov += 1;
+                                    }
+                                }
+                            }
+                        }
+                        if cov != run_cov {
+                            if run_cov > 0 && col > run_start {
+                                let c = scale_alpha(color, run_cov as f32 * 0.25);
+                                if (c >> 24) > 0 {
+                                    expected.extend_from_slice(&[
+                                        spec::draw_op::RECT,
+                                        xy_word(run_start as f32, row as f32),
+                                        wh_word((col - run_start) as f32, 1.0),
+                                        c,
+                                    ]);
+                                }
+                            }
+                            run_start = col;
+                            run_cov = cov;
+                        }
+                    }
+                    if run_cov > 0 && rx1 > run_start {
+                        let c = scale_alpha(color, run_cov as f32 * 0.25);
+                        if (c >> 24) > 0 {
+                            expected.extend_from_slice(&[
+                                spec::draw_op::RECT,
+                                xy_word(run_start as f32, row as f32),
+                                wh_word((rx1 - run_start) as f32, 1.0),
+                                c,
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+        let mut actual_fb = alloc::vec![0u8; 240 * 240 * 4];
+        let mut expected_fb = alloc::vec![0u8; 240 * 240 * 4];
+        pocket_raster::render(&ui, &actual, &mut actual_fb);
+        pocket_raster::render(&ui, &expected, &mut expected_fb);
+        assert_eq!(actual_fb, expected_fb, "arc pixel mismatch at case {case}");
+    }
+}
+
+#[test]
+fn procedural_masks_use_t8_and_evict_when_unused_under_budget() {
+    let mut ui = Ui::new();
+    let box_a = ui.create_node(0);
+    ui.set_prop(box_a, spec::prop::WIDTH, 96.0);
+    ui.set_prop(box_a, spec::prop::HEIGHT, 96.0);
+    ui.set_prop(box_a, spec::prop::RADIUS, 24.0);
+    ui.set_prop(box_a, spec::prop::BG_COLOR, abgr(255, 80, 40, 255) as f64);
+    ui.insert_before(spec::ROOT_ID, box_a, 0);
+
+    ui.set_texture_budget(1024);
+    ui.tick();
+    let words = ui.draw().words.clone();
+    let mut disc_a = None;
+    let mut i = 0usize;
+    while i < words.len() {
+        match words[i] {
+            spec::draw_op::RECT => i += 4,
+            spec::draw_op::TEX_QUAD => {
+                disc_a = Some(words[i + 1] as i32);
+                i += 9;
+            }
+            _ => break,
+        }
+    }
+    let disc_a = disc_a.expect("radius 24 disc baked");
+    let view = ui.texture(disc_a).unwrap();
+    assert_eq!(view.psm, spec::psm::PSM_T8);
+    // 64x64 T8 = 4 KB (4x smaller than 16 KB RGBA8888), static palette.
+    assert_eq!(view.pixels.len(), 64 * 64);
+
+    // Switch radius to 8: disc_a is no longer drawn after one frame and evicts under budget.
+    ui.set_prop(box_a, spec::prop::RADIUS, 8.0);
+    ui.tick();
+    ui.draw();
+    ui.tick();
+    ui.draw();
+    assert!(ui.texture(disc_a).is_none(), "unused disc evicted under texture budget");
 }
