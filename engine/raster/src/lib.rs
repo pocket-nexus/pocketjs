@@ -4240,43 +4240,195 @@ const fn blend_rgb565_packed(dst: u16, src: u16, a5: u32) -> u16 {
     (r | (r >> 16)) as u16
 }
 
-/// Tiny leaf span rasterizer for proven-in-bounds power-of-two `RGBA4444` ->
-/// `RGB565`. Counted loop with zero function calls and zero bounds checks so
-/// 32-bit MCUs emit hardware zero-overhead loops (`loopnez`) with zero spills.
+/// Convert two packed `RGBA4444` texels (`px0 | (px1 << 16)`) into two packed
+/// `RGB565` pixels (`rgb0 | (rgb1 << 16)`) in parallel using 32-bit SWAR.
 #[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
-#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(crate) const fn pack_two_rgba4444_to_rgb565_swar(pair: u32) -> u32 {
+    let top = ((pair & 0x000f_000f) << 12)
+        | ((pair & 0x00f0_00f0) << 3)
+        | ((pair & 0x0f00_0f00) >> 7);
+    top | ((top >> 4) & 0x0861_0861)
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline(always)]
+unsafe fn shade_one_rgba4444_rgb565(p: *mut u16, px16: u32) {
+    if px16 >= 0xf000 {
+        unsafe {
+            *p = pack_rgba4444_to_rgb565(px16);
+        }
+    } else if px16 >= 0x1000 {
+        let a4 = px16 >> 12;
+        let a5 = (a4 << 1) + (a4 >> 2);
+        let src = pack_rgba4444_to_rgb565(px16);
+        let dst_px = unsafe { *p };
+        unsafe {
+            *p = blend_rgb565_packed(dst_px, src, a5);
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[repr(C)]
+pub(crate) struct SpanStep16 {
+    pub(crate) tex: *const u16,
+    pub(crate) du_fp: i32,
+    pub(crate) dv_fp: i32,
+    pub(crate) w_shift: u32,
+}
+
+/// Constant-`ty` 1D leaf span rasterizer (`5` register arguments on Xtensa LX7)
+/// with 4-byte alignment peel, 32-bit SWAR 2-pixel opaque store, and 2-pixel
+/// transparent skip.
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
 #[inline(never)]
-unsafe fn raster_span_rgba4444_rgb565_inbounds(
-    dst: *mut u16,
-    len: usize,
-    tex: *const u16,
-    w_shift: u32,
+pub(crate) unsafe fn raster_span_rgba4444_rgb565_row_inbounds(
+    mut p: *mut u16,
+    mut len: usize,
+    tex_row: *const u16,
     mut u_fp: i32,
-    mut v_fp: i32,
     du_fp: i32,
-    dv_fp: i32,
 ) {
-    let mut p = dst;
-    for _ in 0..len {
-        let tx = (u_fp as u32) >> 16;
-        let ty = (v_fp as u32) >> 16;
-        u_fp = u_fp.wrapping_add(du_fp);
-        v_fp = v_fp.wrapping_add(dv_fp);
-        let px16 = unsafe { u16::from_le(*tex.add(((ty << w_shift) | tx) as usize)) } as u32;
-        if px16 >= 0xf000 {
+    if len == 0 {
+        return;
+    }
+    #[cfg(target_endian = "little")]
+    {
+        if ((p as usize) & 2) != 0 {
+            let px0 = unsafe { *tex_row.add(((u_fp as u32) >> 16) as usize) } as u32;
+            u_fp = u_fp.wrapping_add(du_fp);
             unsafe {
-                *p = pack_rgba4444_to_rgb565(px16);
+                shade_one_rgba4444_rgb565(p, px0);
+                p = p.add(1);
             }
-        } else if px16 >= 0x1000 {
-            let a4 = px16 >> 12;
-            let a5 = (a4 << 1) + (a4 >> 2);
-            let src = pack_rgba4444_to_rgb565(px16);
-            let dst_px = unsafe { *p };
+            len -= 1;
+        }
+        let pairs = len >> 1;
+        let mut p32 = p.cast::<u32>();
+        let du2 = du_fp.wrapping_shl(1);
+        for _ in 0..pairs {
+            let u1 = u_fp.wrapping_add(du_fp);
+            let px0 = unsafe { *tex_row.add(((u_fp as u32) >> 16) as usize) } as u32;
+            let px1 = unsafe { *tex_row.add(((u1 as u32) >> 16) as usize) } as u32;
+            u_fp = u_fp.wrapping_add(du2);
+            let pair = px0 | (px1 << 16);
+            let alphas = pair & 0xf000_f000;
+            if alphas == 0xf000_f000 {
+                unsafe {
+                    *p32 = pack_two_rgba4444_to_rgb565_swar(pair);
+                }
+            } else if alphas != 0 {
+                let q = p32.cast::<u16>();
+                unsafe {
+                    shade_one_rgba4444_rgb565(q, px0);
+                    shade_one_rgba4444_rgb565(q.add(1), px1);
+                }
+            }
+            p32 = unsafe { p32.add(1) };
+        }
+        if (len & 1) != 0 {
+            let px = unsafe { *tex_row.add(((u_fp as u32) >> 16) as usize) } as u32;
             unsafe {
-                *p = blend_rgb565_packed(dst_px, src, a5);
+                shade_one_rgba4444_rgb565(p32.cast::<u16>(), px);
             }
         }
-        p = unsafe { p.add(1) };
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for _ in 0..len {
+            let px16 = unsafe { u16::from_le(*tex_row.add(((u_fp as u32) >> 16) as usize)) } as u32;
+            u_fp = u_fp.wrapping_add(du_fp);
+            unsafe {
+                shade_one_rgba4444_rgb565(p, px16);
+                p = p.add(1);
+            }
+        }
+    }
+}
+
+/// General 2D leaf span rasterizer for proven-in-bounds power-of-two
+/// `RGBA4444` -> `RGB565` (`5` register arguments on Xtensa LX7, zero stack
+/// spills) with 4-byte alignment peel, 32-bit SWAR 2-pixel opaque store, and
+/// 2-pixel transparent skip.
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline(never)]
+pub(crate) unsafe fn raster_span_rgba4444_rgb565_inbounds(
+    mut p: *mut u16,
+    mut len: usize,
+    step: &SpanStep16,
+    mut u_fp: i32,
+    mut v_fp: i32,
+) {
+    if len == 0 {
+        return;
+    }
+    let tex = step.tex;
+    let du_fp = step.du_fp;
+    let dv_fp = step.dv_fp;
+    let w_shift = step.w_shift;
+    #[cfg(target_endian = "little")]
+    {
+        if ((p as usize) & 2) != 0 {
+            let idx0 = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+            u_fp = u_fp.wrapping_add(du_fp);
+            v_fp = v_fp.wrapping_add(dv_fp);
+            let px0 = unsafe { *tex.add(idx0 as usize) } as u32;
+            unsafe {
+                shade_one_rgba4444_rgb565(p, px0);
+                p = p.add(1);
+            }
+            len -= 1;
+        }
+        let pairs = len >> 1;
+        let mut p32 = p.cast::<u32>();
+        let du2 = du_fp.wrapping_shl(1);
+        let dv2 = dv_fp.wrapping_shl(1);
+        for _ in 0..pairs {
+            let idx0 = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+            let u1 = u_fp.wrapping_add(du_fp);
+            let v1 = v_fp.wrapping_add(dv_fp);
+            let idx1 = (((v1 as u32) >> 16) << w_shift) | ((u1 as u32) >> 16);
+            u_fp = u_fp.wrapping_add(du2);
+            v_fp = v_fp.wrapping_add(dv2);
+            let px0 = unsafe { *tex.add(idx0 as usize) } as u32;
+            let px1 = unsafe { *tex.add(idx1 as usize) } as u32;
+            let pair = px0 | (px1 << 16);
+            let alphas = pair & 0xf000_f000;
+            if alphas == 0xf000_f000 {
+                unsafe {
+                    *p32 = pack_two_rgba4444_to_rgb565_swar(pair);
+                }
+            } else if alphas != 0 {
+                let q = p32.cast::<u16>();
+                unsafe {
+                    shade_one_rgba4444_rgb565(q, px0);
+                    shade_one_rgba4444_rgb565(q.add(1), px1);
+                }
+            }
+            p32 = unsafe { p32.add(1) };
+        }
+        if (len & 1) != 0 {
+            let idx = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+            let px = unsafe { *tex.add(idx as usize) } as u32;
+            unsafe {
+                shade_one_rgba4444_rgb565(p32.cast::<u16>(), px);
+            }
+        }
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for _ in 0..len {
+            let tx = (u_fp as u32) >> 16;
+            let ty = (v_fp as u32) >> 16;
+            u_fp = u_fp.wrapping_add(du_fp);
+            v_fp = v_fp.wrapping_add(dv_fp);
+            let px16 = unsafe { u16::from_le(*tex.add(((ty << w_shift) | tx) as usize)) } as u32;
+            unsafe {
+                shade_one_rgba4444_rgb565(p, px16);
+                p = p.add(1);
+            }
+        }
     }
 }
 
@@ -4561,6 +4713,12 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
     let th_max = inp.height as i32 - 1;
     let tex_ptr = words.as_ptr();
     let mod_alpha = inp.mod_alpha;
+    let step = SpanStep16 {
+        tex: tex_ptr,
+        du_fp: setup.du_dx,
+        dv_fp: setup.dv_dx,
+        w_shift,
+    };
 
     for _ in inp.min_y..inp.max_y {
         let (first, end) = setup.rows.next_span();
@@ -4577,29 +4735,31 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
         let span_ptr = unsafe { cur_row.add(first as usize) };
         let u_fp = u_row.wrapping_add(setup.du_dx.wrapping_mul(first));
         let v_fp = v_row.wrapping_add(setup.dv_dx.wrapping_mul(first));
+        let span_m1 = (len as i32) - 1;
+        let u_end = u_fp.wrapping_add(setup.du_dx.wrapping_mul(span_m1));
+        let v_end = v_fp.wrapping_add(setup.dv_dx.wrapping_mul(span_m1));
         if pow2_ok
-            && span_uv_in_bounds(
-                u_fp,
-                v_fp,
-                setup.du_dx,
-                setup.dv_dx,
-                len,
-                u_limit,
-                v_limit,
-            )
+            && (u_fp as u32) < (u_limit as u32)
+            && (u_end as u32) < (u_limit as u32)
+            && (v_fp as u32) < (v_limit as u32)
+            && (v_end as u32) < (v_limit as u32)
         {
             if mod_alpha >= 255 {
-                unsafe {
-                    raster_span_rgba4444_rgb565_inbounds(
-                        span_ptr,
-                        len,
-                        tex_ptr,
-                        w_shift,
-                        u_fp,
-                        v_fp,
-                        setup.du_dx,
-                        setup.dv_dx,
-                    );
+                let ty0 = (v_fp as u32) >> 16;
+                if ty0 == ((v_end as u32) >> 16) {
+                    unsafe {
+                        raster_span_rgba4444_rgb565_row_inbounds(
+                            span_ptr,
+                            len,
+                            tex_ptr.add((ty0 << w_shift) as usize),
+                            u_fp,
+                            setup.du_dx,
+                        );
+                    }
+                } else {
+                    unsafe {
+                        raster_span_rgba4444_rgb565_inbounds(span_ptr, len, &step, u_fp, v_fp);
+                    }
                 }
             } else {
                 unsafe {

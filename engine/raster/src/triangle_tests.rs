@@ -750,3 +750,109 @@ fn single_pass_rgb565_tex_tri_matches_across_strip_and_micro_strip_surfaces() {
     }
     assert_eq!(tiled, expected);
 }
+
+#[test]
+fn swar_rgba4444_rgb565_span_kernels_match_scalar_oracle() {
+    use crate::{
+        blend_rgb565_packed, pack_rgba4444_to_rgb565, pack_two_rgba4444_to_rgb565_swar,
+        raster_span_rgba4444_rgb565_inbounds, raster_span_rgba4444_rgb565_row_inbounds, SpanStep16,
+    };
+
+    for px0 in (0..=0xffffu32).step_by(17) {
+        let e0 = pack_rgba4444_to_rgb565(px0) as u32;
+        for px1 in (0..=0xffffu32).step_by(29) {
+            let e1 = pack_rgba4444_to_rgb565(px1) as u32;
+            assert_eq!(
+                pack_two_rgba4444_to_rgb565_swar(px0 | (px1 << 16)),
+                e0 | (e1 << 16)
+            );
+        }
+    }
+
+    let mut tex = [0u16; 32 * 32];
+    for (i, slot) in tex.iter_mut().enumerate() {
+        let a4 = match (i * 7 + 3) % 5 {
+            0 | 1 => 0u32,
+            2 | 3 => 15,
+            _ => ((i % 14) + 1) as u32,
+        };
+        let rgb = ((i as u32).wrapping_mul(0x9e37)) & 0x0fff;
+        *slot = ((a4 << 12) | rgb) as u16;
+    }
+
+    let scalar_span =
+        |dst: &mut [u16], mut u_fp: i32, mut v_fp: i32, du_fp: i32, dv_fp: i32| {
+            for out in dst.iter_mut() {
+                let tx = (u_fp as u32) >> 16;
+                let ty = (v_fp as u32) >> 16;
+                u_fp = u_fp.wrapping_add(du_fp);
+                v_fp = v_fp.wrapping_add(dv_fp);
+                let px16 = tex[((ty << 5) | tx) as usize] as u32;
+                if px16 >= 0xf000 {
+                    *out = pack_rgba4444_to_rgb565(px16);
+                } else if px16 >= 0x1000 {
+                    let a4 = px16 >> 12;
+                    let a5 = (a4 << 1) + (a4 >> 2);
+                    *out = blend_rgb565_packed(*out, pack_rgba4444_to_rgb565(px16), a5);
+                }
+            }
+        };
+
+    #[repr(align(4))]
+    struct Aligned([u16; 40]);
+
+    for align_off in [0usize, 1usize] {
+        for len in 0..=33usize {
+            let u0 = 2 << 16;
+            let v0 = (5 << 16) + 0x1200;
+            let du = 0x0b400;
+            let dv_tilted = 0x05800;
+
+            let init = Aligned(core::array::from_fn(|i| {
+                (i as u16).wrapping_mul(0x3579).wrapping_add(0x1248)
+            }));
+
+            // 1. Constant-ty 1D row kernel (`dv == 0`).
+            let mut exp_row = init.0;
+            let mut act_row = Aligned(init.0);
+            scalar_span(&mut exp_row[align_off..align_off + len], u0, v0, du, 0);
+            unsafe {
+                raster_span_rgba4444_rgb565_row_inbounds(
+                    act_row.0.as_mut_ptr().add(align_off),
+                    len,
+                    tex.as_ptr().add(((v0 as u32 >> 16) << 5) as usize),
+                    u0,
+                    du,
+                );
+            }
+            assert_eq!(act_row.0, exp_row, "row align={align_off} len={len}");
+
+            // 2. General 2D tilted kernel.
+            let mut exp_2d = init.0;
+            let mut act_2d = Aligned(init.0);
+            scalar_span(
+                &mut exp_2d[align_off..align_off + len],
+                u0,
+                v0,
+                du,
+                dv_tilted,
+            );
+            let step = SpanStep16 {
+                tex: tex.as_ptr(),
+                du_fp: du,
+                dv_fp: dv_tilted,
+                w_shift: 5,
+            };
+            unsafe {
+                raster_span_rgba4444_rgb565_inbounds(
+                    act_2d.0.as_mut_ptr().add(align_off),
+                    len,
+                    &step,
+                    u0,
+                    v0,
+                );
+            }
+            assert_eq!(act_2d.0, exp_2d, "2d align={align_off} len={len}");
+        }
+    }
+}
