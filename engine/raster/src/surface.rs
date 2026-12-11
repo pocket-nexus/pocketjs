@@ -65,6 +65,127 @@ impl RasterRenderer {
         self.scene.heap_bytes()
     }
 
+    /// Validate `words`, prepare the shared 32-row spatial index once across all
+    /// dirty Y-bands, and partition the frame's dirty rectangles into disjoint
+    /// horizontal strip jobs `[y0, y1)` of at most `band_rows` physical rows
+    /// (`0` selects `16`; non-zero values must divide `32`).
+    ///
+    /// After this returns `Ok(job_count)`, worker threads may execute
+    /// [`ParallelBandPlan::render_band`] concurrently in any order using shared
+    /// `&self` and `&plan` references.
+    pub fn prepare_parallel_bands(
+        &mut self,
+        plan: &mut ParallelBandPlan,
+        resources: &(impl RenderResources + ?Sized),
+        words: &[u32],
+        surface: &Surface<'_>,
+        damage: &[Rect],
+        band_rows: u32,
+    ) -> Result<usize, RenderError> {
+        plan.clear_active();
+        let step = if band_rows == 0 { 16 } else { band_rows };
+        if step > STRIP_ROWS as u32 || !(STRIP_ROWS as u32).is_multiple_of(step) {
+            return Err(RenderError::Unsupported);
+        }
+
+        let geometry = Geometry::new(resources, surface, self.scale)?;
+        let format = surface.format();
+        let stride = surface.stride_bytes();
+        let indexed = SceneIndex::can_index(geometry.width, geometry.height, words.len());
+
+        let mut stack_dirty = [geometry.region; 8];
+        let (dirty_roots, band_mask): (&[Clip], u64) = if damage.is_empty() {
+            let root = geometry.region;
+            if root.x0 < root.x1 && root.y0 < root.y1 {
+                let mask =
+                    band_range_mask((root.y0 >> 5) as usize, ((root.y1 - 1) >> 5) as usize);
+                stack_dirty[0] = root;
+                (&stack_dirty[..1], mask)
+            } else {
+                (&stack_dirty[..0], 0)
+            }
+        } else if damage.len() <= stack_dirty.len() {
+            let mut count = 0usize;
+            let mut mask = 0u64;
+            for &rect in damage {
+                let root = physical(rect).intersect(geometry.region);
+                if root.x0 < root.x1 && root.y0 < root.y1 {
+                    mask |=
+                        band_range_mask((root.y0 >> 5) as usize, ((root.y1 - 1) >> 5) as usize);
+                    stack_dirty[count] = root;
+                    count += 1;
+                }
+            }
+            (&stack_dirty[..count], mask)
+        } else {
+            plan.dirty_scratch.clear();
+            plan.dirty_scratch.reserve(damage.len());
+            let mut mask = 0u64;
+            for &rect in damage {
+                let root = physical(rect).intersect(geometry.region);
+                if root.x0 < root.x1 && root.y0 < root.y1 {
+                    mask |=
+                        band_range_mask((root.y0 >> 5) as usize, ((root.y1 - 1) >> 5) as usize);
+                    plan.dirty_scratch.push(root);
+                }
+            }
+            (&plan.dirty_scratch, mask)
+        };
+
+        if indexed {
+            self.scene.prepare_strict_bands(
+                resources,
+                words,
+                geometry.viewport,
+                self.scale,
+                band_mask,
+            )?;
+        } else {
+            pocket_render::validate(words, geometry.viewport)
+                .map_err(|_| RenderError::InvalidFrame)?;
+        }
+
+        plan.indexed = indexed;
+        plan.geometry = geometry;
+        plan.format = format;
+        plan.stride = stride;
+        plan.scale = self.scale;
+
+        if dirty_roots.is_empty() {
+            return Ok(0);
+        }
+
+        let step_i = step as i32;
+        let mut y = geometry.region.y0;
+        while y < geometry.region.y1 {
+            let y1 = (((y / step_i) + 1) * step_i).min(geometry.region.y1);
+            let roots_start = plan.roots.len();
+            for &root in dirty_roots {
+                let ry0 = root.y0.max(y);
+                let ry1 = root.y1.min(y1);
+                if ry0 < ry1 {
+                    plan.roots.push(Clip {
+                        x0: root.x0,
+                        y0: ry0,
+                        x1: root.x1,
+                        y1: ry1,
+                    });
+                }
+            }
+            if plan.roots.len() > roots_start {
+                plan.jobs.push(BandJob {
+                    y0: y,
+                    y1,
+                    roots_start: roots_start as u32,
+                    roots_end: plan.roots.len() as u32,
+                });
+            }
+            y = y1;
+        }
+
+        Ok(plan.jobs.len())
+    }
+
     /// Stream the full physical frame through a small reusable `strip_buffer`
     /// of at most `strip_rows` rows (`strip_buffer.len() >= width * rows * bpp`),
     /// compiling the DrawList index once and invoking `on_strip` per strip with
@@ -1897,5 +2018,366 @@ impl RenderTarget for SurfaceTarget<'_> {
         }
         let ptr = unsafe { self.pixels.as_mut_ptr().add(row0).cast::<u16>() };
         Some((ptr, self.stride >> 1))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BandJob {
+    y0: i32,
+    y1: i32,
+    roots_start: u32,
+    roots_end: u32,
+}
+
+/// Reusable horizontal band job table for lock-free multi-core rendering over a
+/// shared [`RasterRenderer`].
+pub struct ParallelBandPlan {
+    jobs: Vec<BandJob>,
+    roots: Vec<Clip>,
+    dirty_scratch: Vec<Clip>,
+    indexed: bool,
+    geometry: Geometry,
+    format: PixelFormat,
+    stride: usize,
+    scale: u32,
+}
+
+impl Default for ParallelBandPlan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ParallelBandPlan {
+    pub const fn new() -> Self {
+        Self {
+            jobs: Vec::new(),
+            roots: Vec::new(),
+            dirty_scratch: Vec::new(),
+            indexed: false,
+            geometry: Geometry {
+                viewport: DamageRect::new(0, 0, 0, 0),
+                width: 0,
+                height: 0,
+                region: Clip {
+                    x0: 0,
+                    y0: 0,
+                    x1: 0,
+                    y1: 0,
+                },
+            },
+            format: PixelFormat::Rgb565,
+            stride: 0,
+            scale: 1,
+        }
+    }
+
+    fn clear_active(&mut self) {
+        self.jobs.clear();
+        self.roots.clear();
+    }
+
+    /// Release all retained job-table heap capacity when idle.
+    pub fn shrink_to_fit(&mut self) {
+        self.clear_active();
+        self.dirty_scratch.clear();
+        self.jobs.shrink_to_fit();
+        self.roots.shrink_to_fit();
+        self.dirty_scratch.shrink_to_fit();
+    }
+
+    /// Number of non-empty horizontal band jobs prepared for the active frame.
+    #[inline]
+    pub fn job_count(&self) -> usize {
+        self.jobs.len()
+    }
+
+    /// Disjoint `(byte_offset, byte_len)` inside the prepared target surface's
+    /// pixel slice owned exclusively by `job_index`.
+    #[inline]
+    pub fn job_byte_range(&self, job_index: usize) -> Option<(usize, usize)> {
+        let job = *self.jobs.get(job_index)?;
+        let reg = self.geometry.region;
+        let reg_w = (reg.x1 - reg.x0) as usize;
+        let job_h = (job.y1 - job.y0) as usize;
+        if reg_w == 0 || job_h == 0 {
+            return None;
+        }
+        let bpp = self.format.bits_per_pixel() / 8;
+        let row_bytes = reg_w.checked_mul(bpp)?;
+        let offset = ((job.y0 - reg.y0) as usize).checked_mul(self.stride)?;
+        let len = (job_h - 1)
+            .checked_mul(self.stride)
+            .and_then(|prefix| prefix.checked_add(row_bytes))?;
+        Some((offset, len))
+    }
+
+    /// Split `surface` safely into `(job_index, band_pixels)` non-overlapping
+    /// mutable byte slices matching the prepared band plan.
+    pub fn split_surface_bands<'a>(
+        &self,
+        surface: &'a mut Surface<'_>,
+    ) -> Result<Vec<(usize, &'a mut [u8])>, RenderError> {
+        let reg = surface.region();
+        let expected = self.geometry.region;
+        if surface.format() != self.format
+            || surface.stride_bytes() != self.stride
+            || reg.x as i32 != expected.x0
+            || reg.y as i32 != expected.y0
+            || (reg.x + reg.width) as i32 != expected.x1
+            || (reg.y + reg.height) as i32 != expected.y1
+        {
+            return Err(RenderError::InvalidFrame);
+        }
+        let mut out = Vec::with_capacity(self.jobs.len());
+        let mut rest = surface.pixels_mut();
+        let mut base = 0usize;
+        for idx in 0..self.jobs.len() {
+            let (offset, len) = self.job_byte_range(idx).ok_or(RenderError::InvalidFrame)?;
+            if offset < base || offset - base + len > rest.len() {
+                return Err(RenderError::InvalidFrame);
+            }
+            let (_, after_skip) = rest.split_at_mut(offset - base);
+            let (band_slice, tail) = after_skip.split_at_mut(len);
+            out.push((idx, band_slice));
+            rest = tail;
+            base = offset + len;
+        }
+        Ok(out)
+    }
+
+    /// Render `job_index` directly into its disjoint `band_pixels` slice
+    /// (starting at row `job.y0` of the target surface), preserving unmodified
+    /// retained pixels outside the frame's damage list.
+    pub fn render_band(
+        &self,
+        renderer: &RasterRenderer,
+        resources: &(impl RenderResources + ?Sized),
+        words: &[u32],
+        job_index: usize,
+        band_pixels: &mut [u8],
+    ) -> Result<(), RenderError> {
+        let job = *self.jobs.get(job_index).ok_or(RenderError::InvalidFrame)?;
+        let (_, needed) = self.job_byte_range(job_index).ok_or(RenderError::InvalidFrame)?;
+        if band_pixels.len() < needed {
+            return Err(RenderError::InvalidFrame);
+        }
+        let job_roots = &self.roots[job.roots_start as usize..job.roots_end as usize];
+        let reg = self.geometry.region;
+        let reg_w = (reg.x1 - reg.x0) as u32;
+        let job_h = (job.y1 - job.y0) as u32;
+        let band_rect = Rect::new(reg.x0 as u32, job.y0 as u32, reg_w, job_h);
+        let band_geom = Geometry {
+            region: Clip {
+                x0: reg.x0,
+                y0: job.y0,
+                x1: reg.x1,
+                y1: job.y1,
+            },
+            ..self.geometry
+        };
+
+        let mut band_surface =
+            Surface::new(&mut band_pixels[..needed], band_rect, self.stride, self.format)
+                .map_err(|_| RenderError::InvalidFrame)?;
+        let mut target = SurfaceTarget::new(&mut band_surface, band_geom);
+        if self.indexed {
+            return render_indexed_roots(
+                resources,
+                words,
+                &renderer.scene,
+                &mut target,
+                band_geom,
+                job_roots,
+                self.scale,
+            );
+        }
+        for &root in job_roots {
+            if root.x0 >= root.x1 || root.y0 >= root.y1 {
+                continue;
+            }
+            for y in root.y0..root.y1 {
+                target.clear_span(
+                    (y * band_geom.width + root.x0) as usize,
+                    (root.x1 - root.x0) as usize,
+                );
+            }
+            for operation in pocket_render::DrawOps::new(words, band_geom.viewport) {
+                let operation = operation.map_err(|_| RenderError::InvalidFrame)?;
+                render_one(
+                    resources,
+                    &operation,
+                    &mut target,
+                    band_geom,
+                    root,
+                    self.scale,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
+#[cfg(test)]
+mod parallel_band_tests {
+    extern crate std;
+
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::{sync::Mutex, thread, vec, vec::Vec};
+    use test_support::{fixture, random_list, Rng};
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn parallel_band_types_are_send_and_sync() {
+        assert_send_sync::<RasterRenderer>();
+        assert_send_sync::<ParallelBandPlan>();
+    }
+
+    #[test]
+    fn parallel_bands_match_single_core_across_formats_and_damage() {
+        let mut rng = Rng(0x53a3_c0de_2026_0798);
+        for case in 0..24u64 {
+            let res = fixture(0x1000 + case, 116, 98);
+            let words = random_list(&mut rng, 116, 98, true);
+            let scale = if case % 3 == 0 { 2 } else { 1 };
+            let phys_w = 116u32 * scale;
+            let phys_h = 98u32 * scale;
+
+            let format = match case % 3 {
+                0 => PixelFormat::Rgb565,
+                1 => PixelFormat::Rgba8888,
+                _ => PixelFormat::Argb8888,
+            };
+            let bpp = format.bits_per_pixel() / 8;
+            let extra_pad = match case % 4 {
+                0 => 0usize,
+                1 => 4,
+                2 => 2,
+                _ => 1,
+            };
+            let region = if case % 5 == 0 {
+                Rect::new(6, 7, phys_w - 13, phys_h - 15)
+            } else {
+                Rect::new(0, 0, phys_w, phys_h)
+            };
+            let stride = region.width as usize * bpp + extra_pad;
+            let buf_len = stride * region.height as usize;
+
+            let mut damage = Vec::new();
+            if case % 2 == 1 {
+                let count = (case % 5) as usize + 1;
+                for _ in 0..count {
+                    let x = rng.range(0, phys_w as i32 - 1) as u32;
+                    let y = rng.range(0, phys_h as i32 - 1) as u32;
+                    let w = rng.range(1, (phys_w - x).min(64) as i32) as u32;
+                    let h = rng.range(1, (phys_h - y).min(64) as i32) as u32;
+                    damage.push(Rect::new(x, y, w, h));
+                }
+            }
+
+            let pattern: Vec<u8> = (0..buf_len)
+                .map(|i| ((i.wrapping_mul(73).wrapping_add(case as usize * 19)) & 0xff) as u8)
+                .collect();
+
+            let mut expected = pattern.clone();
+            {
+                let mut surf = Surface::new(&mut expected, region, stride, format).unwrap();
+                if damage.is_empty() {
+                    render_surface(&res, &words, &mut surf, scale).unwrap();
+                } else {
+                    render_surface_regions(&res, &words, &mut surf, scale, &damage).unwrap();
+                }
+            }
+
+            for &band_rows in &[8u32, 16, 32] {
+                let mut actual = pattern.clone();
+                let mut renderer = RasterRenderer::new(scale).unwrap();
+                let mut plan = ParallelBandPlan::new();
+                let mut surf = Surface::new(&mut actual, region, stride, format).unwrap();
+                let jobs = renderer
+                    .prepare_parallel_bands(&mut plan, &res, &words, &surf, &damage, band_rows)
+                    .unwrap();
+                assert_eq!(jobs, plan.job_count());
+
+                let slices = plan.split_surface_bands(&mut surf).unwrap();
+                assert_eq!(slices.len(), jobs);
+                let queue = Mutex::new(slices);
+                let stolen = AtomicUsize::new(0);
+
+                thread::scope(|scope| {
+                    for worker_id in 0..3usize {
+                        let renderer_ref = &renderer;
+                        let plan_ref = &plan;
+                        let res_ref = &res;
+                        let words_ref = &words;
+                        let queue_ref = &queue;
+                        let stolen_ref = &stolen;
+                        scope.spawn(move || loop {
+                            let next = {
+                                let mut guard = queue_ref.lock().unwrap();
+                                if worker_id % 2 == 0 {
+                                    guard.pop()
+                                } else if !guard.is_empty() {
+                                    Some(guard.remove(0))
+                                } else {
+                                    None
+                                }
+                            };
+                            let Some((job_idx, band_pixels)) = next else {
+                                break;
+                            };
+                            plan_ref
+                                .render_band(renderer_ref, res_ref, words_ref, job_idx, band_pixels)
+                                .unwrap();
+                            stolen_ref.fetch_add(1, Ordering::Relaxed);
+                        });
+                    }
+                });
+
+                assert_eq!(stolen.load(Ordering::Relaxed), jobs);
+                assert_eq!(
+                    actual, expected,
+                    "mismatch on case={case}, format={format:?}, band_rows={band_rows}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_bands_reject_invalid_band_rows_and_empty_damage_validates_list() {
+        let res = fixture(0x9999, 32, 32);
+        let mut pixels = vec![0x5au8; 32 * 32 * 2];
+        let surf = Surface::new(&mut pixels, Rect::new(0, 0, 32, 32), 64, PixelFormat::Rgb565)
+            .unwrap();
+        let mut renderer = RasterRenderer::new(1).unwrap();
+        let mut plan = ParallelBandPlan::new();
+
+        assert_eq!(
+            renderer.prepare_parallel_bands(&mut plan, &res, &[], &surf, &[], 17),
+            Err(RenderError::Unsupported)
+        );
+        assert_eq!(
+            renderer.prepare_parallel_bands(&mut plan, &res, &[], &surf, &[], 64),
+            Err(RenderError::Unsupported)
+        );
+
+        let outside_damage = [Rect::new(64, 64, 10, 10)];
+        assert_eq!(
+            renderer
+                .prepare_parallel_bands(&mut plan, &res, &[], &surf, &outside_damage, 16)
+                .unwrap(),
+            0
+        );
+        // Malformed DrawList is still rejected even when damage clips outside the surface.
+        assert_eq!(
+            renderer.prepare_parallel_bands(&mut plan, &res, &[0xffff], &surf, &outside_damage, 16),
+            Err(RenderError::InvalidFrame)
+        );
     }
 }

@@ -38,7 +38,8 @@ pub use incremental::{
     render_scaled_argb_incremental, render_scaled_incremental, render_scaled_rgb565_incremental,
 };
 pub use surface::{
-    render_operation, render_surface, render_surface_regions, OperationResources, RasterRenderer,
+    render_operation, render_surface, render_surface_regions, OperationResources, ParallelBandPlan,
+    RasterRenderer,
 };
 
 use scene::{run_region, SceneIndex, StripDraw};
