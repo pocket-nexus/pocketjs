@@ -322,10 +322,23 @@ fn try_zeroed_aligned(byte_len: usize) -> Option<Vec<u128>> {
     Some(chunks)
 }
 
+/// `src[..byte_len]` in a 16-byte-aligned `u128` backing store whose bytes past
+/// `byte_len` are zero, or None when `src` is shorter or the arena has no room.
+/// The store is written once: a texture copied from flash on a miss pays one
+/// pass over its bytes, not a zero fill and then the copy.
 fn try_copy_aligned(src: &[u8], byte_len: usize) -> Option<Vec<u128>> {
-    let mut chunks = try_zeroed_aligned(byte_len)?;
+    let src = src.get(..byte_len)?;
+    let n = byte_len.div_ceil(16);
+    let mut chunks: Vec<u128> = Vec::new();
+    chunks.try_reserve_exact(n).ok()?;
+    // SAFETY: the reservation holds n * 16 >= byte_len bytes. The copy writes
+    // the first byte_len of them and write_bytes the rest, so all n elements
+    // are initialized before set_len.
     unsafe {
-        core::ptr::copy_nonoverlapping(src.as_ptr(), chunks.as_mut_ptr() as *mut u8, byte_len);
+        let dst = chunks.as_mut_ptr() as *mut u8;
+        core::ptr::copy_nonoverlapping(src.as_ptr(), dst, byte_len);
+        core::ptr::write_bytes(dst.add(byte_len), 0, n * 16 - byte_len);
+        chunks.set_len(n);
     }
     Some(chunks)
 }
