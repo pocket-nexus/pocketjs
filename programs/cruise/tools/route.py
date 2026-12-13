@@ -13,33 +13,7 @@ import shapely as geo
 from shapely.affinity import affine_transform
 
 from extract import LON, LAT, SCALE_X, SCALE_Y, STREETS, project
-
-# Scenic stops select a directed edge, not a line to be drawn on the map.
-# Bearings are clockwise from north. Coordinates are in the OSM datum.
-STOPS = [
-    ("深圳湾公园", 113.9838, 22.5231, 74, "滨海大道"),
-    ("车公庙", 114.0268, 22.5354, 80, "深南大道"),
-    ("市民中心", 114.0555, 22.5430, 90, "深南大道"),
-    ("华强北", 114.0840, 22.5459, 90, "振华路"),
-    ("大剧院", 114.1081, 22.5457, 83, "深南东路"),
-    ("罗湖体育馆", 114.1442, 22.5553, 84, "罗沙公路"),
-    ("沙头角", 114.2332, 22.5579, 88, "深盐路"),
-    ("大梅沙", 114.3088, 22.5944, 64, "盐梅路"),
-    ("葵涌", 114.4205, 22.6325, 277, "延安路"),
-    ("大鹏半岛", 114.4751, 22.5931, 175, "迎宾南路"),
-    ("坪山中心", 114.3430, 22.7000, 206, "坪山大道"),
-    ("龙岗中心城", 114.2420, 22.7200, 255, "龙翔大道"),
-    ("大运中心", 114.2130, 22.6960, 218, "龙翔大道"),
-    ("观澜", 114.0502, 22.7110, 284, "环观中路"),
-    ("深圳北站", 114.0270, 22.6100, 290, "玉龙路"),
-    ("光明中心", 113.9340, 22.7700, 278, "光明大街"),
-    ("松岗", 113.8247, 22.7730, 164, "宝安大道"),
-    ("宝安机场", 113.8190, 22.6370, 155, "宝安大道"),
-    ("宝安中心", 113.8800, 22.5520, 130, "海秀路"),
-    ("前海", 113.8970, 22.5240, 175, "梦海大道"),
-    ("海上世界", 113.9140, 22.4840, 95, "望海路"),
-    ("深圳湾体育中心", 113.9440, 22.5160, 355, "沙河西路"),
-]
+from profile_city import CITY, STOPS
 
 Road = namedtuple("Road", "id name kind oneway speed lanes allowed bridge tunnel nodes")
 
@@ -105,7 +79,7 @@ class Streets:
                 if road.allowed and road_rank(road) >= 1:
                     roads.append(road)
 
-        city = self.districts.pop("深圳市")
+        city = self.districts.pop(CITY["boundary"])
         geo.prepare(city)
         coords = {n: (x, y) for road in roads for n, x, y in road.nodes}
         mask = geo.contains_xy(city, np.array(list(coords.values())))
@@ -136,7 +110,7 @@ class Streets:
             if abs(px - x) + abs(py - y) > 1800:
                 continue
             for e in options:
-                if e.road.name != name or e.road.kind.endswith("_link") or not e.length:
+                if (name and e.road.name != name) or e.road.kind.endswith("_link") or not e.length:
                     continue
                 score = math.hypot(px - x, py - y) + (1 - e.dx * dx - e.dy * dy) * 600
                 if score < best:
@@ -212,6 +186,8 @@ def clean(name):
 
 
 def road_name(road):
+    if CITY["language"] == "ja":
+        return clean(road.name) or ("ランプ" if road.kind.endswith("_link") else "連絡路")
     return clean(road.name) or ("匝道" if road.kind.endswith("_link") else "连接路")
 
 
@@ -253,13 +229,18 @@ def sample_path(streets, edges, stops):
         # Fixed phases let playback, estimated times and test replays agree.
         wait = 5 + (e.start % 7) if e.start % 3 == 0 else 0
         lights.append((p, wait))
-    assert lights[0][0] > 5 and lights[-1][0] < count - 5
+    lights = [(at, wait) for at, wait in lights if 5 < at < count - 5]
+    if not lights:
+        raise ValueError("No signals on the circuit")
+
     districts = np.full(count, "", dtype=object)
-    for name in sorted(streets.districts, key=lambda n: n == "大鹏新区"):
+    for name in CITY["districts"]:
+        if name not in streets.districts:
+            continue
         shape = streets.districts[name]
         geo.prepare(shape)
         districts[geo.contains_xy(shape, center)] = name
-    if "" in districts or set(districts) != streets.districts.keys():
+    if "" in districts:
         raise ValueError(f"Check district coverage {set(districts)}")
     return center, step, roads, districts, legs, lights
 
@@ -283,7 +264,7 @@ def instructions(xy, roads):
     def upcoming(i):
         for j in range(i, i + 200):
             name = names[j % count]
-            if name not in ("匝道", "连接路") and not name.endswith(("桥", "隧道")):
+            if name not in ("匝道", "连接路", "ランプ", "連絡路") and not name.endswith(("桥", "隧道")):
                 return name
         return names[i % count]
 

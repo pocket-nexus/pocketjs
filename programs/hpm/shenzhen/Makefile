@@ -2,6 +2,10 @@
 ROOT := $(abspath ../../..)
 OUT ?= $(ROOT)/.pocket-build/hpm6880-cruise
 DATA := $(OUT)/data
+COMMON := $(ROOT)/programs/cruise
+TOOLS := $(COMMON)/tools
+CITY_CONFIG := $(TOOLS)/profile_city.py $(COMMON)/cities/shenzhen.json
+export CRUISE_CITY_FILE := $(COMMON)/cities/shenzhen.json
 GEN := $(OUT)/generated
 PBF ?= $(DATA)/guangdong.osm.pbf
 PYTHON ?= python3
@@ -36,22 +40,22 @@ sweep: $(OUT)/sweep
 $(DATA) $(GEN) $(OUT):
 	mkdir -p "$@"
 
-$(DATA)/city.jsonl.gz: $(PBF) tools/extract.py | $(DATA)
-	$(PYTHON) tools/extract.py "$<" "$@"
+$(DATA)/city.jsonl.gz: $(PBF) $(TOOLS)/extract.py $(CITY_CONFIG) | $(DATA)
+	$(PYTHON) $(TOOLS)/extract.py "$<" "$@"
 
-$(DATA)/details.jsonl.gz: $(PBF) tools/details.py tools/extract.py | $(DATA)
-	$(PYTHON) tools/details.py "$<" "$@"
+$(DATA)/details.jsonl.gz: $(PBF) $(TOOLS)/details.py $(TOOLS)/extract.py $(CITY_CONFIG) | $(DATA)
+	$(PYTHON) $(TOOLS)/details.py "$<" "$@"
 
-$(CITY) &: $(DATA)/city.jsonl.gz $(DATA)/details.jsonl.gz tools/city.py tools/route.py tools/overview.py | $(GEN)
-	$(PYTHON) tools/city.py "$(DATA)/city.jsonl.gz" "$(DATA)/details.jsonl.gz" "$(GEN)"
+$(CITY) &: $(DATA)/city.jsonl.gz $(DATA)/details.jsonl.gz $(TOOLS)/city.py $(TOOLS)/route.py $(TOOLS)/overview.py $(CITY_CONFIG) | $(GEN)
+	$(PYTHON) $(TOOLS)/city.py "$(DATA)/city.jsonl.gz" "$(DATA)/details.jsonl.gz" "$(GEN)"
 
-$(OVERVIEW) &: $(DATA)/city.jsonl.gz tools/overview.py tools/route.py | $(GEN)
-	$(PYTHON) tools/overview.py "$<" "$(GEN)"
+$(OVERVIEW) &: $(DATA)/city.jsonl.gz $(TOOLS)/overview.py $(TOOLS)/route.py $(CITY_CONFIG) | $(GEN)
+	$(PYTHON) $(TOOLS)/overview.py "$<" "$(GEN)"
 
 $(CARS) &: tools/car.py | $(GEN)
 	XDG_CONFIG_HOME="$(OUT)/bconfig" "$(BLENDER_PYTHON)" tools/car.py "$(GEN)" --samples 32
 
-$(GEN)/art.bin $(GEN)/art_ids.h &: tools/art.py $(GEN)/names.txt $(OVERVIEW) $(CARS) $(CJK) $(LATIN)
+$(GEN)/art.bin $(GEN)/art_ids.h &: tools/art.py $(TOOLS)/cruise_icons.py $(GEN)/names.txt $(OVERVIEW) $(CARS) $(CJK) $(LATIN)
 	$(PYTHON) tools/art.py "$(GEN)" --cjk "$(CJK)" --latin "$(LATIN)"
 
 $(OUT)/test: host/test.c host/data.S src/drive.c $(HEADERS) $(GEN)/city.bin | $(OUT)

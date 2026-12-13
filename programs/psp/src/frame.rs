@@ -41,6 +41,9 @@ use pocketjs_core::Ui;
 #[macro_export]
 macro_rules! module {
     ($name:expr, $entry:path) => {
+        $crate::module!($name, $entry, graphics = None);
+    };
+    ($name:expr, $entry:path, graphics = $setup:expr) => {
         #[doc(hidden)]
         mod __pocketjs_psp_module {
             use core::ffi::c_void;
@@ -119,7 +122,7 @@ macro_rules! module {
 
         #[doc(hidden)]
         fn __pocketjs_psp_main() {
-            unsafe { $crate::frame::start($entry) }
+            unsafe { $crate::frame::start_with_graphics($entry, $setup) }
         }
 
         /// Named from this object so the linker takes the RTC clock
@@ -213,6 +216,7 @@ static POCKETJS_BENCH_DUMP_FRAMES: &str = env!("POCKETJS_BENCH_DUMP_FRAMES");
 
 /// The program entry `module!` names; `start` runs it on the worker.
 static mut ENTRY: Option<fn()> = None;
+static mut GRAPHICS: Option<fn() -> host::GfxConfig> = None;
 /// Presented frames across every guest of the process: the capture identity
 /// (baked input script index + dump file name) does not restart when a
 /// program boots another guest.
@@ -292,8 +296,19 @@ pub unsafe fn halt(message: &str) -> ! {
 /// # Safety
 /// Called once, from the PSP main thread.
 pub unsafe fn start(entry: fn()) {
+    start_with_graphics(entry, None);
+}
+
+/// The optional setup runs on the worker after clocks are set and before
+/// GU initialization. A scene can present its title and request a Z buffer.
+///
+/// # Safety
+/// Same single-entry contract as [`start`]. The setup must return without
+/// retaining display memory or opening a display list.
+pub unsafe fn start_with_graphics(entry: fn(), setup: Option<fn() -> host::GfxConfig>) {
     host::reset_fpu_status();
     ENTRY = Some(entry);
+    GRAPHICS = setup;
     trace_reset();
     trace("boot: creating worker thread");
     host::run_on_worker(worker_main, enter);
@@ -317,7 +332,7 @@ unsafe fn enter() {
     // QuickJS guest feels every missing cycle.
     sys::scePowerSetClockFrequency(333, 333, 166);
     trace("run: clock 333/166");
-    host::init_graphics(host::GfxConfig::default());
+    host::init_graphics(GRAPHICS.map_or_else(host::GfxConfig::default, |setup| setup()));
     trace("run: graphics initialized");
     pocket_psp_input::initialize();
     trace("run: controller initialized");

@@ -6,14 +6,25 @@ repository.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Shenzhen city cruise for PocketJS on PSP"
+autotests = false
+description = "City Cruise for PocketJS and the PSP Graphics Engine"
 
 [dependencies]
-pocketjs-psp.workspace = true
+pocket-cruise = { path = "../cruise" }
+pocket-psp-ge.workspace = true
+bytemuck.workspace = true
+glam = { workspace = true, features = ["libm"] }
+libm = "0.2"
 miniz_oxide = { version = "0.8.9", default-features = false }
 
+[target.'cfg(target_os = "psp")'.dependencies]
+pocketjs-psp.workspace = true
+pocket3d-title.workspace = true
+
 [build-dependencies]
-cc = "1"
+pocket3d-anim.workspace = true
+pocket3d-mesh.workspace = true
+glam = { workspace = true, features = ["std"] }
 
 [features]
 bench = ["pocketjs-psp/bench"]

@@ -1,4 +1,4 @@
-"""Make a local, reproducible subset of the Guangdong OSM PBF for the demo."""
+"""Make a local, reproducible subset of a city OSM PBF for the demo."""
 
 import argparse
 import gzip
@@ -9,9 +9,9 @@ from pathlib import Path
 
 import osmium as osm
 
+from profile_city import CITY, DISTRICTS, EAST, LAT, LON, NORTH, SCALE_X, SCALE_Y, SOUTH, WEST
+
 # Local metric grid, north at the top. A 2 m grid fits in unsigned 16 bits.
-LON, LAT = 113.64, 22.96
-SCALE_X, SCALE_Y = 102820, 110750
 STREETS = {
     "motorway": 5,
     "trunk": 4,
@@ -23,19 +23,6 @@ STREETS = {
     "unclassified": 0,
     "service": 0,
 }
-DISTRICTS = {
-    "深圳市",
-    "福田区",
-    "南山区",
-    "宝安区",
-    "光明区",
-    "龙华区",
-    "罗湖区",
-    "龙岗区",
-    "盐田区",
-    "坪山区",
-    "大鹏新区",
-}
 
 
 def project(lon, lat):
@@ -43,14 +30,28 @@ def project(lon, lat):
 
 
 def in_region(location):
-    return location.valid() and 113.65 < location.lon < 114.72 and 22.35 < location.lat < 22.91
+    return location.valid() and WEST < location.lon < EAST and SOUTH < location.lat < NORTH
 
 
-def name(tags):
-    return tags.get("name:zh-Hans") or tags.get("name:zh") or tags.get("name", "")
+class Names:
+    def __init__(self):
+        self.translations = {}
+
+    def __call__(self, tags):
+        local = ((tags.get("name:zh-Hans") if CITY["language"] == "zh" else None)
+                 or tags.get("name:" + CITY["language"]) or tags.get("name", ""))
+        if local and (tags.get("name:en") or tags.get("name:ja_rm") or tags.get("name:ja-Hira")):
+            self.translations.setdefault(local, [tags.get("name:en") or tags.get("name:ja_rm"),
+                                                  tags.get("name:ja-Hira")])
+        return local
+
+    def write(self, output):
+        output.with_suffix(".names.json").write_text(
+            json.dumps(self.translations, ensure_ascii=False), "utf-8")
 
 
 def extract(pbf, output):
+    name = Names()
     stats = Counter()
     fields = {
         "natural": ["wood", "water", "coastline", "grassland", "scrub"],
@@ -151,7 +152,10 @@ def extract(pbf, output):
                 )
             elif obj.is_area():
                 label = name(tags)
-                if tags.get("boundary") == "administrative" and label in DISTRICTS:
+                if tags.get("boundary") == "administrative" and label in DISTRICTS and any(
+                    label == CITY["boundary"] or any(in_region(n.location) for n in ring)
+                    for ring in obj.outer_rings()
+                ):
                     add("border", label, factory.create_multipolygon(obj))
                     continue
                 if (
@@ -170,8 +174,9 @@ def extract(pbf, output):
                     continue
                 if any(in_region(ring[0].location) for ring in obj.outer_rings()):
                     add(kind, label, factory.create_multipolygon(obj))
-    if stats["road"] < 5000 or stats["border"] < 10:
-        raise ValueError(f"Incomplete Guangdong extract {stats}")
+    if stats["road"] < 1000 or not stats["border"]:
+        raise ValueError(f"Incomplete city extract {stats}")
+    name.write(output)
     os.replace(tmp, output)
     print(dict(stats))
 

@@ -3,11 +3,11 @@ import { defineHostConfig } from "@pocketjs/framework/host-config";
 export default defineHostConfig({
   host: "psp",
   app: {
-    id: "dev.pocket-nexus.shenzhen",
-    title: "Shenzhen Cruise",
+    id: "dev.pocket-nexus.cruise",
+    title: "City Cruise",
     version: "1.0.0",
     entry: "main.tsx",
-    output: "shenzhen",
+    output: "cruise",
     framework: "solid",
     viewport: { fixed: { logical: [480, 272], presentation: "integer-fit" } },
     features: ["text.glyphs.baked", "input.buttons"],

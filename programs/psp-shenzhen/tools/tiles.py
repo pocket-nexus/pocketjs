@@ -1,4 +1,4 @@
-"""Bake the two Shenzhen styles into a shared, indexed GE tile set."""
+"""Bake the two map styles into a shared, indexed GE tile set."""
 
 import itertools
 import struct

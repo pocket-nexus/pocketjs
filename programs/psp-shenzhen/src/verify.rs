@@ -3,7 +3,7 @@
 use alloc::{vec, vec::Vec};
 use pocketjs_psp::{arena, frame, host, psp::sys, Runtime};
 
-type Row = [u32; 20];
+type Row = [u32; 32];
 const WINDOW: usize = 1800;
 const CROSS: u32 = 0x4000;
 const SQUARE: u32 = 0x8000;
@@ -14,9 +14,10 @@ const SELECT: u32 = 1;
 const L: u32 = 0x100;
 const R: u32 = 0x200;
 
-extern "C" {
-    fn cruise_probe(row: *mut u32);
-}
+const UP: u32 = 0x10;
+const RIGHT: u32 = 0x20;
+const DOWN: u32 = 0x40;
+const LEFT: u32 = 0x80;
 
 pub struct Verify {
     index: u32,
@@ -24,6 +25,7 @@ pub struct Verify {
     samples: Vec<Row>,
     red: bool,
     done: bool,
+    switch: bool,
 }
 
 unsafe fn write(path: &[u8], bytes: &[u8], append: bool) {
@@ -52,33 +54,47 @@ impl Verify {
             samples: Vec::with_capacity(WINDOW),
             red: false,
             done: false,
+            switch: false,
         }
     }
 
     pub fn buttons(&mut self, raw: u32) -> u32 {
         self.start = host::now_us();
         // Single down edges reach the same PocketJS handlers as the pad.
+        if core::mem::take(&mut self.switch) {
+            return RIGHT;
+        }
         match self.index {
-            120 | 160 => CROSS,
-            200 | 305 => SQUARE,
-            250 | 575 => TRIANGLE,
-            360 | 580 | 585 => CIRCLE,
-            410 | 455 => SELECT,
-            465 | 570 => START,
-            510 => R,
-            540 => L,
-            0..=589 => 0,
+            90 | 259 | 335 | 455 => UP,
+            110 | 155 | 256 => DOWN,
+            135 => TRIANGLE,
+            185 => TRIANGLE,
+            263 | 277 | 360 | 385 => SQUARE,
+            287 => RIGHT,
+            434 => LEFT,
+            470 | 480 | 490 => CIRCLE,
+            503 | 535 => SELECT,
+            542 | 587 => START,
+            550 => R,
+            570 => L,
+            157 | 161 | 251 | 592 | 596 => CROSS,
+            0..=599 => 0,
             _ => raw,
         }
     }
 
-    pub unsafe fn record(&mut self, runtime: &mut Runtime) {
+    pub unsafe fn record(
+        &mut self,
+        runtime: &mut Runtime,
+        f: &pocket_cruise::Frame,
+        stats: crate::scene::Stats,
+    ) {
         if self.done {
             return;
         }
         let t = runtime.frame_timing();
         let memory = arena::stats();
-        let mut row: Row = [0; 20];
+        let mut row: Row = [0; 32];
         row[0] = self.index;
         row[1] = self.start as u32;
         row[2] = sys::sceDisplayGetVcount();
@@ -90,17 +106,49 @@ impl Verify {
         row[6] = t.present_us as u32;
         row[7] = memory.bump_bytes as u32;
         row[8] = memory.capacity_bytes as u32;
-        cruise_probe(row.as_mut_ptr().add(9));
+        row[26..].copy_from_slice(&stats.stages);
+        row[9..26].copy_from_slice(&[
+            stats.vertices,
+            stats.batches,
+            stats.tiles,
+            stats.labels,
+            f.distance as u32,
+            f.leg as u32,
+            f.lap,
+            f.prefs.rate as u32,
+            u32::from(f.prefs.night)
+                | (u32::from(f.prefs.overview) << 1)
+                | ((f.prefs.zoom as u32) << 2)
+                | (u32::from(f.prefs.english) << 4)
+                | ((f.prefs.camera as u32) << 5)
+                | (u32::from(f.prefs.paused) << 7)
+                | (u32::from(f.prefs.help) << 8),
+            f.speed(),
+            libm::ceilf(f.wait) as u32,
+            stats.triangles,
+            stats.cars,
+            f.city_index as u32,
+            f.at as u32,
+            stats.road_us,
+            stats.map_us,
+        ]);
         let photo: Option<&[u8]> = match self.index {
             60 => Some(b"host0:/day.raw\0"),
-            215 => Some(b"host0:/city.raw\0"),
-            269 => Some(b"host0:/city-night.raw\0"),
-            326 => Some(b"host0:/night.raw\0"),
-            392 => Some(b"host0:/zoom.raw\0"),
-            433 => Some(b"host0:/help.raw\0"),
-            480 => Some(b"host0:/paused.raw\0"),
-            525 => Some(b"host0:/next.raw\0"),
-            550 => Some(b"host0:/previous.raw\0"),
+            100 => Some(b"host0:/english.raw\0"),
+            126 => Some(b"host0:/angle.raw\0"),
+            148 => Some(b"host0:/night.raw\0"),
+            176 => Some(b"host0:/orbit.raw\0"),
+            191 => Some(b"host0:/side.raw\0"),
+            218 => Some(b"host0:/front.raw\0"),
+            240 => Some(b"host0:/forward.raw\0"),
+            270 => Some(b"host0:/city.raw\0"),
+            310 => Some(b"host0:/japan.raw\0"),
+            349 => Some(b"host0:/japan-en.raw\0"),
+            372 => Some(b"host0:/japan-city.raw\0"),
+            446 => Some(b"host0:/return.raw\0"),
+            485 => Some(b"host0:/zoom.raw\0"),
+            525 => Some(b"host0:/help.raw\0"),
+            563 => Some(b"host0:/paused.raw\0"),
             _ if !self.red && row[19] > 0 && self.index > 590 => {
                 self.red = true;
                 Some(b"host0:/stop.raw\0")
@@ -115,7 +163,10 @@ impl Verify {
         }
         self.samples.push(row);
         self.index += 1;
-        self.done = self.index > 600 && row[15] >= 2;
+        if self.index > 600 && f.lap >= 2 {
+            self.done = f.city_index + 1 == f.city_count;
+            self.switch = !self.done;
+        }
         if self.index == 600 || self.samples.len() == WINDOW || self.done {
             let bytes = core::slice::from_raw_parts(
                 self.samples.as_ptr().cast(),

@@ -8,10 +8,11 @@ import os
 from pathlib import Path
 
 import osmium as osm
-from extract import in_region, project, name
+from extract import in_region, project, Names
 
 
 def details(pbf, output):
+    name = Names()
     stats = Counter()
     keys = (
         "building",
@@ -86,6 +87,7 @@ def details(pbf, output):
                     else "poi"
                 )
                 add(kind, label, x, y)
+    name.write(output)
     os.replace(tmp, output)
     print(dict(stats))
 

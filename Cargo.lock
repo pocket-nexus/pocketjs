@@ -2010,6 +2010,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket-cruise"
+version = "0.17.0"
+dependencies = [
+ "bytemuck",
+ "libm",
+ "serde_json",
+]
+
+[[package]]
 name = "pocket-draw-ops"
 version = "0.17.0"
 dependencies = [
@@ -2797,8 +2806,15 @@ dependencies = [
 name = "pocketjs-shenzhen"
 version = "0.17.0"
 dependencies = [
- "cc",
+ "bytemuck",
+ "glam",
+ "libm",
  "miniz_oxide",
+ "pocket-cruise",
+ "pocket-psp-ge",
+ "pocket3d-anim",
+ "pocket3d-mesh",
+ "pocket3d-title",
  "pocketjs-psp",
 ]
 

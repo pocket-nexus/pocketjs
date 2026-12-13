@@ -3,10 +3,14 @@
 import argparse
 from pathlib import Path
 import struct
+import sys
 
 import cairo
 import numpy as np
 from PIL import ImageFont
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "cruise/tools"))
+from cruise_icons import context, controls, pixels
 
 RGB565, ARGB32, ALPHA8 = 0, 1, 2
 TEXT = (
@@ -17,21 +21,6 @@ TEXT = (
 )
 NUMERIC = " 0123456789%×.:/°- kmh"
 FULL = "0123456789"
-
-
-def context(w, h, alpha=True):
-    s = cairo.ImageSurface(cairo.FORMAT_A8 if alpha else cairo.FORMAT_ARGB32, w, h)
-    c = cairo.Context(s)
-    c.set_line_cap(cairo.LINE_CAP_ROUND)
-    c.set_line_join(cairo.LINE_JOIN_ROUND)
-    c.set_source_rgba(1, 1, 1, 1)
-    return c
-
-
-def pixels(c):
-    s = c.get_target()
-    s.flush()
-    return np.frombuffer(s.get_data(), np.uint8).reshape(s.get_height(), s.get_stride()).copy()
 
 
 def grid(w, h):
@@ -199,104 +188,8 @@ class Assets:
         c.line_to(49, 49)
         c.fill()
         self.image("CURSOR", pixels(c), ARGB32)
-        c = context(80, 80)
-        c.set_line_width(6)
-        c.arc(40, 40, 34, 0, 2 * np.pi)
-        c.stroke()
-        c.move_to(7, 32)
-        c.curve_to(23, 24, 57, 24, 73, 32)
-        c.line_to(72, 37)
-        c.curve_to(53, 35, 48, 47, 46, 73)
-        c.line_to(34, 73)
-        c.curve_to(32, 47, 27, 35, 8, 37)
-        c.close_path()
-        c.fill()
-        self.image("WHEEL", pixels(c))
-        c = context(64, 64)
-        c.set_line_width(4)
-        c.move_to(8, 45)
-        c.curve_to(5, 41, 7, 32, 9, 29)
-        c.line_to(15, 16)
-        c.curve_to(19, 11, 45, 11, 49, 16)
-        c.line_to(55, 29)
-        c.curve_to(57, 32, 59, 41, 56, 45)
-        c.close_path()
-        c.stroke()
-        for s in (0, 1):
-            c.save()
-            if s:
-                c.translate(64, 0)
-                c.scale(-1, 1)
-            c.move_to(13, 35)
-            c.line_to(20, 36)
-            c.stroke()
-            c.move_to(12, 46)
-            c.line_to(12, 51)
-            c.line_to(17, 51)
-            c.line_to(17, 46)
-            c.fill()
-            c.move_to(9, 28)
-            c.line_to(4, 25)
-            c.stroke()
-            c.restore()
-        c.move_to(11, 27)
-        c.curve_to(23, 26, 41, 26, 53, 27)
-        c.stroke()
-        self.image("EV", pixels(c))
-        c = context(48, 48)
-        c.arc(24, 19, 15, 0, 2 * np.pi)
-        c.new_sub_path()
-        c.move_to(11.4, 27.1)
-        c.line_to(36.6, 27.1)
-        c.line_to(24, 45)
-        c.fill()
-        c.set_operator(cairo.OPERATOR_CLEAR)
-        c.arc(24, 19, 5.8, 0, 2 * np.pi)
-        c.fill()
-        self.image("PIN", pixels(c))
-        c = context(64, 64)
-        c.set_line_width(5)
-        c.move_to(31, 42)
-        c.curve_to(18, 61, 3, 47, 7, 31)
-        c.curve_to(11, 15, 22, 19, 32, 32)
-        c.curve_to(41, 44, 51, 54, 57, 36)
-        c.curve_to(61, 20, 47, 10, 35, 24)
-        c.stroke()
-        self.image("LOOP", pixels(c))
-        for angle, name in [(0, "AHEAD"), (1, "EXIT"), (2, "TURN"), (3, "BACK")]:
-            c = context(96, 96)
-            c.set_line_width(11)
-            if not angle:
-                c.move_to(48, 81)
-                c.line_to(48, 14)
-                c.move_to(24, 38)
-                c.line_to(48, 14)
-                c.line_to(72, 38)
-            elif angle == 1:
-                c.move_to(24, 81)
-                c.curve_to(24, 50, 24, 53, 37, 41)
-                c.line_to(66, 14)
-                c.move_to(35, 14)
-                c.line_to(66, 14)
-                c.line_to(66, 45)
-            elif angle == 2:
-                c.move_to(22, 81)
-                c.line_to(22, 52)
-                c.curve_to(22, 39, 27, 34, 40, 34)
-                c.line_to(78, 34)
-                c.move_to(56, 12)
-                c.line_to(78, 34)
-                c.line_to(56, 56)
-            else:
-                c.move_to(19, 81)
-                c.line_to(19, 39)
-                c.curve_to(19, 6, 68, 6, 68, 39)
-                c.line_to(68, 70)
-                c.move_to(49, 51)
-                c.line_to(68, 70)
-                c.line_to(87, 51)
-            c.stroke()
-            self.image(name, pixels(c))
+        for name, mask_image in controls():
+            self.image(name, mask_image)
 
     def write(self):
         self.typefaces()

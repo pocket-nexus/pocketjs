@@ -11,13 +11,13 @@ const verify = Bun.argv.includes("--verify");
 
 await handheldLock("psp-shenzhen", async () => {
   const { bundle } = await compileApplication({
-    configPath: resolve(directory, "app/pocket.host.config.ts"),
+    configPath: resolve(directory, "../cruise/ui/pocket.host.config.ts"),
     target: "psp",
     projectRoot,
     outdir,
     planRoot: resolve(directory, "target/plans"),
   });
-  if (!bundle) throw new Error("Missing Shenzhen guest bundle");
+  if (!bundle) throw new Error("Missing City Cruise guest bundle");
   if (Bun.argv.includes("--guest")) return;
   await buildPspProgram({
     program: {

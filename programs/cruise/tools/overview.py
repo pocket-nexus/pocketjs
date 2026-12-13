@@ -7,32 +7,22 @@ import numpy as np
 import shapely as geo
 
 from extract import project
+from profile_city import CITY, ORIGIN_X, ORIGIN_Y, SCALE, TITLES
 from route import local_shape, records
 
 WIDTH, HEIGHT = 608, 536
-ORIGIN_X, ORIGIN_Y, SCALE = 8200, -2500, 0.00697
-# Label anchors avoid the route and are expressed in map pixels.
-TITLES = [
-    ("光明", 158, 132),
-    ("宝安", 132, 249),
-    ("南山", 185, 332),
-    ("福田", 239, 326),
-    ("罗湖", 305, 310),
-    ("盐田", 382, 278),
-    ("龙华", 201, 237),
-    ("龙岗", 347, 201),
-    ("坪山", 476, 199),
-    ("大鹏", 538, 325),
-]
 
 
 def water_areas(coasts):
     # The extract cuts some coastlines. Close them on a rectangle outside
     # the motion envelope, seeding each bay with an offshore point.
-    region = geo.box(*project(113.67, 22.89), *project(114.70, 22.38))
+    if not CITY.get("sea_seeds"):
+        return []
+    box = CITY["sea_box"]
+    region = geo.box(*project(*box[:2]), *project(*box[2:]))
     faces = geo.polygonize(geo.get_parts(geo.union_all([region.boundary, *coasts])))
     ocean = set()
-    for point in [(113.98, 22.494), (114.37, 22.54), (113.769, 22.594)]:
+    for point in CITY["sea_seeds"]:
         seed = geo.Point(project(*point))
         face = next(p for p in faces.geoms if p.contains(seed))
         if not 12e6 < face.area < 2400e6:
@@ -56,7 +46,7 @@ def collect(source):
             line = geo.LineString([n[1:] for n in r[-1]])
             roads.append(line.simplify(65))
     sea = geo.union_all(water_areas(coasts)).simplify(45)
-    city = districts.pop("深圳市")
+    city = districts.pop(CITY["boundary"])
     return city, districts, terrain, roads, sea
 
 
@@ -127,8 +117,9 @@ def background(source, theme):
     ctx.restore()
     # The coastline rectangle ends below the plotted route.
     shade(0)
-    ctx.rectangle(0, 465, WIDTH, HEIGHT - 465)
-    ctx.fill()
+    if CITY.get("sea_seeds"):
+        ctx.rectangle(0, 465, WIDTH, HEIGHT - 465)
+        ctx.fill()
     surface.flush()
     bgra = np.frombuffer(surface.get_data(), np.uint8).reshape(HEIGHT, WIDTH, 4)
     rgb = bgra[:, :, 2::-1].astype(float)
