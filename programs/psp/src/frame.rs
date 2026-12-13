@@ -159,6 +159,17 @@ pub trait Program {
     fn buttons(&mut self, buttons: u32) -> u32 {
         buttons
     }
+    /// Draw behind the guest in its open GU list, after the clear. The
+    /// callback is selected once at startup. No renderer or JS re-entry.
+    ///
+    /// # Safety
+    /// The callback must bound its commands within the first half of the
+    /// 1 MiB list, restore any state other than blend, texture enable and
+    /// scissor, and keep its GE resources immutable until the next callback
+    /// or a terminal wait. Do not start, finish or swap the list.
+    unsafe fn underlay(&self) -> Option<unsafe fn()> {
+        None
+    }
     /// Inside `Runtime::present`, with the core guard held, before this
     /// frame's list is encoded: commit the texture updates this frame shows
     /// (`Ui::update_texture_t8`). The core keeps storage a list in flight
@@ -328,7 +339,7 @@ pub unsafe fn run<P: Program>(
 ) -> Result<P::Exit, String> {
     trace("run: runtime create begin");
     let devtools = options.devtools;
-    let mut runtime = Runtime::new(source, options)?;
+    let mut runtime = Runtime::new_with_underlay(source, options, program.underlay())?;
     program.configure(&mut runtime)?;
     if devtools && !DBG_PROBED {
         DBG_PROBED = true;

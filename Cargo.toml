@@ -75,6 +75,7 @@ members = [
     "programs/ipodnano",
     "programs/ipodnano/preview",
     "programs/psp",
+    "programs/psp-shenzhen",
     "programs/vita",
     "gfx/esp-idf/render-ppa",
     "gfx/sifli/render-epic",

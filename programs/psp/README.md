@@ -38,6 +38,11 @@ once.** The library holds the blocks a PSP program composes:
     there (`service_bindings::add_fn`, `libquickjs_sys` re-exported as
     `pocketjs_psp::libquickjs_sys`).
   - `buttons(u32)` filters the buttons the guest receives each frame.
+  - `underlay()` selects an optional native drawing callback at startup.
+    The callback runs after the clear and before the guest's first draw in
+    the **same GU list**. Its commands must stay within the first 512 KiB
+    and its textures and vertices must survive the GE wait. See
+    [Shenzhen](../psp-shenzhen/) for a program with a moving map.
   - `commit(&mut Ui)` runs inside `Runtime::present` with the core guard
     held, after the video plane's commit and before the frame's list is
     encoded. A texture the program updates there (`Ui::update_texture_t8`)

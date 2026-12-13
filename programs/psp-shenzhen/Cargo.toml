@@ -1,0 +1,21 @@
+[package]
+name = "pocketjs-shenzhen"
+edition = "2021"
+version.workspace = true
+repository.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Shenzhen city cruise for PocketJS on PSP"
+
+[dependencies]
+pocketjs-psp.workspace = true
+miniz_oxide = { version = "0.8.9", default-features = false }
+
+[build-dependencies]
+cc = "1"
+
+[features]
+bench = ["pocketjs-psp/bench"]
+capture = ["pocketjs-psp/capture"]
+verify = []

@@ -58,6 +58,7 @@ impl Default for Options {
 
 struct PacedDevice {
     device: NativeDevice,
+    underlay: Option<unsafe fn()>,
     /// 60 Hz vblanks per presented frame, set at boot from the cadence.
     vblanks: Rc<Cell<u32>>,
     timing: Rc<Cell<FrameTiming>>,
@@ -75,7 +76,13 @@ unsafe impl pocket_psp_render::Device for PacedDevice {
         self.device.begin()
     }
     fn begin_pass(&mut self, clear: bool) {
-        self.device.begin_pass(clear)
+        self.device.begin_pass(clear);
+        if let Some(draw) = self.underlay {
+            // The previous list has retired. Draw into the fresh list before
+            // the encoder binds any of the guest's textures or clip state.
+            unsafe { draw() };
+            self.device.begin_pass(false);
+        }
     }
     fn clip(&mut self, clip: pocket_drivers::DamageRect) {
         self.device.clip(clip)
@@ -171,6 +178,14 @@ impl Runtime {
         source: Box<dyn pocket_drivers::PackageSource>,
         options: Options,
     ) -> Result<Self, String> {
+        Self::new_with_underlay(source, options, None)
+    }
+
+    pub(crate) unsafe fn new_with_underlay(
+        source: Box<dyn pocket_drivers::PackageSource>,
+        options: Options,
+        underlay: Option<unsafe fn()>,
+    ) -> Result<Self, String> {
         let _fpu = crate::host::FpuGuard::masked();
         if LAST_PRESENT.is_none() {
             LAST_PRESENT = Some(psp::sys::sceDisplayGetVcount());
@@ -192,6 +207,7 @@ impl Runtime {
         let vblanks = Rc::new(Cell::new(1));
         let device = PacedDevice {
             device: NativeDevice::new(crate::host::list_ptr()),
+            underlay,
             vblanks: vblanks.clone(),
             timing: timing.clone(),
         };

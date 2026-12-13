@@ -2794,6 +2794,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocketjs-shenzhen"
+version = "0.17.0"
+dependencies = [
+ "cc",
+ "miniz_oxide",
+ "pocketjs-psp",
+]
+
+[[package]]
 name = "pocketjs-vita"
 version = "0.17.0"
 dependencies = [
