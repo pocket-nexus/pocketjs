@@ -1,6 +1,6 @@
 //! Small word-aligned SZC1 fixtures exercise the public API with no map
 //! download, PSP compiler or graphics context.
-use pocket_cruise::{COLS, City, Command, Model, Overlay, ROWS, Session};
+use pocket_cruise::{COLS, City, Command, LANE, Model, Overlay, ROWS, Session};
 use serde_json::Value;
 
 struct Circuit {
@@ -30,6 +30,25 @@ fn append_bytes(words: &mut Vec<u32>, bytes: &[u8]) {
 }
 
 impl Circuit {
+    // Four 900 m straights, including a right angle across the lap seam.
+    // Leave the sign table unchanged to keep geometry independent of arrows.
+    fn square(side: f32) -> Self {
+        let mut fixture = Self::new("東", "East");
+        let road = fixture.map[4] as usize / 4;
+        for i in 0..600 {
+            let t = (i % 150) as f32 * 6.;
+            let (x, y) = match i / 150 {
+                0 => (0., -t),
+                1 => (t, -900.),
+                2 => (900., t - 900.),
+                _ => (900. - t, 0.),
+            };
+            fixture.map[road + 5 * i] = (5000. + x * side).to_bits();
+            fixture.map[road + 5 * i + 1] = (5000. + y).to_bits();
+        }
+        fixture
+    }
+
     // Most samples are 6 m apart at 6 m/s. Two seconds of braking
     // precede a seven-second red light and two seconds of acceleration.
     fn new(local: &str, translated: &str) -> Self {
@@ -93,6 +112,62 @@ impl Circuit {
             bytemuck::cast_slice(&self.map),
             &bytemuck::cast_slice::<_, u8>(&self.english)[..self.english_bytes],
         )
+    }
+}
+
+#[test]
+fn right_angles_preserve_depth_lane_normals_and_traffic_heading() {
+    for side in [-1., 1.] {
+        let src = Circuit::square(side);
+        let cities = [src.open("Test", "ja").unwrap()];
+        let mut game = Session::new(&cities);
+        for start in [147, 597] {
+            game.seek(start);
+            let f = game.frame();
+            let entry = f.section(0.);
+            let apex = f.section(18.);
+            let exit = f.section(36.);
+            assert!(entry.yaw().abs() < 0.001);
+            assert!((apex.yaw().to_degrees() - side * 45.).abs() < 0.01);
+            assert!((exit.yaw().to_degrees() - side * 90.).abs() < 0.01);
+            assert!((exit.center.x - side * 18.).abs() < 0.001);
+            assert!((exit.center.y - 18.).abs() < 0.001);
+            let lane = exit.offset(LANE);
+            assert!((lane.x - exit.center.x).abs() < 0.001);
+            assert!((lane.y - exit.center.y + side * LANE).abs() < 0.001);
+            let mut seen = false;
+            f.traffic(|car| {
+                if car.lateral * side > 8. {
+                    assert!((car.yaw - exit.yaw()).abs() < 0.001);
+                    assert!((car.ahead - exit.center.y).abs() <= LANE + 0.001);
+                    seen = true;
+                }
+            });
+            assert!(seen);
+        }
+    }
+}
+
+#[test]
+fn car_turns_before_the_chase_view_and_steering_unwinds_on_exit() {
+    for side in [-1., 1.] {
+        let src = Circuit::square(side);
+        let cities = [src.open("Test", "ja").unwrap()];
+        let mut game = Session::new(&cities);
+        game.seek(150);
+        let apex = game.frame().ego();
+        assert!((apex.yaw.to_degrees() - side * 45.).abs() < 0.01);
+        assert!(apex.steer * side > 0.1);
+        game.advance(2_000_000);
+        let exit = game.frame().ego();
+        assert!((exit.yaw.to_degrees() - side * 90.).abs() < 0.01);
+        assert!(exit.steer.abs() < 0.001);
+        game.command(Command::Pause);
+        game.advance(5_000_000);
+        assert_eq!(game.frame().ego().yaw, exit.yaw);
+        game.command(Command::Pause);
+        game.advance(3_000_000);
+        assert!(game.frame().ego().yaw.abs() < 0.001);
     }
 }
 

@@ -123,19 +123,17 @@ impl Program for Cruise {
         let now = host::now_us();
         let delta = now.saturating_sub(self.last);
         self.last = now;
-        unsafe {
-            let session = &mut engine().session;
-            // Leave the route anchored across a system suspend or USB load.
-            if delta <= 250_000 {
-                session.advance(delta as u32);
-            }
-            if session.playing() && now.saturating_sub(self.power) >= 5_000_000 {
-                sys::scePowerTick(sys::PowerTick::All);
-                self.power = now;
-            }
+        let session = unsafe { &mut engine().session };
+        // Leave the route anchored across a system suspend or USB load.
+        if delta <= 250_000 {
+            session.advance(delta as u32);
+        }
+        if session.playing() && now.saturating_sub(self.power) >= 5_000_000 {
+            unsafe { sys::scePowerTick(sys::PowerTick::All) };
+            self.power = now;
         }
         #[cfg(feature = "verify")]
-        let raw = self.verify.buttons(raw);
+        let raw = self.verify.buttons(raw, session);
         raw
     }
     #[cfg(feature = "verify")]

@@ -86,7 +86,11 @@ pub struct Frame<'a> {
     pub seconds: f32,
     pub distance: f32,
     pub position: Point,
+    /// Vehicle centre and heading on the smooth road in map coordinates.
+    pub road_origin: Point,
     pub forward: Point,
+    /// Reference direction on the way into the bend, in map coordinates.
+    pub approach: Point,
     pub mps: f32,
     pub accel: f32,
     pub leg: usize,
@@ -248,7 +252,11 @@ impl<'a> Session<'a> {
             };
             (ahead as f32 - part) * city.step
         };
-        let mut f = Frame {
+        // Both the car and the camera sample the route by distance. Pausing,
+        // seeking or changing the playback rate preserves the same view.
+        let (road_origin, forward) = city.curve(at, part);
+        let approach = city.curve(at, part - 18. / city.step).1;
+        Frame {
             city,
             city_index: self.selected,
             city_count: self.cities.len(),
@@ -259,7 +267,9 @@ impl<'a> Session<'a> {
             seconds,
             distance,
             position: current.point.lerp(next.point, part),
-            forward: Point::default(),
+            road_origin,
+            forward,
+            approach,
             mps,
             accel,
             leg: if stop_index == 0 {
@@ -276,9 +286,7 @@ impl<'a> Session<'a> {
                 + if stop_index == 0 { city.duration } else { 0. },
             red: signal.value > 0 && (!at_light || wait > 0.),
             wait,
-        };
-        f.forward = f.direction(0., 10.);
-        f
+        }
     }
 }
 impl Frame<'_> {

@@ -12,12 +12,14 @@ The circuit lengths describe the extracts below. Map updates can change the rout
 ## What a host supplies
 
 - **[PocketJS UI](ui/main.tsx)** owns the instruments, turn and arrival cards, trip progress, mode controls and help. The current layout uses a 480 × 272 logical viewport. The [host config](ui/pocket.host.config.ts) selects PSP. The buttons and help labels reflect its pad.
-- **[Rust playback](src/session.rs)** takes elapsed microseconds and commands. A session exposes the current city, an interpolated position and the next maneuver, signal and stop. A lap wraps at the time stored in the city header. The [road model](src/world.rs) derives bend offsets, lane bounds, vehicle poses, wheel angles and brake state in local metres and radians. The crate uses `no_std` and `alloc`.
+- **[Rust playback](src/session.rs)** takes elapsed microseconds and commands. A session exposes the current city, an interpolated position and the next maneuver, signal and stop. A lap wraps at the time stored in the city header. The [road model](src/world.rs) derives road sections, lane bounds, vehicle poses, wheel angles and brake state in local metres and radians. The crate uses `no_std` and `alloc`.
 - **[Overlay messages](src/overlay.rs)** cross the host's `pocket.overlay` connection. The guest sends a JSON string such as `"language"`. Polling yields a state message when a reading changes. The [TypeScript contract](ui/cruise.ts) names the thirteen scalar values in `t`. Street and stop names refresh when their IDs, the language or the city changes. A newly opened connection gets a full state.
 - **[Vehicle assets](models/vehicles.rs)** construct Pocket3D rigid meshes with the nose along negative Z and the road at Y = 0. A build script can lower these meshes to the target GPU's vertex format. The PSP renderer draws the fastback body, lights and four wheels with separate transforms. The crossover and van use lower detail.
 - **Platform rendering** supplies the projection, depth buffer, mesh materials, texture format and presentation. The [PSP example](../psp-shenzhen/src/host.rs) samples one session for the overlay and the native underlay. Another host can consume the same `Frame` and use its own GPU commands and tile cache. No PSP handle enters the playback crate.
 
-Run `cargo test --locked -p pocket-cruise` from the repository root to test the binary reader, controls, signal holds, 24-hour clock and overlay against a small generated circuit. The tests need no regional download.
+**`Frame::section(metres)` measures distance along the route.** A cubic B-spline supplies the road centre and tangent. The local axes point right and forward relative to the heading 18 m behind the car. At a 90° turn the exit runs across the view, with lane offsets perpendicular to that exit. The car follows its current tangent. Its front wheels steer with the change in heading across 6 m and the 2.87 m wheelbase. The map and trip clock use the original route samples.
+
+Run `cargo test --locked -p pocket-cruise` from the repository root to test the binary reader, controls, signal holds, 24-hour clock and overlay. Square circuits in both directions check vehicle heading, front-wheel steering, lane offsets and turns across the lap boundary. The tests need no regional download.
 
 ## Remix a city
 

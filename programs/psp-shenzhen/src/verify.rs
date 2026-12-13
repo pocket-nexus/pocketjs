@@ -1,6 +1,7 @@
 //! PSPLINK-only acceptance run. Production builds have no test inputs,
 //! capture code or host0 dependency. No file I/O during a sample window.
-use alloc::{vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
+use pocket_cruise::Session;
 use pocketjs_psp::{arena, frame, host, psp::sys, Runtime};
 
 type Row = [u32; 32];
@@ -26,6 +27,7 @@ pub struct Verify {
     red: bool,
     done: bool,
     switch: bool,
+    corner: Option<String>,
 }
 
 unsafe fn write(path: &[u8], bytes: &[u8], append: bool) {
@@ -55,11 +57,44 @@ impl Verify {
             red: false,
             done: false,
             switch: false,
+            corner: None,
         }
     }
 
-    pub fn buttons(&mut self, raw: u32) -> u32 {
+    // Capture five fixed positions per turn, independent of host0 latency.
+    // The second frame at each position includes the updated PocketJS UI.
+    fn inspect_corners(&mut self, session: &mut Session<'_>) {
+        self.corner = None;
+        let slot = match self.index {
+            64..=83 => self.index - 64,
+            312..=331 if session.frame().city_index != 0 => self.index - 312,
+            84 | 332 => return session.seek(0),
+            _ => return,
+        };
+        let f = session.frame();
+        let right = slot < 10;
+        let Some(sign) = f
+            .city
+            .signs
+            .iter()
+            .find(|s| (s.angle > 0) == right && (78..=100).contains(&s.angle.unsigned_abs()))
+        else {
+            return;
+        };
+        let step = (slot % 10 / 2) as usize;
+        let at = sign.at as i32 + [-3, -1, 0, 1, 5][step];
+        if slot % 2 == 1 {
+            let side = if right { "right" } else { "left" };
+            self.corner = Some(format!("host0:/turn-{}-{side}-{step}.raw\0", f.city_index));
+        }
+        session.seek(at.rem_euclid(f.city.road.len() as i32) as usize);
+    }
+
+    pub fn buttons(&mut self, raw: u32, session: &mut Session<'_>) -> u32 {
         self.start = host::now_us();
+        if self.index <= 332 {
+            self.inspect_corners(session);
+        }
         // Single down edges reach the same PocketJS handlers as the pad.
         if core::mem::take(&mut self.switch) {
             return RIGHT;
@@ -155,7 +190,7 @@ impl Verify {
             }
             _ => None,
         };
-        if let Some(path) = photo {
+        if let Some(path) = photo.or_else(|| self.corner.as_deref().map(str::as_bytes)) {
             runtime.complete().unwrap();
             let mut rgba = vec![0; 512 * 272 * 4];
             assert!(host::read_display_rows_rgba(0, 272, &mut rgba));

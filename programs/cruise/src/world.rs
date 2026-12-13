@@ -1,8 +1,55 @@
 //! Local road coordinates are metres to the right, up, and ahead. Each
 //! renderer chooses the camera, handedness, materials and mesh detail.
-use crate::Frame;
+use crate::{City, Frame, Point};
 
 pub const LANE: f32 = 3.55;
+pub const WHEELBASE: f32 = 2.87;
+
+impl City<'_> {
+    /// Uniform cubic B-spline with the route samples as control points. Evaluate the
+    /// displacement from the chord and its derivative in metres, so a long
+    /// city coordinate does not dominate the curvature calculation.
+    pub(crate) fn curve(&self, at: usize, offset: f32) -> (Point, Point) {
+        let whole = libm::floorf(offset);
+        let i = at as i32 + whole as i32;
+        let t = offset - whole;
+        let u = 1. - t;
+        let a = self.sample(i).point;
+        let b = self.sample(i + 1).point;
+        let chord = b.delta(a);
+        let da = chord.delta(a.delta(self.sample(i - 1).point));
+        let db = self.sample(i + 2).point.delta(b).delta(chord);
+        let mut p = a.lerp(b, t);
+        p.x += (da.x * u * u * u + db.x * t * t * t) / 6.;
+        p.y += (da.y * u * u * u + db.y * t * t * t) / 6.;
+        let tangent = Point {
+            x: chord.x + (db.x * t * t - da.x * u * u) * 0.5,
+            y: chord.y + (db.y * t * t - da.y * u * u) * 0.5,
+        };
+        (p, tangent.unit())
+    }
+}
+
+/// Local ground plane. X is right, Y is ahead along the approach to the turn.
+/// The tangent rotates with the road even when it runs across the entire view.
+#[derive(Clone, Copy, Debug)]
+pub struct Section {
+    pub center: Point,
+    pub tangent: Point,
+}
+
+impl Section {
+    pub fn offset(self, right: f32) -> Point {
+        Point {
+            x: self.center.x + right * self.tangent.y,
+            y: self.center.y - right * self.tangent.x,
+        }
+    }
+
+    pub fn yaw(self) -> f32 {
+        libm::atan2f(self.tangent.x, self.tangent.y)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
@@ -19,17 +66,28 @@ pub struct Vehicle {
     pub yaw: f32,
     pub pitch: f32,
     pub roll: f32,
+    /// Front axle steering relative to the body, in radians.
+    pub steer: f32,
     pub wheel_angle: f32,
     pub brake: bool,
 }
 
 impl Frame<'_> {
-    /// A compressed view of an upcoming bend keeps a hairpin within the
-    /// instrument panel while preserving lane width in metres.
-    pub fn centre(&self, ahead: f32) -> f32 {
-        let raw = self.forward.cross(self.point(ahead).delta(self.position)) * 1.25;
-        let max = 2.0 + ahead.abs() * 0.24;
-        raw / libm::sqrtf(1. + raw * raw / (max * max))
+    /// Project both components of the map displacement. Distance along
+    /// the route can keep increasing while the forward depth stays constant
+    /// at a right-angle turn or decreases in a hairpin.
+    pub fn section(&self, metres: f32) -> Section {
+        let (p, tangent) = self
+            .city
+            .curve(self.at, self.part + metres / self.city.step);
+        let local = |v: Point| Point {
+            x: self.approach.cross(v),
+            y: self.approach.dot(v),
+        };
+        Section {
+            center: local(p.delta(self.road_origin)),
+            tangent: local(tangent),
+        }
     }
 
     pub fn lanes(&self) -> (f32, f32) {
@@ -41,21 +99,24 @@ impl Frame<'_> {
     }
 
     pub fn ego(&self) -> Vehicle {
-        let bend = self
-            .forward
-            .cross(self.direction(5., 9.))
-            .clamp(-0.45, 0.45);
+        // A bicycle model steers with local curvature. The car may already
+        // be travelling straight while the view is still turning behind it.
+        let half = 3. / self.city.step;
+        let before = self.city.curve(self.at, self.part - half).1;
+        let after = self.city.curve(self.at, self.part + half).1;
+        let curvature = before.angle_to(after) / 6.;
         Vehicle {
             model: Model::Fastback,
             lateral: 0.,
             ahead: 0.,
-            yaw: bend * 0.68,
+            yaw: self.approach.angle_to(self.forward),
             pitch: if self.wait > 0. {
                 0.
             } else {
                 self.accel.clamp(-3., 2.) * 0.006
             },
-            roll: (bend * self.mps * 0.018).clamp(-0.037, 0.037),
+            roll: (curvature * self.mps * self.mps * 0.013).clamp(-0.037, 0.037),
+            steer: libm::atanf(WHEELBASE * curvature),
             wheel_angle: self.distance / 0.345,
             brake: self.braking(),
         }
@@ -71,15 +132,16 @@ impl Frame<'_> {
             if self.red && ahead >= self.to_signal - 5. && ahead < self.to_signal + 6. {
                 return;
             }
-            let yaw =
-                ((self.centre(ahead + 1.) - self.centre(ahead - 1.)) * 0.5).clamp(-0.50, 0.50);
+            let section = self.section(ahead);
+            let p = section.offset(lane);
             emit(Vehicle {
                 model,
-                lateral: self.centre(ahead) + lane,
-                ahead,
-                yaw,
+                lateral: p.x,
+                ahead: p.y,
+                yaw: section.yaw(),
                 pitch: 0.,
                 roll: 0.,
+                steer: 0.,
                 wheel_angle: distance * factor / 0.345,
                 brake: self.braking() && ahead < 30.,
             });

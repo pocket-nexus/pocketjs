@@ -59,7 +59,9 @@ pspsh -e 'ldstart host0:/cruise.prx'
 "$PYTHON" programs/psp-shenzhen/tools/report.py "$RUN/cruise.bin" --partial
 ```
 
-The verification build exercises the buttons for 600 frames and writes 512-stride RGBA captures. It then drives one lap of each selected city at 12×. Leave the controller untouched during the timed laps. The report includes frame intervals across the periodic USB writes and the first red-light capture. Pass `--cities` in build order for a custom set.
+The verification build exercises the buttons for 600 frames and writes 512-stride RGBA captures. In each of the first two cities it seeks to the first left and right maneuvers with a signed angle of 78° to 100° in magnitude, if present. Files named `turn-<city>-<left|right>-<step>.raw` use zero-based indices. Steps 0 through 4 show route samples −3, −1, 0, +1 and +5 relative to the maneuver. Compare the lane edges, vehicle heading and camera recovery at the same locations across builds.
+
+The timed run starts after the control sequence and drives one lap of each selected city at 12×. Leave the controller untouched during the timed laps. The report includes frame intervals across the periodic USB writes and the first red-light capture. Pass `--cities` in build order for a custom set.
 
 ```sh
 "$PYTHON" programs/psp-shenzhen/tools/report.py "$RUN/cruise.bin" --min-fps 50

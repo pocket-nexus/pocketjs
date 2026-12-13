@@ -29,6 +29,13 @@ impl Point {
     pub fn cross(self, rhs: Self) -> f32 {
         self.x * rhs.y - self.y * rhs.x
     }
+    pub fn dot(self, rhs: Self) -> f32 {
+        self.x * rhs.x + self.y * rhs.y
+    }
+    /// Map coordinates have Y pointing south, so positive turns go right.
+    pub fn angle_to(self, rhs: Self) -> f32 {
+        libm::atan2f(self.cross(rhs), self.dot(rhs))
+    }
     pub fn unit(self) -> Self {
         let norm = libm::sqrtf(self.x * self.x + self.y * self.y);
         if norm < 0.01 {
