@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 2,
+  "toolchainVersion": "iphoneos-sdk-9.3-xcode-7.3.1-ldclassic-v1",
+  "origin": {
+    "type": "apple-xcode-sdk",
+    "xcode": "7.3.1",
+    "officialDownload": "https://developer.apple.com/download/all/",
+    "container": "dmg",
+    "archive": "Xcode_7.3.1.dmg",
+    "archiveBytes": 5050193754,
+    "archiveSha256": "cef9a8458a5879e02663068d28190730f3d38d8dea5a7c3da22c03e0d39d0354",
+    "sdkRelativePathInXcode": "Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS9.3.sdk",
+    "redistributed": false
+  },
+  "sdk": {
+    "canonicalName": "iphoneos9.3",
+    "version": "9.3",
+    "maximumDeploymentTarget": "9.3.99",
+    "families": [1, 2],
+    "sdkSettingsSha256": "3459dfaf7d284bae685adeff87f4d3639894926dbaa8b9e02b4a6ae94e2b40e3",
+    "sdkSettingsBytes": 984
+  },
+  "target": {
+    "productVersion": "9.3.5",
+    "devices": ["iPad2,1", "iPad2,2", "iPad2,3", "iPad2,4"]
+  },
+  "compiler": {
+    "target": "armv7-apple-ios9.0",
+    "minimumVersion": "9.0",
+    "sdkVersion": "9.3",
+    "linker": "ld-classic",
+    "platformVersion": ["ios", "9.0", "9.3"],
+    "pie": true,
+    "entry": "LC_MAIN",
+    "csu": {
+      "required": false,
+      "reason": "LC_MAIN: dyld invokes _main directly; crt1/start is not linked."
+    },
+    "crtGlobals": {
+      "link": false,
+      "reason": "Only needed if nm -u requires NXArgc/NXArgv/environ/__progname."
+    },
+    "libgccS": {
+      "link": true,
+      "reason": "Stub exists in iPhoneOS9.3.sdk (armv7, armv7s) and matches upstream iOS linking."
+    },
+    "sysrootFiles": {
+      "System/Library/Frameworks/CoreGraphics.framework/CoreGraphics.tbd": {
+        "sha256": "ac2bfd5294d264334b8dbd63b1367707e9e2e6ddb76045225505b7943de972ea",
+        "bytes": 66602,
+        "archs": ["armv7", "armv7s", "arm64"]
+      },
+      "System/Library/Frameworks/Foundation.framework/Foundation.tbd": {
+        "sha256": "34974113f4d53b0052a836ec85094101d150b915fa12e40a202491075e8b5eca",
+        "bytes": 90286,
+        "archs": ["armv7", "armv7s", "arm64"]
+      },
+      "System/Library/Frameworks/OpenGLES.framework/OpenGLES.tbd": {
+        "sha256": "712d0592488b4fa2c4885719b5f26f7c82c7401059bec3a2ff7e301d4a0eff70",
+        "bytes": 14396,
+        "archs": ["armv7", "armv7s", "arm64"]
+      },
+      "System/Library/Frameworks/UIKit.framework/UIKit.tbd": {
+        "sha256": "fd178d03a8b862601bf7135e261e8fbdd9dd205de41e42ad7b1216ac01c5ebf9",
+        "bytes": 158502,
+        "archs": ["armv7", "armv7s", "arm64"]
+      },
+      "usr/lib/libgcc_s.1.tbd": {
+        "sha256": "170a8230ae1976bea0509dfa85a2a4f7e5515135de5db1ac86ab9b9dabf2d161",
+        "bytes": 2907,
+        "archs": ["armv7", "armv7s"]
+      },
+      "usr/lib/libobjc.tbd": {
+        "sha256": "3c33845bafbb98be1740e975fbe2adae7ec4e34e5581ca5363b77f5ff583cbc8",
+        "bytes": 11118,
+        "archs": ["armv7", "armv7s", "arm64"]
+      },
+      "usr/lib/libSystem.tbd": {
+        "sha256": "ceb0f748e1ebda73887f66ce77bb8ce8b13fe00b02aba2937f859a6b33f781d3",
+        "bytes": 263846,
+        "archs": ["armv7", "armv7s", "arm64"]
+      }
+    },
+    "rustToolchain": "nightly-2026-07-02",
+    "rustTargetSpec": "tools/build/toolchains/ios/armv7-apple-ios.json",
+    "quickJsRepository": "https://github.com/pocket-nexus/quickjs-rs.git",
+    "quickJsRevision": "ba5bdd0dc013518768e76cd9e05cd30ed53dd35b",
+    "quickJsVersion": "2026-06-04"
+  }
+}

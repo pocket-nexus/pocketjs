@@ -4,6 +4,7 @@ export const BUILTIN_PROFILE_IDS: readonly string[] = [
   "macos-embedded", "gba", "ipodnano",
   "pocketbook",
   "symbian-e7-dev", "ios-dev", "ipodtouch-dev", "ipodtouch4-dev",
+  "ipad2-ios9-dev",
 ];
 
 /** CLI command words cannot identify a profile. */
