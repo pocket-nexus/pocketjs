@@ -255,4 +255,29 @@ describe("a project with no tsconfig and no packages", () => {
     // osk is Solid-only: a Vue Vapor project that imports it gets the build's own error.
     expect(frameworkPaths("/pocketjs", "vue-vapor")["@pocketjs/framework/osk"]).toBeUndefined();
   });
+
+  test("resolves ./app to sibling app.d.ts instead of app.tsx when aot is enabled", () => {
+    const directory = project({
+      "main.tsx": 'import { mount } from "@pocketjs/framework/solid";\nimport App from "./app.tsx";\nmount(() => <App />);\n',
+      "app.d.ts": 'import type { Accessor, Setter } from "solid-js";\nimport type { i32 } from "@pocketjs/framework/solid/std";\nexport declare const count: Accessor<i32>;\nexport declare const setCount: Setter<i32>;\n',
+      "app.tsx": 'import { Text, View } from "@pocketjs/framework/solid/components";\nimport { count, setCount } from "./app";\nexport default function App() {\n  return <View class="w-full h-full" focusable onPress={() => setCount(count() + 1)}><Text>Count {count()}</Text></View>;\n}\n',
+    });
+    try {
+      const aotResult = checkAppTypes({
+        entry: resolve(directory, "main.tsx"),
+        aot: true,
+        frameworkRoot: FRAMEWORK_ROOT,
+        declarationFiles: [resolve(FRAMEWORK_ROOT, "framework/src/jsx.d.ts")],
+      });
+      expect(aotResult.ok, errors(aotResult)).toBe(true);
+      const projectResult = checkProjectTypes({
+        entry: resolve(directory, "main.tsx"),
+        aot: true,
+        frameworkRoot: FRAMEWORK_ROOT,
+      });
+      expect(projectResult.ok, errors(projectResult)).toBe(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });
