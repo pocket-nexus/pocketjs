@@ -4,7 +4,7 @@
 import { OP } from "./spec.ts";
 
 export type UiArgKind = "i32" | "u32" | "real" | "nonnegative" | "boolean" | "string" | "bytes";
-export type UiResultKind = "none" | "integer" | "real" | "boolean" | "string" | "optionalString" | "u32Array" | "bytes" | "optionalBytes";
+export type UiResultKind = "none" | "integer" | "real" | "boolean" | "string" | "optionalString" | "u32Array" | "bytes" | "optionalBytes" | "rect";
 export interface UiOperation {
   readonly id: number | null;
   readonly name: string;
@@ -171,6 +171,7 @@ export const UI_OPS = [
   core("capturedTexts", [arg("surface", "u32")], "string", "ui.captured_texts(a0)"),
   core("setHover", [arg("idOr0", "i32")], "none", "ui.set_hover(a0)"),
   core("layoutOf", [arg("id", "i32")], "bytes", "ui.layout_rect_bytes(a0)"),
+  core("nodeRect", [arg("id", "i32")], "rect", "ui.node_rect_root(a0)"),
   privateHook("__dbgActive", [], "boolean"),
   privateHook("__dbgConnected", [], "boolean"),
   privateHook("__dbgPoll", [], "optionalString"),

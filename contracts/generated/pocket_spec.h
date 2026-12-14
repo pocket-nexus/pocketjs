@@ -105,5 +105,6 @@
 #define POCKET_OP_capturedTexts 61U
 #define POCKET_OP_setHover 62U
 #define POCKET_OP_layoutOf 63U
+#define POCKET_OP_nodeRect 64U
 
 #endif
