@@ -101,6 +101,11 @@ pub struct DisplayDescriptor {
     pub stride_bytes: usize,
     pub target_ownership: TargetOwnership,
     pub double_buffered: bool,
+    /// Number of persistent buffers in the display swapchain (e.g. `2` for
+    /// double buffering, `3` for triple buffering). `0` (the default) derives
+    /// the count from `double_buffered` (`2` if true, `1` if false) for
+    /// backwards compatibility with existing drivers.
+    pub buffer_count: u8,
     /// Two CPU staging buffers permit acquiring the next strip while the
     /// previous transfer is pending. Only valid with device frame storage.
     pub pipelined_acquire: bool,
@@ -146,6 +151,7 @@ impl DisplayDescriptor {
             stride_bytes,
             target_ownership,
             double_buffered: false,
+            buffer_count: 0,
             pipelined_acquire: false,
             queued_flush: false,
             partial_refresh: false,
@@ -157,6 +163,20 @@ impl DisplayDescriptor {
             filtered_scaling: false,
             retained_move: false,
             vsync: VsyncSource::None,
+        }
+    }
+
+    /// Effective swapchain buffer count: explicit [`Self::buffer_count`] when
+    /// non-zero, otherwise `2` when [`Self::double_buffered`] is set and `1`
+    /// otherwise.
+    #[inline]
+    pub const fn effective_buffer_count(&self) -> usize {
+        if self.buffer_count > 0 {
+            self.buffer_count as usize
+        } else if self.double_buffered {
+            2
+        } else {
+            1
         }
     }
 }
