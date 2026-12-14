@@ -48,6 +48,7 @@ members = [
     "engine/modules/media",
     "engine/package",
     "engine/physics",
+    "engine/diorama",
     "engine/pocket3d/crates/pocket3d",
     "engine/pocket3d/crates/pocket3d-anim",
     "engine/pocket3d/crates/pocket3d-mesh",
@@ -115,6 +116,7 @@ default-members = [
     "engine/modules/media",
     "engine/package",
     "engine/physics",
+    "engine/diorama",
     "engine/pocket3d/crates/pocket3d",
     "engine/pocket3d/crates/pocket3d-anim",
     "engine/pocket3d/crates/pocket3d-mesh",
@@ -195,6 +197,7 @@ pocket-media = { path = "engine/modules/media", version = "0.17.0", default-feat
 pocket-mod = { path = "engine/mod", version = "0.17.0", default-features = false }
 pocket-package = { path = "engine/package", version = "0.17.0", default-features = false }
 pocket-physics = { path = "engine/physics", version = "0.17.0", default-features = false }
+pocket-diorama = { path = "engine/diorama", version = "0.17.0", default-features = false }
 pocket-present = { path = "engine/present", version = "0.17.0", default-features = false }
 pocket-profile-build = { path = "engine/profile-build", version = "0.17.0", default-features = false }
 pocket-psp-ge = { path = "gfx/psp/pocket-psp-ge", version = "0.17.0", default-features = false }

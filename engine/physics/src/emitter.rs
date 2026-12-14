@@ -44,6 +44,10 @@ pub(super) struct Emitter {
     gravity: V2,
     scale_curve: u32,
     alpha_curve: u32,
+    /// Opacity of a dead particle and least opacity of a live one.
+    min_opacity: f32,
+    /// Angle every particle starts at (`angle`); random without it.
+    start_angle: Option<f32>,
     stream_angle: f32,
     stream_spread: f32,
     stream_rate: f32,
@@ -70,6 +74,8 @@ impl Emitter {
             gravity: V2::ZERO,
             scale_curve: ps::SCALE_CURVE_CONSTANT,
             alpha_curve: ps::ALPHA_CURVE_FADE,
+            min_opacity: 0.0,
+            start_angle: None,
             stream_angle: -90.0 * DEG,
             stream_spread: 30.0 * DEG,
             stream_rate: 0.0,
@@ -105,6 +111,8 @@ impl Emitter {
                 ps::KEY_GRAVITY_Y => e.gravity.y = x,
                 ps::KEY_SCALE_CURVE => e.scale_curve = v as u32,
                 ps::KEY_ALPHA_CURVE => e.alpha_curve = v as u32,
+                ps::KEY_MIN_OPACITY => e.min_opacity = clampf(f(v), 0.0, 1.0),
+                ps::KEY_ANGLE => e.start_angle = Some(x * DEG),
                 ps::KEY_STREAM_ANGLE => e.stream_angle = x * DEG,
                 ps::KEY_STREAM_SPREAD => e.stream_spread = x * DEG,
                 _ => {}
@@ -131,7 +139,9 @@ impl Emitter {
         let speed = lerpf(self.speed.0, self.speed.1, rand01(rng)) * speed_scale;
         let life = lerpf(self.life.0, self.life.1, rand01(rng));
         let size = lerpf(self.size.0, self.size.1, rand01(rng));
+        // Drawn either way, so `angle` leaves the other draws unchanged.
         let rot = rand01(rng) * TAU;
+        let rot = self.start_angle.unwrap_or(rot);
         let spin = lerpf(self.spin.0, self.spin.1, rand01(rng)) * if rand01(rng) < 0.5 { -1.0 } else { 1.0 };
         let tex = if self.textures.is_empty() {
             -1
@@ -198,12 +208,13 @@ impl Emitter {
         }
     }
 
-    /// Write every pool node: live particles' poses, opacity 0 for the rest.
+    /// Write every pool node: live particles' poses, `min_opacity` (0 by
+    /// default) for the rest.
     pub(super) fn write(&mut self, tree: &mut Tree, aux_root: i32, origin: &[V2; 2]) {
         for (k, (view, particle)) in self.views.iter().zip(self.particles.iter()).enumerate() {
             if !particle.alive {
                 if let Some(node) = tree.get_mut(view.node) {
-                    put(node, spec::prop::OPACITY, 0.0);
+                    put(node, spec::prop::OPACITY, self.min_opacity);
                 }
                 continue;
             }
@@ -233,7 +244,7 @@ impl Emitter {
             put(node, spec::prop::ROTATE, particle.rot / DEG);
             put(node, spec::prop::SCALE_X, scale);
             put(node, spec::prop::SCALE_Y, scale);
-            put(node, spec::prop::OPACITY, clampf(alpha, 0.0, 1.0));
+            put(node, spec::prop::OPACITY, clampf(alpha, self.min_opacity, 1.0));
             if particle.tex >= 0 && node.node_type == spec::NodeType::Image as u8 && node.tex != particle.tex {
                 self.saved_tex[k].get_or_insert(node.tex);
                 node.tex = particle.tex;

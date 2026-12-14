@@ -249,11 +249,14 @@ static pthread_mutex_t refresh_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t refresh_cond = PTHREAD_COND_INITIALIZER;
 static bool refresh_held, refresh_silent;
 static int64_t refresh_offset_us, refresh_start_us;
-static unsigned refresh_calls;
+/* The refresh last_refresh reports; 0 is one long before every flush. */
+static int64_t last_start_us;
+static unsigned refresh_calls, refresh_entries;
 static bool wait_refresh(void *context, uint32_t timeout_ms,
                          pocket_display_esp_lcd_refresh *out) {
   assert(context == &refresh_calls && timeout_ms == 50);
   pthread_mutex_lock(&refresh_lock);
+  refresh_entries++;
   while (refresh_held)
     pthread_cond_wait(&refresh_cond, &refresh_lock);
   refresh_calls++;
@@ -263,6 +266,27 @@ static bool wait_refresh(void *context, uint32_t timeout_ms,
                                           .period_us = PERIOD_US};
   pthread_mutex_unlock(&refresh_lock);
   return !silent;
+}
+static bool last_refresh(void *context, pocket_display_esp_lcd_refresh *out) {
+  assert(context == &refresh_calls);
+  pthread_mutex_lock(&refresh_lock);
+  *out = (pocket_display_esp_lcd_refresh){.start_us = last_start_us,
+                                          .period_us = PERIOD_US};
+  pthread_mutex_unlock(&refresh_lock);
+  return true;
+}
+/* Blocks until the presenter has called wait_refresh `count` times. */
+static void entered_refresh(unsigned count) {
+  const int64_t until = esp_timer_get_time() + 5000000;
+  for (;;) {
+    pthread_mutex_lock(&refresh_lock);
+    const bool reached = refresh_entries >= count;
+    pthread_mutex_unlock(&refresh_lock);
+    if (reached)
+      return;
+    assert(esp_timer_get_time() < until);
+    sleep_us(500);
+  }
 }
 static void hold_refresh(bool held) {
   pthread_mutex_lock(&refresh_lock);
@@ -382,7 +406,8 @@ int main(void) {
                                      .buffer_caps = MALLOC_CAP_SPIRAM,
                                      .wait_refresh = wait_refresh,
                                      .refresh_context = &refresh_calls,
-                                     .presenter_core = 1};
+                                     .presenter_core = 1,
+                                     .last_refresh = last_refresh};
   /* A staged render buffer holds the whole frame. */
   c.strip_rows = HEIGHT / 2;
   assert(!pocket_display_esp_lcd_create(&c));
@@ -549,11 +574,32 @@ int main(void) {
   assert(sent_count == 29);
   for (int i = 0; i < 4; i++)
     expect(25 + (size_t)i, i * 2, i * 2 + 2, 0xc0);
+
+  /* The presenter is still sending a frame when the refresh after the next
+   * flush begins: that frame follows the scan last_refresh reports instead
+   * of waiting for another refresh. */
+  hold_refresh(true);
+  const unsigned entries = refresh_entries, waits = refresh_calls;
+  band(d, 0xd0, 0, 2);
+  band(d, 0xd1, 4, 2);
+  entered_refresh(entries + 1);
+  pthread_mutex_lock(&refresh_lock);
+  last_start_us = esp_timer_get_time();
+  pthread_mutex_unlock(&refresh_lock);
+  hold_refresh(false);
+  settle(d, 4);
+  assert(sent_count == 31 && refresh_calls == waits + 1 &&
+         refresh_entries == entries + 1);
+  expect(29, 0, 2, 0xd0);
+  expect(30, 4, 6, 0xd1);
+  assert(sent[30].at >=
+         last_start_us + PERIOD_US / 8 + 6 * PERIOD_US / HEIGHT);
   pocket_display_esp_lcd_destroy(d);
   pthread_join(task_thread, NULL);
-  assert(sent[28].landed && !done_cb);
+  assert(sent[30].landed && !done_cb);
   puts("SPI/I80 adapter staged presentation: row order and byte exchange, "
        "scan pacing, buffer wait, unsynchronised, late and failed frames, "
-       "invalidation, destruction and column window tests passed");
+       "invalidation, destruction, column window and begun refresh tests "
+       "passed");
   return 0;
 }

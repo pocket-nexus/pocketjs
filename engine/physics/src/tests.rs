@@ -763,3 +763,142 @@ fn destroying_a_body_inside_a_zone_reports_leave() {
     assert_eq!((events[0][0] as u32, events[0][1] as i32, events[0][2] as i32), (ps::EVENT_LEAVE, zone, body));
 }
 
+
+// -- tilt, sinks and substeps added for dioramas ---------------------------------
+
+fn ball(p: &mut Physics, world: i32, x: f64, y: f64, extra: &[(u32, f64)]) -> i32 {
+    let mut params = kv(&[
+        (ps::KEY_WORLD, world as f64),
+        (ps::KEY_SHAPE, ps::SHAPE_CIRCLE as f64),
+        (ps::KEY_RADIUS, 13.0),
+        (ps::KEY_X, x),
+        (ps::KEY_Y, y),
+    ]);
+    params.extend(kv(extra));
+    p.create(ps::KIND_BODY, &params)
+}
+
+fn run(p: &mut Physics, ticks: usize) {
+    let mut tree = Tree::new();
+    for _ in 0..ticks {
+        p.step(1.0 / 60.0, &mut tree, 0);
+    }
+}
+
+#[test]
+fn tilt_turns_the_in_plane_part_of_gravity_into_world_gravity() {
+    let mut p = Physics::new();
+    let w = p.create(ps::KIND_WORLD, &kv(&[(ps::KEY_TILT, 1.0), (ps::KEY_TILT_SMOOTHING, 0.0), (ps::KEY_TILT_DEADZONE, 0.0), (ps::KEY_GRAVITY_Y, 0.0)]));
+    let b = ball(&mut p, w, 100.0, 100.0, &[]);
+    // Face up and level: no in-plane gravity.
+    p.input(ps::INPUT_TILT, &[0.0, 0.0, 1.0]);
+    run(&mut p, 1);
+    assert_eq!(p.query(ps::QUERY_GRAVITY_X, w, 0.0, 0.0, 0.0, 0.0), 0.0);
+    assert_eq!(p.query(ps::QUERY_GRAVITY_Y, w, 0.0, 0.0, 0.0, 0.0), 0.0);
+    // Right edge down by 30°: the sensor's up direction leans to -x, so
+    // gravity pulls to +x with sin(30°) of 1 g.
+    p.input(ps::INPUT_TILT, &[-0.5, 0.0, 0.866]);
+    run(&mut p, 30);
+    let gx = p.query(ps::QUERY_GRAVITY_X, w, 0.0, 0.0, 0.0, 0.0);
+    assert!((gx - 450.0).abs() < 1.0, "gx {gx}");
+    assert!(p.query(ps::QUERY_VX, b, 0.0, 0.0, 0.0, 0.0) > 100.0);
+    // Calibrating at that pose makes it level.
+    let mut cmd = Vec::new();
+    cmd.extend_from_slice(&[w as f64, ps::CMD_CALIBRATE as f64, 0.0]);
+    p.apply(&cmd);
+    run(&mut p, 1);
+    assert!(p.query(ps::QUERY_GRAVITY_X, w, 0.0, 0.0, 0.0, 0.0).abs() < 1.0);
+}
+
+#[test]
+fn tilt_maps_sensor_axes_and_respects_dead_zone_and_clamp() {
+    let mut p = Physics::new();
+    let w = p.create(
+        ps::KIND_WORLD,
+        &kv(&[(ps::KEY_TILT, 1.0), (ps::KEY_TILT_SMOOTHING, 0.0), (ps::KEY_TILT_DEADZONE, 0.05), (ps::KEY_TILT_MAX, 300.0), (ps::KEY_TILT_AXIS_X, -2.0), (ps::KEY_TILT_AXIS_Y, 1.0)]),
+    );
+    // Inside the dead zone.
+    p.input(ps::INPUT_TILT, &[0.0, 0.04, 1.0]);
+    run(&mut p, 1);
+    assert_eq!(p.query(ps::QUERY_GRAVITY_X, w, 0.0, 0.0, 0.0, 0.0), 0.0);
+    // Sensor y (axis 2, reversed) is board x: -(-0.6) = 0.6 board x, gravity -x.
+    p.input(ps::INPUT_TILT, &[0.0, -0.6, 0.8]);
+    run(&mut p, 1);
+    let gx = p.query(ps::QUERY_GRAVITY_X, w, 0.0, 0.0, 0.0, 0.0);
+    assert_eq!(gx, -300.0, "clamped to tiltMax");
+}
+
+#[test]
+fn input_reaches_the_engine_as_a_handle_zero_command() {
+    let mut p = Physics::new();
+    let w = p.create(ps::KIND_WORLD, &kv(&[(ps::KEY_TILT, 1.0), (ps::KEY_TILT_SMOOTHING, 0.0), (ps::KEY_TILT_DEADZONE, 0.0)]));
+    p.apply(&[0.0, ps::CMD_INPUT as f64, 4.0, ps::INPUT_TILT as f64, 0.0, -1.0, 0.0]);
+    run(&mut p, 1);
+    // Upright: the sensor reads -1 g on y, gravity is +y at the full gain.
+    assert!((p.query(ps::QUERY_GRAVITY_Y, w, 0.0, 0.0, 0.0, 0.0) - 900.0).abs() < 1.0);
+}
+
+#[test]
+fn a_sink_pulls_a_slow_body_in_and_parks_it() {
+    let mut p = Physics::new();
+    let w = p.create(ps::KIND_WORLD, &kv(&[(ps::KEY_GRAVITY_Y, 0.0)]));
+    let z = p.create(
+        ps::KIND_ZONE,
+        &kv(&[(ps::KEY_WORLD, w as f64), (ps::KEY_SHAPE, ps::SHAPE_CIRCLE as f64), (ps::KEY_X, 200.0), (ps::KEY_Y, 200.0), (ps::KEY_RADIUS, 17.0), (ps::KEY_PULL, 2500.0), (ps::KEY_SINK_RADIUS, 6.0), (ps::KEY_SINK_SPEED, 400.0)]),
+    );
+    let b = ball(&mut p, w, 185.0, 200.0, &[(ps::KEY_VX, 30.0)]);
+    run(&mut p, 60);
+    let sinks: Vec<&[f64]> = p.tick_events().chunks(ps::EVENT_WORDS).filter(|r| r[0] as u32 == ps::EVENT_SINK).collect();
+    let state = p.body_state(b).unwrap();
+    assert!(state.asleep, "captured");
+    assert_eq!((state.vx, state.vy), (0.0, 0.0));
+    assert!(((state.x - 200.0).powi(2) + (state.y - 200.0).powi(2)).sqrt() <= 6.0);
+    // The capture happened in some earlier tick; the tap only holds the last.
+    assert!(sinks.is_empty());
+    let mut out = Vec::new();
+    p.take_events(&mut out);
+    let sink = out.chunks(ps::EVENT_WORDS).find(|r| r[0] as u32 == ps::EVENT_SINK).expect("sink event");
+    assert_eq!(sink[1] as i32, z);
+    assert_eq!(sink[2] as i32, b);
+    assert_eq!((sink[5], sink[6]), (200.0, 200.0));
+}
+
+#[test]
+fn a_fast_body_crosses_a_sink() {
+    let mut p = Physics::new();
+    let w = p.create(ps::KIND_WORLD, &kv(&[(ps::KEY_GRAVITY_Y, 0.0)]));
+    p.create(
+        ps::KIND_ZONE,
+        &kv(&[(ps::KEY_WORLD, w as f64), (ps::KEY_SHAPE, ps::SHAPE_CIRCLE as f64), (ps::KEY_X, 200.0), (ps::KEY_Y, 200.0), (ps::KEY_RADIUS, 17.0), (ps::KEY_PULL, 2500.0), (ps::KEY_SINK_RADIUS, 6.0), (ps::KEY_SINK_SPEED, 400.0)]),
+    );
+    let b = ball(&mut p, w, 150.0, 200.0, &[(ps::KEY_VX, 900.0), (ps::KEY_LINEAR_DAMPING, 0.0)]);
+    run(&mut p, 12);
+    let state = p.body_state(b).unwrap();
+    assert!(!state.asleep);
+    assert!(state.x > 260.0, "x {}", state.x);
+}
+
+/// A thin wall: one substep of two moves the ball 25 px, past it; maxTravel
+/// 4 runs 13 substeps of under 4 px.
+fn wall_world(max_travel: f64) -> (Physics, i32) {
+    let mut p = Physics::new();
+    let w = p.create(ps::KIND_WORLD, &kv(&[(ps::KEY_GRAVITY_Y, 0.0), (ps::KEY_SUBSTEPS, 2.0), (ps::KEY_MAX_TRAVEL, max_travel)]));
+    p.create(
+        ps::KIND_COLLIDER,
+        &kv(&[(ps::KEY_WORLD, w as f64), (ps::KEY_SHAPE, ps::SHAPE_BOX as f64), (ps::KEY_X, 200.0), (ps::KEY_Y, 200.0), (ps::KEY_HALF_WIDTH, 2.0), (ps::KEY_HALF_HEIGHT, 100.0)]),
+    );
+    let b = ball(&mut p, w, 150.0, 200.0, &[(ps::KEY_VX, 3000.0), (ps::KEY_RADIUS, 4.0), (ps::KEY_LINEAR_DAMPING, 0.0)]);
+    (p, b)
+}
+
+#[test]
+fn max_travel_adds_substeps_so_a_fast_body_meets_a_thin_wall() {
+    let (mut tunnel, b) = wall_world(0.0);
+    run(&mut tunnel, 2);
+    assert!(tunnel.body_state(b).unwrap().x > 200.0, "without maxTravel the ball passes the wall");
+    let (mut solid, b) = wall_world(4.0);
+    run(&mut solid, 2);
+    let s = solid.body_state(b).unwrap();
+    assert!(s.x < 200.0, "x {}", s.x);
+    assert!(s.vx < 0.0, "bounced");
+}

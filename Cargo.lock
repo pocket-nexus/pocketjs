@@ -2001,12 +2001,24 @@ dependencies = [
 name = "pocket-archive"
 version = "0.17.0"
 dependencies = [
+ "pocket-diorama",
  "pocket-drivers",
  "pocket-physics",
  "pocket-raster",
  "pocket-render",
  "pocket-runtime",
  "pocket-spec",
+ "pocketjs-core",
+]
+
+[[package]]
+name = "pocket-diorama"
+version = "0.17.0"
+dependencies = [
+ "pocket-physics",
+ "pocket-raster",
+ "pocket-render",
+ "pocketjs-core",
 ]
 
 [[package]]
@@ -2094,6 +2106,7 @@ name = "pocket-guest-rquickjs"
 version = "0.17.0"
 dependencies = [
  "log",
+ "pocket-diorama",
  "pocket-drivers",
  "pocket-runtime",
  "pocketjs-core",
@@ -2822,6 +2835,7 @@ dependencies = [
 name = "pocketjs-wasm"
 version = "0.17.0"
 dependencies = [
+ "pocket-diorama",
  "pocket-drivers",
  "pocket-package",
  "pocket-physics",

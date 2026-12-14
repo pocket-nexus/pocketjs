@@ -52,6 +52,12 @@ rows of two frames.** With `transfer_rows > 0` the frame is rendered first:
   then passed those rows and shows the previous frame in all of them; the
   next scan shows the new frame in all of them. `period / 8` covers the
   blanking interval between the edge and the first row.
+- The rows of the bottom eighth of a frame go out after the next refresh
+  has begun. `last_refresh` (optional) reports the latest refresh without
+  waiting: a frame flushed before it, whose presentation starts after it
+  because the presenter was still sending the previous frame, follows that
+  refresh's scan. Without `last_refresh` the presenter waits for the
+  following refresh, and the frame is shown one refresh later.
 - Without `wait_refresh`, or when it reports no refresh within 50 ms, the
   rows go out at once.
 - `column_alignment > 0` makes the flushed regions windows instead of

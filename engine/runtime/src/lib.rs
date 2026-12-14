@@ -1011,6 +1011,12 @@ impl Runtime {
         }
         {
             let mut state = self.ops.core_mut()?;
+            // The held buttons reach the physics engine natively, so a drive
+            // bound to a button (a flipper) moves in this frame's ticks
+            // without a guest round trip. No-op without an engine.
+            state
+                .ui
+                .physics_input(pocketjs_core::spec::physics::INPUT_BUTTONS, &[encoded.buttons as f32]);
             for _ in 0..ticks {
                 state.ui.tick();
             }

@@ -105,6 +105,13 @@ pub(super) fn collide_bodies(a: &mut Body, b: &mut Body, ha: i32, hb: i32, now: 
     if matches!(a.shape, Shape::None) || matches!(b.shape, Shape::None) || !a.solid() || !b.solid() {
         return;
     }
+    // A circle meets a driven part's exact shape: the part's sample circles
+    // would leave dents along its edge (a flipper the ball rolls on).
+    if b.drive.is_some() && matches!(a.cache.shape, Shape::Circle { .. }) {
+        // already in that order
+    } else if a.drive.is_some() && matches!(b.cache.shape, Shape::Circle { .. }) {
+        return collide_bodies(b, a, hb, ha, now, cooldown, events);
+    }
     let (ma, _) = contact_mass(a);
     let (mb, _) = contact_mass(b);
     if ma == 0.0 && mb == 0.0 {
@@ -150,7 +157,7 @@ fn resolve_pair(a: &mut Body, b: &mut Body, ha: i32, hb: i32, point: V2, n: V2, 
     b.p = b.p.sub(n.mul(corr * imb));
     let ra = point.sub(a.centre());
     let rb = point.sub(b.centre());
-    let rv = a.v.add(V2::spin(a.w, ra)).sub(b.v.add(V2::spin(b.w, rb)));
+    let rv = a.point_velocity(point).sub(b.point_velocity(point));
     let vn = rv.dot(n);
     if !(vn < 0.0) {
         return;
@@ -166,7 +173,7 @@ fn resolve_pair(a: &mut Body, b: &mut Body, ha: i32, hb: i32, point: V2, n: V2, 
     b.w -= rnb * jn * iib;
     // friction
     let t = V2::new(-n.y, n.x);
-    let rv = a.v.add(V2::spin(a.w, ra)).sub(b.v.add(V2::spin(b.w, rb)));
+    let rv = a.point_velocity(point).sub(b.point_velocity(point));
     let vt = rv.dot(t);
     let rta = ra.cross(t);
     let rtb = rb.cross(t);
@@ -228,7 +235,7 @@ fn hit_event(b: &mut Body, own: i32, other: i32, point: V2, n: V2, speed: f32, n
 /// A sample circle against static geometry: (normal from the geometry toward
 /// the sample, penetration). A chain answers with its deepest segment, so a
 /// joint between two segments does not push twice.
-fn geo_circle(geo: &Geometry, p: V2, r: f32) -> Option<(V2, f32)> {
+pub(super) fn geo_circle(geo: &Geometry, p: V2, r: f32) -> Option<(V2, f32)> {
     match geo.kind {
         GeoKind::Circle => {
             let d = p.sub(geo.c);
@@ -287,11 +294,12 @@ fn geo_circle(geo: &Geometry, p: V2, r: f32) -> Option<(V2, f32)> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collide_static(
     b: &mut Body,
-    c: &Collider,
+    c: &mut Collider,
     handle: i32,
     chandle: i32,
     now: u64,
     cooldown: u64,
+    kick_steps: u64,
     events: &mut Events,
     kicks: &mut Vec<OwnerKick>,
 ) {
@@ -317,6 +325,12 @@ pub(super) fn collide_static(
         }
         react(b, normal, speed * (1.0 + minf(b.restitution, c.restitution)), speed);
         hit_event(b, handle, chandle, point, normal, speed, now, cooldown, events);
+        if c.kick > 0.0 && speed >= c.kick_speed && c.kick_step.is_none_or(|step| now - step >= kick_steps) {
+            // A bumper or slingshot fires: a fixed velocity along the normal.
+            c.kick_step = Some(now);
+            b.v = b.v.add(normal.mul(c.kick));
+            events.push(ps::EVENT_KICK, chandle, handle, point.x, point.y, normal.x, normal.y, speed);
+        }
         if c.owner != 0 && speed >= c.owner_speed && (c.owner_squash > 0.0 || c.owner_spin != 0.0) {
             kicks.push(OwnerKick {
                 owner: c.owner,

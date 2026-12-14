@@ -15,6 +15,10 @@ typedef struct {
  * when the panel reported none. Called on the presenter task. */
 typedef bool (*pocket_display_esp_lcd_refresh_fn)(
     void *context, uint32_t timeout_ms, pocket_display_esp_lcd_refresh *out);
+/* The panel's latest refresh, without waiting. Returns false when the panel
+ * has reported none. Called on the presenter task. */
+typedef bool (*pocket_display_esp_lcd_last_refresh_fn)(
+    void *context, pocket_display_esp_lcd_refresh *out);
 /* SPI/I80 panel IO with GRAM. Panel and IO stay live until destroy. This
  * instance exclusively submits color transfers to the IO and owns its
  * on_color_trans_done callback. Configure the panel for RGB565, with no
@@ -29,7 +33,10 @@ typedef bool (*pocket_display_esp_lcd_refresh_fn)(
  * (buffer_caps, e.g. MALLOC_CAP_SPIRAM). A presenter task copies the flushed
  * rows into two DMA transfer buffers of transfer_rows rows and sends them.
  * With wait_refresh it sends a row after the panel's scan has passed it, so
- * one refresh shows the rows of one frame. The presenter calls the panel's
+ * one refresh shows the rows of one frame. With last_refresh as well, a frame
+ * flushed before a refresh that began while the presenter was still sending
+ * the previous frame goes out behind that refresh's scan instead of waiting
+ * for the next one. The presenter calls the panel's
  * draw_bitmap at any time: a panel whose other commands run on another task
  * serialises them with draw_bitmap.
  *
@@ -58,6 +65,9 @@ typedef struct {
   /* Staged presentation: columns a flushed window is aligned to (1: any
    * window; 2: a panel that takes even columns); 0 is full-width rows. */
   uint32_t column_alignment;
+  /* Staged presentation with wait_refresh (optional): the latest refresh,
+   * called with refresh_context. */
+  pocket_display_esp_lcd_last_refresh_fn last_refresh;
 } pocket_display_esp_lcd_config;
 /* Counters of staged presentation since creation. */
 typedef struct {

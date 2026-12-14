@@ -32,10 +32,17 @@ extern crate alloc;
 
 mod body;
 mod contact;
+mod drive;
 mod emitter;
+mod height;
+mod nudge;
 mod shape;
+mod steer;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_drive;
+mod tilt;
 
 use alloc::collections::VecDeque;
 use alloc::vec;
@@ -49,7 +56,9 @@ use pocketjs_core::tree::{Node, Tree};
 use body::{Body, Flight};
 use contact::OwnerKick;
 use emitter::Emitter;
+use nudge::Nudge;
 use shape::{Collider, GeoKind, Geometry, Zone};
+use tilt::Tilt;
 
 /// Contact resolution passes per substep.
 const ITERATIONS: usize = 3;
@@ -278,6 +287,14 @@ struct World {
     /// Length of one substep, set by the tick that advances the world.
     h: f32,
     listening: bool,
+    /// px a body may move per substep before the tick adds substeps (0 = off).
+    max_travel: f32,
+    /// Gravity from the tilt input channel.
+    tilt: Tilt,
+    /// Downward acceleration of ballistic bodies' heights.
+    gravity_z: f32,
+    /// Impulses from jolts of the tilt input channel.
+    nudge: Nudge,
 }
 
 impl World {
@@ -298,6 +315,9 @@ pub(crate) struct Events {
     tick_start: usize,
     dropped: u32,
     enabled: bool,
+    /// Every record of the last `step`, listening or not, for an engine that
+    /// wraps this one (`Physics::tick_events`). At most EVENT_MAX per tick.
+    tap: Vec<f64>,
 }
 
 impl Events {
@@ -309,6 +329,9 @@ impl Events {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn push(&mut self, kind: u32, a: i32, b: i32, x: f32, y: f32, nx: f32, ny: f32, speed: f32) {
+        if self.tap.len() < ps::EVENT_MAX * ps::EVENT_WORDS {
+            self.tap.extend_from_slice(&[kind as f64, a as f64, b as f64, x as f64, y as f64, nx as f64, ny as f64, speed as f64]);
+        }
         if !self.enabled {
             return;
         }
@@ -361,10 +384,26 @@ fn count(params: &[f64], key: u32) -> usize {
 /// Command arguments that may be NaN: launch's target, the angle of teleport
 /// and anchor.
 fn nan_allowed(cmd: u32, index: usize) -> bool {
-    matches!((cmd, index), (ps::CMD_LAUNCH, 2 | 3) | (ps::CMD_TELEPORT, 2) | (ps::CMD_ANCHOR, 2))
+    matches!((cmd, index), (ps::CMD_LAUNCH, 2 | 3) | (ps::CMD_TELEPORT, 2) | (ps::CMD_ANCHOR, 2) | (ps::CMD_LOFT, 0..=2) | (ps::CMD_SEEK, 0 | 1))
 }
 
 // ---- the simulation -----------------------------------------------------------
+
+/// A body's kinematic state (`Physics::body_state`). Angles in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyState {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub angle: f32,
+    pub spin: f32,
+    pub asleep: bool,
+    /// Handle of the body's world.
+    pub world: i32,
+    /// Collision layer bits.
+    pub layer: u32,
+}
 
 /// Every world, body, collider, zone and emitter of one `Ui`.
 pub struct Physics {
@@ -375,6 +414,8 @@ pub struct Physics {
     emitters: Slots<Emitter>,
     events: Events,
     order: u32,
+    /// The latest `PHYSICS_INPUT.buttons` sample.
+    buttons: u32,
 }
 
 impl Default for Physics {
@@ -391,8 +432,9 @@ impl Physics {
             colliders: Slots::new(),
             zones: Slots::new(),
             emitters: Slots::new(),
-            events: Events { buf: Vec::new(), tick_start: 0, dropped: 0, enabled: false },
+            events: Events { buf: Vec::new(), tick_start: 0, dropped: 0, enabled: false, tap: Vec::new() },
             order: 0,
+            buttons: 0,
         }
     }
 
@@ -453,9 +495,17 @@ impl Physics {
             step: 0,
             h: 0.0,
             listening: true,
+            max_travel: 0.0,
+            tilt: Tilt::default(),
+            gravity_z: 0.0,
+            nudge: Nudge::default(),
         };
         for (key, v) in pairs(params) {
+            w.tilt.param(key, f(v));
+            w.nudge.param(key, f(v));
             match key {
+                ps::KEY_MAX_TRAVEL => w.max_travel = maxf(0.0, f(v)),
+                ps::KEY_GRAVITY_Z => w.gravity_z = f(v),
                 ps::KEY_GRAVITY_X => w.gravity.x = f(v),
                 ps::KEY_GRAVITY_Y => w.gravity.y = f(v),
                 ps::KEY_SUBSTEPS => w.substeps = clampf(f(v), 1.0, 8.0) as u32,
@@ -634,6 +684,11 @@ impl Physics {
 
     fn command(&mut self, handle: i32, cmd: u32, args: &[f64; MAX_ARGS], argc: usize) {
         let a = |i: usize| f(args[i]);
+        if handle == 0 && cmd == ps::CMD_INPUT {
+            let values = [a(1), a(2), a(3)];
+            self.input(a(0) as u32, &values[..argc.saturating_sub(1).min(3)]);
+            return;
+        }
         let Some((kind, generation, slot)) = split_handle(handle) else { return };
         match kind {
             ps::KIND_WORLD => {
@@ -642,6 +697,8 @@ impl Physics {
                 match cmd {
                     ps::CMD_GRAVITY => world.gravity = V2::new(a(0), a(1)),
                     ps::CMD_LISTEN => world.listening = a(0) != 0.0,
+                    ps::CMD_CALIBRATE => world.tilt.calibrate(),
+                    ps::CMD_TILT => world.tilt.enabled = a(0) != 0.0,
                     _ => {}
                 }
             }
@@ -709,6 +766,23 @@ impl Physics {
                     ps::CMD_SETTLE => b.settle = Some((a(0), a(1))),
                     ps::CMD_ANCHOR => b.set_anchor(V2::new(a(0), a(1)), a(2) * DEG),
                     ps::CMD_WAKE => b.asleep = false,
+                    ps::CMD_LOFT => b.loft(a(0), a(1), a(2)),
+                    ps::CMD_PARK => b.park(),
+                    ps::CMD_SEEK => b.seek_to(a(0), a(1)),
+                    ps::CMD_DRIVE => {
+                        if let Some(d) = b.drive.as_mut() {
+                            d.held = a(0) != 0.0;
+                        }
+                    }
+                    ps::CMD_BIND => {
+                        if let Some(d) = b.drive.as_mut() {
+                            d.buttons = a(0) as u32;
+                        }
+                    }
+                    ps::CMD_LAYER => {
+                        b.layer = a(0) as u32;
+                        b.mask = a(1) as u32;
+                    }
                     _ => {}
                 }
             }
@@ -731,6 +805,11 @@ impl Physics {
 
     /// `physicsQuery(query, handle, a, b, c, d)`.
     pub fn query(&self, query: u32, handle: i32, a: f64, b: f64, c: f64, d: f64) -> f64 {
+        if query == ps::QUERY_GRAVITY_X || query == ps::QUERY_GRAVITY_Y {
+            let Some(w) = self.world_slot(handle as f64) else { return 0.0 };
+            let Some(world) = self.worlds.items[w].as_ref() else { return 0.0 };
+            return if query == ps::QUERY_GRAVITY_X { world.gravity.x as f64 } else { world.gravity.y as f64 };
+        }
         if query == ps::QUERY_PICK {
             return self.pick(handle, f(a), f(b), f(c), f(d)) as f64;
         }
@@ -758,6 +837,10 @@ impl Physics {
             ps::QUERY_MODE => body.mode() as f64,
             ps::QUERY_ANCHOR_X => body.rest().map_or(f64::NAN, |p| p.x as f64),
             ps::QUERY_ANCHOR_Y => body.rest().map_or(f64::NAN, |p| p.y as f64),
+            ps::QUERY_ALTITUDE => body.height.map_or(0.0, |h| h.z as f64),
+            ps::QUERY_VZ => body.height.map_or(0.0, |h| h.vz as f64),
+            ps::QUERY_TOPSPIN => body.height.map_or(0.0, |h| (h.topspin / DEG) as f64),
+            ps::QUERY_LAYER => body.layer as f64,
             _ => 0.0,
         }
     }
@@ -790,15 +873,29 @@ impl Physics {
             return;
         }
         self.refresh_geometry(tree, aux_root);
+        self.events.tap.clear();
         for wi in 1..self.worlds.items.len() {
+            let fastest = self.fastest(wi);
             let Some(world) = self.worlds.items[wi].as_mut() else { continue };
-            let substeps = world.substeps.max(1);
+            if let Some(g) = world.tilt.gravity(dt) {
+                world.gravity = V2::new(g.0, g.1);
+            }
+            let mut substeps = world.substeps.max(1);
+            if world.max_travel > 0.0 {
+                // Enough substeps that the fastest body moves at most
+                // max_travel in each: contacts then see every wall it meets.
+                let needed = (fastest * dt / world.max_travel) as u32 + 1;
+                substeps = substeps.max(needed.min(ps::MAX_SUBSTEPS));
+            }
             let h = dt / substeps as f32;
             world.h = h;
             let listening = world.listening;
             let handle = self.worlds.handle(ps::KIND_WORLD, wi);
             self.events.begin(listening);
+            self.update_drives(wi);
+            self.nudge(wi, handle, dt);
             for _ in 0..substeps {
+                self.pull_zones(wi, h);
                 self.integrate(wi, h);
                 for item in self.bodies.items.iter_mut() {
                     if let Some(b) = item.as_mut() {
@@ -812,6 +909,7 @@ impl Physics {
                     self.collide_statics(wi);
                 }
                 self.check_ghosts(wi);
+                self.check_sinks(wi);
             }
             self.update_zones(wi);
             for item in self.emitters.items.iter_mut() {
@@ -825,6 +923,205 @@ impl Physics {
             self.events.end(handle);
         }
         self.write_views(tree, aux_root);
+    }
+
+    /// Speed of the fastest awake body of world `wi`, px/s; a driven body
+    /// counts with the sweep of its farthest point.
+    fn fastest(&self, wi: usize) -> f32 {
+        let mut top = 0.0f32;
+        let buttons = self.buttons;
+        for b in self.bodies.items.iter().flatten() {
+            if b.world != wi || b.asleep {
+                continue;
+            }
+            if let Some(d) = b.drive {
+                // With the state this tick's update_drives is about to set.
+                top = maxf(top, b.sweep_speed(d.wants(buttons)));
+            } else if b.inv_mass > 0.0 {
+                top = maxf(top, b.v.len());
+            }
+        }
+        top
+    }
+
+    /// Drives take this tick's inputs; a change emits `drive` or `release`.
+    fn update_drives(&mut self, wi: usize) {
+        let Physics { bodies, events, buttons, .. } = self;
+        for bi in 1..bodies.items.len() {
+            let handle = bodies.handle(ps::KIND_BODY, bi);
+            let Some(b) = bodies.items[bi].as_mut() else { continue };
+            if b.world != wi || b.asleep {
+                continue;
+            }
+            let p = b.p;
+            let Some(d) = b.drive.as_mut() else { continue };
+            let on = d.wants(*buttons);
+            if on == d.on {
+                continue;
+            }
+            d.on = on;
+            if on {
+                events.push(ps::EVENT_DRIVE, handle, 0, p.x, p.y, 0.0, 0.0, 1.0);
+            } else {
+                events.push(ps::EVENT_RELEASE, handle, 0, p.x, p.y, 0.0, 0.0, d.stroke());
+            }
+        }
+    }
+
+    /// A jolt of the tilt input gives every awake body with mass an impulse.
+    fn nudge(&mut self, wi: usize, handle: i32, dt: f32) {
+        let Physics { worlds, bodies, events, .. } = self;
+        let Some(world) = worlds.items[wi].as_mut() else { return };
+        let sample = world.tilt.latest();
+        let Some((dx, dy, jolt)) = world.nudge.check(sample, dt) else { return };
+        for b in bodies.items.iter_mut().flatten() {
+            if b.world == wi && !b.asleep && b.inv_mass > 0.0 && b.drive.is_none() {
+                b.v = b.v.add(V2::new(dx, dy));
+            }
+        }
+        let len = V2::new(dx, dy).len();
+        let (nx, ny) = if len > 0.0 { (dx / len, dy / len) } else { (0.0, 0.0) };
+        events.push(ps::EVENT_NUDGE, handle, 0, 0.0, 0.0, nx, ny, jolt);
+    }
+
+    /// Zones with `pull` accelerate the awake bodies whose centre is inside
+    /// toward their centre; zones with `toLayer` or `toMask` give those
+    /// bodies their layer and mask.
+    fn pull_zones(&mut self, wi: usize, h: f32) {
+        let Physics { bodies, zones, .. } = self;
+        for z in zones.items.iter().flatten() {
+            if z.world != wi || (z.to_layer.is_none() && z.to_mask.is_none()) {
+                continue;
+            }
+            for b in bodies.items.iter_mut().flatten() {
+                if b.world != wi || b.asleep || b.layer & z.mask == 0 || !z.geo.contains(b.p) {
+                    continue;
+                }
+                if let Some(layer) = z.to_layer {
+                    b.layer = layer;
+                }
+                if let Some(mask) = z.to_mask {
+                    b.mask = mask;
+                }
+            }
+        }
+        for z in zones.items.iter().flatten() {
+            if z.world != wi || !(z.pull > 0.0) {
+                continue;
+            }
+            let c = z.centre();
+            for b in bodies.items.iter_mut().flatten() {
+                if b.world != wi || b.asleep || b.inv_mass <= 0.0 || b.layer & z.mask == 0 || !z.geo.contains(b.p) {
+                    continue;
+                }
+                let d = c.sub(b.p);
+                let len = d.len();
+                if len > 1.0e-3 {
+                    b.v = b.v.add(d.mul(z.pull * h / len));
+                }
+            }
+        }
+    }
+
+    /// Zones with a sink capture the awake bodies that come within
+    /// `sink_radius` of their centre slower than `sink_speed`: the body parks
+    /// and the zone emits `sink`.
+    fn check_sinks(&mut self, wi: usize) {
+        let Physics { bodies, zones, events, .. } = self;
+        for zi in 1..zones.items.len() {
+            let zhandle = zones.handle(ps::KIND_ZONE, zi);
+            let Some(z) = zones.items[zi].as_ref() else { continue };
+            if z.world != wi || !(z.sink_radius > 0.0) || !z.geo.valid {
+                continue;
+            }
+            let c = z.centre();
+            for bi in 1..bodies.items.len() {
+                let bhandle = bodies.handle(ps::KIND_BODY, bi);
+                let Some(b) = bodies.items[bi].as_mut() else { continue };
+                if b.world != wi || b.asleep || b.inv_mass <= 0.0 || b.layer & z.mask == 0 {
+                    continue;
+                }
+                let speed = b.v.len();
+                if b.p.sub(c).len2() > z.sink_radius * z.sink_radius || speed >= z.sink_speed {
+                    continue;
+                }
+                b.asleep = true;
+                b.v = V2::ZERO;
+                b.w = 0.0;
+                events.push(ps::EVENT_SINK, zhandle, bhandle, b.p.x, b.p.y, c.x, c.y, speed);
+            }
+        }
+    }
+
+    // -- the state an engine that wraps this one reads ------------------------
+
+    /// One sample of a native input channel (`PHYSICS_INPUT`).
+    pub fn input(&mut self, channel: u32, values: &[f32]) {
+        if channel == ps::INPUT_BUTTONS && !values.is_empty() {
+            self.buttons = if values[0] >= 0.0 { values[0] as u32 } else { 0 };
+            return;
+        }
+        if channel == ps::INPUT_TILT && values.len() >= 3 {
+            for world in self.worlds.items.iter_mut().flatten() {
+                world.tilt.sample([values[0], values[1], values[2]]);
+            }
+        }
+    }
+
+    /// Every event record of the last `step` (EVENT_WORDS each), whether or
+    /// not its world listens.
+    pub fn tick_events(&self) -> &[f64] {
+        &self.events.tap
+    }
+
+    /// Append records to the pending events, as if a world produced them,
+    /// within the same per-tick and backlog limits.
+    pub fn push_event(&mut self, record: &[f64; 8]) {
+        let pending = self.events.buf.len() / ps::EVENT_WORDS;
+        if pending < ps::EVENT_MAX * ps::EVENT_BACKLOG {
+            self.events.buf.extend_from_slice(record);
+        }
+    }
+
+    /// The kinematic state of a live body.
+    pub fn body_state(&self, handle: i32) -> Option<BodyState> {
+        let i = self.body_slot(handle)?;
+        let b = self.bodies.items[i].as_ref()?;
+        Some(BodyState {
+            x: b.p.x,
+            y: b.p.y,
+            vx: b.v.x,
+            vy: b.v.y,
+            angle: b.a,
+            spin: b.w,
+            asleep: b.asleep,
+            world: self.worlds.handle(ps::KIND_WORLD, b.world),
+            layer: b.layer,
+        })
+    }
+
+    /// A ballistic body's (height, vertical velocity, topspin in rad/s).
+    pub fn body_height(&self, handle: i32) -> Option<(f32, f32, f32)> {
+        let i = self.body_slot(handle)?;
+        let h = self.bodies.items[i].as_ref()?.height?;
+        Some((h.z, h.vz, h.topspin))
+    }
+
+    /// Centre and radius of a live circle zone.
+    pub fn zone_circle(&self, handle: i32) -> Option<(f32, f32, f32)> {
+        let (kind, generation, slot) = split_handle(handle)?;
+        if kind != ps::KIND_ZONE {
+            return None;
+        }
+        let z = self.zones.items[self.zones.live_slot(generation, slot)?].as_ref()?;
+        (z.geo.kind == GeoKind::Circle).then_some((z.geo.c.x, z.geo.c.y, z.geo.r))
+    }
+
+    /// The origin of `surface` in world space for the world `handle`.
+    pub fn surface_origin(&self, world: i32, surface: usize) -> Option<(f32, f32)> {
+        let w = self.world_slot(world as f64)?;
+        let o = self.worlds.items[w].as_ref()?.origin[surface.min(1)];
+        Some((o.x, o.y))
     }
 
     /// Layout-derived inputs: anchor homes and node-box colliders and zones.
@@ -868,7 +1165,7 @@ impl Physics {
     }
 
     fn integrate(&mut self, wi: usize, h: f32) {
-        let Physics { worlds, bodies, events, .. } = self;
+        let Physics { worlds, bodies, zones, events, .. } = self;
         let Some(world) = worlds.items[wi].as_mut() else { return };
         world.step += 1;
         let rest_steps = world.steps(REST_GRACE);
@@ -879,6 +1176,18 @@ impl Physics {
                 continue;
             }
             b.integrate(world, h, rest_steps, handle, events);
+            // A ballistic body that came down reports where, and the landing
+            // zone of highest priority there.
+            if let Some(landed) = b.height.as_mut().and_then(|height| height.landed.take()) {
+                let mut zone = (0.0f32, 0);
+                for zi in 1..zones.items.len() {
+                    let Some(z) = zones.items[zi].as_ref() else { continue };
+                    if z.world == wi && z.landing > zone.0 && b.layer & z.mask != 0 && z.geo.contains(landed.at) {
+                        zone = (z.landing, zones.handle(ps::KIND_ZONE, zi));
+                    }
+                }
+                events.push(ps::EVENT_BOUNCE, handle, zone.1, landed.at.x, landed.at.y, landed.v.x, landed.v.y, landed.speed);
+            }
         }
     }
 
@@ -915,15 +1224,43 @@ impl Physics {
                 continue;
             }
             for ci in 1..colliders.items.len() {
-                let Some(c) = colliders.items[ci].as_ref() else { continue };
+                let chandle = colliders.handle(ps::KIND_COLLIDER, ci);
+                let Some(c) = colliders.items[ci].as_mut() else { continue };
                 if c.world != wi || !c.geo.valid || c.layer & b.mask == 0 || b.layer & c.mask == 0 {
                     continue;
                 }
-                let chandle = colliders.handle(ps::KIND_COLLIDER, ci);
                 if b.ghost != 0 && b.ghost == chandle {
                     continue;
                 }
-                contact::collide_static(b, c, handle, chandle, now, cooldown, events, &mut kicks);
+                // A ballistic body meets a collider with a top by its height.
+                if c.top.height > 0.0 {
+                    if let Some(height) = b.height {
+                        let radius = b.radius();
+                        let touching = contact::geo_circle(&c.geo, b.p, radius).is_some();
+                        let grazing = height.grazing == chandle;
+                        if grazing && !touching {
+                            if let Some(h) = b.height.as_mut() {
+                                h.grazing = 0;
+                            }
+                        }
+                        match height::over(&c.top, height.z, radius, touching, grazing) {
+                            height::Over::Pass => continue,
+                            height::Over::Graze => {
+                                let mut v = b.v;
+                                let Some(h) = b.height.as_mut() else { continue };
+                                let speed = h.graze(&mut v, c.top.keep);
+                                h.grazing = chandle;
+                                let z = h.z;
+                                b.v = v;
+                                events.push(ps::EVENT_GRAZE, handle, chandle, b.p.x, b.p.y, z, 0.0, speed);
+                                continue;
+                            }
+                            height::Over::Block => {}
+                        }
+                    }
+                }
+                let kick_steps = if c.kick > 0.0 { world.steps(c.kick_cooldown) } else { 0 };
+                contact::collide_static(b, c, handle, chandle, now, cooldown, kick_steps, events, &mut kicks);
             }
         }
         for kick in kicks {
@@ -1065,5 +1402,8 @@ impl pocketjs_core::Physics for Physics {
     }
     fn query(&self, query: u32, handle: i32, a: f64, b: f64, c: f64, d: f64) -> f64 {
         Physics::query(self, query, handle, a, b, c, d)
+    }
+    fn input(&mut self, channel: u32, values: &[f32]) {
+        Physics::input(self, channel, values)
     }
 }

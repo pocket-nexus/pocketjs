@@ -125,9 +125,12 @@ export interface HostOps {
   //    Present together or not at all; @pocketjs/framework/physics checks. ---
   /** Create a world, body, collider, zone or emitter from little-endian f64
    *  [key, value] pairs → handle, 0 when refused. */
-  physicsCreate?(kind: number, params: ArrayBuffer): number;
-  /** Apply little-endian f64 [handle, cmd, argc, arg*] command records. */
-  physicsApply?(records: ArrayBuffer): void;
+  physicsCreate?(kind: number, params: Uint8Array | ArrayBuffer): number;
+  /** Apply little-endian f64 [handle, cmd, argc, arg*] command records.
+   *  The framework passes byte arguments as a Uint8Array: the ESP-IDF
+   *  binding profile admits no other byte form (contracts/spec/ui-ops.ts),
+   *  the canonical profile also takes an ArrayBuffer. */
+  physicsApply?(records: Uint8Array | ArrayBuffer): void;
   /** Destroy a physics object; bodies and emitters release their views. */
   physicsDestroy?(handle: number): void;
   /** Drain the events the ticks since the last drain produced, as

@@ -4,6 +4,9 @@
 use pocketjs_core::fmath::{absf, atan2f, clampf, cosf, exp_neg, lerpf, maxf, minf, sinf, sqrtf, tanf, wrap_angle, DEG, PI};
 use pocketjs_core::spec::physics as ps;
 
+use super::height::Height;
+use super::steer::Seek;
+use super::drive::Drive;
 use super::{f, id, pairs, rand01, Events, View, World, V2};
 
 /// Tether: rate at which the grab point closes its error, 1/s.
@@ -211,6 +214,14 @@ pub(super) struct Body {
     pub(super) ground_step: Option<u64>,
     /// World substep of the last hit event.
     pub(super) hit_step: Option<u64>,
+    /// Height above the ground plane (`ballistic`).
+    pub(super) height: Option<Height>,
+    /// Moves itself toward a target (`seekSpeed`).
+    pub(super) seek: Option<Seek>,
+    /// A kinematic drive that moves the body (drive.rs).
+    pub(super) drive: Option<Drive>,
+    /// Shape centre in the body frame (shapeX, shapeY).
+    pub(super) shape_offset: V2,
 }
 
 impl Body {
@@ -273,6 +284,10 @@ impl Body {
             settle: None,
             ground_step: None,
             hit_step: None,
+            height: None,
+            seek: None,
+            drive: None,
+            shape_offset: V2::ZERO,
         };
         let (mut radius, mut hw, mut hh, mut corner) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         let mut shape = ps::SHAPE_NONE;
@@ -357,6 +372,8 @@ impl Body {
                 ps::KEY_STRETCH_LIMIT => b.jelly.stretch_limit = maxf(0.0, x),
                 ps::KEY_PIVOT => b.jelly.pivot = x,
                 ps::KEY_JELLY_SPEED => b.jelly.min_speed = maxf(0.0, x),
+                ps::KEY_SHAPE_X => b.shape_offset.x = x,
+                ps::KEY_SHAPE_Y => b.shape_offset.y = x,
                 _ => {}
             }
         }
@@ -379,7 +396,56 @@ impl Body {
         if b.anchor == ps::ANCHOR_POINT {
             b.set_home(anchor_point);
         }
+        b.height = Height::parse(params, b.radius());
+        b.seek = Seek::parse(params);
+        b.drive = Drive::parse(params, b.p, b.a);
+        if let Some(d) = b.drive {
+            // A driven part is kinematic: it starts at rest and nothing pushes it.
+            let (p, a) = d.pose(b.a);
+            b.p = p;
+            b.a = a;
+            b.inv_mass = 0.0;
+            b.inv_inertia = 0.0;
+        }
         b
+    }
+
+    /// The radius a ballistic body stands on: the circle's, or the smaller
+    /// half extent of a box.
+    pub(super) fn radius(&self) -> f32 {
+        match self.shape {
+            Shape::Circle { r } => r,
+            Shape::Box { hw, hh, .. } => minf(hw, hh),
+            Shape::None => 0.0,
+        }
+    }
+
+    /// `loft (z, vz, topspin°/s)` on a ballistic body; wakes it.
+    pub(super) fn loft(&mut self, z: f32, vz: f32, topspin: f32) {
+        let radius = self.radius();
+        if let Some(h) = self.height.as_mut() {
+            h.loft(z, vz, topspin, radius);
+            self.asleep = false;
+        }
+    }
+
+    /// `park`: rest where it is until a motion command.
+    pub(super) fn park(&mut self) {
+        self.asleep = true;
+        self.v = V2::ZERO;
+        self.w = 0.0;
+        let radius = self.radius();
+        if let Some(h) = self.height.as_mut() {
+            h.stop(radius);
+        }
+    }
+
+    /// `seek (x, y)`; NaN x brakes to rest.
+    pub(super) fn seek_to(&mut self, x: f32, y: f32) {
+        if let Some(s) = self.seek.as_mut() {
+            s.target = (!x.is_nan() && !y.is_nan()).then_some(V2::new(x, y));
+            self.asleep = false;
+        }
     }
 
     pub(super) fn views(&self) -> &[View] {
@@ -455,6 +521,10 @@ impl Body {
         self.airborne = false;
         self.armed = false;
         self.snap_home = false;
+        let radius = self.radius();
+        if let Some(h) = self.height.as_mut() {
+            h.stop(radius);
+        }
     }
 
     pub(super) fn launch(&mut self, flight: Flight) {
@@ -554,6 +624,14 @@ impl Body {
     }
 
     pub(super) fn integrate(&mut self, world: &mut World, h: f32, rest_steps: u64, handle: i32, events: &mut Events) {
+        if let Some(d) = self.drive.as_mut() {
+            let (p, v, a, w) = d.step(h, self.a);
+            self.p = p;
+            self.v = v;
+            self.a = a;
+            self.w = w;
+            return;
+        }
         if let Some(mut fl) = self.flight {
             self.fly(&mut fl, world, h, handle, events);
             return;
@@ -581,12 +659,20 @@ impl Body {
             if let Some(g) = self.grab {
                 self.tether(&g, h);
             }
+            if let Some(seek) = self.seek {
+                self.v = seek.velocity(self.p, self.v, world.gravity, h);
+            }
             self.v = self.v.mul(exp_neg(self.linear_damping * h));
             let speed = self.v.len();
             if speed > world.max_speed {
                 self.v = self.v.mul(world.max_speed / speed);
             }
+            let from = self.p;
             self.p = self.p.add(self.v.mul(h));
+            let radius = self.radius();
+            if let Some(height) = self.height.as_mut() {
+                height.step(&mut self.v, from, self.p, h, world.gravity_z, self.linear_damping, radius);
+            }
             if self.airborne && self.v.y > 0.0 && self.p.y >= home.y {
                 self.p.y = home.y;
                 self.airborne = false;
@@ -747,6 +833,11 @@ impl Body {
             Shape::None => Shape::None,
         };
         let pivot = self.jelly.pivot;
+        if self.shape_offset != V2::ZERO {
+            // The shape sits off the body position, which the body turns about.
+            let offset = self.shape_offset.rot(sinf(self.a), cosf(self.a));
+            return (self.p.add(offset), self.a, shape);
+        }
         if pivot == 0.0 {
             return (self.p, self.a, shape);
         }
@@ -766,6 +857,29 @@ impl Body {
             Shape::None => 0.0,
         };
         self.cache = PoseCache { offset: c.sub(self.p), sin: sinf(a), cos: cosf(a), shape, radius };
+    }
+
+    /// Velocity of the world point `point` on the body. A driven body turns
+    /// about its position, every other body about its shape centre.
+    #[inline]
+    pub(super) fn point_velocity(&self, point: V2) -> V2 {
+        let origin = if self.drive.is_some() { self.p } else { self.centre() };
+        self.v.add(V2::spin(self.w, point.sub(origin)))
+    }
+
+    /// Fastest speed of any point of the body this tick, px/s: a driven
+    /// body's tip sweeps at its drive's speed times its reach.
+    pub(super) fn sweep_speed(&self, on: bool) -> f32 {
+        let radius = match self.shape {
+            Shape::Circle { r } => r,
+            Shape::Box { hw, hh, .. } => sqrtf(hw * hw + hh * hh),
+            Shape::None => 0.0,
+        };
+        match self.drive {
+            Some(d) if d.mode == ps::DRIVE_TURN => d.speed_bound(on) * DEG * (self.shape_offset.len() + radius),
+            Some(d) => d.speed_bound(on),
+            None => self.v.len(),
+        }
     }
 
     /// Shape centre from the substep cache and the current position.

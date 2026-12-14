@@ -562,6 +562,9 @@ struct SurfaceTarget<'a> {
     /// without row padding (a strip of a strip display). An offset then maps
     /// to its byte by one subtraction; other layouts divide by the width.
     rows: Option<(usize, usize)>,
+    /// Every pixel of an RGB565 surface starts on a 2-byte boundary (an
+    /// aligned base and an even stride), so any span reads as native words.
+    words: bool,
 }
 
 impl<'a> SurfaceTarget<'a> {
@@ -573,13 +576,19 @@ impl<'a> SurfaceTarget<'a> {
         let region = geometry.region;
         let rows = (region.x0 == 0 && region.x1 == geometry.width && stride == width * bytes_per_pixel)
             .then(|| (region.y0 as usize * width, region.y1 as usize * width));
+        let pixels = surface.pixels_mut();
+        let words = matches!(format, PixelFormat::Rgb565)
+            && cfg!(target_endian = "little")
+            && pixels.as_ptr().align_offset(2) == 0
+            && stride % 2 == 0;
         Self {
-            pixels: surface.pixels_mut(),
+            pixels,
             format,
             stride,
             bytes_per_pixel,
             geometry,
             rows,
+            words,
         }
     }
 
@@ -728,6 +737,22 @@ impl RenderTarget for SurfaceTarget<'_> {
             }
             _ => unreachable!("surface format validated before rendering"),
         }
+    }
+
+    /// The span as native RGB565 words, for the table and copy paths of
+    /// textured quads: an RGB565 surface on a little-endian target whose
+    /// pixels all start on 2-byte boundaries (a display's strip or frame
+    /// buffer). The caller probes one span and takes the whole quad's rows
+    /// through this path, so the answer must be the same for every span.
+    /// Little-endian storage read as native words gives the `pack_rgb565`
+    /// values `blend` stores.
+    #[inline]
+    fn rgb565_span(&mut self, start: usize, len: usize) -> Option<&mut [u16]> {
+        if !self.words || len == 0 {
+            return None;
+        }
+        let local = self.local_offset(start, len);
+        aligned_words_mut::<u16>(&mut self.pixels[local..local + len * 2])
     }
 
     fn blend_span(&mut self, start: usize, colors: &[u32]) {

@@ -19,6 +19,12 @@ const numericNames = new Set(["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u6
 const stdNames = new Set(["len", "trunc", "floor", "ceil", "round", "idiv", "imod", "min", "max", "abs", "clamp", "fixed", "copy", "equals", "map", "filter", "find", "some", "frames", "after", "until", "join", "all", "any", "cancel", ...MICROTS_NUMERIC_TYPES, ...Object.keys(MICROTS_EXTENDED_BUILTINS)]);
 const mutationNames = new Set<string>(MICROTS_MUTATION_BUILTINS);
 const mathNames = new Set<string>([...MICROTS_MATH_BUILTINS, ...MICROTS_MATH2_BUILTINS]);
+/** Framework modules written in the compiled model subset: an import of one
+ *  compiles its source with the application, as a local module would. */
+export const COMPILED_FRAMEWORK_MODULES: Readonly<Record<string, string>> = {
+  "@pocketjs/framework/diorama": resolve(import.meta.dir, "../../framework/src/diorama/diorama.ts"),
+  "@pocketjs/framework/diorama/constants": resolve(import.meta.dir, "../../framework/src/diorama/constants.ts"),
+};
 /** Reads compiler options for tsconfig `paths` aliases next to the entry. */
 function aliasCompilerOptions(entry: string): ts.CompilerOptions | undefined {
   const configPath = ts.findConfigFile(dirname(entry), ts.sys.fileExists, "tsconfig.json");
@@ -43,6 +49,8 @@ export function analyzeModel(entry: string, options: AnalyzeModelOptions = {}): 
   const aliasOptions = aliasCompilerOptions(entry), aliasCache = new Map<string, string | undefined>();
   /** A non-relative specifier that tsconfig `paths` maps to a local TypeScript module. */
   function aliasModule(name: string, file: string): string | undefined {
+    const compiled = COMPILED_FRAMEWORK_MODULES[name];
+    if (compiled) return compiled;
     if (!aliasOptions || name.startsWith(".") || name.startsWith("@pocketjs/") || name === "solid-js" || name === "vue") return undefined;
     const key = `${file}\0${name}`;
     if (!aliasCache.has(key)) {

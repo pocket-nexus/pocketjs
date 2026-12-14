@@ -17,6 +17,16 @@
 //!   node's `physics_values` so the node returns to its styled pose.
 //! - The same params, commands and tick count give the same bits on every
 //!   host: the core's goldens and the guests' physics tests depend on it.
+//! - After `step`, `Ui::tick` takes the engine out of the `Ui` and calls
+//!   [`Physics::present`] with the `Ui`, while [`Physics::is_idle`] is false
+//!   or [`Physics::has_scene`] is true. An engine that owns retained nodes or
+//!   textures (a diorama: contracts/spec/diorama.ts) creates, poses and
+//!   repaints them there through the `Ui`'s node and texture methods; during
+//!   the call the `Ui` has no engine, so its physics wrappers are no-ops.
+//! - [`Physics::input`] receives native input samples (contracts/spec/
+//!   physics.ts `PHYSICS_INPUT`) from the host between ticks, and
+//!   [`Physics::take_feedback`] hands the host the haptic and tone records the
+//!   engine queued; neither crosses the guest.
 
 use alloc::vec::Vec;
 
@@ -42,4 +52,23 @@ pub trait Physics {
     fn has_events(&self) -> bool;
     /// `physicsQuery(query, handle, a, b, c, d)`.
     fn query(&self, query: u32, handle: i32, a: f64, b: f64, c: f64, d: f64) -> f64;
+    /// One sample of the native input `channel` (`PHYSICS_INPUT`).
+    fn input(&mut self, channel: u32, values: &[f32]) {
+        let _ = (channel, values);
+    }
+    /// True while the engine has retained nodes or textures to present even
+    /// with no world alive.
+    fn has_scene(&self) -> bool {
+        false
+    }
+    /// After [`Physics::step`], with the engine taken out of `ui`: create,
+    /// pose and repaint the nodes and textures the engine owns.
+    fn present(&mut self, ui: &mut crate::Ui) {
+        let _ = ui;
+    }
+    /// Replace `out` with the host feedback records queued since the last
+    /// call (`DIORAMA_FEEDBACK_WORDS` f32 each).
+    fn take_feedback(&mut self, out: &mut Vec<f32>) {
+        out.clear();
+    }
 }

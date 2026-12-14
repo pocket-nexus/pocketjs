@@ -20,12 +20,15 @@ const WIDTH: u32 = 466;
 const HEIGHT: u32 = 466;
 const STRIP: u32 = 32;
 const TEXTURE: u32 = 256;
+const PLATE: u32 = 512;
 
 struct Resources {
     rgba: Vec<u8>,
     rgb565: Vec<u8>,
     rgba4444: Vec<u8>,
     font: Vec<u8>,
+    plate: Vec<u8>,
+    glass: Vec<u8>,
 }
 
 struct Rng(u64);
@@ -72,11 +75,25 @@ impl Resources {
                 _ => rng.next() as u8,
             })
             .collect();
+        // A diorama's 512 x 512 plate and a glass cover like the maze's:
+        // transparent outside a 384 px square, a quarter of the texels
+        // inside it translucent.
+        let side = PLATE as usize;
+        let plate = (0..side * side * 2).map(|_| rng.next() as u8).collect();
+        let mut glass = vec![0u8; side * side * 4];
+        for (index, texel) in glass.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (index % side, index / side);
+            if (64..448).contains(&x) && (64..448).contains(&y) && rng.next() % 4 == 0 {
+                texel.copy_from_slice(&[230, 240, 255, 16 + (rng.next() % 48) as u8]);
+            }
+        }
         Self {
             rgba,
             rgb565,
             rgba4444,
             font,
+            plate,
+            glass,
         }
     }
 }
@@ -89,17 +106,19 @@ impl RenderResources for Resources {
         0
     }
     fn texture(&self, handle: i32) -> Option<TexView<'_>> {
-        let (pixels, format, linear) = match handle {
-            0 => (&self.rgba, psm::PSM_8888, false),
-            1 => (&self.rgba, psm::PSM_8888, true),
-            2 => (&self.rgb565, psm::PSM_5650, false),
-            3 => (&self.rgba4444, psm::PSM_4444, false),
+        let (pixels, format, linear, side) = match handle {
+            0 => (&self.rgba, psm::PSM_8888, false, TEXTURE),
+            1 => (&self.rgba, psm::PSM_8888, true, TEXTURE),
+            2 => (&self.rgb565, psm::PSM_5650, false, TEXTURE),
+            3 => (&self.rgba4444, psm::PSM_4444, false, TEXTURE),
+            4 => (&self.plate, psm::PSM_5650, false, PLATE),
+            5 => (&self.glass, psm::PSM_8888, false, PLATE),
             _ => return None,
         };
         Some(TexView {
             pixels,
-            w: TEXTURE,
-            h: TEXTURE,
+            w: side,
+            h: side,
             psm: format,
             palette: None,
             linear,
@@ -333,6 +352,14 @@ fn workloads() -> Vec<(&'static str, Vec<u32>)> {
         ]);
     }
     all.push(("gradient rects", words));
+
+    // A diorama stage repainted whole: the plate centred on the screen, then
+    // a full-plate glass cover over it.
+    let mut words = Vec::new();
+    quad(&mut words, 4, -23, -23, PLATE as i32, 0xffff_ffff);
+    all.push(("diorama plate 5650 512", words.clone()));
+    quad(&mut words, 5, -23, -23, PLATE as i32, 0xffff_ffff);
+    all.push(("diorama plate + 8888 glass 512", words));
     all
 }
 

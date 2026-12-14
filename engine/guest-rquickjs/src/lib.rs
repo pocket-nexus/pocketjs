@@ -771,6 +771,40 @@ mod tests {
     {
         guest.with(|ctx| ctx.eval(source).unwrap()).unwrap()
     }
+    /// The ESP-IDF binding profile binds the physics ops when the runtime has
+    /// an engine and the plan enables `ui.physics`, and takes its byte
+    /// arguments as a Uint8Array only: a diorama tape sent that way reaches
+    /// the engine.
+    #[test]
+    fn idf_profile_binds_physics_ops_and_takes_uint8array_tapes() {
+        let mut ui = pocketjs_core::Ui::new();
+        ui.set_physics(alloc::boxed::Box::new(pocket_diorama::Diorama::new()));
+        let ops = OpContext::from_ui(ui);
+        ops.set_physics_enabled(true).unwrap();
+        for profile in [BindingProfile::Canonical, BindingProfile::Idf] {
+            let mut guest = RquickjsGuest::new(profile);
+            guest.initialize(ops.clone(), &environment(None)).unwrap();
+            assert!(evaluate::<bool>(
+                &guest,
+                "['physicsCreate','physicsApply','physicsDestroy','physicsEvents','physicsQuery'].every(k=>typeof ui[k]==='function')"
+            ));
+        }
+        let mut idf = RquickjsGuest::new(BindingProfile::Idf);
+        idf.initialize(ops.clone(), &environment(None)).unwrap();
+        // A tape: [0, tape, 0], then create world 1 with gravityY 123.
+        let tape = "new Uint8Array(new Float64Array([0,21,0, 1,4,1,1, 23,123]).buffer)";
+        assert!(evaluate::<bool>(&idf, &alloc::format!("ui.physicsApply({tape}),true")));
+        // The IDF profile admits no ArrayBuffer for a byte argument.
+        assert!(evaluate::<bool>(
+            &idf,
+            "(()=>{try{ui.physicsApply(new Float64Array([0,21,0]).buffer);return false}catch(e){return e instanceof TypeError}})()"
+        ));
+        // The engine ticks the world the tape created: kind 1, slot 1.
+        let mut core = ops.core_mut().unwrap();
+        core.ui.tick();
+        let world = (1i32 << 28) | 1;
+        assert_eq!(core.ui.physics_query(16, world, 0.0, 0.0, 0.0, 0.0), 123.0);
+    }
     #[test]
     fn namespace_omits_unregistered_providers_and_preserves_metadata_presence() {
         let (guest, _) = guest(BindingProfile::Canonical);
