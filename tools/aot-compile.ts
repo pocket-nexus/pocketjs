@@ -49,7 +49,7 @@ function children(file: string): string[] {
   return imports.flatMap(({ fileName }) => {
     if (!fileName.startsWith(".")) return [];
     const base = resolve(dirname(file), fileName);
-    const found = [base, ...[".ts", ".tsx", ".vue", ".d.ts", "/index.ts"].map(ext => base + ext),
+    const found = [base, ...[".ts", ".d.ts", ".tsx", ".vue", "/index.ts"].map(ext => base + ext),
       ...(/\.jsx?$/.test(base) ? [base.replace(/\.jsx?$/, ".ts"), base.replace(/\.jsx?$/, ".tsx")] : [])]
       .find(path => existsSync(path) && statSync(path).isFile());
     if (!found) throw new Error(`AOT: cannot resolve ${fileName} imported by ${file}`);

@@ -65,7 +65,7 @@ function pattern(p: RustPattern): string {
     case "name": return `${p.reference ? "ref " : ""}${p.mutable ? "mut " : ""}${rustIdentifier(p.name)}`;
     case "wildcard": return "_";
     case "tuple": return `(${p.elements.map(pattern).join(", ")}${p.elements.length === 1 ? "," : ""})`;
-    case "variant": return path(p.path) + (p.tuple ? `(${p.tuple.map(pattern).join(", ")})` : p.fields ? ` { ${[...p.fields.map(f => rustIdentifier(f.name) + (f.pattern ? `: ${pattern(f.pattern)}` : "")), ...(p.rest ? [".."] : [])].join(", ")} }` : "");
+    case "variant": return path(p.path) + (p.tuple ? `(${p.tuple.map(pattern).join(", ")})` : p.fields ? ` { ${[...p.fields.map(f => !f.pattern ? rustIdentifier(f.name) : f.pattern.kind === "name" && rustIdentifier(f.pattern.name) === rustIdentifier(f.name) ? pattern(f.pattern) : `${rustIdentifier(f.name)}: ${pattern(f.pattern)}`), ...(p.rest ? [".."] : [])].join(", ")} }` : "");
     case "literal": return literal(p.value);
     case "reference": return `&${pattern(p.pattern)}`;
     case "or": return p.patterns.map(pattern).join(" | ");

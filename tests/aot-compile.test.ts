@@ -378,4 +378,36 @@ fn in_place_loaders_read_the_included_bytes() {
       expect(run.exitCode, run.stdout.toString() + run.stderr.toString()).toBe(0);
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 300_000);
+
+  test("pocket compile typechecks and builds a Solid AOT application whose model is a sibling .d.ts", async () => {
+    const project = temporary();
+    try {
+      writeFileSync(join(project, "pocket.host.json"), JSON.stringify({
+        format: "pocket-host/2", id: "repro-esp32s3", platform: "esp-idf", form: "takeover", cadences: [30],
+        display: { logicalViewports: [[240, 240]], presentations: ["native"], rasterDensity: 1, animation: "repaint" },
+        panel: { primary: [240, 240] }, capabilities: ["input.buttons", "text.glyphs.baked"],
+      }));
+      writeFileSync(join(project, "pocket.host.config.ts"), `import { defineHostConfig } from "@pocketjs/framework/host-config";
+export default defineHostConfig({
+  host: "./pocket.host.json",
+  app: {
+    id: "dev.example.repro", title: "Repro", version: "0.1.0", entry: "main.tsx", output: "repro",
+    framework: "solid", viewport: { logical: [240, 240], presentation: "native" },
+    features: ["input.buttons", "text.glyphs.baked"], aot: true,
+  },
+});\n`);
+      writeFileSync(join(project, "main.tsx"), `import { mount } from "@pocketjs/framework/solid";\nimport App from "./app.tsx";\nmount(() => <App />);\n`);
+      writeFileSync(join(project, "app.d.ts"), `import type { Accessor, Setter } from "solid-js";\nimport type { i32 } from "@pocketjs/framework/solid/std";\nexport declare const count: Accessor<i32>;\nexport declare const setCount: Setter<i32>;\n`);
+      writeFileSync(join(project, "app.tsx"), `import { Text, View } from "@pocketjs/framework/solid/components";\nimport { count, setCount } from "./app";\nexport default function App() {\n  return <View class="w-full h-full p-4 bg-slate-100" focusable onPress={() => setCount(count() + 1)}><Text class="text-lg text-slate-900">Count {count()}</Text></View>;\n}\n`);
+      const run = (...flags: string[]) => Bun.spawnSync([process.execPath, resolve(ROOT, "tools/pocket.ts"), "compile", "--config", join(project, "pocket.host.config.ts"), ...flags], { cwd: project, stdout: "pipe", stderr: "pipe" });
+      const aot = run("--aot", "--out", "gen");
+      expect(aot.exitCode, aot.stdout.toString() + aot.stderr.toString()).toBe(0);
+      expect(existsSync(join(project, "gen/include.rs"))).toBe(true);
+      const manifest = JSON.parse(readFileSync(join(project, "gen/dependencies.json"), "utf8"));
+      expect(manifest.inputs.some((input: { path: string }) => input.path.endsWith("/app.d.ts"))).toBe(true);
+      const guest = run("--output", "out/app.pkb");
+      expect(guest.exitCode, guest.stdout.toString() + guest.stderr.toString()).toBe(0);
+      expect(existsSync(join(project, "out/app.pkb"))).toBe(true);
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  }, 120_000);
 });

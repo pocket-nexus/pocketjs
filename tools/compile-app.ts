@@ -80,6 +80,7 @@ export async function compileApplication(options: CompileApplicationOptions): Pr
   const typeResults = entries.map(([entry, domain]) => checkAppTypes({
     entry,
     domain,
+    aot: plan.app.aot === true && domain === "ui",
     frameworkRoot,
     tsconfigPath: existsSync(resolve(projectRoot, "tsconfig.json")) ? resolve(projectRoot, "tsconfig.json") : undefined,
     declarationFiles: [resolve(frameworkRoot, "framework/src/jsx.d.ts"), resolve(frameworkRoot, "framework/src/vue-sfc.d.ts")],

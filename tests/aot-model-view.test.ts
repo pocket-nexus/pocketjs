@@ -99,3 +99,13 @@ test("a factory module no view imports is rejected at the module", () => {
   registerModelFixture(real);
   expect(diagnostic(()=>analyzeAot(resolve(real,"App.tsx"),{strict:true}))).toMatchObject({file:resolve(real,"Row.ts"),line:1,column:1,message:"no view imports this model module, directly or through another module"});
 });
+
+test.each([
+  ["solid", "App.tsx", 'import {View,Text} from "@pocketjs/framework/solid/components";import type {AppProps} from "./App";export default function App(props:AppProps){return <View><Text>{props.title ?? "Hello"}</Text></View>}', 'import {createSignal} from "solid-js";import {createEffect,on} from "@pocketjs/framework/solid/reactive";import type {i32} from "@pocketjs/framework/solid/std";export interface AppProps{title?:string}export const [ticks,setTicks]=createSignal<i32>(0);export const [doubled,setDoubled]=createSignal<i32>(0);createEffect(on([ticks],()=>{setDoubled(ticks()*2);}));export function tick():void{setTicks(ticks()+1);}'],
+  ["solid", "App.tsx", 'import {View,Text} from "@pocketjs/framework/solid/components";import {doubled,type AppProps} from "./App";export default function App(props:AppProps){return <View><Text>{props.title ?? "Hello"}</Text></View>}', 'import {createSignal} from "solid-js";import type {i32} from "@pocketjs/framework/solid/std";export interface AppProps{title?:string}export const [doubled,setDoubled]=createSignal<i32>(0);'],
+  ["vue-vapor", "App.vue", '<script setup lang="ts">import {View,Text} from "@pocketjs/framework/vue-vapor/components";import type {AppProps} from "./App";const props=defineProps<AppProps>();</script><template><View><Text>Hello</Text></View></template>', 'import {ref} from "vue";export interface AppProps{title?:string}export const ticks=ref(0);export function tick():void{ticks.value+=1;}'],
+] as const)("%s: a compiled root model with runtime state or functions reached only by type or unused imports is rejected", (framework, view, viewSource, modelSource) => {
+  const {real}=project(`type-only-runtime-${framework}-${viewSource.length}`,{[view]:viewSource,"App.ts":modelSource});
+  registerModelFixture(real,{framework,entry:view});
+  expect(diagnostic(()=>analyzeAot(resolve(real,view),{strict:true}))).toMatchObject({file:resolve(real,"App.ts"),line:1,column:1,message:"no value import reaches model App.ts"});
+});
