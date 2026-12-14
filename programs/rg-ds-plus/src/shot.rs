@@ -23,24 +23,49 @@ enum Event {
     Shot,
 }
 
-/// A panel in memory: a flip copies the damaged rows into `screen` and
-/// completes at once.
+/// Two scanout buffers in memory, matching the two dumb buffers of KMS
+/// scanout: each slot retains its own history, and a flip copies that slot's
+/// damaged rows and makes it the displayed front buffer.
+#[derive(Debug)]
+struct Screen {
+    slots: [Vec<u8>; 2],
+    front: usize,
+}
+
+impl Screen {
+    fn new(bytes: usize) -> Self {
+        Self {
+            slots: [vec![0u8; bytes], vec![0u8; bytes]],
+            front: 0,
+        }
+    }
+
+    fn front_bytes(&self) -> &[u8] {
+        &self.slots[self.front]
+    }
+}
+
 struct Panel {
-    screen: Rc<RefCell<Vec<u8>>>,
+    screen: Rc<RefCell<Screen>>,
     width: usize,
 }
 
 impl Scanout for Panel {
-    fn present(&mut self, _: usize, pixels: &[u8], damage: &[Rect]) -> io::Result<()> {
+    fn present(&mut self, slot: usize, pixels: &[u8], damage: &[Rect]) -> io::Result<()> {
         let mut screen = self.screen.borrow_mut();
         let pitch = self.width * 4;
+        let dst = screen
+            .slots
+            .get_mut(slot)
+            .ok_or_else(|| io::Error::other("unknown scanout slot"))?;
         for r in damage {
             for y in r.y as usize..(r.y + r.height) as usize {
                 let at = y * pitch + r.x as usize * 4;
                 let len = r.width as usize * 4;
-                screen[at..at + len].copy_from_slice(&pixels[at..at + len]);
+                dst[at..at + len].copy_from_slice(&pixels[at..at + len]);
             }
         }
+        screen.front = slot;
         Ok(())
     }
     fn wait(&mut self) -> io::Result<()> {
@@ -86,7 +111,7 @@ pub struct Shot {
     shots: Vec<u32>,
     last: u32,
     directory: PathBuf,
-    screens: [Rc<RefCell<Vec<u8>>>; 2],
+    screens: [Rc<RefCell<Screen>>; 2],
 }
 
 fn button(name: &str) -> Option<u32> {
@@ -157,10 +182,9 @@ pub fn attach(
         .into_iter()
         .zip([DisplayRole::Primary, DisplayRole::Auxiliary])
     {
-        let screen = Rc::new(RefCell::new(vec![
-            0u8;
-            size[0] as usize * size[1] as usize * 4
-        ]));
+        let screen = Rc::new(RefCell::new(Screen::new(
+            size[0] as usize * size[1] as usize * 4,
+        )));
         let panel = Panel {
             screen: screen.clone(),
             width: size[0] as usize,
@@ -209,7 +233,7 @@ impl Shot {
             for (name, screen) in ["top", "bottom"].iter().zip(&self.screens) {
                 std::fs::write(
                     self.directory.join(format!("{tick}-{name}.xrgb")),
-                    &*screen.borrow(),
+                    screen.borrow().front_bytes(),
                 )?;
             }
         }
@@ -232,5 +256,65 @@ mod tests {
         assert!(parse("4:JUMP", [512, 384]).is_err());
         assert!(parse("4:tap@600,10", [512, 384]).is_err());
         assert!(parse("DOWN", [512, 384]).is_err());
+    }
+
+    #[test]
+    fn partial_refresh_across_alternating_slots_preserves_each_slot_history() {
+        use pocket_drivers::{DisplayOutput, Target};
+
+        let screen = Rc::new(RefCell::new(Screen::new(2 * 4)));
+        let mut display = Display::new(
+            Panel {
+                screen: screen.clone(),
+                width: 2,
+            },
+            [2, 1],
+        )
+        .unwrap();
+
+        // Tick 0 -> slot 1: full frame [10, 20].
+        {
+            let Target::CpuVisible(mut s) = display.acquire(Rect::new(0, 0, 2, 1)).unwrap() else {
+                panic!()
+            };
+            s.pixels_mut()
+                .copy_from_slice(&[10, 10, 10, 255, 20, 20, 20, 255]);
+        }
+        let token = display.flush(&[Rect::new(0, 0, 2, 1)]).unwrap();
+        display.wait(token).unwrap();
+        assert_eq!(
+            screen.borrow().front_bytes(),
+            &[10, 10, 10, 255, 20, 20, 20, 255]
+        );
+
+        // Tick 1 -> slot 0: full frame [99, 20] (pixel 0 highlighted for one tick).
+        {
+            let Target::CpuVisible(mut s) = display.acquire(Rect::new(0, 0, 2, 1)).unwrap() else {
+                panic!()
+            };
+            s.pixels_mut()
+                .copy_from_slice(&[99, 99, 99, 255, 20, 20, 20, 255]);
+        }
+        let token = display.flush(&[Rect::new(0, 0, 2, 1)]).unwrap();
+        display.wait(token).unwrap();
+        assert_eq!(
+            screen.borrow().front_bytes(),
+            &[99, 99, 99, 255, 20, 20, 20, 255]
+        );
+
+        // Tick 2 -> slot 1: pixel 0 reverts to 10 (already 10 in slot 1!), while
+        // pixel 1 changes to 30, so partial refresh only damages pixel 1.
+        {
+            let Target::CpuVisible(mut s) = display.acquire(Rect::new(1, 0, 1, 1)).unwrap() else {
+                panic!()
+            };
+            s.pixels_mut()[..4].copy_from_slice(&[30, 30, 30, 255]);
+        }
+        let token = display.flush(&[Rect::new(1, 0, 1, 1)]).unwrap();
+        display.wait(token).unwrap();
+        assert_eq!(
+            screen.borrow().front_bytes(),
+            &[10, 10, 10, 255, 30, 30, 30, 255]
+        );
     }
 }

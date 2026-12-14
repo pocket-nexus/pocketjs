@@ -37,8 +37,31 @@ struct DrmModeMapDumb {
     pad: u32,
     offset: u64,
 }
-// Linux UAPI `_IOWR('d', 0xB3, struct drm_mode_map_dumb)`.
-const DRM_IOCTL_MODE_MAP_DUMB: u32 = 0xc010_64b3;
+// Linux UAPI `_IOWR('d', 0xB3, struct drm_mode_map_dumb)`: 3-bit dir / 13-bit
+// size on MIPS, PowerPC, and SPARC; 2-bit dir / 14-bit size elsewhere.
+#[cfg(any(
+    target_arch = "mips",
+    target_arch = "mips32r6",
+    target_arch = "mips64",
+    target_arch = "mips64r6",
+    target_arch = "powerpc",
+    target_arch = "powerpc64",
+    target_arch = "sparc",
+    target_arch = "sparc64",
+))]
+const DRM_IOCTL_MODE_MAP_DUMB: libc::Ioctl = 0xe010_64b3u32 as libc::Ioctl;
+
+#[cfg(not(any(
+    target_arch = "mips",
+    target_arch = "mips32r6",
+    target_arch = "mips64",
+    target_arch = "mips64r6",
+    target_arch = "powerpc",
+    target_arch = "powerpc64",
+    target_arch = "sparc",
+    target_arch = "sparc64",
+)))]
+const DRM_IOCTL_MODE_MAP_DUMB: libc::Ioctl = 0xc010_64b3u32 as libc::Ioctl;
 
 /// Persistent `MAP_SHARED` mapping of a DRM dumb buffer.
 struct DumbMap {
@@ -63,13 +86,8 @@ impl DumbMap {
             offset: 0,
         };
         loop {
-            let rc = unsafe {
-                libc::ioctl(
-                    card.file.as_raw_fd(),
-                    DRM_IOCTL_MODE_MAP_DUMB as _,
-                    &mut req,
-                )
-            };
+            let rc =
+                unsafe { libc::ioctl(card.file.as_raw_fd(), DRM_IOCTL_MODE_MAP_DUMB, &mut req) };
             if rc == 0 {
                 break;
             }
@@ -79,17 +97,35 @@ impl DumbMap {
             }
             return Err(error);
         }
-        let offset = libc::off64_t::try_from(req.offset)
-            .map_err(|_| io::Error::other("dumb buffer mmap offset out of range"))?;
-        let ptr = unsafe {
-            libc::mmap64(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                card.file.as_raw_fd(),
-                offset,
-            )
+        #[cfg(all(target_pointer_width = "32", not(target_env = "musl")))]
+        let ptr = {
+            let offset = libc::off64_t::try_from(req.offset)
+                .map_err(|_| io::Error::other("dumb buffer mmap offset out of range"))?;
+            unsafe {
+                libc::mmap64(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    card.file.as_raw_fd(),
+                    offset,
+                )
+            }
+        };
+        #[cfg(not(all(target_pointer_width = "32", not(target_env = "musl"))))]
+        let ptr = {
+            let offset = libc::off_t::try_from(req.offset)
+                .map_err(|_| io::Error::other("dumb buffer mmap offset out of range"))?;
+            unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    card.file.as_raw_fd(),
+                    offset,
+                )
+            }
         };
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
