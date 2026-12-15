@@ -115,7 +115,7 @@ pub struct HpmGpuCmd {
 #[repr(C)]
 pub struct HpmGpuTexture {
     pub struct_size: usize,
-    pub psm: u32,
+    pub format: u32,
     pub width: u32,
     pub height: u32,
     pub pixels: *const u8,
@@ -422,7 +422,7 @@ impl Executor for COps {
     unsafe fn register_texture(&mut self, source: &TextureSource<'_>) -> Result<u32, ExecError> {
         let texture = HpmGpuTexture {
             struct_size: size_of::<HpmGpuTexture>(),
-            psm: source.psm,
+            format: source.format,
             width: source.width,
             height: source.height,
             pixels: source.pixels.as_ptr(),

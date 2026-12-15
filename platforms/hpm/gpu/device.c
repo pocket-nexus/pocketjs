@@ -226,7 +226,7 @@ static bool prefer_pdma_for_blit(const pocket_hpm_gpu_cmd *cmd) {
   if (!g_gpu.pdma_ok || g_gpu.policy == POCKET_HPM_GPU_POLICY_VGLITE_ONLY)
     return false;
   const hpm_gpu_texture *tex = hpm_gpu_texture_by_id(cmd->texture);
-  if (tex == NULL || tex->psm != HPM_PSM_5650 || cmd->color != 0xFFFFFFFFu ||
+  if (tex == NULL || tex->format != POCKET_TEX_FORMAT_BGR565 || cmd->color != 0xFFFFFFFFu ||
       (cmd->flags &
        (POCKET_HPM_GPU_MIRROR_X | POCKET_HPM_GPU_MIRROR_Y | POCKET_HPM_GPU_SUBTEXEL_UV)) != 0u ||
       cmd->src.w != cmd->dst.w || cmd->src.h != cmd->dst.h)
@@ -431,19 +431,19 @@ static int32_t ops_register_texture(void *context, const pocket_hpm_gpu_texture 
   uint32_t bpp = 0u;
   bool needs_palette = false;
   bool has_alpha = false;
-  switch (tex->psm) {
-  case HPM_PSM_5650:
+  switch (tex->format) {
+  case POCKET_TEX_FORMAT_BGR565:
     bpp = 2u;
     break;
-  case HPM_PSM_4444:
+  case POCKET_TEX_FORMAT_ABGR4444:
     bpp = 2u;
     has_alpha = true;
     break;
-  case HPM_PSM_8888:
+  case POCKET_TEX_FORMAT_RGBA8:
     bpp = 4u;
     has_alpha = true;
     break;
-  case HPM_PSM_T8:
+  case POCKET_TEX_FORMAT_INDEXED8:
     bpp = 1u;
     needs_palette = true;
     has_alpha = true;
@@ -484,7 +484,7 @@ static int32_t ops_register_texture(void *context, const pocket_hpm_gpu_texture 
   for (uint32_t y = 0; y < tex->height; ++y) {
     const uint8_t *src_row = tex->pixels + (size_t)y * (size_t)src_row_bytes;
     uint8_t *dst_row = dst + (size_t)y * stride_bytes;
-    if (tex->psm == HPM_PSM_5650) {
+    if (tex->format == POCKET_TEX_FORMAT_BGR565) {
       /* Swap R and B from PocketJS BGR565 (R=4:0, G=10:5, B=15:11) into
        * standard RGB565 (R=15:11, G=10:5, B=4:0) for both VG-Lite & PDMA. */
       uint16_t *out16 = (uint16_t *)dst_row;
@@ -515,7 +515,7 @@ static int32_t ops_register_texture(void *context, const pocket_hpm_gpu_texture 
 
   gpu->textures[slot_idx] = (hpm_gpu_texture){
       .used = true,
-      .psm = tex->psm,
+      .format = tex->format,
       .width = tex->width,
       .height = tex->height,
       .pixels = dst,
