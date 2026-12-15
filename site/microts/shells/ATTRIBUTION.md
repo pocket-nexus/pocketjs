@@ -13,7 +13,7 @@ its picture.
 | `gba.webp`, `gba-parts.webp` | **Modelling II - A2 - Game Boy Advance Model** by **LightningGrey**, <https://sketchfab.com/3d-models/modelling-ii-a2-game-boy-advance-model-277bb8afe48149699141f05a733c2daf> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `ipod-touch-5.webp` | **iPhone 5 White/Silver** by **thethieme**, <https://sketchfab.com/3d-models/iphone-5-whitesilver-3a2fd2a665534ebf8c181a4cdcc33b7e> | CC BY 4.0 |
 | `ipod-nano.webp`, `ipod-nano-parts.webp` | PocketJS's own iPod nano model (`engine/pocket3d/examples/handheld/assets/ipod-nano-2`) | MIT, as that model is |
-| `3ds.webp`, `3ds-parts.webp` | PocketJS's own model of the KTR-001 (`engine/pocket3d/examples/handheld/assets/new-nintendo-3ds`), its lid flat | Pocket3D License (`LICENSE-Pocket3D.txt`) |
+| `3ds.webp`, `3ds-parts.webp` | PocketJS's own model of the KTR-001 (`engine/pocket3d/examples/handheld/assets/new-nintendo-3ds`), its lid flat | MIT, as that model is |
 | `psp.webp`, `psp-parts.webp` | **PlayStation Portable (PSP) - EG02** by **Dibad**, <https://sketchfab.com/3d-models/playstation-portable-psp-eg02-b76c7f9158204a39929a9c97d0b813d0> | CC BY 4.0 |
 
 Changes to the models of other authors for these pictures:

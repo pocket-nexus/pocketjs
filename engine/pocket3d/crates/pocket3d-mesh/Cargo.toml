@@ -2,7 +2,7 @@
 name = "pocket3d-mesh"
 description = "Portable Pocket3D skin bindings and colored mesh assets"
 edition.workspace = true
-license-file = "../../LICENSE"
+license.workspace = true
 
 version.workspace = true
 repository.workspace = true

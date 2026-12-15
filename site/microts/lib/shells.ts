@@ -51,5 +51,4 @@ export async function copyShells(out: string): Promise<void> {
     for (const file of [profile.art, profile.partsArt]) if (file) copyFileSync(join(dir, file), join(to, file));
   }
   copyFileSync(join(OWN, "ATTRIBUTION.md"), join(to, "ATTRIBUTION.md"));
-  copyFileSync(join(ROOT, "engine/pocket3d/LICENSE"), join(to, "LICENSE-Pocket3D.txt"));
 }

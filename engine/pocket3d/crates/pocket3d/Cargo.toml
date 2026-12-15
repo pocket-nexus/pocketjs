@@ -2,7 +2,7 @@
 name = "pocket3d"
 description = "Pocket3D: desktop rendering mechanisms (wgpu-based)"
 edition.workspace = true
-license-file = "../../LICENSE"
+license.workspace = true
 
 version.workspace = true
 repository.workspace = true

@@ -115,4 +115,4 @@ Bundled third-party content keeps its own license, published next to it:
 PocketJS (`/pocket/LICENSE.txt`), Inter (`/pocket/fonts/LICENSE.txt`), the
 Pocket Retro SDK and games
 (`/retro/LICENSE.txt`, `/retro/THIRD_PARTY_NOTICES.md`), and the device
-pictures (`/shells/ATTRIBUTION.md`, `/shells/LICENSE-Pocket3D.txt`).
+pictures (`/shells/ATTRIBUTION.md`).

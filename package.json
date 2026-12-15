@@ -1,7 +1,7 @@
 {
   "name": "@pocketjs/framework",
   "version": "0.17.0",
-  "license": "(MIT AND LicenseRef-Pocket3D-1.0)",
+  "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
@@ -58,9 +58,7 @@
     "assets/fonts",
     "assets/images/logo.png",
     "assets/images/spinner-*.svg",
-    "tsconfig.json",
-    "gfx/LICENSE",
-    "engine/pocket3d/LICENSE"
+    "tsconfig.json"
   ],
   "publishConfig": {
     "access": "public"
