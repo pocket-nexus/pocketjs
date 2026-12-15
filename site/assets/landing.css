@@ -75,6 +75,28 @@ code{font:.88em var(--code);background:rgba(255,255,255,.07);padding:.1em .4em;b
 .hs-hero .ctas{margin-top:22px}
 .hs-hero .marquee{margin-top:56px}
 
+/* adopters: white logos (site/assets/adopters/) in one row that scrolls. The
+   track holds the list twice and moves by one list's width per loop; each
+   list ends with one gap of padding so the seam matches the gaps inside it.
+   Each logo's --h is its height at full size, set so wide and compact marks
+   cover about the same area; --k scales every logo down on narrow screens. */
+.adopt{padding:96px 0 0;text-align:center}
+.adopt-row{--k:.86;--gap:56px;margin-top:30px;overflow:hidden;-webkit-mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent);mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent)}
+.adopt-track{display:flex;width:max-content;animation:slide-set 44s linear infinite}
+.adopt-row:hover .adopt-track,.adopt-row:focus-within .adopt-track{animation-play-state:paused}
+.adopt-set{display:flex;align-items:center;gap:var(--gap);padding-right:var(--gap);list-style:none;flex:none}
+.adopt-set a{display:flex;align-items:center;height:64px;padding:0 10px}
+.adopt-set a:focus-visible{outline-offset:-4px}
+.adopt-set img{height:calc(var(--h) * var(--k));width:auto;opacity:.55;transition:opacity .2s}
+.adopt-set a:hover img,.adopt-set a:focus-visible img{opacity:1}
+@keyframes slide-set{to{transform:translateX(-50%)}}
+@media (prefers-reduced-motion:reduce){
+  .adopt-track{animation:none}
+  .adopt-set[aria-hidden]{display:none}
+  .adopt-row{overflow-x:auto;scrollbar-width:none}
+  .adopt-row::-webkit-scrollbar{display:none}
+}
+
 /* sections */
 section.s{padding:136px 0 0}
 .kick{font:600 13px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
@@ -367,4 +389,6 @@ section.s h2,.start h2{font:700 clamp(38px,5vw,62px)/1.03 var(--disp);letter-spa
   .clk text{display:none}
   .fl-key.m-only{display:flex}
   .start{padding:40px 24px}
+  .adopt{padding-top:72px}
+  .adopt-row{--k:.68;--gap:28px;margin-top:22px}
 }

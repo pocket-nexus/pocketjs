@@ -528,6 +528,10 @@ async function main() {
     if (/\.(?:webp|gif|mp4)$/.test(f)) copy(SITE + "assets/home/" + f, "assets/home/" + f);
   }
   for (const f of readdirSync(SITE + "assets/home/screens/")) copy(SITE + "assets/home/screens/" + f, "assets/home/screens/" + f);
+  // The adopter logo wall (sources in site/assets/adopters/SOURCES.md).
+  for (const f of readdirSync(SITE + "assets/adopters/")) {
+    if (/\.(?:svg|png)$/.test(f)) copy(SITE + "assets/adopters/" + f, "assets/adopters/" + f);
+  }
   // The PocketUI gallery the homepage runs live (tools/site-build.ts builds it).
   for (const f of ["pocketui-main.js", "pocketui-main.pak"]) {
     const built = ROOT + "dist/home-apps/" + f;
