@@ -96,7 +96,7 @@ export function siteHeader(active = ""): string {
       ${link("/docs/overview/", "Docs", "docs")}
       ${link("/#pocketui", "PocketUI", "pocketui", "wider")}
       ${link(APPLETS_URL, "Applets", "applets", "wide")}
-      ${link(AX333_URL, "AX333", "ax333", "wide")}
+      ${link(AX333_URL, "Bench", "ax333", "wide")}
       ${link("/blog/", "Blog", "blog")}
       ${link("/changelog/", "Changelog", "changelog", "wider")}
     </nav>
@@ -115,7 +115,7 @@ export function siteFooter(): string {
   <div class="wrap">
     <a class="brand" href="/">${LOGO}<span>PocketJS</span></a>
     <nav aria-label="Footer">
-      <a href="/docs/overview/">Docs</a><a href="${APPLETS_URL}">Applets</a><a href="${AX333_URL}">AX333</a><a href="/blog/">Blog</a><a href="/changelog/">Changelog</a><a href="/playground/">Playground</a><a href="${MICROTS_URL}">MicroTS</a>
+      <a href="/docs/overview/">Docs</a><a href="${APPLETS_URL}">Applets</a><a href="${AX333_URL}">Bench</a><a href="/blog/">Blog</a><a href="/changelog/">Changelog</a><a href="/playground/">Playground</a><a href="${MICROTS_URL}">MicroTS</a>
       <a href="${GH}" target="_blank" rel="noreferrer">GitHub</a><a href="${X_URL}" target="_blank" rel="noreferrer">X</a><a href="${DISCORD}" target="_blank" rel="noreferrer">Discord</a>
     </nav>
     <span class="legal">© ${YEAR} PocketJS · MIT · a <a href="${NEXUS_URL}">Pocket Nexus</a> project</span>
