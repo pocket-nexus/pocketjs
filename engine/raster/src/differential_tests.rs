@@ -914,15 +914,22 @@ fn a_covered_rectangle_skips_the_operations_before_its_last_cover() {
         resources.1.get()
     };
     let opaque = list(0xff10_2030);
-    // Under the gradient: the last quad.
+    // Under the gradient: only the last quad (2..10) survives occlusion.
     assert_eq!(fetched(&opaque, Rect::new(0, 0, 16, 16)), 1);
     assert_eq!(fetched(&opaque, Rect::new(3, 2, 9, 5)), 1);
-    // Beside the scissor, or across its edge: the rectangle over the screen
-    // is the last cover.
-    assert_eq!(fetched(&opaque, Rect::new(16, 0, 16, 16)), 2);
-    assert_eq!(fetched(&opaque, Rect::new(8, 0, 16, 16)), 2);
-    // A translucent rectangle covers nothing.
+    // Beside the scissor (16..32): no quad overlaps x >= 16, so 0 texture fetches;
+    // across its edge (8..24): quad(4, 4) is covered by the opaque gradient on 0..16,
+    // leaving only quad(2, 2) on 8..10.
+    assert_eq!(fetched(&opaque, Rect::new(16, 0, 16, 16)), 0);
+    assert_eq!(fetched(&opaque, Rect::new(8, 0, 16, 16)), 1);
+    // A translucent rectangle covers nothing; off-region quads are still skipped.
     let translucent = list(0xfe10_2030);
-    assert_eq!(fetched(&translucent, Rect::new(16, 0, 16, 16)), 3);
+    assert_eq!(fetched(&translucent, Rect::new(16, 0, 16, 16)), 0);
     assert_eq!(fetched(&translucent, Rect::new(0, 0, 16, 16)), 1);
+    let mut right_underlay = Vec::new();
+    right_underlay.extend(quad(20, 2));
+    right_underlay.extend([draw_op::RECT, xy(0, 0), wh(WIDTH, HEIGHT), 0xff10_2030]);
+    assert_eq!(fetched(&right_underlay, Rect::new(16, 0, 16, 16)), 0);
+    right_underlay[12] = 0xfe10_2030;
+    assert_eq!(fetched(&right_underlay, Rect::new(16, 0, 16, 16)), 1);
 }

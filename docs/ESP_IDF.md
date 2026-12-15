@@ -12,6 +12,7 @@ owner task. ESP32-P4 can register PPA; S3, C3 and C6 use the software renderer.
 | `pocket_display_esp_lcd` | runtime and esp_lcd SPI/I80 transport |
 | `pocket_display_esp_dpi` | runtime, esp_driver_dma and esp_driver_ppa: a picture in a MIPI-DSI framebuffer |
 | `pocket_render_esp_ppa` | runtime and esp_driver_ppa |
+| `pocket_render_lanes` | runtime, FreeRTOS and IDF heap: dual-core software band renderer |
 | `pocket_input_touch` | One esp_lcd_touch contact with logical coordinate scaling |
 | `pocket_input_gpio` | GPIO and ADC button masks with debounce |
 | `pocket_runner` | runtime, FreeRTOS and esp_timer |

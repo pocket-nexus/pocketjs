@@ -15,6 +15,12 @@
       "pocket_runtime": "0.1.0"
     }
   },
+  "pocket_render_lanes": {
+    "version": "0.1.0",
+    "requires": {
+      "pocket_runtime": "0.1.0"
+    }
+  },
   "pocket_runner": {
     "version": "0.1.0",
     "requires": {

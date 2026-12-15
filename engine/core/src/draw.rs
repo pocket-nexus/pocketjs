@@ -518,6 +518,52 @@ impl PaintCache {
         }
     }
 
+    /// Resident bytes and evictable `(age, slot_index)` candidates for cached
+    /// procedural masks (`disc_texture` and `border_texture`) not drawn in
+    /// `last_draw` and not pinned by an in-flight fence.
+    pub(crate) fn collect_evictable_masks(
+        &mut self,
+        textures: &[crate::TexSlot],
+        last_draw: u32,
+        now: u32,
+        resident: &mut usize,
+        candidates: &mut Vec<(u32, usize, bool)>,
+    ) {
+        self.entries
+            .retain(|&(_, handle)| crate::tex_resolve(textures, handle).is_some());
+        self.borders
+            .retain(|&(_, handle)| crate::tex_resolve(textures, handle).is_some());
+        for handle in self
+            .entries
+            .iter()
+            .map(|&(_, h)| h)
+            .chain(self.borders.iter().map(|&(_, h)| h))
+        {
+            let Some(slot_idx) = crate::tex_resolve(textures, handle) else {
+                continue;
+            };
+            let slot = &textures[slot_idx as usize];
+            let Some(tex) = slot.tex.as_ref() else {
+                continue;
+            };
+            if !tex.is_resident() {
+                continue;
+            }
+            *resident += tex.byte_len;
+            let used = tex.used.get();
+            if slot.fence == 0 && used != last_draw {
+                candidates.push((now.wrapping_sub(used), slot_idx as usize, true));
+            }
+        }
+    }
+
+    pub(crate) fn prune_dead_masks(&mut self, textures: &[crate::TexSlot]) {
+        self.entries
+            .retain(|&(_, handle)| crate::tex_resolve(textures, handle).is_some());
+        self.borders
+            .retain(|&(_, handle)| crate::tex_resolve(textures, handle).is_some());
+    }
+
     #[cfg(test)]
     pub(crate) fn clear_text_layouts(&mut self) {
         self.layouts.clear();
@@ -592,17 +638,13 @@ pub(crate) fn glyph_page(
             cache.glyphs.swap_remove(i);
         }
         let byte_len = (width * height) as usize;
-        let mut data = alloc::vec![0u128; byte_len.div_ceil(16)];
+        let mut data = Vec::new();
+        data.try_reserve_exact(byte_len.div_ceil(16)).ok()?;
+        data.resize(byte_len.div_ceil(16), 0u128);
         let bytes =
             unsafe { core::slice::from_raw_parts_mut(data.as_mut_ptr() as *mut u8, byte_len) };
         if !layout.expand_a8(crate::font_pages::view(atlas), bytes) {
             return None;
-        }
-        let mut palette = alloc::vec![0u128; 64];
-        let colors =
-            unsafe { core::slice::from_raw_parts_mut(palette.as_mut_ptr() as *mut u32, 256) };
-        for (a, color) in colors.iter_mut().enumerate() {
-            *color = 0x00ff_ffff | ((a as u32) << 24);
         }
         let handle = crate::tex_alloc(
             textures,
@@ -615,7 +657,7 @@ pub(crate) fn glyph_page(
                 w: width,
                 h: height,
                 psm: spec::psm::PSM_T8,
-                palette: Some(palette),
+                palette: Some(crate::TexturePalette::Static(&crate::WHITE_ALPHA_PALETTE)),
                 linear: true,
                 revision: 0,
             },
@@ -715,10 +757,11 @@ impl PaintCache {
 }
 
 /// Get (or bake + upload) the AA disc texture for logical `r_px`. The disc is
-/// a density-scaled 2r x 2r circle, supersampled 4x4, white RGB with coverage alpha
-/// (PSM_8888), padded to pow2 — corners sample their quadrant and modulate
-/// by the fill color, which matches the old span math's scale_alpha exactly
-/// up to AA rounding.
+/// a density-scaled 2r x 2r circle, supersampled 4x4, stored as 1-byte/texel
+/// `PSM_T8` coverage indices backed by the static white-alpha CLUT and padded
+/// to pow2 — corners sample their quadrant and modulate by the fill color,
+/// matching the white-RGB `PSM_8888` representation bit-for-bit at 1/4th the
+/// resident memory and 1/8th the peak bake allocation.
 fn disc_texture(
     cache: &mut PaintCache,
     textures: &mut Vec<crate::TexSlot>,
@@ -740,48 +783,60 @@ fn disc_texture(
         }
         cache.entries.retain(|&(r, _)| r != r_px);
     }
-    let byte_len = (dim * dim * 4) as usize;
+    let byte_len = (dim * dim) as usize;
     // A box whose disc does not fit the heap keeps the span path.
-    let mut px = Vec::new();
-    px.try_reserve_exact(byte_len).ok()?;
-    px.resize(byte_len, 0u8);
-    // Solid white RGB everywhere (alpha carries coverage): bilinear sampling
-    // must never blend the fill toward black padding texels, or corners grow
-    // a dark fringe on light fills.
-    let mut i = 0;
-    while i < byte_len {
-        px[i] = 255;
-        px[i + 1] = 255;
-        px[i + 2] = 255;
-        i += 4;
-    }
-    let c = raster_radius as f32; // disc center in raster pixels
-    let rr = c * c;
-    for y in 0..size {
-        for x in 0..size {
+    let mut chunks = Vec::new();
+    chunks.try_reserve_exact(byte_len.div_ceil(16)).ok()?;
+    chunks.resize(byte_len.div_ceil(16), 0u128);
+    let px = unsafe { core::slice::from_raw_parts_mut(chunks.as_mut_ptr() as *mut u8, byte_len) };
+    // Exact integer 8x-scaled coordinates: fx - c = (8*x + 2*sx + 1 - 8*r) / 8,
+    // which is bit-identical to the f32 dyadic supersample test and symmetric
+    // across all 8 octants of the 2r x 2r square.
+    let r8 = 8 * raster_radius as i32;
+    let rr64 = (r8 as i64) * (r8 as i64);
+    let dim_usize = dim as usize;
+    let size_usize = size as usize;
+    for y in 0..raster_radius as usize {
+        let iy_base = 8 * y as i32 - r8;
+        let my = size_usize - 1 - y;
+        for x in 0..=y {
+            let ix_base = 8 * x as i32 - r8;
             let mut covered = 0u32;
-            for sy in 0..4u32 {
-                for sx in 0..4u32 {
-                    let fx = x as f32 + (sx as f32 + 0.5) / 4.0;
-                    let fy = y as f32 + (sy as f32 + 0.5) / 4.0;
-                    let dx = fx - c;
-                    let dy = fy - c;
-                    if dx * dx + dy * dy <= rr {
-                        covered += 1;
+            // Outer clip: if the farthest corner from center is inside, all 16 subsamples hit;
+            // if the nearest corner to center is outside, 0 subsamples hit.
+            let near_x = (ix_base + 7) as i64;
+            let near_y = (iy_base + 7) as i64;
+            if near_x * near_x + near_y * near_y <= rr64 {
+                let far_x = (ix_base + 1) as i64;
+                let far_y = (iy_base + 1) as i64;
+                if far_x * far_x + far_y * far_y <= rr64 {
+                    covered = 16;
+                } else {
+                    for sy in 0..4i32 {
+                        let dy = (iy_base + 2 * sy + 1) as i64;
+                        let dy2 = dy * dy;
+                        for sx in 0..4i32 {
+                            let dx = (ix_base + 2 * sx + 1) as i64;
+                            if dx * dx + dy2 <= rr64 {
+                                covered += 1;
+                            }
+                        }
                     }
                 }
             }
             if covered > 0 {
-                let o = ((y * dim + x) * 4) as usize;
-                px[o + 3] = ((covered * 255 + 8) / 16) as u8;
+                let alpha = ((covered * 255 + 8) / 16) as u8;
+                let mx = size_usize - 1 - x;
+                px[y * dim_usize + x] = alpha;
+                px[y * dim_usize + mx] = alpha;
+                px[my * dim_usize + x] = alpha;
+                px[my * dim_usize + mx] = alpha;
+                px[x * dim_usize + y] = alpha;
+                px[x * dim_usize + my] = alpha;
+                px[mx * dim_usize + y] = alpha;
+                px[mx * dim_usize + my] = alpha;
             }
         }
-    }
-    let mut chunks = Vec::new();
-    chunks.try_reserve_exact(byte_len.div_ceil(16)).ok()?;
-    chunks.resize(byte_len.div_ceil(16), 0u128);
-    unsafe {
-        core::ptr::copy_nonoverlapping(px.as_ptr(), chunks.as_mut_ptr() as *mut u8, byte_len);
     }
     let handle = crate::tex_alloc(
         textures,
@@ -793,8 +848,8 @@ fn disc_texture(
             byte_len,
             w: dim,
             h: dim,
-            psm: spec::psm::PSM_8888,
-            palette: None,
+            psm: spec::psm::PSM_T8,
+            palette: Some(crate::TexturePalette::Static(&crate::WHITE_ALPHA_PALETTE)),
             // Linear: GL hosts sample the AA coverage smoothly under the
             // fixed-function interpolators' sub-texel drift (SGX-class ES1.1
             // parts turn NEAREST drift into staircased corners); at exact
@@ -2126,46 +2181,56 @@ impl<'a> Walker<'a> {
         let x1 = ceilf(clampf(cx + outer, clip.x0, clip.x1)) as i32;
         let y0 = floorf(clampf(cy - outer, clip.y0, clip.y1)) as i32;
         let y1 = ceilf(clampf(cy + outer, clip.y0, clip.y1)) as i32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
 
-        let covered = |px: f32, py: f32| -> bool {
-            let dx = px - cx;
-            let dy = py - cy;
-            let d2 = dx * dx + dy * dy;
-            let in_ring = d2 >= ring_in2 && d2 <= ring_out2;
-            if in_ring {
-                let in_angle = full || {
-                    let cross_s = svx * dy - svy * dx;
-                    let cross_e = evx * dy - evy * dx;
-                    if major {
-                        cross_s >= 0.0 || cross_e <= 0.0
-                    } else {
-                        cross_s >= 0.0 && cross_e <= 0.0
-                    }
-                };
-                if in_angle {
-                    return true;
-                }
-            }
-            if full {
-                return false;
-            }
-            // Round caps at both endpoints.
-            let d0x = px - cap0.0;
-            let d0y = py - cap0.1;
-            if d0x * d0x + d0y * d0y <= half2 {
-                return true;
-            }
-            let d1x = px - cap1.0;
-            let d1y = py - cap1.1;
-            d1x * d1x + d1y * d1y <= half2
+        // Precompute the 4 coverage colors once per arc instead of per span flush.
+        let cov_colors = [
+            0,
+            scale_alpha(color, 0.25),
+            scale_alpha(color, 0.5),
+            scale_alpha(color, 0.75),
+            scale_alpha(color, 1.0),
+        ];
+
+        // Stack table of open vertical runs `(x, y0, y1, w, color)`: coalesces
+        // identical-X, identical-coverage spans on consecutive rows within each
+        // 32-row band (all spans in an arc are pixel-disjoint, so vertical
+        // merging preserves 100% exact pixel output while cutting DrawList size).
+        let mut open = [(0i32, 0i32, 0i32, 0i32, 0u32); 16];
+        let mut open_len = 0usize;
+        let emit_open = |dl: &mut DrawList, entry: (i32, i32, i32, i32, u32)| {
+            dl.words.push(spec::draw_op::RECT);
+            dl.words.push(xy_word(entry.0 as f32, entry.1 as f32));
+            dl.words
+                .push(wh_word(entry.3 as f32, (entry.2 - entry.1) as f32));
+            dl.words.push(entry.4);
         };
 
         for row in y0..y1 {
+            if (row & 31) == 0 && open_len > 0 {
+                for &entry in &open[..open_len] {
+                    emit_open(dl, entry);
+                }
+                open_len = 0;
+            } else if open_len > 0 {
+                let mut keep = 0usize;
+                for i in 0..open_len {
+                    if open[i].2 == row {
+                        open[keep] = open[i];
+                        keep += 1;
+                    } else {
+                        emit_open(dl, open[i]);
+                    }
+                }
+                open_len = keep;
+            }
             // Row clamp: only columns whose pixel can touch the OUTER circle
-            // matter; the ring's inner hole is skipped analytically too (cap
-            // discs sit ON the ring so they never reach into the hole). This
-            // cuts the scanned pixels ~3x — the arc rasterizer runs every
-            // frame on the PSP CPU.
+            // matter; between exact circle/ray/cap X-intercept windows, all 4
+            // subsamples keep constant sign on every boundary predicate, so
+            // uniform spans are evaluated at one representative pixel and
+            // jumped in O(1).
             let dy = row as f32 + 0.5 - cy;
             let dy2 = dy * dy;
             if dy2 > ring_out2 + ring_out + 1.0 {
@@ -2174,6 +2239,9 @@ impl<'a> Walker<'a> {
             let half_span = sqrtf((ring_out2 - dy2).max(0.0)) + 1.0;
             let row_x0 = (floorf(cx - half_span) as i32).max(x0);
             let row_x1 = (ceilf(cx + half_span) as i32).min(x1);
+            if row_x0 >= row_x1 {
+                continue;
+            }
             let hole_span = if dy2 < ring_in2 {
                 sqrtf(ring_in2 - dy2) - 1.0
             } else {
@@ -2184,47 +2252,208 @@ impl<'a> Walker<'a> {
             } else {
                 (i32::MAX, i32::MIN)
             };
+
+            let py0 = row as f32 + 0.25;
+            let py1 = row as f32 + 0.75;
+            let cap0_on_row = !full && {
+                let d0 = py0 - cap0.1;
+                let d1 = py1 - cap0.1;
+                d0 * d0 <= half2 || d1 * d1 <= half2
+            };
+            let cap1_on_row = !full && {
+                let d0 = py0 - cap1.1;
+                let d1 = py1 - cap1.1;
+                d0 * d0 <= half2 || d1 * d1 <= half2
+            };
+
+            let sample_cov = |col: i32| -> u32 {
+                if col >= hole_x0 && col < hole_x1 {
+                    return 0;
+                }
+                let px0 = col as f32 + 0.25;
+                let px1 = col as f32 + 0.75;
+                let mut cov = 0u32;
+                for py in [py0, py1] {
+                    let sdy = py - cy;
+                    let sdy2 = sdy * sdy;
+                    for px in [px0, px1] {
+                        let sdx = px - cx;
+                        let d2 = sdx * sdx + sdy2;
+                        let mut hit = false;
+                        if d2 >= ring_in2 && d2 <= ring_out2 {
+                            hit = full || {
+                                let cross_s = svx * sdy - svy * sdx;
+                                let cross_e = evx * sdy - evy * sdx;
+                                if major {
+                                    cross_s >= 0.0 || cross_e <= 0.0
+                                } else {
+                                    cross_s >= 0.0 && cross_e <= 0.0
+                                }
+                            };
+                        }
+                        if !hit && cap0_on_row {
+                            let d0x = px - cap0.0;
+                            let d0y = py - cap0.1;
+                            hit = d0x * d0x + d0y * d0y <= half2;
+                        }
+                        if !hit && cap1_on_row {
+                            let d1x = px - cap1.0;
+                            let d1y = py - cap1.1;
+                            hit = d1x * d1x + d1y * d1y <= half2;
+                        }
+                        if hit {
+                            cov += 1;
+                        }
+                    }
+                }
+                cov
+            };
+
+            // Collect all X-transition windows on this scanline (at most 22).
+            let mut wins = [(0i32, 0i32); 22];
+            let mut n_wins = 0usize;
+            let mut add_win = |a: i32, b: i32| {
+                let a = a.max(row_x0);
+                let b = b.min(row_x1);
+                if a < b {
+                    wins[n_wins] = (a, b);
+                    n_wins += 1;
+                }
+            };
+            if hole_x0 < hole_x1 {
+                add_win(hole_x0 - 1, hole_x0 + 1);
+                add_win(hole_x1 - 1, hole_x1 + 1);
+            }
+            let px_lo = row_x0 as f32;
+            let px_hi = row_x1 as f32;
+            for py in [py0, py1] {
+                let sdy = py - cy;
+                let sdy2 = sdy * sdy;
+                if sdy2 <= ring_out2 {
+                    let dx = sqrtf(ring_out2 - sdy2);
+                    add_win(floorf(cx - dx) as i32 - 1, ceilf(cx - dx) as i32 + 2);
+                    add_win(floorf(cx + dx) as i32 - 1, ceilf(cx + dx) as i32 + 2);
+                }
+                if ring_in2 > 0.0 && sdy2 <= ring_in2 {
+                    let dx = sqrtf(ring_in2 - sdy2);
+                    add_win(floorf(cx - dx) as i32 - 1, ceilf(cx - dx) as i32 + 2);
+                    add_win(floorf(cx + dx) as i32 - 1, ceilf(cx + dx) as i32 + 2);
+                }
+                if !full {
+                    for (vx, vy) in [(svx, svy), (evx, evy)] {
+                        let c_lo = vx * sdy - vy * (px_lo - cx);
+                        let c_hi = vx * sdy - vy * (px_hi - cx);
+                        if (c_lo >= 0.0) != (c_hi >= 0.0) || c_lo == 0.0 || c_hi == 0.0 {
+                            if vy.abs() <= 1e-4 {
+                                add_win(row_x0, row_x1);
+                            } else {
+                                let rx = cx + (vx * sdy) / vy;
+                                add_win(floorf(rx) as i32 - 2, ceilf(rx) as i32 + 3);
+                            }
+                        }
+                    }
+                    if cap0_on_row {
+                        let cdy = py - cap0.1;
+                        let rem = half2 - cdy * cdy;
+                        if rem >= 0.0 {
+                            let dx = sqrtf(rem);
+                            add_win(floorf(cap0.0 - dx) as i32 - 1, ceilf(cap0.0 - dx) as i32 + 2);
+                            add_win(floorf(cap0.0 + dx) as i32 - 1, ceilf(cap0.0 + dx) as i32 + 2);
+                        }
+                    }
+                    if cap1_on_row {
+                        let cdy = py - cap1.1;
+                        let rem = half2 - cdy * cdy;
+                        if rem >= 0.0 {
+                            let dx = sqrtf(rem);
+                            add_win(floorf(cap1.0 - dx) as i32 - 1, ceilf(cap1.0 - dx) as i32 + 2);
+                            add_win(floorf(cap1.0 + dx) as i32 - 1, ceilf(cap1.0 + dx) as i32 + 2);
+                        }
+                    }
+                }
+            }
+
+            // Sort and coalesce transition windows on stack.
+            for i in 1..n_wins {
+                let key = wins[i];
+                let mut j = i;
+                while j > 0 && wins[j - 1].0 > key.0 {
+                    wins[j] = wins[j - 1];
+                    j -= 1;
+                }
+                wins[j] = key;
+            }
+            let mut merged = 0usize;
+            for i in 0..n_wins {
+                let (a, b) = wins[i];
+                if merged > 0 && a <= wins[merged - 1].1 {
+                    wins[merged - 1].1 = wins[merged - 1].1.max(b);
+                } else {
+                    wins[merged] = (a, b);
+                    merged += 1;
+                }
+            }
+
             let mut run_start = row_x0;
             let mut run_cov = 0u32;
-            let flush = |dl: &mut DrawList, start: i32, end: i32, cov: u32| {
+            let mut flush = |dl: &mut DrawList, start: i32, end: i32, cov: u32| {
                 if cov == 0 || end <= start {
                     return;
                 }
-                let c = scale_alpha(color, cov as f32 / 4.0);
+                let c = cov_colors[cov as usize];
                 if alpha(c) == 0 {
                     return;
                 }
-                dl.words.push(spec::draw_op::RECT);
-                dl.words.push(xy_word(start as f32, row as f32));
-                dl.words.push(wh_word((end - start) as f32, 1.0));
-                dl.words.push(c);
+                let w = end - start;
+                for slot in &mut open[..open_len] {
+                    if slot.2 == row && slot.0 == start && slot.3 == w && slot.4 == c {
+                        slot.2 = row + 1;
+                        return;
+                    }
+                }
+                if open_len == open.len() {
+                    emit_open(dl, open[0]);
+                    open.copy_within(1..open_len, 0);
+                    open_len -= 1;
+                }
+                open[open_len] = (start, row, row + 1, w, c);
+                open_len += 1;
             };
+
             let mut col = row_x0;
-            while col < row_x1 {
-                if col >= hole_x0 && col < hole_x1 {
-                    // Fully inside the ring hole: flush and jump across.
-                    if run_cov != 0 {
+            for &(w0, w1) in &wins[..merged] {
+                if col < w0 {
+                    // Uniform span [col, w0): every column has the same 4-sample coverage.
+                    let cov = sample_cov(col);
+                    if cov != run_cov {
                         flush(dl, run_start, col, run_cov);
-                        run_cov = 0;
+                        run_start = col;
+                        run_cov = cov;
                     }
-                    run_start = hole_x1;
-                    col = hole_x1;
-                    continue;
+                    col = w0;
                 }
-                let mut cov = 0u32;
-                for (ox, oy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
-                    if covered(col as f32 + ox, row as f32 + oy) {
-                        cov += 1;
+                while col < w1 {
+                    let cov = sample_cov(col);
+                    if cov != run_cov {
+                        flush(dl, run_start, col, run_cov);
+                        run_start = col;
+                        run_cov = cov;
                     }
+                    col += 1;
                 }
+            }
+            if col < row_x1 {
+                let cov = sample_cov(col);
                 if cov != run_cov {
                     flush(dl, run_start, col, run_cov);
                     run_start = col;
                     run_cov = cov;
                 }
-                col += 1;
             }
             flush(dl, run_start, row_x1, run_cov);
+        }
+        for &entry in &open[..open_len] {
+            emit_open(dl, entry);
         }
     }
 
@@ -2457,6 +2686,9 @@ impl<'a> Walker<'a> {
         color: u32,
         clip: &Clip,
     ) {
+        if !crate::touch_texture(&self.textures[..], tex, self.frame) {
+            return;
+        }
         let c = Clip {
             x0: x.max(clip.x0),
             y0: y.max(clip.y0),
@@ -2699,11 +2931,12 @@ impl<'a> Walker<'a> {
         }
         let r = radius * density as f32;
         let bw = border * density as f32;
-        let mut data = alloc::vec![0u128; ((tw * th * 4) as usize).div_ceil(16)];
-        let pixels = unsafe {
-            core::slice::from_raw_parts_mut(data.as_mut_ptr() as *mut u32, (tw * th) as usize)
-        };
-        pixels.fill(0x00ff_ffff);
+        let byte_len = (tw * th) as usize;
+        let mut data = Vec::new();
+        data.try_reserve_exact(byte_len.div_ceil(16)).ok()?;
+        data.resize(byte_len.div_ceil(16), 0u128);
+        let pixels =
+            unsafe { core::slice::from_raw_parts_mut(data.as_mut_ptr() as *mut u8, byte_len) };
         for y in 0..h {
             let row = y as f32 + 0.5;
             let Some((left, right)) =
@@ -2730,7 +2963,7 @@ impl<'a> Walker<'a> {
                 } else {
                     pixel_interval_coverage(x as i32, left, right)
                 };
-                pixels[(y * tw + x) as usize] |= alpha.min(255) << 24;
+                pixels[(y * tw + x) as usize] = alpha.min(255) as u8;
             }
         }
         let handle = crate::tex_alloc(
@@ -2740,11 +2973,11 @@ impl<'a> Walker<'a> {
                 data: core::cell::OnceCell::from(data),
                 source: None,
                 used: core::cell::Cell::new(0),
-                byte_len: (tw * th * 4) as usize,
+                byte_len,
                 w: tw,
                 h: th,
-                psm: spec::psm::PSM_8888,
-                palette: None,
+                psm: spec::psm::PSM_T8,
+                palette: Some(crate::TexturePalette::Static(&crate::WHITE_ALPHA_PALETTE)),
                 linear: true,
                 revision: 0,
             },
@@ -2860,69 +3093,144 @@ impl<'a> Walker<'a> {
         let inner_r = (r - bw).max(0.0);
         let has_inner = inner_sx1 > inner_sx0 && inner_sy1 > inner_sy0;
 
-        for py in iy0..iy1 {
-            let y_coverage = pixel_interval_coverage(py, sy0, sy1);
-            if y_coverage == 0 {
-                continue;
-            }
-            let row_y = clampf(py as f32 + 0.5, sy0, sy1);
-            let Some((outer_x0, outer_x1)) =
-                self.rounded_interval_at_row(sx0, sy0, sx1, sy1, r, row_y)
-            else {
-                continue;
-            };
+        let emit_border_rows = |dl: &mut DrawList, y_start: i32, y_end: i32| {
+            for py in y_start..y_end {
+                let y_coverage = pixel_interval_coverage(py, sy0, sy1);
+                if y_coverage == 0 {
+                    continue;
+                }
+                let row_y = clampf(py as f32 + 0.5, sy0, sy1);
+                let Some((outer_x0, outer_x1)) =
+                    self.rounded_interval_at_row(sx0, sy0, sx1, sy1, r, row_y)
+                else {
+                    continue;
+                };
 
-            let inner = if has_inner && pixel_interval_coverage(py, inner_sy0, inner_sy1) > 0 {
-                let inner_row_y = clampf(py as f32 + 0.5, inner_sy0, inner_sy1);
-                self.rounded_interval_at_row(
-                    inner_sx0,
-                    inner_sy0,
-                    inner_sx1,
-                    inner_sy1,
-                    inner_r,
-                    inner_row_y,
+                let inner =
+                    if has_inner && pixel_interval_coverage(py, inner_sy0, inner_sy1) > 0 {
+                        let inner_row_y = clampf(py as f32 + 0.5, inner_sy0, inner_sy1);
+                        self.rounded_interval_at_row(
+                            inner_sx0,
+                            inner_sy0,
+                            inner_sx1,
+                            inner_sy1,
+                            inner_r,
+                            inner_row_y,
+                        )
+                    } else {
+                        None
+                    };
+
+                if let Some((inner_x0, inner_x1)) = inner {
+                    self.emit_fractional_span(
+                        dl,
+                        &fill,
+                        sx0,
+                        sy0,
+                        sx1,
+                        sy1,
+                        py,
+                        1,
+                        outer_x0,
+                        inner_x0.min(outer_x1),
+                        ix0,
+                        ix1,
+                        y_coverage,
+                    );
+                    self.emit_fractional_span(
+                        dl,
+                        &fill,
+                        sx0,
+                        sy0,
+                        sx1,
+                        sy1,
+                        py,
+                        1,
+                        inner_x1.max(outer_x0),
+                        outer_x1,
+                        ix0,
+                        ix1,
+                        y_coverage,
+                    );
+                } else {
+                    self.emit_fractional_span(
+                        dl,
+                        &fill,
+                        sx0,
+                        sy0,
+                        sx1,
+                        sy1,
+                        py,
+                        1,
+                        outer_x0,
+                        outer_x1,
+                        ix0,
+                        ix1,
+                        y_coverage,
+                    );
+                }
+            }
+        };
+
+        if !vertical_gradient(&fill) {
+            let (straight_top, straight_bot) = if has_inner {
+                let inner_r_eff = inner_r
+                    .min((inner_sx1 - inner_sx0) * 0.5)
+                    .min((inner_sy1 - inner_sy0) * 0.5);
+                (
+                    (sy0 + r).max(inner_sy0 + inner_r_eff),
+                    (sy1 - r).min(inner_sy1 - inner_r_eff),
                 )
             } else {
-                None
+                (sy0 + r, sy1 - r)
             };
-
-            if let Some((inner_x0, inner_x1)) = inner {
-                self.emit_fractional_span(
-                    dl,
-                    &fill,
-                    sx0,
-                    sy0,
-                    sx1,
-                    sy1,
-                    py,
-                    1,
-                    outer_x0,
-                    inner_x0.min(outer_x1),
-                    ix0,
-                    ix1,
-                    y_coverage,
-                );
-                self.emit_fractional_span(
-                    dl,
-                    &fill,
-                    sx0,
-                    sy0,
-                    sx1,
-                    sy1,
-                    py,
-                    1,
-                    inner_x1.max(outer_x0),
-                    outer_x1,
-                    ix0,
-                    ix1,
-                    y_coverage,
-                );
-            } else {
-                self.emit_fractional_span(
-                    dl, &fill, sx0, sy0, sx1, sy1, py, 1, outer_x0, outer_x1, ix0, ix1, y_coverage,
-                );
+            let mid_y0 = (ceilf(straight_top) as i32).max(iy0).min(iy1);
+            let mid_y1 = (floorf(straight_bot) as i32).max(iy0).min(iy1);
+            if mid_y1 > mid_y0 {
+                emit_border_rows(dl, iy0, mid_y0);
+                let mid_h = mid_y1 - mid_y0;
+                if has_inner {
+                    self.emit_fractional_span(
+                        dl,
+                        &fill,
+                        sx0,
+                        sy0,
+                        sx1,
+                        sy1,
+                        mid_y0,
+                        mid_h,
+                        sx0,
+                        inner_sx0.min(sx1),
+                        ix0,
+                        ix1,
+                        255,
+                    );
+                    self.emit_fractional_span(
+                        dl,
+                        &fill,
+                        sx0,
+                        sy0,
+                        sx1,
+                        sy1,
+                        mid_y0,
+                        mid_h,
+                        inner_sx1.max(sx0),
+                        sx1,
+                        ix0,
+                        ix1,
+                        255,
+                    );
+                } else {
+                    self.emit_fractional_span(
+                        dl, &fill, sx0, sy0, sx1, sy1, mid_y0, mid_h, sx0, sx1, ix0, ix1, 255,
+                    );
+                }
+                emit_border_rows(dl, mid_y1, iy1);
+                return;
             }
         }
+
+        emit_border_rows(dl, iy0, iy1);
     }
 
     /// Scanline-fill a convex screen-space polygon as AA RECT spans.
@@ -3019,31 +3327,35 @@ impl<'a> Walker<'a> {
             return;
         }
 
-        let mut pts = Vec::with_capacity(24);
+        let mut screen = [(0.0f32, 0.0f32); 20];
+        let mut count = 0usize;
+        let mut push = |lx: f32, ly: f32| {
+            screen[count] = world.apply(lx, ly);
+            count += 1;
+        };
         let steps = 4usize;
-        let arc = |cx: f32, cy: f32, a0: f32, a1: f32, pts: &mut Vec<(f32, f32)>| {
+        let arc = |cx: f32, cy: f32, a0: f32, a1: f32, push: &mut dyn FnMut(f32, f32)| {
             for i in 1..steps {
                 let t = i as f32 / steps as f32;
                 let a = (a0 + (a1 - a0) * t) * (PI / 180.0);
-                pts.push((cx + r * cosf(a), cy + r * sinf(a)));
+                push(cx + r * cosf(a), cy + r * sinf(a));
             }
         };
 
-        pts.push((x0 + r, y0));
-        pts.push((x1 - r, y0));
-        arc(x1 - r, y0 + r, -90.0, 0.0, &mut pts);
-        pts.push((x1, y0 + r));
-        pts.push((x1, y1 - r));
-        arc(x1 - r, y1 - r, 0.0, 90.0, &mut pts);
-        pts.push((x1 - r, y1));
-        pts.push((x0 + r, y1));
-        arc(x0 + r, y1 - r, 90.0, 180.0, &mut pts);
-        pts.push((x0, y1 - r));
-        pts.push((x0, y0 + r));
-        arc(x0 + r, y0 + r, 180.0, 270.0, &mut pts);
+        push(x0 + r, y0);
+        push(x1 - r, y0);
+        arc(x1 - r, y0 + r, -90.0, 0.0, &mut push);
+        push(x1, y0 + r);
+        push(x1, y1 - r);
+        arc(x1 - r, y1 - r, 0.0, 90.0, &mut push);
+        push(x1 - r, y1);
+        push(x0 + r, y1);
+        arc(x0 + r, y1 - r, 90.0, 180.0, &mut push);
+        push(x0, y1 - r);
+        push(x0, y0 + r);
+        arc(x0 + r, y0 + r, 180.0, 270.0, &mut push);
 
-        let screen: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| world.apply(x, y)).collect();
-        self.emit_rotated_flat_polygon(dl, &screen, color, clip);
+        self.emit_rotated_flat_polygon(dl, &screen[..count], color, clip);
     }
 
     #[allow(clippy::too_many_arguments)]

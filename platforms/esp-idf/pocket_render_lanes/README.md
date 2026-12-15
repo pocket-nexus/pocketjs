@@ -1,0 +1,3 @@
+# pocket_render_lanes
+
+**`pocket_render_lanes` registers a dual-core software `pocket_renderer_v1` backed by one shared 32-row DrawList spatial index.** On frames touching two or more horizontal bands, the caller task compiles the spatial index once, signals a persistent FreeRTOS helper task pinned to `helper_core`, and both cores claim disjoint `band_rows`-high horizontal strips (`16` rows by default) through an atomic work-stealing counter before joining on a completion semaphore. Single-band partial updates execute on the caller core without waking the helper task. Destroy the runtime before calling `pocket_render_lanes_destroy`.
