@@ -95,6 +95,7 @@ impl<B: Scanout> DisplayOutput for Display<B> {
             TargetOwnership::CpuVisible,
         );
         d.double_buffered = true;
+        d.partial_refresh = true;
         d.vsync = VsyncSource::Display;
         d
     }
@@ -177,6 +178,7 @@ mod tests {
     #[derive(Default)]
     struct State {
         slots: Vec<(usize, Vec<u8>)>,
+        damage: Vec<Vec<Rect>>,
         pending: bool,
         stopped: bool,
         fail_submit: bool,
@@ -184,11 +186,12 @@ mod tests {
     }
     struct Fake(Rc<RefCell<State>>);
     impl Scanout for Fake {
-        fn present(&mut self, slot: usize, bytes: &[u8], _: &[Rect]) -> io::Result<()> {
+        fn present(&mut self, slot: usize, bytes: &[u8], damage: &[Rect]) -> io::Result<()> {
             let mut s = self.0.borrow_mut();
             assert!(!s.pending);
             s.pending = true;
             s.slots.push((slot, bytes.to_vec()));
+            s.damage.push(damage.to_vec());
             if s.fail_submit {
                 Err(io::Error::other("submit"))
             } else {
@@ -238,6 +241,37 @@ mod tests {
             panic!()
         };
         assert_eq!(s.pixels(), &[7; 16]);
+    }
+    #[test]
+    fn partial_refresh_preserves_undamaged_pixels_and_reports_damage() {
+        let state = Rc::new(RefCell::new(State::default()));
+        let mut d = Display::new(Fake(state.clone()), [2, 2]).unwrap();
+        let descriptor = d.descriptor();
+        assert!(descriptor.double_buffered);
+        assert!(descriptor.partial_refresh);
+
+        let token = fill(&mut d, 7);
+        d.wait(token).unwrap();
+        let token = fill(&mut d, 9);
+        d.wait(token).unwrap();
+
+        let sub = Rect::new(1, 0, 1, 1);
+        {
+            let Target::CpuVisible(mut s) = d.acquire(sub).unwrap() else {
+                panic!()
+            };
+            s.pixels_mut()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        }
+        let token = d.flush(&[sub]).unwrap();
+        d.wait(token).unwrap();
+
+        let state = state.borrow();
+        assert_eq!(state.damage.last().unwrap(), &[sub]);
+        let (slot, pixels) = state.slots.last().unwrap();
+        assert_eq!(*slot, 1);
+        let mut expected = vec![7u8; 16];
+        expected[4..8].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(pixels, &expected);
     }
     #[test]
     fn failed_submit_and_failed_wait_stop_before_return() {

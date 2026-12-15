@@ -1222,7 +1222,7 @@ class ModelRust {
       else throw new Error(`Model constant ${id} cannot be stored as a static`);
     }
     for (const module of this.program.modules) this.module(module);
-    return printRust({ items: this.items, attributes: [{ name: "allow", args: ["dead_code", "unused_imports", "unused_mut", "non_snake_case", "unused_variables", "unused_labels", "non_upper_case_globals", "unused_braces"] }] });
+    return printRust({ items: this.items, attributes: [{ name: "allow", args: ["dead_code", "unused_imports", "unused_mut", "unused_assignments", "non_snake_case", "unused_variables", "unused_labels", "non_upper_case_globals", "unused_braces"] }] });
   }
 }
 

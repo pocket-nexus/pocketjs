@@ -24,6 +24,8 @@ export interface AppCheckOptions {
   tsconfigPath?: string;
   /** Framework/app ambient declarations required by the reachable source graph. */
   declarationFiles?: readonly string[];
+  /** Resolve extensionless relative imports to model `.d.ts` contracts ahead of sibling `.tsx` views. */
+  aot?: boolean;
   /** Keep the generated directory for debugging failed checks. */
   keepTemporaryFiles?: boolean;
 }
@@ -108,6 +110,25 @@ function toDiagnostic(diagnostic: ts.Diagnostic): AppCheckDiagnostic {
   return result;
 }
 
+function compilerHost(options: ts.CompilerOptions, aot = false): ts.CompilerHost {
+  const host = ts.createCompilerHost(options);
+  if (!aot) return host;
+  // In an AOT application, `./app` names the model contract (`app.ts` or
+  // `app.d.ts`) rather than the sibling `app.tsx` view.
+  const withoutViews: ts.ModuleResolutionHost = Object.create(host, {
+    fileExists: { value: (path: string) => !path.endsWith(".tsx") && host.fileExists(path) },
+  });
+  host.resolveModuleNames = (names, containingFile, _reusedNames, redirectedReference, compilerOptions) =>
+    names.map((name) => {
+      if (name.startsWith(".") && !/\.[^/]+$/.test(name)) {
+        const model = ts.resolveModuleName(name, containingFile, compilerOptions, withoutViews, undefined, redirectedReference).resolvedModule;
+        if (model) return model;
+      }
+      return ts.resolveModuleName(name, containingFile, compilerOptions, host, undefined, redirectedReference).resolvedModule;
+    });
+  return host;
+}
+
 /** Typecheck exactly one app entry and its reachable imports. */
 export function checkAppTypes(options: AppCheckOptions): AppCheckResult {
   const entry = resolve(options.entry);
@@ -157,7 +178,11 @@ export function checkAppTypes(options: AppCheckOptions): AppCheckResult {
     }
 
     const program = parsed
-      ? ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options })
+      ? ts.createProgram({
+          rootNames: parsed.fileNames,
+          options: parsed.options,
+          host: compilerHost(parsed.options, options.aot === true && options.domain !== "worker"),
+        })
       : undefined;
     const diagnostics = [
       ...configDiagnostics,
@@ -197,6 +222,8 @@ export interface ProjectCheckOptions {
   framework?: PocketFramework;
   /** The entry's execution domain. Default ui. */
   domain?: PocketDomain;
+  /** Resolve extensionless relative imports to model `.d.ts` contracts ahead of sibling `.tsx` views. */
+  aot?: boolean;
 }
 
 const PACKAGE = "@pocketjs/framework";
@@ -280,7 +307,11 @@ export function checkProjectTypes(options: ProjectCheckOptions): AppCheckResult 
   const tsconfig = JSON.stringify(config, null, 2) + "\n";
   const converted = ts.convertCompilerOptionsFromJson(config.compilerOptions, root);
   const declarations = [resolve(root, "framework/src/jsx.d.ts"), resolve(root, "framework/compiler/app-globals.d.ts")];
-  const program = ts.createProgram({ rootNames: [entry, ...declarations], options: converted.options });
+  const program = ts.createProgram({
+    rootNames: [entry, ...declarations],
+    options: converted.options,
+    host: compilerHost(converted.options, options.aot === true && options.domain !== "worker"),
+  });
   const inside = (file: string | undefined): boolean => file !== undefined && resolve(file).startsWith(root + sep);
   const diagnostics = [...converted.errors, ...ts.getPreEmitDiagnostics(program)]
     .map(toDiagnostic)

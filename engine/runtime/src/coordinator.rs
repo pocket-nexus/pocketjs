@@ -785,7 +785,7 @@ impl Coordinator {
                     }
                     slot
                 } else {
-                    let capacity = if descriptor.double_buffered { 2 } else { 1 };
+                    let capacity = descriptor.effective_buffer_count();
                     if display.histories.len() == capacity {
                         display.histories.remove(0);
                     }
@@ -1405,8 +1405,9 @@ fn validate_display(display: &DisplayDescriptor, scale: u32) -> Result<(), Prese
             .is_none()
         || display.refresh_granularity.contains(&0)
         || display.window_alignment.contains(&0)
+        || display.double_buffered && display.buffer_count == 1
         || display.pipelined_acquire
-            && (!display.double_buffered
+            && (display.effective_buffer_count() < 2
                 || !display.device_frame_storage
                 || display.target_ownership != TargetOwnership::CpuVisible)
         || display.queued_flush && display.target_ownership != TargetOwnership::DeviceOwned
@@ -1453,7 +1454,7 @@ fn budget_plans(
         };
         let row_cost = display
             .stride_bytes
-            .checked_mul(if display.double_buffered { 2 } else { 1 })
+            .checked_mul(display.effective_buffer_count())
             .ok_or(PresentError::BudgetExceeded)?;
         let bytes = row_cost
             .checked_mul(rows as usize)

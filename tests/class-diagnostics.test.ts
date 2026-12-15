@@ -23,9 +23,10 @@ function project(files: Record<string, string>): string {
 }
 
 function build(directory: string, ...flags: string[]): { code: number; out: string; err: string } {
+  const { FORCE_COLOR: _, ...env } = process.env;
   const run = Bun.spawnSync(
     [process.execPath, "tools/build.ts", join(directory, "main.tsx"), `--project-root=${directory}`, `--outdir=${join(directory, "out")}`, ...flags],
-    { cwd: ROOT, stdout: "pipe", stderr: "pipe" },
+    { cwd: ROOT, env, stdout: "pipe", stderr: "pipe" },
   );
   return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
 }
@@ -94,6 +95,17 @@ describe("class literals the compiler leaves out", () => {
     // The literal in a constant is a warning in either mode: where it is used is not known.
     expect(result.err).toContain('warning: layout.ts:1:22: "text-xl font-bold txt-center" reads as a class string');
     expect(existsSync(join(broken, "out/main.js"))).toBe(false);
+
+    const previous = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = "1";
+    try {
+      const colored = build(broken, "--strict-classes");
+      expect(colored.code).toBe(1);
+      expect(colored.err.split("\n").filter((line) => line.startsWith("error: "))).toEqual(errors);
+    } finally {
+      if (previous === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = previous;
+    }
   }, 60000);
 
   test("a project whose class literals all compile builds the same under --strict-classes", () => {

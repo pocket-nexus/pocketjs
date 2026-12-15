@@ -20,10 +20,17 @@
 .nav .icons a:hover{color:var(--ink)}
 .nav .icons svg{width:18px;height:18px;display:block}
 .nav .gh{background:var(--ink);color:var(--bg)!important;font:600 14px var(--sans);padding:7px 15px;border-radius:999px}
+/* The header sheds items as the viewport narrows, so the GitHub button never
+   clips: social icons first, then .wider links, then .wide links. */
+@media(max-width:820px){
+  .nav .icons .soc{display:none}
+}
 @media(max-width:760px){
   .nav .wrap{gap:18px;padding:0 18px}
   .nav .links{gap:18px;font-size:14px}
-  .nav .icons .soc{display:none}
+}
+@media(max-width:680px){
+  .nav .links .wider{display:none}
 }
 @media(max-width:520px){
   .nav .links .wide{display:none}
