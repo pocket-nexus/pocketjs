@@ -86,6 +86,7 @@
     "./resource-cache": "./framework/src/resource-cache.ts",
     "./resource-offload": "./framework/src/resource-offload.ts",
     "./resource-view": "./framework/src/resource-view.ts",
+    "./mote": "./framework/src/mote.ts",
     "./resource": "./framework/src/resource.ts",
     "./audio": "./framework/src/audio-api.ts",
     "./clock": "./framework/src/clock.ts",

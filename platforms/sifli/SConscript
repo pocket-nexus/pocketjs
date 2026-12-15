@@ -145,4 +145,18 @@ if GetDepend('POCKETJS'):
                            CPPPATH=env['CPPPATH'] + [generated],
                            CCFLAGS=env['CCFLAGS'] + guest_flags)
 
+    if GetDepend('POCKETJS_MOTE'):
+        mote = os.environ.get('POCKET_MOTE_ROOT')
+        if not mote or not os.path.isfile(os.path.join(mote, 'runtime', 'mote_asset.h')):
+            _fail('set POCKET_MOTE_ROOT to a pocket-mote checkout with binary scene support')
+        runtime = os.path.abspath(os.path.join(mote, 'runtime'))
+        out = os.path.join(Dir('.').abspath, 'mote')
+        mote_flags = env['CCFLAGS'] + ['-DMOTE_LIBRARY', '-DMOTE_SIZE=256']
+        for unit in ('scene', 'actors', 'raster', 'asset'):
+            objs += env.Object(os.path.join(out, 'mote_' + unit + '.o'),
+                               os.path.join(runtime, unit + '.c'),
+                               CCFLAGS=mote_flags + ['-O3', '-fno-math-errno', '-fno-trapping-math'])
+        objs += env.Object(os.path.join(out, 'bridge.o'), File('mote/bridge.c'),
+                           CCFLAGS=mote_flags + ['-I', runtime, '-Wall', '-Wextra', '-Werror'])
+
 Return('objs')

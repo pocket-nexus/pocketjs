@@ -3,6 +3,7 @@ import { resolveModelPath } from "../framework/compiler/model-path.ts";
 import { modelPreviews } from "../microts/compiler/aot-previews.ts";
 import { modelConfiguration, registerApplication, setApplicationAnimation } from "../microts/compiler/aot-model-config.ts";
 import { loadHostConfig } from "./profile-resolver.ts";
+import { bakeMoteScenes } from "../framework/compiler/mote.ts";
 import { BuildInputs } from "../framework/compiler/build-inputs.ts";
 import { buildWorker } from "./build-worker.ts";
 // tools/build.ts <app> — the TWO-PASS app build (docs/DESIGN.md "Build pipeline").
@@ -582,6 +583,7 @@ if (existsSync(pakManifestPath)) {
   console.log(`  raw: ${rawEntries.length} prebaked blob(s) from pak.json, ${rawBytes} bytes`);
 }
 
+blobs.push(...await bakeMoteScenes(appDir, buildInputs));
 const pak = pack(blobs);
 await Bun.write(DIST + outName + ".pak", pak);
 console.log(`  pak: ${blobs.length} entries, ${pak.length} bytes -> ${DIST}${outName}.pak`);

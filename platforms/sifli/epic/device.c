@@ -34,6 +34,9 @@ struct pocket_sifli_epic {
   uint32_t framebuffer_count, width, height;
   epic_target target;
   epic_texture textures[POCKETJS_EPIC_MAX_TEXTURES];
+#ifdef POCKETJS_EPIC_BGR565
+  uint16_t *copies[POCKETJS_EPIC_MAX_TEXTURES];
+#endif
   pocket_sifli_epic_profile profile;
   pocket_epic_ops ops;
 };
@@ -321,6 +324,9 @@ static int32_t caps(void *context, pocket_epic_caps *out) {
 #endif
   if (EPIC_HAS_ROTATE) out->flags |= POCKET_EPIC_BLIT_ROTATE;
   if (EPIC_HAS_MATRIX) out->flags |= POCKET_EPIC_BLIT_QUAD;
+#ifdef POCKETJS_EPIC_BGR565
+  out->flags |= POCKET_EPIC_PORTABLE_TEXTURES;
+#endif
   /* VG Lite reads registered textures only: they are 64-byte aligned and
    * cache-clean from registration on. It mirrors through its matrix. */
   if (epic->vglite)
@@ -573,6 +579,25 @@ static size_t bytes_per_pixel(uint32_t kind, uint32_t format, bool *palette) {
   }
 }
 
+#ifdef POCKETJS_EPIC_BGR565
+/* A registration owns its copy through the last queued read. The previous
+ * revision can still be in the cache when the next revision arrives. */
+static void free_copy(pocket_sifli_epic *epic, uint32_t index) {
+  if (epic->copies[index]) {
+    pocket_host_free(epic->copies[index], epic->textures[index].pixel_bytes, 64);
+    epic->copies[index] = NULL;
+  }
+}
+
+static void convert_bgr565(uint16_t *dst, const uint8_t *src, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    uint16_t c;
+    memcpy(&c, src + 2 * i, sizeof(c));
+    dst[i] = (c >> 11) | (c & 0x07e0) | ((c & 31) << 11);
+  }
+}
+#endif
+
 static int32_t register_texture(void *context, const pocket_epic_texture *texture,
                                 uint32_t *id) {
   pocket_sifli_epic *epic = context;
@@ -585,9 +610,16 @@ static int32_t register_texture(void *context, const pocket_epic_texture *textur
       texture->height > UINT16_MAX)
     return POCKET_STATUS_INVALID;
   bytes = bytes_per_pixel(texture->kind, texture->format, &palette);
+  bool convert = false;
+#ifdef POCKETJS_EPIC_BGR565
+  convert = texture->kind == POCKET_EPIC_TEXTURE_PORTABLE &&
+            texture->format == POCKET_TEX_FORMAT_BGR565 && !epic->vglite;
+  if (convert)
+    bytes = 2;
+#endif
   required = (uint64_t)texture->width * texture->height * bytes;
   /* The engines read memory, not the CPU cache, from 64-byte aligned rows. */
-  if (bytes == 0 || ((uintptr_t)texture->pixels & 63u) != 0 ||
+  if (bytes == 0 || (!convert && ((uintptr_t)texture->pixels & 63u) != 0) ||
       (palette && (texture->palette == NULL || ((uintptr_t)texture->palette & 3u) != 0)))
     return POCKET_STATUS_UNSUPPORTED;
   if (required > texture->pixel_bytes)
@@ -596,15 +628,26 @@ static int32_t register_texture(void *context, const pocket_epic_texture *textur
     epic_texture *slot = &epic->textures[index];
     if (slot->used)
       continue;
+    const uint8_t *pixels = texture->pixels;
+#ifdef POCKETJS_EPIC_BGR565
+    if (convert) {
+      uint16_t *copy = pocket_host_alloc((size_t)required, 64);
+      if (!copy)
+        return POCKET_STATUS_UNSUPPORTED;
+      convert_bgr565(copy, pixels, (size_t)required / 2);
+      epic->copies[index] = copy;
+      pixels = (const uint8_t *)copy;
+    }
+#endif
     /* A no-op for XIP flash and SRAM; cleans blobs staged in cached PSRAM. */
-    mpu_dcache_clean((void *)texture->pixels, (uint32_t)required);
+    mpu_dcache_clean((void *)pixels, (uint32_t)required);
     if (palette)
       mpu_dcache_clean((void *)texture->palette, EPIC_PALETTE_BYTES);
     *slot = (epic_texture){
         .used = true,
-        .kind = texture->kind,
-        .format = texture->format,
-        .pixels = texture->pixels,
+        .kind = convert ? POCKET_EPIC_TEXTURE_NATIVE : texture->kind,
+        .format = convert ? POCKET_EPIC_RGB565 : texture->format,
+        .pixels = pixels,
         .pixel_bytes = (size_t)required,
         .palette = palette ? texture->palette : NULL,
         .width = texture->width,
@@ -627,6 +670,9 @@ static void release_texture(void *context, uint32_t id) {
   (void)drain();
   slot = &epic->textures[id - 1u];
   forget_pixels(slot->pixels);
+#ifdef POCKETJS_EPIC_BGR565
+  free_copy(epic, id - 1u);
+#endif
 #if EPIC_HAS_VGLITE
   if (slot->palette != NULL)
     epic_vglite_forget_palette(slot->palette);
@@ -710,6 +756,10 @@ void pocket_sifli_epic_destroy(pocket_sifli_epic *epic) {
     return;
   (void)drain();
   queue_close();
+#ifdef POCKETJS_EPIC_BGR565
+  for (uint32_t index = 0; index < POCKETJS_EPIC_MAX_TEXTURES; ++index)
+    free_copy(epic, index);
+#endif
 #if EPIC_HAS_VGLITE
   if (epic->vglite)
     epic_vglite_close();

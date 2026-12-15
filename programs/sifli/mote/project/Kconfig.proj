@@ -1,0 +1,11 @@
+config CUSTOM_MEM_MAP
+    bool
+    select custom_mem_map
+    default y if !SOC_SIMULATOR
+
+# The touch reader sleeps 1000 / this many ms after each report.
+config BSP_TOUCH_SAMPLE_HZ
+    int
+    default 500
+
+source "$POCKETJS_ROOT/platforms/sifli/Kconfig"

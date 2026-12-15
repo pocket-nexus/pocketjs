@@ -1,0 +1,27 @@
+import os
+from building import *
+
+Import('SIFLI_SDK')
+env = GetCurrentEnv()
+cwd = GetCurrentDir()
+root = os.environ['POCKETJS_ROOT']
+mote = os.environ['POCKET_MOTE_ROOT']
+board = os.path.join(mote, 'ports', 'sifli', 'src')
+quickjs = os.environ['POCKETJS_QUICKJS_SOURCE']
+out = os.path.join(Dir('.').abspath, 'app')
+platform = os.path.join(root, 'platforms', 'sifli')
+objs = SConscript(os.path.join(SIFLI_SDK, 'SConscript'), variant_dir='sifli_sdk', duplicate=0)
+env.AppendUnique(LINKFLAGS=['-Wl,--section-ordering-file=' + os.path.join(cwd, 'sram.ld')])
+env.AppendUnique(CCFLAGS=['-isystem', quickjs, '-Wno-unknown-pragmas'])
+env.AppendUnique(CPPPATH=[board])
+flags = env['CCFLAGS'] + ['-O2', '-D_GNU_SOURCE', '-DQUICKJS_NG_BUILD', '-D__DJGPP',
+                          '-fno-strict-aliasing', '-w', '-Wno-incompatible-pointer-types']
+for unit in ('quickjs', 'dtoa', 'libregexp', 'libunicode'):
+    objs += env.Object(os.path.join(out, 'qjs_' + unit + '.o'),
+                       os.path.join(quickjs, unit + '.c'), CCFLAGS=flags)
+objs += SConscript(os.path.join(platform, 'SConscript'), variant_dir='pocketjs', duplicate=0)
+Import('PocketjsEmbed')
+objs += env.Object(PocketjsEmbed('app', os.environ['POCKET_BUNDLE']))
+objs += env.Object(os.path.join(out, 'mosaico.o'), os.path.join(board, 'mosaico.c'))
+objs += env.Object(os.path.join(out, 'main.o'), os.path.join(cwd, '..', 'src', 'main.c'))
+Return('objs')
