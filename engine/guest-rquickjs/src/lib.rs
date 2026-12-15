@@ -857,7 +857,10 @@ mod tests {
         let (guest, ops) = guest(BindingProfile::Canonical);
         let handle = evaluate::<i32>(
             &guest,
-            "ui.uploadTexture(new Uint8Array([99,99,99,99,10,20,30,255]).subarray(4), {valueOf(){ui.createNode(0);return 1}},1,3)",
+            &format!(
+                "ui.uploadTexture(new Uint8Array([99,99,99,99,10,20,30,255]).subarray(4), {{valueOf(){{ui.createNode(0);return 1}}}},1,{})",
+                pocket_drivers::spec::tex_format::RGBA8
+            ),
         );
         let core = ops.core().unwrap();
         assert_eq!(core.ui.texture(handle).unwrap().pixels, &[10, 20, 30, 255]);
@@ -904,7 +907,7 @@ mod tests {
         ));
         assert!(evaluate::<bool>(
             &idf,
-            "(()=>{try{ui.uploadTexture(new ArrayBuffer(4),1,1,3);return false}catch(e){return e instanceof TypeError}})()"
+            "(()=>{try{ui.uploadTexture(new ArrayBuffer(4),1,1,0);return false}catch(e){return e instanceof TypeError}})()"
         ));
     }
     #[test]
@@ -912,7 +915,7 @@ mod tests {
         let (guest, _) = guest(BindingProfile::Canonical);
         assert!(evaluate::<bool>(
             &guest,
-            "(()=>{const buf=new ArrayBuffer(4);const view=new Uint8Array(buf);try{ui.uploadTexture(view,{valueOf(){buf.transfer();return 1}},1,3);return false}catch(e){return true}})()"
+            "(()=>{const buf=new ArrayBuffer(4);const view=new Uint8Array(buf);try{ui.uploadTexture(view,{valueOf(){buf.transfer();return 1}},1,0);return false}catch(e){return true}})()"
         ));
     }
     #[test]

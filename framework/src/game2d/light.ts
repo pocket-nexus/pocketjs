@@ -6,7 +6,7 @@
 // union. All integer: on a real PSP JS doubles are soft-float (Math.sqrt on the order of 20 µs),
 // so a scanline uses a lookup table and fixed point, and an unchanged light set skips the work.
 
-import { IMG_FLAG_LINEAR, TEX_FORMAT } from "../../contracts/spec/spec.ts";
+import { IMG_FLAG_LINEAR, TEX_FORMAT } from "../../../contracts/spec/spec.ts";
 import { getOps } from "../index.ts";
 
 export interface Light { x: number; y: number; r: number; a?: number }
