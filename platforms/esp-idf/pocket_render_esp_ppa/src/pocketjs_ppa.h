@@ -53,7 +53,7 @@ int pocketjs_ppa_blend_a8_rgb565(pocketjs_ppa_handle_t handle,
                                  uint8_t red, uint8_t green, uint8_t blue,
                                  uint8_t global_alpha);
 
-int pocketjs_ppa_srm_psm5650_rgb565(
+int pocketjs_ppa_srm_bgr565_rgb565(
     pocketjs_ppa_handle_t handle, uint16_t *destination,
     size_t destination_pixels, uint32_t width, uint32_t height,
     const uint8_t *source, size_t source_len, uint32_t source_width,

@@ -7,7 +7,7 @@
 //! bytes. An L8 payload starts with its 1024-byte BGRA palette.
 //!
 //! The source digest is FNV-1a 64 over the portable texture as the core
-//! holds it: width and height as u16, the PSM code as u8, the PSM_T8
+//! holds it: width and height as u16, the `tex_format` code as u8, the `INDEXED8`
 //! palette, then the decoded pixels. Package textures carry no names on this
 //! side of the runtime, so the digest is what pairs a native copy with the
 //! texture it replaces.
@@ -148,10 +148,10 @@ impl<'a> NativeTable<'a> {
 /// FNV-1a 64 of a portable texture, as the baker computes it. `None` for a
 /// layout the baker does not convert.
 pub fn source_digest(view: &TexView<'_>) -> Option<u64> {
-    let bytes_per_texel = match view.psm {
-        spec::psm::PSM_5650 | spec::psm::PSM_4444 => 2,
-        spec::psm::PSM_8888 => 4,
-        spec::psm::PSM_T8 => 1,
+    let bytes_per_texel = match view.format {
+        spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2,
+        spec::tex_format::RGBA8 => 4,
+        spec::tex_format::INDEXED8 => 1,
         _ => return None,
     };
     let length = (view.w as usize)
@@ -160,8 +160,8 @@ pub fn source_digest(view: &TexView<'_>) -> Option<u64> {
     let mut hash = Fnv::new();
     hash.write(&(view.w as u16).to_le_bytes());
     hash.write(&(view.h as u16).to_le_bytes());
-    hash.write(&[view.psm as u8]);
-    if view.psm == spec::psm::PSM_T8 {
+    hash.write(&[view.format as u8]);
+    if view.format == spec::tex_format::INDEXED8 {
         hash.write(view.palette?.get(..PALETTE_BYTES)?);
     }
     hash.write(view.pixels.get(..length)?);

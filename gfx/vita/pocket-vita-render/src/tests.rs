@@ -129,7 +129,7 @@ impl RenderResources for Resources {
             pixels: &self.pixels,
             w: 2,
             h: 2,
-            psm: spec::psm::PSM_8888,
+            format: spec::tex_format::RGBA8,
             palette: None,
             linear: false,
         })

@@ -504,7 +504,7 @@ fn incremental_complex_ops_match_a_full_render() {
     let texture_pixels = (0..16)
         .flat_map(|value| [(value * 16) as u8, 32, 192, 255])
         .collect::<Vec<_>>();
-    let texture = ui.upload_texture(&texture_pixels, 4, 4, spec::psm::PSM_8888);
+    let texture = ui.upload_texture(&texture_pixels, 4, 4, spec::tex_format::RGBA8);
     assert!(texture >= 0);
     assert!(ui.load_font_atlas(&density_two_font()));
 
@@ -591,11 +591,11 @@ fn incremental_complex_ops_match_a_full_render() {
 }
 
 #[test]
-fn psm5650_textures_decode_into_native_rgb565() {
+fn bgr565_textures_decode_into_native_rgb565() {
     let mut ui = Ui::new();
     ui.set_viewport(2.0, 1.0);
-    // PSP PSM 5650 is B5:G6:R5: 0x001f is red and 0xf800 is blue.
-    let handle = ui.upload_texture(&[0x1f, 0x00, 0x00, 0xf8], 2, 1, spec::psm::PSM_5650);
+    // BGR565 is B5:G6:R5: 0x001f is red and 0xf800 is blue.
+    let handle = ui.upload_texture(&[0x1f, 0x00, 0x00, 0xf8], 2, 1, spec::tex_format::BGR565);
     assert!(handle >= 0);
     let words = [
         draw_op::TEX_QUAD,
@@ -684,7 +684,7 @@ fn textures_and_font_coverage_are_sampled_at_physical_resolution() {
     let pixels = (0..16)
         .flat_map(|value| [(value * 16) as u8, 0, 0, 255])
         .collect::<Vec<_>>();
-    let texture = ui.upload_texture(&pixels, 4, 4, spec::psm::PSM_8888);
+    let texture = ui.upload_texture(&pixels, 4, 4, spec::tex_format::RGBA8);
     assert!(texture >= 0);
     assert!(ui.load_font_atlas(&density_two_font()));
 

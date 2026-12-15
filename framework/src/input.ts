@@ -35,7 +35,7 @@
 //     press of the classic model are suppressed; onButtonPress hooks are
 //     untouched (they run in frame.ts before this module).
 
-import { BTN, IMG_FLAG_RLE, PSM, SCREEN_H, SCREEN_W } from "../../contracts/spec/spec.ts";
+import { BTN, IMG_FLAG_RLE, SCREEN_H, SCREEN_W, TEX_FORMAT } from "../../contracts/spec/spec.ts";
 import { ticksPerFrame, TICKS_PER_SECOND } from "./clock.ts";
 import { analogX, analogY } from "./frame.ts";
 import { getHost, getOps, hostViewport, type HostOps } from "./host.ts";
@@ -637,7 +637,7 @@ function cursorInitSprite(c: CursorState, ops: HostOps): void {
     }
   }
   if (tex < 0) {
-    tex = ops.uploadTexture(defaultArrowRGBA(), 16, 16, PSM.PSM_8888);
+    tex = ops.uploadTexture(defaultArrowRGBA(), 16, 16, TEX_FORMAT.RGBA8);
   }
   c.tex = tex;
   ops.setCursor!(tex, sprite.hotspot[0], sprite.hotspot[1], sprite.size[0], sprite.size[1]);

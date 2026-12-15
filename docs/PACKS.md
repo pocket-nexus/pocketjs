@@ -33,8 +33,8 @@ const fh = pack.open("ch01/tiles.pack");
 if (fh === -2) return; // call again next frame
 ```
 
-`loadImg` takes the layout `uploadImgEntry` takes (`framework/compiler/pak.ts`): `u16 w, u16 h, u8 psm,
-u8 flags, u16 reserved`, then the payload. T8 with or without `IMG_FLAG_RLE`, 16-bit and 8888 all work,
+`loadImg` takes the layout `uploadImgEntry` takes (`framework/compiler/pak.ts`): `u16 w, u16 h, u8 format,
+u8 flags, u16 reserved`, then the payload. `INDEXED8` with or without `IMG_FLAG_RLE`, `BGR565`, `ABGR4444` and `RGBA8` all work,
 as does `IMG_FLAG_LINEAR`. Release the texture with the ui op `freeTexture`. A stale or closed handle
 makes every op return -1 and `close` a no-op.
 

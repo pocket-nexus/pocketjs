@@ -82,7 +82,7 @@ export const PACK_OPEN_PENDING = -2;
 export const PACK_MAX_HANDLES = 8;
 
 /**
- * Upper bound of one loadImg byte range: a 512x512 PSM_8888 image is
+ * Upper bound of one loadImg byte range: a 512x512 RGBA8 image is
  * 1 048 584 bytes, and PackBits can expand incompressible input by 1/128.
  */
 export const PACK_MAX_IMG_BYTES = 1_114_112;

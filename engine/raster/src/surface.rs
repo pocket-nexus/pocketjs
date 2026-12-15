@@ -5,7 +5,7 @@ use pocket_drivers::{
     DamageRect, FontView, FrameInput, PixelFormat, Rect, RenderError, RenderResources, Renderer,
     RendererDescriptor, Surface, Synchronization, Target, TargetOwnership, TexView,
 };
-use pocket_spec::{draw_op, psm};
+use pocket_spec::{draw_op, tex_format};
 
 use super::{
     aligned_words_mut, blend_rgb565_pixel, blend_rgba_pixel, channels, clear_black_rect,
@@ -425,10 +425,10 @@ impl<R: RenderResources + ?Sized> RenderResources for OperationResources<'_, R> 
 }
 
 fn validate_texture(view: &TexView<'_>) -> Result<bool, RenderError> {
-    let bpp = match view.psm {
-        psm::PSM_8888 => 4,
-        psm::PSM_5650 | psm::PSM_4444 => 2,
-        psm::PSM_T8 => 1,
+    let bpp = match view.format {
+        tex_format::RGBA8 => 4,
+        tex_format::BGR565 | tex_format::ABGR4444 => 2,
+        tex_format::INDEXED8 => 1,
         // The legacy sampler skips unknown formats.
         _ => return Ok(false),
     };
@@ -443,7 +443,7 @@ fn validate_texture(view: &TexView<'_>) -> Result<bool, RenderError> {
         || view.h == 0
         || pixels > i32::MAX as u32
         || bytes > view.pixels.len()
-        || (view.psm == psm::PSM_T8 && view.palette.is_none_or(|palette| palette.len() < 1024))
+        || (view.format == tex_format::INDEXED8 && view.palette.is_none_or(|palette| palette.len() < 1024))
     {
         return Err(RenderError::InvalidFrame);
     }

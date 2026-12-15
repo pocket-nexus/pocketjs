@@ -182,9 +182,9 @@ mod tests {
     #[test]
     fn a_late_invalid_entry_preserves_resources_handles_and_revision() {
         let mut core = Ui::new();
-        let existing = core.upload_texture(&[11, 22, 33, 255], 1, 1, spec::psm::PSM_8888);
+        let existing = core.upload_texture(&[11, 22, 33, 255], 1, 1, spec::tex_format::RGBA8);
         let revision = core.raster_revision();
-        let image = [1, 0, 1, 0, 3, 0, 0, 0, 44, 55, 66, 255];
+        let image = [1, 0, 1, 0, spec::tex_format::RGBA8 as u8, 0, 0, 0, 44, 55, 66, 255];
         let inputs = [
             AssetInput {
                 kind: AssetKind::Image,

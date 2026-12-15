@@ -1059,7 +1059,7 @@ fn deferred_frames_release_the_core_and_keep_borrowed_textures_until_retired() {
         ops.core_mut()
             .unwrap()
             .ui
-            .upload_texture(&[5; 64], 4, 4, pocket_spec::psm::PSM_8888);
+            .upload_texture(&[5; 64], 4, 4, pocket_spec::tex_format::RGBA8);
     device.borrow_mut().texture = Some(texture);
     rt.tick().unwrap();
     assert_eq!(facts.borrow().frames, 1);
@@ -1075,7 +1075,7 @@ fn deferred_frames_release_the_core_and_keep_borrowed_textures_until_retired() {
         assert!(core.ui.texture(texture).is_none());
         for _ in 0..4 {
             core.ui
-                .upload_texture(&[9; 64], 4, 4, pocket_spec::psm::PSM_8888);
+                .upload_texture(&[9; 64], 4, 4, pocket_spec::tex_format::RGBA8);
         }
         assert_eq!(core.ui.retained_texture_bytes(), 64);
     }

@@ -1,6 +1,6 @@
 import { POCKET_BINDING_GENERATION } from "../contracts/spec/binding-generation.ts";
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { IMG_FLAG_LINEAR, PAK_DTYPE, PROP, PSM } from "../contracts/spec/spec.ts";
+import { IMG_FLAG_LINEAR, PAK_DTYPE, PROP, TEX_FORMAT } from "../contracts/spec/spec.ts";
 import { encodeImageEntry, pack } from "../framework/compiler/pak.ts";
 import type { HostOps } from "../framework/src/host.ts";
 import { resetPack } from "../framework/src/pak.ts";
@@ -101,7 +101,7 @@ describe("Vue Vapor native runtime", () => {
         dtype: PAK_DTYPE.u8,
         data: encodeImageEntry(
           { width: 1, height: 1, rgba: new Uint8Array([10, 20, 30, 255]) },
-          PSM.PSM_8888,
+          TEX_FORMAT.RGBA8,
           IMG_FLAG_LINEAR,
         ),
       },

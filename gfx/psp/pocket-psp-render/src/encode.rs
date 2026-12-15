@@ -105,13 +105,13 @@ impl Encoder {
             return Ok(None);
         };
         validate_texture(view)?;
-        let pixel_bytes = match view.psm {
-            spec::psm::PSM_T8 => 1,
-            spec::psm::PSM_8888 => 4,
+        let pixel_bytes = match view.format {
+            spec::tex_format::INDEXED8 => 1,
+            spec::tex_format::RGBA8 => 4,
             _ => 2,
         };
         view.pixels = &view.pixels[..(view.w * view.h * pixel_bytes) as usize];
-        view.palette = if view.psm == spec::psm::PSM_T8 {
+        view.palette = if view.format == spec::tex_format::INDEXED8 {
             view.palette.map(|palette| &palette[..1024])
         } else {
             None
@@ -151,7 +151,7 @@ impl Encoder {
             width: view.w,
             height: view.h,
             buffer_width,
-            psm: view.psm,
+            format: view.format,
             linear: view.linear,
         };
         // Keep the optimized immutable-RAM path: a stable handle/revision is
@@ -354,7 +354,7 @@ impl Encoder {
                                 width: page.width,
                                 height: page.height,
                                 buffer_width,
-                                psm: spec::psm::PSM_4444,
+                                format: spec::tex_format::ABGR4444,
                                 linear: font.raster_density != 1,
                             };
                             let (first, cols, cw, ch) = (
@@ -512,14 +512,14 @@ fn validate_texture(view: TexView<'_>) -> Result<(), RenderError> {
     {
         return Err(RenderError::Unsupported);
     }
-    let bpp = match view.psm {
-        spec::psm::PSM_5650 | spec::psm::PSM_4444 => 2,
-        spec::psm::PSM_8888 => 4,
-        spec::psm::PSM_T8 => 1,
+    let bpp = match view.format {
+        spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2,
+        spec::tex_format::RGBA8 => 4,
+        spec::tex_format::INDEXED8 => 1,
         _ => return Err(RenderError::Unsupported),
     };
     if view.pixels.len() < (view.w * view.h * bpp) as usize
-        || (view.psm == spec::psm::PSM_T8 && view.palette.is_none_or(|p| p.len() < 1024))
+        || (view.format == spec::tex_format::INDEXED8 && view.palette.is_none_or(|p| p.len() < 1024))
     {
         return Err(RenderError::InvalidFrame);
     }

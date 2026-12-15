@@ -92,7 +92,7 @@ impl Textures {
                 palette: native.palette,
             },
             None if executor.caps().portable_textures && portable_layout(view) => TextureSource {
-                format: TextureFormat::Portable(view.psm),
+                format: TextureFormat::Portable(view.format),
                 width: view.w,
                 height: view.h,
                 pixels: view.pixels,
@@ -168,7 +168,7 @@ impl Textures {
     /// than RGB565 is known to be from its registration on.
     pub fn opaque(&self, res: &dyn RenderResources, handle: i32) -> bool {
         res.texture(handle)
-            .is_some_and(|view| view.psm == spec::psm::PSM_5650)
+            .is_some_and(|view| view.format == spec::tex_format::BGR565)
             || res.texture_revision(handle).is_some_and(|revision| {
                 self.cache
                     .get(TextureKey { handle, revision })
@@ -213,9 +213,9 @@ fn remember(memo: &mut Vec<TextureKey>, key: TextureKey) {
 }
 
 fn portable_layout(view: &TexView<'_>) -> bool {
-    match view.psm {
-        spec::psm::PSM_5650 | spec::psm::PSM_4444 | spec::psm::PSM_8888 => true,
-        spec::psm::PSM_T8 => view.palette.is_some(),
+    match view.format {
+        spec::tex_format::BGR565 | spec::tex_format::ABGR4444 | spec::tex_format::RGBA8 => true,
+        spec::tex_format::INDEXED8 => view.palette.is_some(),
         _ => false,
     }
 }
@@ -224,21 +224,21 @@ fn classify(view: &TexView<'_>) -> bool {
     let count = view.w as usize * view.h as usize;
     let white_or_clear =
         |r: u8, g: u8, b: u8, a: u8| (r == 255 && g == 255 && b == 255) || (!view.linear && a == 0);
-    match view.psm {
-        spec::psm::PSM_8888 => view.pixels.get(..count * 4).is_some_and(|pixels| {
+    match view.format {
+        spec::tex_format::RGBA8 => view.pixels.get(..count * 4).is_some_and(|pixels| {
             pixels
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .all(|p| white_or_clear(p[0], p[1], p[2], p[3]))
         }),
-        spec::psm::PSM_4444 => view.pixels.get(..count * 2).is_some_and(|pixels| {
+        spec::tex_format::ABGR4444 => view.pixels.get(..count * 2).is_some_and(|pixels| {
             pixels.as_chunks::<2>().0.iter().all(|p| {
                 let pixel = u16::from_le_bytes([p[0], p[1]]);
                 pixel & 0x0fff == 0x0fff || (!view.linear && pixel >> 12 == 0)
             })
         }),
-        spec::psm::PSM_T8 => {
+        spec::tex_format::INDEXED8 => {
             let Some(palette) = view.palette else {
                 return false;
             };

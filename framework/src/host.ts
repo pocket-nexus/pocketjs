@@ -65,8 +65,8 @@ export interface HostOps {
   setText(id: number, str: string): void;
   /** Solid universal calls this on reactive text updates. */
   replaceText(id: number, str: string): void;
-  /** pow2 dims ≤ 512; psm: spec PSM. Returns a texture handle. */
-  uploadTexture(buf: Uint8Array, w: number, h: number, psm: number): number;
+  /** pow2 dims ≤ 512; format: spec TEX_FORMAT. Returns a texture handle. */
+  uploadTexture(buf: Uint8Array, w: number, h: number, format: number): number;
   /** texHandle < 0 clears the image (handles are 0-based: 0 is a real one). */
   setImage(id: number, texHandle: number): void;
   /**
@@ -186,7 +186,7 @@ export interface HostOps {
    *  draw nothing — handles are generation-tagged, spec TEX_SLOT_BITS). */
   freeTexture?(handle: number): void;
   /** Upload a self-contained IMG entry blob (framework/compiler/pak.ts layout, incl.
-   *  PSM_T8 palette + RLE/filter flags). → handle or -1. */
+   *  INDEXED8 palette + RLE/filter flags). → handle or -1. */
   uploadImgEntry?(blob: Uint8Array): number;
 
   // -- host service channel + video plane (spec ops 30..37). Optional: only

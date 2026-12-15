@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createWasmUi, createWasmUiSync, contactFacts } from "../platforms/web/wasm-ops.js";
 import { POCKET_BINDING_GENERATION } from "../engine/guest-web/src/generated-ui.js";
-import { PROP, abgr } from "../contracts/spec/spec.ts";
+import { PROP, TEX_FORMAT, abgr } from "../contracts/spec/spec.ts";
 
 const module = WebAssembly.compile(await Bun.file(new URL("../platforms/web/pocketjs.wasm",import.meta.url)).arrayBuffer());
 const make = async (options = {}) => createWasmUi(await module,{width:32,height:24,...options});
@@ -65,7 +65,7 @@ test("guest callbacks cannot reenter lifecycle and failed frames retain shutdown
 test("canonical generated argument transport survives allocation growth and copies byte results",async()=>{
   const wasm=await make();const n=wasm.ops.createNode(1);wasm.ops.setText(n,"😀a\ud800");expect(wasm.inspectNode(n)?.text).toBe("😀a���");
   const source=new Uint8Array(wasm.exports.memory.buffer,0,4);const saved=source.slice();
-  const texture=wasm.ops.uploadTexture(source,1,1,3);expect(texture).toBeGreaterThanOrEqual(0);expect(new Uint8Array(wasm.exports.memory.buffer,0,4)).toEqual(saved);
+  const texture=wasm.ops.uploadTexture(source,1,1,TEX_FORMAT.RGBA8);expect(texture).toBeGreaterThanOrEqual(0);expect(new Uint8Array(wasm.exports.memory.buffer,0,4)).toEqual(saved);
   wasm.dispose();
 });
 

@@ -338,7 +338,7 @@ impl RenderResources for Resources {
             pixels: &self.pixels,
             w: 1,
             h: 1,
-            psm: pocket_spec::psm::PSM_8888,
+            format: pocket_spec::tex_format::RGBA8,
             palette: None,
             linear: false,
         })

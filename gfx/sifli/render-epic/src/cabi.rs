@@ -403,7 +403,7 @@ impl Executor for COps {
     unsafe fn register_texture(&mut self, source: &TextureSource<'_>) -> Result<u32, ExecError> {
         let (kind, format) = match source.format {
             TextureFormat::Native(format) => (TEXTURE_NATIVE, format as u32),
-            TextureFormat::Portable(psm) => (TEXTURE_PORTABLE, psm),
+            TextureFormat::Portable(format) => (TEXTURE_PORTABLE, format),
         };
         let texture = EpicTexture {
             struct_size: size_of::<EpicTexture>(),

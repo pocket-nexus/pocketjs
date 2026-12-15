@@ -108,8 +108,8 @@ typedef struct {
 #define POCKET_EPIC_L8 2u
 #define POCKET_EPIC_RGB888 3u
 
-/* Portable textures keep the PocketJS PSM code in `format`; PSM_T8 carries
- * a 1024-byte RGBA palette. Registration cleans the storage from the CPU
+/* Portable textures keep the PocketJS `POCKET_TEX_FORMAT_*` code in `format`;
+ * `POCKET_TEX_FORMAT_INDEXED8` carries a 1024-byte RGBA palette. Registration cleans the storage from the CPU
  * cache and reads nothing after it returns; a command that references the
  * id reads the storage when it executes, and the renderer keeps it valid and
  * unchanged until that command completed. */

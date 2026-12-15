@@ -164,7 +164,7 @@ fn gpu_drawlist_composition_and_resource_lifecycle() {
             &expected,
             1,
         );
-        let handle = ui.upload_texture(&[64, 128, 192, 255], 1, 1, spec::psm::PSM_8888);
+        let handle = ui.upload_texture(&[64, 128, 192, 255], 1, 1, spec::tex_format::RGBA8);
         let one = 1.0f32.to_bits();
         let w = [
             op::TEX_TRI,
@@ -200,12 +200,12 @@ fn gpu_drawlist_composition_and_resource_lifecycle() {
         );
         ui.free_texture(handle);
         // Every image format, then a freed handle followed by a solid rectangle.
-        for (psm, data) in [
-            (spec::psm::PSM_8888, vec![32, 64, 128, 128]),
-            (spec::psm::PSM_5650, vec![0x1f, 0x78]),
-            (spec::psm::PSM_4444, vec![0x84, 0x8c]),
+        for (format, data) in [
+            (spec::tex_format::RGBA8, vec![32, 64, 128, 128]),
+            (spec::tex_format::BGR565, vec![0x1f, 0x78]),
+            (spec::tex_format::ABGR4444, vec![0x84, 0x8c]),
         ] {
-            let handle = ui.upload_texture(&data, 1, 1, psm);
+            let handle = ui.upload_texture(&data, 1, 1, format);
             assert!(handle >= 0);
             let w = image(handle, 0, 0, 16, 16);
             pocket_raster::render_scaled(&ui, &w, &mut expected, scale);
@@ -228,7 +228,7 @@ fn gpu_drawlist_composition_and_resource_lifecycle() {
         palette[..4].copy_from_slice(&[64, 128, 192, 255]);
         let mut t8 = palette.clone();
         t8.push(0);
-        let handle = ui.upload_texture(&t8, 1, 1, spec::psm::PSM_T8);
+        let handle = ui.upload_texture(&t8, 1, 1, spec::tex_format::INDEXED8);
         let w = image(handle, 0, 0, 16, 16);
         for color in [[64, 128, 192, 255], [192, 32, 64, 255]] {
             palette[..4].copy_from_slice(&color);

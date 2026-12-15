@@ -15,10 +15,6 @@
 /* Host overlays carry flat geometry only: a scrim and an indicator. */
 #define OVERLAY_VERTICES 4096u
 #define OVERLAY_COMMANDS 256u
-#define PSM_5650 0u
-#define PSM_4444 2u
-#define PSM_8888 3u
-#define PSM_T8 5u
 #define HAS(p, type, field)                                                    \
   ((p) && (p)->struct_size >= offsetof(type, field) + sizeof((p)->field))
 #define READ_RECORD(dst, src, type, field)                                     \
@@ -147,8 +143,8 @@ static void fetch_texel(const pocket_texture_view *source, uint32_t x,
                         uint32_t y, uint8_t *out) {
   size_t index = (size_t)y * source->width + x;
   out[0] = out[1] = out[2] = out[3] = 0;
-  switch (source->psm) {
-  case PSM_5650: {
+  switch (source->format) {
+  case POCKET_TEX_FORMAT_BGR565: {
     if ((index + 1) * 2 > source->byte_length)
       return;
     uint32_t pixel = (uint32_t)source->pixels[index * 2] |
@@ -162,7 +158,7 @@ static void fetch_texel(const pocket_texture_view *source, uint32_t x,
     out[3] = 255;
     return;
   }
-  case PSM_4444: {
+  case POCKET_TEX_FORMAT_ABGR4444: {
     if ((index + 1) * 2 > source->byte_length)
       return;
     uint32_t pixel = (uint32_t)source->pixels[index * 2] |
@@ -173,13 +169,13 @@ static void fetch_texel(const pocket_texture_view *source, uint32_t x,
     out[3] = (uint8_t)(((pixel >> 12) & 0x0fu) * 17u);
     return;
   }
-  case PSM_8888: {
+  case POCKET_TEX_FORMAT_RGBA8: {
     if ((index + 1) * 4 > source->byte_length)
       return;
     memcpy(out, source->pixels + index * 4, 4);
     return;
   }
-  case PSM_T8: {
+  case POCKET_TEX_FORMAT_INDEXED8: {
     if (index + 1 > source->byte_length || source->palette_byte_length < 1024)
       return;
     memcpy(out, source->palette + (size_t)source->pixels[index] * 4, 4);
@@ -404,14 +400,16 @@ static int32_t image_texture(Build *b, int32_t handle, C3D_Tex **out, float *us,
       !source.width || !source.height || source.width > 1024 ||
       source.height > 1024 || !source.pixels)
     return POCKET_STATUS_INVALID;
-  size_t pixel_bytes = source.psm == PSM_8888 ? 4
-                       : source.psm == PSM_T8 ? 1
-                                              : 2;
-  if (source.psm != PSM_8888 && source.psm != PSM_T8 &&
-      source.psm != PSM_5650 && source.psm != PSM_4444)
+  size_t pixel_bytes = source.format == POCKET_TEX_FORMAT_RGBA8      ? 4
+                       : source.format == POCKET_TEX_FORMAT_INDEXED8 ? 1
+                                                                     : 2;
+  if (source.format != POCKET_TEX_FORMAT_RGBA8 &&
+      source.format != POCKET_TEX_FORMAT_INDEXED8 &&
+      source.format != POCKET_TEX_FORMAT_BGR565 &&
+      source.format != POCKET_TEX_FORMAT_ABGR4444)
     return POCKET_STATUS_UNSUPPORTED;
   if (source.byte_length < (size_t)source.width * source.height * pixel_bytes ||
-      (source.psm == PSM_T8 &&
+      (source.format == POCKET_TEX_FORMAT_INDEXED8 &&
        (!source.palette || source.palette_byte_length < 1024)))
     return POCKET_STATUS_INVALID;
   uint32_t w = next_power_of_two(source.width),

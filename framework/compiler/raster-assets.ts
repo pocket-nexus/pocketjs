@@ -9,7 +9,7 @@
 // format and sampling; both builds encode the result as one IMG entry.
 
 import { existsSync, readFileSync } from "node:fs";
-import { IMG_FLAG_LINEAR, PSM } from "../../contracts/spec/spec.ts";
+import { IMG_FLAG_LINEAR, resolveTexFormatName, type TexFormatName } from "../../contracts/spec/spec.ts";
 import { bakeSvg } from "./bake-svg.ts";
 import { decodePng, encodeImageEntry, type DecodedImage } from "./pak.ts";
 
@@ -61,17 +61,25 @@ export interface RasterInputs {
   optional(path: string): void;
 }
 
-/** One `images.json` entry: `psm` is a spec PSM code (default PSM_8888),
- *  `linear` requests bilinear sampling (IMG_FLAG_LINEAR). */
+/** One `images.json` entry: `format` selects `"rgba8" | "rgba4" | "rgb565" | "indexed8"`
+ *  (default `"rgba8"`), `linear` requests bilinear sampling (IMG_FLAG_LINEAR). */
 export interface ImageMeta {
   linear?: boolean;
-  psm?: number;
+  format?: TexFormatName;
 }
 
 /** Read `images.json` at `path`; an absent file maps no image. */
 export function readImageManifest(path: string, inputs: RasterInputs): Record<string, ImageMeta> {
   inputs.optional(path);
-  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, ImageMeta>) : {};
+  if (!existsSync(path)) return {};
+  const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, ImageMeta & Record<string, unknown>>;
+  for (const [name, entry] of Object.entries(manifest)) {
+    if (entry && Object.hasOwn(entry, "psm")) {
+      throw new Error(`images.json (${name}): "psm" has been replaced by "format" ("rgba8" | "rgba4" | "rgb565" | "indexed8")`);
+    }
+    resolveTexFormatName(entry?.format, `images.json (${name})`);
+  }
+  return manifest;
 }
 
 export interface RasterImage {
@@ -100,5 +108,5 @@ export function loadRasterImage(path: string, rasterDensity: number, inputs: Ras
  *  sampling. Throws for a size the core rejects (not power-of-two, or above
  *  TEX_MAX_DIM). */
 export function encodeStaticImage(image: DecodedImage, meta: ImageMeta | undefined): Uint8Array {
-  return encodeImageEntry(image, meta?.psm ?? PSM.PSM_8888, meta?.linear ? IMG_FLAG_LINEAR : 0);
+  return encodeImageEntry(image, resolveTexFormatName(meta?.format, "images.json"), meta?.linear ? IMG_FLAG_LINEAR : 0);
 }

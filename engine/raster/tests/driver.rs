@@ -4,7 +4,7 @@ use pocket_drivers::{
     RenderResources, Renderer, Surface, Synchronization, Target, TargetOwnership, TexView,
 };
 use pocket_raster::{render_operation, render_surface, render_surface_regions, RasterRenderer};
-use pocket_spec::{draw_op, psm};
+use pocket_spec::{draw_op, tex_format};
 
 struct Resources {
     width: f32,
@@ -32,7 +32,7 @@ impl RenderResources for Resources {
             ],
             w: 2,
             h: 2,
-            psm: psm::PSM_8888,
+            format: tex_format::RGBA8,
             palette: None,
             linear: handle == 0,
         })
@@ -509,7 +509,7 @@ fn invalid_resource_views_return_errors_at_both_public_entrypoints() {
         pixels: &[255; 16],
         w: 2,
         h: 2,
-        psm: psm::PSM_8888,
+        format: tex_format::RGBA8,
         palette: None,
         linear: false,
     };
@@ -521,27 +521,27 @@ fn invalid_resource_views_return_errors_at_both_public_entrypoints() {
             ..texture
         },
         TexView {
-            psm: psm::PSM_5650,
+            format: tex_format::BGR565,
             pixels: &[255; 7],
             ..texture
         },
         TexView {
-            psm: psm::PSM_4444,
+            format: tex_format::ABGR4444,
             pixels: &[255; 7],
             ..texture
         },
         TexView {
-            psm: psm::PSM_T8,
+            format: tex_format::INDEXED8,
             palette: None,
             ..texture
         },
         TexView {
-            psm: psm::PSM_T8,
+            format: tex_format::INDEXED8,
             palette: Some(&[255; 1023]),
             ..texture
         },
         TexView {
-            psm: psm::PSM_T8,
+            format: tex_format::INDEXED8,
             palette: Some(&[255; 1024]),
             pixels: &[255; 3],
             ..texture
@@ -677,7 +677,7 @@ fn each_operation_draws_from_the_same_resource_view_that_was_validated() {
                 pixels: if calls == 0 { &[255; 16] } else { &[] },
                 w: 2,
                 h: 2,
-                psm: psm::PSM_8888,
+                format: tex_format::RGBA8,
                 palette: None,
                 linear: false,
             })

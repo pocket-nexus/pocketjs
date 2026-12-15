@@ -104,7 +104,6 @@ import {
   OP,
   PROP,
   PROP_VALUE_KIND,
-  PSM,
   ROOT_ID,
   SCREEN_H,
   SCREEN_W,
@@ -121,6 +120,7 @@ import {
   STYLE_VARIANT_FOCUS,
   STYLE_VARIANT_HOVER,
   STYLE_VERSION,
+  TEX_FORMAT,
   STREAM_ARING_MAGIC,
   STREAM_ARING_OFF,
   STREAM_CHUNK_HEADER_SIZE,
@@ -349,13 +349,13 @@ export function generateRust(): string {
     put("");
   }
 
-  // --- psm --------------------------------------------------------------------
-  put("/// PSM texture pixel formats — MUST equal rust-psp TexturePixelFormat");
-  put("/// (sceGuTexMode arg; verified against rust-psp/psp/src/sys/gu.rs).");
-  put("/// PSM_T8 (CLUT8) uploads as: 1024-byte palette (256 x u32 ABGR), then");
+  // --- tex_format -------------------------------------------------------------
+  put("/// Portable texture pixel formats (little-endian storage; channel order");
+  put("/// preserves zero-copy PSP GE DMA while naming bit order explicitly).");
+  put("/// `INDEXED8` uploads as: 1024-byte palette (256 x RGBA8), then");
   put("/// w*h index bytes.");
-  put("pub mod psm {");
-  for (const [name, v] of Object.entries(PSM)) {
+  put("pub mod tex_format {");
+  for (const [name, v] of Object.entries(TEX_FORMAT)) {
     put(`    pub const ${name}: u32 = ${v};`);
   }
   put("}");

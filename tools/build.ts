@@ -49,7 +49,7 @@ import { buildWorker } from "./build-worker.ts";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve as resolvePath, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PSM } from "../contracts/spec/spec.ts";
+import { resolveTexFormatName, type TexFormatName } from "../contracts/spec/spec.ts";
 import {
   FRAMEWORKS,
   frameworkVariantPath,
@@ -472,18 +472,27 @@ interface SpriteMeta {
   rows: number;
   frames: number;
   step: number;
-  /** spec PSM (default 8888); set 2 (PSM_4444) to halve atlas texmem on PSP. */
-  psm?: number;
+  /** `"rgba8"` (default), `"rgba4"` (16-bit translucent), or `"rgb565"` (16-bit opaque). */
+  format?: Exclude<TexFormatName, "indexed8">;
 }
 const spriteManifestPath = join(appDir, "sprites.json");
 buildInputs.optional(spriteManifestPath);
 const spriteMeta: Record<string, SpriteMeta> = existsSync(spriteManifestPath)
   ? (JSON.parse(await Bun.file(spriteManifestPath).text()) as Record<string, SpriteMeta>)
   : {};
+for (const [name, entry] of Object.entries(spriteMeta as Record<string, SpriteMeta & Record<string, unknown>>)) {
+  if (entry && Object.hasOwn(entry, "psm")) {
+    throw new Error(`sprites.json (${name}): "psm" has been replaced by "format" ("rgba8" | "rgba4" | "rgb565")`);
+  }
+  if ((entry?.format as string | undefined) === "indexed8") {
+    throw new Error(`sprites.json (${name}): sprite atlases do not support "indexed8"`);
+  }
+  resolveTexFormatName(entry?.format, `sprites.json (${name})`);
+}
 // Optional per-app static-image meta: <appDir>/images.json maps an asset
-// name to { linear?, psm? }. `linear` bakes IMG_FLAG_LINEAR so the core
-// samples it bilinearly (rotated or scaled art); psm 2
-// selects PSM_4444, psm 5 an 8-bit palette (PSM_T8). Absent file or name = PSM_8888, nearest sampling.
+// name to { linear?, format? }. `linear` bakes IMG_FLAG_LINEAR so the core
+// samples it bilinearly (rotated or scaled art); `format` selects `"rgba8"`,
+// `"rgba4"`, `"rgb565"`, or `"indexed8"`. Absent file or name = `"rgba8"`, nearest sampling.
 const imageMeta = readImageManifest(join(appDir, "images.json"), buildInputs);
 const imageNames = classStrings.filter((s) => /^[\w./-]+\.(?:png|svg)$/i.test(s));
 for (const name of imageNames) {
@@ -529,10 +538,10 @@ for (const name of imageNames) {
           frameStep: sp.step,
           rgba: img.rgba,
         },
-        sp.psm ?? PSM.PSM_8888,
+        resolveTexFormatName(sp.format, `sprites.json (${name})`),
       ),
     });
-    console.log(`  sprite: ${name} (${sp.frames} frames, ${sp.cols} cols, step ${sp.step}, psm ${sp.psm ?? PSM.PSM_8888})`);
+    console.log(`  sprite: ${name} (${sp.frames} frames, ${sp.cols} cols, step ${sp.step}, format ${sp.format ?? "rgba8"})`);
   } else {
     const meta = imageMeta[name];
     blobs.push({

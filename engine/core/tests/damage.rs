@@ -239,7 +239,7 @@ fn core_resource_revision_invalidates_unchanged_drawlists() {
         .unwrap()
         .is_empty());
 
-    assert!(ui.upload_texture(&[0xff, 0xff, 0xff, 0xff], 1, 1, spec::psm::PSM_8888,) >= 0);
+    assert!(ui.upload_texture(&[0xff, 0xff, 0xff, 0xff], 1, 1, spec::tex_format::RGBA8,) >= 0);
     assert!(tracker
         .prepare(&ui, &[], target(4, 2, 1))
         .unwrap()

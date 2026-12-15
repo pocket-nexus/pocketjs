@@ -5,7 +5,7 @@ import { beforeEach, expect, test } from "bun:test";
 import {
   ANALOG_CENTER,
   BTN,
-  PSM,
+  TEX_FORMAT,
   TILESET_ABSENT,
   TILESET_DIR_ENTRY_SIZE,
   TILESET_FLAG_LINEAR,
@@ -69,7 +69,7 @@ interface Upload {
   buf: Uint8Array;
   w: number;
   h: number;
-  psm: number;
+  format: number;
 }
 
 let uploads: Upload[];
@@ -87,8 +87,8 @@ function mockHost(withImgEntry: boolean): Host {
     setProp: () => {},
     setText: () => {},
     replaceText: () => {},
-    uploadTexture: (buf: Uint8Array, w: number, h: number, psm: number) => {
-      uploads.push({ buf: buf.slice(), w, h, psm });
+    uploadTexture: (buf: Uint8Array, w: number, h: number, format: number) => {
+      uploads.push({ buf: buf.slice(), w, h, format });
       return uploads.length - 1;
     },
     setImage: () => {},
@@ -106,7 +106,7 @@ function mockHost(withImgEntry: boolean): Host {
               buf: blob.slice(8),
               w: dv.getUint16(0, true),
               h: dv.getUint16(2, true),
-              psm: blob[4],
+              format: blob[4],
             });
             return uploads.length - 1;
           },
@@ -131,7 +131,7 @@ beforeEach(() => {
 // TILESET fallback path
 // ---------------------------------------------------------------------------
 
-test("JS fallback decodes an RLE tile and uploads raw PSM_T8", () => {
+test("JS fallback decodes an RLE tile and uploads raw INDEXED8", () => {
   installHost(mockHost(false));
   const { blob, indices } = buildTileset();
   installPak(blob);
@@ -139,7 +139,7 @@ test("JS fallback decodes an RLE tile and uploads raw PSM_T8", () => {
   expect(handle).toBe(0);
   expect(uploads).toHaveLength(1);
   const up = uploads[0];
-  expect(up.psm).toBe(PSM.PSM_T8);
+  expect(up.format).toBe(TEX_FORMAT.INDEXED8);
   expect(up.w).toBe(TILE_W);
   expect(up.h).toBe(TILE_H);
   expect(up.buf.length).toBe(1024 + TILE_W * TILE_H);
@@ -154,7 +154,7 @@ test("JS fallback prefers uploadImgEntry and carries the linear flag", () => {
   installPak(blob);
   const handle = loadTileTexture("ui:tile.test.0", 0);
   expect(handle).toBe(0);
-  expect(uploads[0].psm).toBe(PSM.PSM_T8);
+  expect(uploads[0].format).toBe(TEX_FORMAT.INDEXED8);
 });
 
 test("solid and absent tiles return -1 without uploading", () => {

@@ -88,6 +88,11 @@ export async function runOutOfTreeRust(options: {
       const file = join(consumer, "tests/consumer.rs");
       writeFileSync(file, readFileSync(file, "utf8").replaceAll("pocket_spec::BINDING_GENERATION", "1"));
     }
+    if (!/pub mod tex_format\b/.test(bindingSpec)) {
+      // Before tex_format replaced psm, RGBA8 lived under pocket_spec::psm.
+      const file = join(consumer, "tests/consumer.rs");
+      writeFileSync(file, readFileSync(file, "utf8").replaceAll("pocket_spec::tex_format::RGBA8", "pocket_spec::psm::PSM_8888"));
+    }
     if (packageVersion !== "bundle") {
       copyFileSync(join(consumer, `consumer-v${packageVersion}.rs.in`), join(consumer, "tests/consumer.rs"));
       mkdirSync(join(consumer, "corpus"), { recursive: true });

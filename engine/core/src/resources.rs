@@ -44,11 +44,11 @@ mod tests {
     #[test]
     fn individual_texture_revisions_survive_unrelated_resource_mutations() {
         let mut ui = Ui::new();
-        let first = ui.upload_texture(&[255; 4], 1, 1, crate::spec::psm::PSM_8888);
+        let first = ui.upload_texture(&[255; 4], 1, 1, crate::spec::tex_format::RGBA8);
         assert!(first >= 0);
         let first_revision = RenderResources::texture_revision(&ui, first).unwrap();
         let global_revision = RenderResources::raster_revision(&ui);
-        let second = ui.upload_texture(&[0; 4], 1, 1, crate::spec::psm::PSM_8888);
+        let second = ui.upload_texture(&[0; 4], 1, 1, crate::spec::tex_format::RGBA8);
         assert!(second >= 0);
         assert_ne!(RenderResources::raster_revision(&ui), global_revision);
         assert_eq!(

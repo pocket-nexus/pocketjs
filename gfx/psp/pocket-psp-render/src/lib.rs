@@ -83,7 +83,7 @@ pub struct TextureBinding {
     /// Row pitch in texels. GE requires at least 16 bytes per row, including
     /// textures whose logical width is smaller than that hardware minimum.
     pub buffer_width: u32,
-    pub psm: u32,
+    pub format: u32,
     pub linear: bool,
 }
 /// Native operations confined to one GE context and owning thread.

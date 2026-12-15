@@ -15,14 +15,14 @@ fn view<'a>(
     pixels: &'a [u8],
     width: u32,
     height: u32,
-    psm: u32,
+    format: u32,
     palette: Option<&'a [u8]>,
 ) -> TexView<'a> {
     TexView {
         pixels,
         w: width,
         h: height,
-        psm,
+        format,
         palette,
         linear: false,
     }
@@ -99,34 +99,34 @@ fn mixed_quads_and_triangles_preserve_painter_order_and_corner_colors() {
 }
 
 #[test]
-fn psm_fixtures_expand_to_rgba_and_reject_short_input() {
-    let psm5650 = [
+fn tex_format_fixtures_expand_to_rgba_and_reject_short_input() {
+    let bgr565 = [
         0x1f, 0x00, // red
         0xe0, 0x07, // green
         0x00, 0xf8, // blue
     ];
     assert_eq!(
-        texture_rgba(view(&psm5650, 3, 1, spec::psm::PSM_5650, None)),
+        texture_rgba(view(&bgr565, 3, 1, spec::tex_format::BGR565, None)),
         Some(vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,]),
     );
 
     assert_eq!(
-        texture_rgba(view(&[0x21, 0x43], 1, 1, spec::psm::PSM_4444, None)),
+        texture_rgba(view(&[0x21, 0x43], 1, 1, spec::tex_format::ABGR4444, None)),
         Some(vec![17, 34, 51, 68]),
     );
     assert_eq!(
-        texture_rgba(view(&[1, 2, 3, 4], 1, 1, spec::psm::PSM_8888, None)),
+        texture_rgba(view(&[1, 2, 3, 4], 1, 1, spec::tex_format::RGBA8, None)),
         Some(vec![1, 2, 3, 4]),
     );
 
     let mut palette = vec![0u8; 1024];
     palette[8..12].copy_from_slice(&[9, 8, 7, 6]);
     assert_eq!(
-        texture_rgba(view(&[2], 1, 1, spec::psm::PSM_T8, Some(&palette),)),
+        texture_rgba(view(&[2], 1, 1, spec::tex_format::INDEXED8, Some(&palette),)),
         Some(vec![9, 8, 7, 6]),
     );
     assert_eq!(
-        texture_rgba(view(&[1, 2, 3], 1, 1, spec::psm::PSM_8888, None)),
+        texture_rgba(view(&[1, 2, 3], 1, 1, spec::tex_format::RGBA8, None)),
         None,
     );
 }
@@ -203,15 +203,15 @@ fn indexed_coverage_optimization_rejects_colored_or_short_palettes() {
     palette[3] = 0;
     palette[7] = 73;
     assert_eq!(
-        coverage_luminance_alpha(view(&[0, 1], 2, 1, spec::psm::PSM_T8, Some(&palette))),
+        coverage_luminance_alpha(view(&[0, 1], 2, 1, spec::tex_format::INDEXED8, Some(&palette))),
         Some(vec![255, 0, 255, 73])
     );
     assert!(
-        coverage_luminance_alpha(view(&[0], 2, 1, spec::psm::PSM_T8, Some(&palette))).is_none()
+        coverage_luminance_alpha(view(&[0], 2, 1, spec::tex_format::INDEXED8, Some(&palette))).is_none()
     );
     palette[0] = 0;
     assert!(
-        coverage_luminance_alpha(view(&[0, 1], 2, 1, spec::psm::PSM_T8, Some(&palette))).is_none()
+        coverage_luminance_alpha(view(&[0, 1], 2, 1, spec::tex_format::INDEXED8, Some(&palette))).is_none()
     );
 }
 
@@ -463,7 +463,7 @@ impl RenderResources for Resources {
     }
     fn texture(&self, handle: i32) -> Option<TexView<'_>> {
         self.queried.set(self.queried.get() + 1);
-        (handle == 7).then(|| view(&self.pixels, 2, 2, spec::psm::PSM_8888, None))
+        (handle == 7).then(|| view(&self.pixels, 2, 2, spec::tex_format::RGBA8, None))
     }
     fn texture_revision(&self, _: i32) -> Option<u64> {
         Some(self.revision)
@@ -716,7 +716,7 @@ fn context_loss_is_terminal_and_never_calls_dead_gl() {
 }
 #[test]
 fn malformed_texture_storage_is_rejected_before_allocation() {
-    assert!(texture_rgba(view(&[], u32::MAX, u32::MAX, spec::psm::PSM_8888, None)).is_none());
+    assert!(texture_rgba(view(&[], u32::MAX, u32::MAX, spec::tex_format::RGBA8, None)).is_none());
     assert!(white_patch(&[], u32::MAX, u32::MAX, 4).is_none());
     let mut renderer = fresh();
     let mut target = config();

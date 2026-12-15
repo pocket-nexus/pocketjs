@@ -560,12 +560,12 @@ static size_t bytes_per_pixel(uint32_t kind, uint32_t format, bool *palette) {
   if (kind != POCKET_EPIC_TEXTURE_PORTABLE || !g_epic.vglite)
     return 0;
   switch (format) {
-  case EPIC_PSM_5650:
-  case EPIC_PSM_4444:
+  case POCKET_TEX_FORMAT_BGR565:
+  case POCKET_TEX_FORMAT_ABGR4444:
     return 2;
-  case EPIC_PSM_8888:
+  case POCKET_TEX_FORMAT_RGBA8:
     return 4;
-  case EPIC_PSM_T8:
+  case POCKET_TEX_FORMAT_INDEXED8:
     *palette = true;
     return 1;
   default:

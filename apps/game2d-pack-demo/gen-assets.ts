@@ -13,7 +13,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeImageEntry } from "../../framework/compiler/pak.ts";
-import { IMG_FLAG_RLE, PSM, packbitsEncode } from "../../contracts/spec/spec.ts";
+import { IMG_FLAG_RLE, TEX_FORMAT, packbitsEncode } from "../../contracts/spec/spec.ts";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA = join(ROOT, "gen/data/demo");
@@ -25,8 +25,8 @@ mkdirSync(MEDIA, { recursive: true });
 
 type Rgba = [number, number, number, number];
 
-/** T8 IMG entry: header, 1024-byte palette, index stream (PackBits when asked). */
-function t8Entry(w: number, h: number, palette: Rgba[], index: (x: number, y: number) => number, rle: boolean): Uint8Array {
+/** INDEXED8 IMG entry: header, 1024-byte palette, index stream (PackBits when asked). */
+function indexed8Entry(w: number, h: number, palette: Rgba[], index: (x: number, y: number) => number, rle: boolean): Uint8Array {
   const pixels = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) pixels[y * w + x] = index(x, y);
   const stream = rle ? packbitsEncode(pixels) : pixels;
@@ -34,17 +34,17 @@ function t8Entry(w: number, h: number, palette: Rgba[], index: (x: number, y: nu
   const view = new DataView(out.buffer);
   view.setUint16(0, w, true);
   view.setUint16(2, h, true);
-  out[4] = PSM.PSM_T8;
+  out[4] = TEX_FORMAT.INDEXED8;
   out[5] = rle ? IMG_FLAG_RLE : 0;
   palette.forEach((c, i) => out.set(c, 8 + i * 4));
   out.set(stream, 8 + 1024);
   return out;
 }
 
-function rgbaEntry(w: number, h: number, psm: number, pixel: (x: number, y: number) => Rgba): Uint8Array {
+function rgbaEntry(w: number, h: number, format: number, pixel: (x: number, y: number) => Rgba): Uint8Array {
   const rgba = new Uint8Array(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.set(pixel(x, y), (y * w + x) * 4);
-  return encodeImageEntry({ width: w, height: h, rgba }, psm);
+  return encodeImageEntry({ width: w, height: h, rgba }, format);
 }
 
 const QUADRANTS: Rgba[] = [
@@ -72,24 +72,24 @@ const hash = (x: number, y: number) => {
 };
 
 const entries: { name: string; bytes: Uint8Array }[] = [
-  // T8 + RLE, the shape a game's tiles take.
-  { name: "256 T8 RLE", bytes: t8Entry(256, 256, QUADRANTS, (x, y) => quadrantIndex(x, y, 256), true) },
-  // T8 without RLE: pixel stream passed through.
-  { name: "128 T8 raw", bytes: t8Entry(128, 128, QUADRANTS, (x, y) => quadrantIndex(128 - 1 - x, y, 128), false) },
+  // INDEXED8 + RLE, the shape a game's tiles take.
+  { name: "256 T8 RLE", bytes: indexed8Entry(256, 256, QUADRANTS, (x, y) => quadrantIndex(x, y, 256), true) },
+  // INDEXED8 without RLE: pixel stream passed through.
+  { name: "128 T8 raw", bytes: indexed8Entry(128, 128, QUADRANTS, (x, y) => quadrantIndex(128 - 1 - x, y, 128), false) },
   // A palette gradient in vertical bands.
-  { name: "64 T8 ramp", bytes: t8Entry(64, 64, ramp256, (x) => (x * 4) & 255, true) },
+  { name: "64 T8 ramp", bytes: indexed8Entry(64, 64, ramp256, (x) => (x * 4) & 255, true) },
   // 262 KB, over the 128 KB the svc mailbox path refuses.
   {
     name: "256 8888",
-    bytes: rgbaEntry(256, 256, PSM.PSM_8888, (x, y) => [x, y, 255 - x, 255]),
+    bytes: rgbaEntry(256, 256, TEX_FORMAT.RGBA8, (x, y) => [x, y, 255 - x, 255]),
   },
   // 16-bit.
   {
     name: "128 5650",
-    bytes: rgbaEntry(128, 128, PSM.PSM_5650, (x, y) => (((x >> 4) + (y >> 4)) & 1 ? [250, 130, 30, 255] : [30, 40, 90, 255])),
+    bytes: rgbaEntry(128, 128, TEX_FORMAT.BGR565, (x, y) => (((x >> 4) + (y >> 4)) & 1 ? [250, 130, 30, 255] : [30, 40, 90, 255])),
   },
-  // 263 KB of noise: incompressible, the slowest decode a T8 entry can ask for.
-  { name: "512 T8 noise", bytes: t8Entry(512, 512, ramp256, (x, y) => hash(x, y), true) },
+  // 263 KB of noise: incompressible, the slowest decode an INDEXED8 entry can ask for.
+  { name: "512 T8 noise", bytes: indexed8Entry(512, 512, ramp256, (x, y) => hash(x, y), true) },
 ];
 
 // Index: u32 magic "PTIL", u32 count, then (u32 offset, u32 length) per entry. Entries 64-aligned.

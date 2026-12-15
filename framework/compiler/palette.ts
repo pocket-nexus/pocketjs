@@ -1,5 +1,5 @@
-// framework/compiler/palette.ts — reduce an RGBA image to 256 colors for a
-// PSM_T8 IMG entry. Deterministic; exact when the image has at most 256 colors.
+// framework/compiler/palette.ts — reduce an RGBA image to 256 colors for an
+// INDEXED8 IMG entry. Deterministic; exact when the image has at most 256 colors.
 
 export interface IndexedImage {
   /** 256 RGBA entries. */

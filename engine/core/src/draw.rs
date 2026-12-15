@@ -614,7 +614,7 @@ pub(crate) fn glyph_page(
                 byte_len,
                 w: width,
                 h: height,
-                psm: spec::psm::PSM_T8,
+                format: spec::tex_format::INDEXED8,
                 palette: Some(palette),
                 linear: true,
                 revision: 0,
@@ -716,7 +716,7 @@ impl PaintCache {
 
 /// Get (or bake + upload) the AA disc texture for logical `r_px`. The disc is
 /// a density-scaled 2r x 2r circle, supersampled 4x4, white RGB with coverage alpha
-/// (PSM_8888), padded to pow2 — corners sample their quadrant and modulate
+/// (RGBA8), padded to pow2 — corners sample their quadrant and modulate
 /// by the fill color, which matches the old span math's scale_alpha exactly
 /// up to AA rounding.
 fn disc_texture(
@@ -793,7 +793,7 @@ fn disc_texture(
             byte_len,
             w: dim,
             h: dim,
-            psm: spec::psm::PSM_8888,
+            format: spec::tex_format::RGBA8,
             palette: None,
             // Linear: GL hosts sample the AA coverage smoothly under the
             // fixed-function interpolators' sub-texel drift (SGX-class ES1.1
@@ -2743,7 +2743,7 @@ impl<'a> Walker<'a> {
                 byte_len: (tw * th * 4) as usize,
                 w: tw,
                 h: th,
-                psm: spec::psm::PSM_8888,
+                format: spec::tex_format::RGBA8,
                 palette: None,
                 linear: true,
                 revision: 0,

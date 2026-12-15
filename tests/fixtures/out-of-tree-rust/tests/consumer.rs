@@ -118,7 +118,7 @@ impl Guest for ScriptGuest {
                 OpArg::Bytes(&[255, 0, 0, 255]),
                 OpArg::Integer(1),
                 OpArg::Integer(1),
-                OpArg::Integer(pocket_spec::psm::PSM_8888 as i64),
+                OpArg::Integer(pocket_spec::tex_format::RGBA8 as i64),
             ],
         )?
         else {

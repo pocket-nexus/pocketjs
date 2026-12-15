@@ -8,7 +8,7 @@ use pocket_render_sifli_epic::{
     Capabilities, Cmd, EpicRenderer, ExecError, Executor, MaskId, Mirror, Rect, RenderStats,
     RendererConfig, TextureSource, Thresholds, TileId,
 };
-use pocket_spec::{draw_op, psm};
+use pocket_spec::{draw_op, tex_format};
 
 struct Resources {
     pixels: Vec<u8>,
@@ -42,7 +42,7 @@ impl RenderResources for Resources {
             pixels: &self.pixels,
             w: self.width,
             h: self.height,
-            psm: psm::PSM_8888,
+            format: tex_format::RGBA8,
             palette: None,
             linear: self.linear,
         })

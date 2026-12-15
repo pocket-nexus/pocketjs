@@ -3,7 +3,7 @@ use pocket_drivers::{
     DeviceTarget, DrawList, FontView, FrameInput, PixelFormat, Rect, RenderError, RenderResources,
     Renderer, Target, TexView,
 };
-use pocket_spec::{draw_op as op, psm};
+use pocket_spec::{draw_op as op, tex_format};
 use pocket_wgpu_render::{CacheLimits, TargetId, WgpuRenderer};
 
 struct Gpu {
@@ -119,7 +119,7 @@ impl RenderResources for Resources {
             pixels: &self.pixel,
             w: 1,
             h: 1,
-            psm: psm::PSM_8888,
+            format: tex_format::RGBA8,
             palette: None,
             linear: false,
         })

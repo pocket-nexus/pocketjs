@@ -180,21 +180,21 @@ static bool source_from_texture(const epic_texture *texture, vg_lite_buffer_t *s
     }
   } else {
     switch (texture->format) {
-    case EPIC_PSM_5650:
+    case POCKET_TEX_FORMAT_BGR565:
       format = VG_LITE_RGB565;
       bytes_per_pixel = 2;
       break;
-    case EPIC_PSM_4444:
+    case POCKET_TEX_FORMAT_ABGR4444:
       format = VG_LITE_RGBA4444;
       bytes_per_pixel = 2;
       *has_alpha = true;
       break;
-    case EPIC_PSM_8888:
+    case POCKET_TEX_FORMAT_RGBA8:
       format = VG_LITE_RGBA8888;
       bytes_per_pixel = 4;
       *has_alpha = true;
       break;
-    case EPIC_PSM_T8:
+    case POCKET_TEX_FORMAT_INDEXED8:
       format = VG_LITE_INDEX_8;
       bytes_per_pixel = 1;
       clut = true;

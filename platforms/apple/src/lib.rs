@@ -620,7 +620,20 @@ mod tests {
         pak[40..44].copy_from_slice(&12u32.to_le_bytes());
         pak[48..50].copy_from_slice(&11u16.to_le_bytes());
         pak[64..75].copy_from_slice(b"ui:img.icon");
-        pak[80..92].copy_from_slice(&[1, 0, 1, 0, 3, 0, 0, 0, 7, 8, 9, 255]);
+        pak[80..92].copy_from_slice(&[
+            1,
+            0,
+            1,
+            0,
+            pocket_drivers::spec::tex_format::RGBA8 as u8,
+            0,
+            0,
+            0,
+            7,
+            8,
+            9,
+            255,
+        ]);
         let app = Apple::new();
         assert_eq!(pocket_apple_load_pak(app.0, pak.as_ptr(), pak.len()), 0);
         pak.fill(0);

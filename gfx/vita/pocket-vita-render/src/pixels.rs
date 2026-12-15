@@ -3,18 +3,18 @@ use pocket_drivers::TexView;
 use pocket_spec as spec;
 pub(crate) fn texture_rgba(view: TexView<'_>) -> Option<Vec<u8>> {
     let count = (view.w as usize).checked_mul(view.h as usize)?;
-    let channels = match view.psm {
-        spec::psm::PSM_5650 | spec::psm::PSM_4444 => 2,
-        spec::psm::PSM_8888 => 4,
-        spec::psm::PSM_T8 if view.palette.is_some_and(|palette| palette.len() >= 1024) => 1,
+    let channels = match view.format {
+        spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2,
+        spec::tex_format::RGBA8 => 4,
+        spec::tex_format::INDEXED8 if view.palette.is_some_and(|palette| palette.len() >= 1024) => 1,
         _ => return None,
     };
     if view.pixels.len() < count.checked_mul(channels)? {
         return None;
     }
     let mut rgba = vec![0u8; count.checked_mul(4)?];
-    match view.psm {
-        spec::psm::PSM_5650 => {
+    match view.format {
+        spec::tex_format::BGR565 => {
             if view.pixels.len() < count * 2 {
                 return None;
             }
@@ -34,13 +34,13 @@ pub(crate) fn texture_rgba(view: TexView<'_>) -> Option<Vec<u8>> {
                 rgba[index * 4 + 3] = 255;
             }
         }
-        spec::psm::PSM_8888 => {
+        spec::tex_format::RGBA8 => {
             if view.pixels.len() < rgba.len() {
                 return None;
             }
             rgba.copy_from_slice(&view.pixels[..count * 4]);
         }
-        spec::psm::PSM_4444 => {
+        spec::tex_format::ABGR4444 => {
             if view.pixels.len() < count * 2 {
                 return None;
             }
@@ -57,7 +57,7 @@ pub(crate) fn texture_rgba(view: TexView<'_>) -> Option<Vec<u8>> {
                 rgba[index * 4 + 3] = (((pixel >> 12) & 0x0f) * 17) as u8;
             }
         }
-        spec::psm::PSM_T8 => {
+        spec::tex_format::INDEXED8 => {
             let palette = view.palette?;
             if palette.len() < 1024 || view.pixels.len() < count {
                 return None;

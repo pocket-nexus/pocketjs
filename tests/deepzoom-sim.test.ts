@@ -1,6 +1,6 @@
 // tests/deepzoom-sim.test.ts — the deep-zoom pipeline under the deterministic
 // sim host (docs/DETERMINISM.md), driving the zoomlab viewer end to end: baked
-// TILESET pak entries -> framework/src/tiles.ts fallback (PackBits decode + PSM_T8
+// TILESET pak entries -> framework/src/tiles.ts fallback (PackBits decode + INDEXED8
 // upload) -> generation-tagged texture streaming/freeing -> the DeepZoom
 // per-tick integrator -> the wasm CLUT8 + bilinear rasterizer.
 //

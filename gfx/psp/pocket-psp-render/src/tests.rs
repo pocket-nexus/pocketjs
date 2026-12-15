@@ -113,7 +113,7 @@ impl RenderResources for Resources {
             pixels: &self.pixels,
             w: 8,
             h: 8,
-            psm: 3,
+            format: pocket_spec::tex_format::RGBA8,
             palette: None,
             linear: false,
         })
@@ -364,7 +364,7 @@ impl RenderResources for AlignedResources {
             pixels: &self.pixels.0,
             w: 8,
             h: 8,
-            psm: 3,
+            format: pocket_spec::tex_format::RGBA8,
             palette: None,
             linear: false,
         })
@@ -417,7 +417,7 @@ fn zero_copy_relocates_unaligned_planes_into_retained_ge_storage() {
                 pixels: &self.0[8..264],
                 w: 8,
                 h: 8,
-                psm: pocket_spec::psm::PSM_8888,
+                format: pocket_spec::tex_format::RGBA8,
                 palette: None,
                 linear: false,
             })
@@ -447,7 +447,7 @@ fn narrow_texture_rows_use_retained_hardware_pitch_including_zero_copy() {
         pixels: [u8; 256],
         palette: [u8; 1024],
         width: u32,
-        psm: u32,
+        format: u32,
         pixel_bytes: u32,
     }
     impl RenderResources for Narrow {
@@ -462,8 +462,8 @@ fn narrow_texture_rows_use_retained_hardware_pitch_including_zero_copy() {
                 pixels: &self.pixels[..(self.width * 2 * self.pixel_bytes) as usize],
                 w: self.width,
                 h: 2,
-                psm: self.psm,
-                palette: (self.psm == pocket_spec::psm::PSM_T8).then_some(&self.palette),
+                format: self.format,
+                palette: (self.format == pocket_spec::tex_format::INDEXED8).then_some(&self.palette),
                 linear: true,
             })
         }
@@ -471,11 +471,11 @@ fn narrow_texture_rows_use_retained_hardware_pitch_including_zero_copy() {
             None
         }
     }
-    for (psm, pixel_bytes) in [
-        (pocket_spec::psm::PSM_8888, 4),
-        (pocket_spec::psm::PSM_4444, 2),
-        (pocket_spec::psm::PSM_5650, 2),
-        (pocket_spec::psm::PSM_T8, 1),
+    for (format, pixel_bytes) in [
+        (pocket_spec::tex_format::RGBA8, 4),
+        (pocket_spec::tex_format::ABGR4444, 2),
+        (pocket_spec::tex_format::BGR565, 2),
+        (pocket_spec::tex_format::INDEXED8, 1),
     ] {
         for width in [1, 2, 16 / pixel_bytes] {
             for zero_copy in [false, true] {
@@ -484,7 +484,7 @@ fn narrow_texture_rows_use_retained_hardware_pitch_including_zero_copy() {
                     pixels: [0xee; 256],
                     palette: [0; 1024],
                     width,
-                    psm,
+                    format,
                     pixel_bytes,
                 };
                 let row = (width * pixel_bytes) as usize;
