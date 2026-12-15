@@ -292,7 +292,7 @@ abi_record! {
 }
 
 abi_record! {
-    /// Dimensions are physical pixels. Refresh granularity and window alignments are positive. Flags describe buffering, GRAM, rotation, scaling and queued flush ordering. FILTERED_SCALING, with DEVICE_SCALING: the device's scaler reads the pixels beside each pixel of a flushed rectangle and repeats the rectangle's edge pixels outward, so the runtime flushes damage grown by one pixel on every side.
+    /// Dimensions are physical pixels. Refresh granularity and window alignments are positive. Flags describe buffering, GRAM, rotation, scaling and queued flush ordering. buffer_count states the persistent swapchain buffer count (2 for double buffering, 3 for triple buffering); 0 derives 2 from DOUBLE_BUFFERED and 1 otherwise. FILTERED_SCALING, with DEVICE_SCALING: the device's scaler reads the pixels beside each pixel of a flushed rectangle and repeats the rectangle's edge pixels outward, so the runtime flushes damage grown by one pixel on every side.
     pub struct PocketDisplayDescriptor {
         pub struct_size: usize,
         pub role: u32,
@@ -307,6 +307,7 @@ abi_record! {
         pub window_x_alignment: u32,
         pub window_y_alignment: u32,
         pub vsync_source: u32,
+        pub buffer_count: u32,
     }
 }
 

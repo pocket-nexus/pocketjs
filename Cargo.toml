@@ -77,7 +77,9 @@ members = [
     "programs/psp",
     "programs/vita",
     "gfx/esp-idf/render-ppa",
+    "gfx/hpm/render-gpu",
     "gfx/sifli/render-epic",
+    "programs/hpm/archive",
     "programs/sifli/archive",
     "platforms/linux/alsa",
     "platforms/linux/drm",
@@ -135,6 +137,7 @@ default-members = [
     "engine/spec",
     "platforms/embassy",
     "gfx/esp-idf/render-ppa",
+    "gfx/hpm/render-gpu",
     "gfx/sifli/render-epic",
 ]
 # Test/fuzzer harnesses keep isolated dependency graphs.
@@ -202,9 +205,11 @@ pocket-psp-render = { path = "gfx/psp/pocket-psp-render", version = "0.17.0", de
 pocket-raster = { path = "engine/raster", version = "0.17.0", default-features = false }
 pocket-render = { path = "engine/render", version = "0.17.0", default-features = false }
 pocket-render-esp-ppa = { path = "gfx/esp-idf/render-ppa", version = "0.17.0", default-features = false }
+pocket-render-hpm-gpu = { path = "gfx/hpm/render-gpu", version = "0.17.0", default-features = false }
 pocket-render-sifli-epic = { path = "gfx/sifli/render-epic", version = "0.17.0", default-features = false }
 pocket-runtime = { path = "engine/runtime", version = "0.17.0", default-features = false }
 pocket-archive = { path = "programs/sdk/archive", version = "0.17.0", default-features = false }
+pocket-hpm-runtime = { path = "programs/hpm/archive", version = "0.17.0", default-features = false }
 pocket-sifli-runtime = { path = "programs/sifli/archive", version = "0.17.0", default-features = false }
 pocket-sim = { path = "engine/sim", version = "0.17.0", default-features = false }
 pocket-solid-aot-lab = { path = "apps/solid-aot-lab", version = "0.17.0", default-features = false }
@@ -287,6 +292,10 @@ codegen-units = 1
 opt-level = "s"
 
 [profile.release.package."pocket-idf-runtime"]
+codegen-units = 16
+opt-level = 3
+
+[profile.release.package."pocket-hpm-runtime"]
 codegen-units = 16
 opt-level = 3
 

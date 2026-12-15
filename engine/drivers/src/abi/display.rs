@@ -56,6 +56,17 @@ impl CDisplay {
         let mut descriptor =
             DisplayDescriptor::new(role, raw.width, raw.height, format, raw.stride_bytes, own);
         descriptor.double_buffered = raw.flags & POCKET_DISPLAY_DOUBLE_BUFFERED != 0;
+        if raw.struct_size
+            >= core::mem::offset_of!(PocketDisplayDescriptor, buffer_count)
+                + core::mem::size_of::<u32>()
+        {
+            if raw.buffer_count > u8::MAX as u32
+                || (descriptor.double_buffered && raw.buffer_count == 1)
+            {
+                return Err(AdapterError::Invalid);
+            }
+            descriptor.buffer_count = raw.buffer_count as u8;
+        }
         descriptor.pipelined_acquire = raw.flags & POCKET_DISPLAY_PIPELINED_ACQUIRE != 0;
         descriptor.queued_flush = raw.flags & POCKET_DISPLAY_QUEUED_FLUSH != 0;
         descriptor.partial_refresh = raw.flags & POCKET_DISPLAY_PARTIAL_REFRESH != 0;
@@ -75,7 +86,7 @@ impl CDisplay {
             return Err(AdapterError::Invalid);
         }
         if descriptor.pipelined_acquire
-            && (!descriptor.double_buffered
+            && (descriptor.effective_buffer_count() < 2
                 || !descriptor.device_frame_storage
                 || own != TargetOwnership::CpuVisible)
             || descriptor.queued_flush && own != TargetOwnership::DeviceOwned

@@ -1,0 +1,20 @@
+[package]
+name = "pocket-hpm-runtime"
+edition = "2021"
+version.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "PocketJS HPMicro HPM6880 runtime archive"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+pocket-archive = { workspace = true, features = ["software-renderer"] }
+pocket-render-hpm-gpu = { workspace = true, default-features = true, features = ["cabi"] }
+
+[features]
+default = ["std"]
+std = ["pocket-archive/std"]
