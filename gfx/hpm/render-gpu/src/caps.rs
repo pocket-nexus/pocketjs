@@ -37,7 +37,7 @@ pub struct Capabilities {
     pub blit_quad: bool,
     /// Blits multiply texels by the DrawList's RGB modulate color.
     pub blit_modulate: bool,
-    /// Textures register in their portable PocketJS PSM layouts.
+    /// Textures register in their portable PocketJS `tex_format` layouts.
     pub portable_textures: bool,
     /// Executor owns a copy of registered textures, so portable textures remain
     /// valid after `render` returns in Deferred mode.

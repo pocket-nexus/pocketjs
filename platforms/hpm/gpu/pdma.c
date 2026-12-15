@@ -296,7 +296,7 @@ int hpm_pdma_blit_rgb565(const pocket_hpm_gpu_cmd *cmd) {
   const hpm_gpu_target *target = hpm_gpu_bound_target();
   const hpm_gpu_texture *tex = hpm_gpu_texture_by_id(cmd->texture);
   if (!g_pdma_ready || target == NULL || target->pixels == NULL || tex == NULL ||
-      tex->psm != HPM_PSM_5650 || cmd->color != 0xFFFFFFFFu ||
+      tex->format != POCKET_TEX_FORMAT_BGR565 || cmd->color != 0xFFFFFFFFu ||
       (cmd->flags & (POCKET_HPM_GPU_MIRROR_X | POCKET_HPM_GPU_MIRROR_Y)) != 0u ||
       cmd->src.w != cmd->dst.w || cmd->src.h != cmd->dst.h ||
       !hpm_gpu_rect_in_target(&cmd->clip))
