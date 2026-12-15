@@ -14,10 +14,9 @@
 //   canvas.hidden = false;
 //   frames(() => 60, (now) => game.frame(now));
 //
-// The title card is PocketJS's (engine/pocket3d/crates/pocket3d-title/web). The
-// Pocket3D License asks a distributed game to show it at every start, before
-// any other picture, at its full length: a page plays it first and does not
-// skip, shorten, recolour or redraw it, and shows its canvas when it has ended.
+// The title card comes from `engine/pocket3d/crates/pocket3d-title/web`. When
+// enabled, a page plays it first at its full length without skipping,
+// shortening, recolouring or redrawing it, and shows its canvas when it ends.
 
 /**
  * Plays the Pocket3D title card (`playTitle` of pocket3d-title.js) and

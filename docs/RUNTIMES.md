@@ -157,7 +157,7 @@ The grammar is implemented once, as infrastructure every runtime reuses:
 | `pocketjs-vita` (lib) | Guest hosting + `ui` surface, Vita edition: QuickJS, density-2 pak/font resources, controller/dual-analog input, logical-coordinate front-panel contacts and a native-density 960x544 vita2d backend over the portable 480x272 logical layout. |
 
 The BSP rows belong to [OpenStrike's domain workspace](https://github.com/pocket-nexus/open-strike/tree/main/domain).
-PocketJS [device kernels](../gfx/README.md) own GE frame storage/cache/layout,
+PocketJS [device kernels](../gfx/README.md#pocket3d-device-kernels) own GE frame storage/cache/layout,
 PICA texture storage/publication, and GXM memory/program mechanisms. Atlas and
 OpenStrike own their scene formats, compilers, renderers and quality decisions.
 

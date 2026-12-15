@@ -280,12 +280,7 @@ in its shell at three window sizes, with a pointer and with a finger.
 
 ## License
 
-This directory is part of Pocket3D and is under the
-[Pocket3D License](../../LICENSE). A distributed product that
-draws 3D scenes with this kernel shows the Pocket3D title card each time it
-starts; `titleCard` in `web/pocket3d-shell.js` plays it before the page shows
-anything else. `programs/web/` and `platforms/web/` and `tools/pocket3d-web.ts` are PocketJS's and
-stay under the MIT License.
+This crate is under the [MIT License](../../../../LICENSE).
 
 Two things under `web/` are other people's: **the PSP's shell is a render of
 Dibad's model, under CC BY 4.0** (`web/shells/ATTRIBUTION.md`), and

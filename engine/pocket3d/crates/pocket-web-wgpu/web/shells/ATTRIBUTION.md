@@ -8,10 +8,10 @@ out of the render.
 
 | Files | Made from | Licence |
 | --- | --- | --- |
-| `vita.webp`, `vita-parts.webp` | PocketJS's own model of the PCH-2000 (`engine/pocket3d/examples/handheld/assets/ps-vita-2000`) | [Pocket3D License](../../../../LICENSE) |
-| `3ds.webp`, `3ds-parts.webp` | PocketJS's own model of the KTR-001 (`engine/pocket3d/examples/handheld/assets/new-nintendo-3ds`), its lid flat | Pocket3D License |
-| `ipod.webp` | Drawn in `shells.py`; no file of anyone else's is read | Pocket3D License |
-| `android.webp` | An Android phone of 2014 that is no maker's, drawn in `shells.py`; no file of anyone else's is read | Pocket3D License |
+| `vita.webp`, `vita-parts.webp` | PocketJS's own model of the PCH-2000 (`engine/pocket3d/examples/handheld/assets/ps-vita-2000`) | [MIT](../../../../../../LICENSE) |
+| `3ds.webp`, `3ds-parts.webp` | PocketJS's own model of the KTR-001 (`engine/pocket3d/examples/handheld/assets/new-nintendo-3ds`), its lid flat | MIT |
+| `ipod.webp` | Drawn in `shells.py`; no file of anyone else's is read | MIT |
+| `android.webp` | An Android phone of 2014 that is no maker's, drawn in `shells.py`; no file of anyone else's is read | MIT |
 | `psp.webp`, `psp-parts.webp` | **PlayStation Portable (PSP) - EG02** by **Dibad**, <https://sketchfab.com/3d-models/playstation-portable-psp-eg02-b76c7f9158204a39929a9c97d0b813d0> | [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 Changes to Dibad's model for these two pictures: the PSP wordmark, the

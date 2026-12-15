@@ -42,7 +42,8 @@ pocketjs/
 │  ├─ gles/                 GLES traversal and GLES1/GLES2 pipelines
 │  ├─ wgpu/                 wgpu DrawList renderer
 │  ├─ esp-idf/              ESP32-P4 PPA renderer
-│  └─ sifli/                SF32LB5x EPIC renderer
+│  ├─ sifli/                SF32LB5x EPIC renderer
+│  └─ hpm/                  HPM6880 VG-Lite and PDMA renderer
 ├─ platforms/               OS, SDK and fixed-console drivers
 │  ├─ psp/ vita/ 3ds/       input, display, audio, I/O and system services
 │  ├─ apple/                UIKit runtime integration
