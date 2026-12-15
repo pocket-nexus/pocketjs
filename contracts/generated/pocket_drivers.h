@@ -540,14 +540,14 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_draw_op, word_count) == POCKET_LAYO
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_draw_op, clip) == POCKET_LAYOUT_POCKET_DRAW_OP_3_OFFSET, "pocket_draw_op.clip");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_draw_op, scale) == POCKET_LAYOUT_POCKET_DRAW_OP_4_OFFSET, "pocket_draw_op.scale");
 
-/* psm is the existing DrawList texture format, independent of display pixel_format. Borrowed pixels and palette follow the frame borrow. */
+/* format is the DrawList texture format (POCKET_TEX_FORMAT_*), independent of display pixel_format. Borrowed pixels and palette follow the frame borrow. */
 struct pocket_texture_view {
   size_t struct_size;
   const uint8_t * pixels;
   size_t byte_length;
   uint32_t width;
   uint32_t height;
-  uint32_t psm;
+  uint32_t format;
   const uint8_t * palette;
   size_t palette_byte_length;
   uint64_t revision;
@@ -583,7 +583,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, pixels) == POCKET_LAY
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, byte_length) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_2_OFFSET, "pocket_texture_view.byte_length");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, width) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_3_OFFSET, "pocket_texture_view.width");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, height) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_4_OFFSET, "pocket_texture_view.height");
-POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, psm) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_5_OFFSET, "pocket_texture_view.psm");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, format) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_5_OFFSET, "pocket_texture_view.format");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, palette) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_6_OFFSET, "pocket_texture_view.palette");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, palette_byte_length) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_7_OFFSET, "pocket_texture_view.palette_byte_length");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, revision) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_8_OFFSET, "pocket_texture_view.revision");

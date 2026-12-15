@@ -353,7 +353,7 @@ cases.
 |---|---|---|
 | 1–4 | `createNode`, `destroyNode`, `insertBefore`, `removeChild` | `createNode(type)` takes a `NODE_TYPE`: `0` view, `1` text, `2` image, `3` surface. `destroyNode` takes the whole subtree, frees its anim tracks, and clears focus if the focused node was inside. `insertBefore` has DOM move semantics (an attached child is unlinked first; anchor `0` appends) and no-ops past `MAX_TREE_DEPTH` (64). `removeChild` detaches but **keeps the node alive** for the end-of-frame sweep. |
 | 5–8 | `setStyle`, `setProp`, `setText`, `replaceText` | `styleId` indexes the compiled style table and `STYLE_ID_NONE` (`-1`) clears to default; a swap diffs old against new to start transitions. `setProp` writes one `PROP` id as an `f64`. The two text ops are UTF-8, text nodes only; Solid universal calls `replaceText` on reactive text updates. |
-| 9–10 | `uploadTexture`, `setImage` | Dimensions power-of-two and `≤ 512`, `psm` a `PSM` code, bytes copied 16-byte aligned. Texture handles are **0-based**, so `setImage` clears on `texHandle < 0`. |
+| 9–10 | `uploadTexture`, `setImage` | Dimensions power-of-two and `≤ 512`, `format` a `TEX_FORMAT` code (`0..3`), bytes copied 16-byte aligned. Texture handles are **0-based**, so `setImage` clears on `texHandle < 0`. |
 | 11–13 | `animate`, `cancelAnim`, `setFocus` | `animate(id, propId, to, durMs, easing, delayMs)` tweens from the current value and returns an anim id; `easing` is an `ENUMS.Easing` ordinal. `setFocus(0)` clears focus, a live id applies the `focus:` variant natively. |
 | 16–17 | `measureText`, `setSprite` | `measureText(str, fontSlot)` is the JS-side width query — layout measures natively. `setSprite` binds a native-ticked sprite atlas to an image node; non-positive `frames` clears it. |
 

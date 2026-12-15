@@ -77,7 +77,7 @@ impl PpaOps for Device {
         }
         Ok(())
     }
-    fn srm_psm5650_to_rgb565(
+    fn srm_bgr565_to_rgb565(
         &mut self,
         _: &mut [u16],
         _: u32,
@@ -476,7 +476,7 @@ fn texture_revision_invalidates_classification_without_global_revision_change() 
                 },
                 w: 1,
                 h: 1,
-                psm: pocket_spec::psm::PSM_8888,
+                format: pocket_spec::tex_format::RGBA8,
                 palette: None,
                 linear: false,
             })
@@ -541,7 +541,7 @@ fn malformed_external_texture_and_font_return_error() {
                 pixels: &[],
                 w: 0,
                 h: 1,
-                psm: pocket_spec::psm::PSM_8888,
+                format: pocket_spec::tex_format::RGBA8,
                 palette: None,
                 linear: false,
             })
@@ -587,7 +587,7 @@ fn malformed_external_texture_and_font_return_error() {
 }
 
 #[test]
-fn unscaled_psm5650_copies_match_the_software_raster_at_every_alignment() {
+fn unscaled_bgr565_copies_match_the_software_raster_at_every_alignment() {
     // A 16x4 texture whose texels all differ, at each byte offset of a
     // buffer: the copy takes its two-texel words at offsets 0 and 2 and the
     // single texels at 1 and 3.
@@ -604,7 +604,7 @@ fn unscaled_psm5650_copies_match_the_software_raster_at_every_alignment() {
                 pixels: &self.0[self.1..self.1 + 16 * 4 * 2],
                 w: 16,
                 h: 4,
-                psm: pocket_spec::psm::PSM_5650,
+                format: pocket_spec::tex_format::BGR565,
                 palette: None,
                 linear: false,
             })

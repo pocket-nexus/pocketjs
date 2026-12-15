@@ -109,10 +109,10 @@ import {
   IMG_FLAG_LINEAR,
   PAK_DTYPE,
   NODE_TYPE,
-  PSM,
   ROOT_ID,
   PROP,
   STYLE_ID_NONE,
+  TEX_FORMAT,
 } from "../contracts/spec/spec.ts";
 
 // ---------------------------------------------------------------------------
@@ -159,7 +159,7 @@ function makeMockHost(strict = true): MockHost {
     setProp: rec("setProp"),
     setText: rec("setText"),
     replaceText: rec("replaceText"),
-    uploadTexture(_buf, _w, _h, _psm) {
+    uploadTexture(_buf, _w, _h, _format) {
       calls.push(["uploadTexture"]);
       return 900 + calls.length;
     },
@@ -310,21 +310,21 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("pak image formats", () => {
-  test("PSM 5650 packs opaque RGBA as little-endian B5:G6:R5", () => {
+  test("BGR565 packs opaque RGBA as little-endian B5:G6:R5", () => {
     const image = encodeImageEntry(
       {
         width: 2,
         height: 1,
         rgba: new Uint8Array([255, 0, 0, 255, 0, 0, 255, 255]),
       },
-      PSM.PSM_5650,
+      TEX_FORMAT.BGR565,
     );
     expect(Array.from(image)).toEqual([
       2,
       0,
       1,
       0,
-      PSM.PSM_5650,
+      TEX_FORMAT.BGR565,
       0,
       0,
       0,
@@ -341,7 +341,7 @@ describe("pak image formats", () => {
           height: 1,
           rgba: new Uint8Array([255, 255, 255, 254]),
         },
-        PSM.PSM_5650,
+        TEX_FORMAT.BGR565,
       ),
     ).toThrow(/fully opaque/);
   });
@@ -1801,7 +1801,7 @@ describe("public render() (index.ts)", () => {
     g.ui = host.ops;
     const image = encodeImageEntry(
       { width: 1, height: 1, rgba: new Uint8Array([10, 20, 30, 255]) },
-      PSM.PSM_8888,
+      TEX_FORMAT.RGBA8,
     );
     const pak = pack([
       { key: "ui:img.logo.png", dtype: PAK_DTYPE.u8, data: image },
@@ -1837,7 +1837,7 @@ describe("public render() (index.ts)", () => {
     };
     const image = encodeImageEntry(
       { width: 1, height: 1, rgba: new Uint8Array([10, 20, 30, 255]) },
-      PSM.PSM_8888,
+      TEX_FORMAT.RGBA8,
       IMG_FLAG_LINEAR,
     );
     const pak = pack([

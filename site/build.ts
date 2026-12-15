@@ -208,7 +208,7 @@ function writeStaticRedirects(): void {
 }
 
 // --- editable demos (mostly single-file; gallery inlines generated tile data)
-type SpriteMeta = Record<string, { cols: number; rows: number; frames: number; step: number; psm?: number }>;
+type SpriteMeta = Record<string, { cols: number; rows: number; frames: number; step: number; format?: "rgba8" | "rgba4" | "rgb565" }>;
 type DemoVariant = { framework: "solid"; source: string; spriteMeta?: SpriteMeta };
 type DemoEntry = { name: string; title: string; variants: DemoVariant[] };
 

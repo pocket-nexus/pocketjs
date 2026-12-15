@@ -92,7 +92,7 @@ export const UI_OPS = [
   core("setText", [arg("id", "i32"), arg("str", "string")], "none", "ui.set_text(a0, a1)"),
   core("replaceText", [arg("id", "i32"), arg("str", "string")], "none", "ui.replace_text(a0, a1)"),
   core("uploadTexture",
-    [arg("buf", "bytes"), arg("w", "u32"), arg("h", "u32"), arg("psm", "u32")],
+    [arg("buf", "bytes"), arg("w", "u32"), arg("h", "u32"), arg("format", "u32")],
     "integer", "ui.upload_texture(a0, a1, a2, a3)"),
   core("setImage", [arg("id", "i32"), arg("texHandle", "i32")], "none", "ui.set_image(a0, a1)"),
   core("animate",

@@ -54,7 +54,7 @@ static JSValue offload_operation(JSContext *ctx, JSValueConst self, int argc, JS
       for (unsigned i = 0; i < 4; i++) { args[i].struct_size = sizeof args[i]; args[i].tag = POCKET_ARG_INTEGER; }
       args[0].tag = POCKET_ARG_BYTES; args[0].bytes = s->offload_pixels;
       args[0].byte_length = (size_t)envelope * padded_height * 4;
-      args[1].integer = envelope; args[2].integer = padded_height; args[3].integer = 3;
+      args[1].integer = envelope; args[2].integer = padded_height; args[3].integer = POCKET_TEX_FORMAT_RGBA8;
       pocket_result result = {0}; result.struct_size = sizeof result;
       if (pocket_runtime_op(pocket_native_program_runtime(s->program), POCKET_OP_uploadTexture,
           args, sizeof args, &result) == POCKET_STATUS_OK && result.tag == POCKET_RESULT_I64)

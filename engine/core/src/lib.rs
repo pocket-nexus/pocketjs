@@ -90,11 +90,11 @@ pub struct Texture {
     byte_len: usize,
     pub w: u32,
     pub h: u32,
-    /// spec::psm::* pixel format.
-    pub psm: u32,
-    /// CLUT (PSM_T8 only): exactly TEX_PALETTE_BYTES bytes (256 x u32 ABGR)
+    /// `spec::tex_format::*` pixel format.
+    pub format: u32,
+    /// CLUT (`INDEXED8` only): exactly TEX_PALETTE_BYTES bytes (256 x RGBA8)
     /// in a 16-byte-aligned backing like `data`, so the PSP GE can point
-    /// sceGuClutLoad at it directly. None for 4444/8888.
+    /// sceGuClutLoad at it directly. None for BGR565/ABGR4444/RGBA8.
     palette: Option<Vec<u128>>,
     /// Sample with bilinear filtering (spec::img::FLAG_LINEAR). Pure sampling
     /// hint for backends — the pixel bytes are identical either way.
@@ -174,7 +174,7 @@ impl Texture {
         true
     }
 
-    /// The 1024-byte CLUT (256 x u32 ABGR); Some only when psm == PSM_T8.
+    /// The 1024-byte CLUT (256 x RGBA8); `Some` only when `format == INDEXED8`.
     pub fn palette(&self) -> Option<&[u8]> {
         // Safe: the palette Vec<u128> is always TEX_PALETTE_BYTES/16 chunks
         // (constructed only by try_copy_aligned(_, TEX_PALETTE_BYTES)).
@@ -190,7 +190,7 @@ impl Texture {
             pixels: self.pixels()?,
             w: self.w,
             h: self.h,
-            psm: self.psm,
+            format: self.format,
             palette: self.palette(),
             linear: self.linear,
         })
@@ -1139,19 +1139,19 @@ impl Ui {
 
     // ---- assets ----------------------------------------------------------
 
-    /// Upload a texture (raw pixels in `psm` format — spec::psm::*, pow2
+    /// Upload a texture (raw pixels in `format` — `spec::tex_format::*`, pow2
     /// dims <= spec::TEX_MAX_DIM). Bytes are copied. Returns the
     /// generation-tagged handle (the first upload into a fresh core is slot 0
     /// at gen 0 == handle 0 — goldens pin this) or -1.
     ///
-    /// PSM_T8 (CLUT8) data layout: 1024-byte palette (256 x u32 ABGR), then
+    /// `INDEXED8` data layout: 1024-byte palette (256 x RGBA8), then
     /// w*h index bytes.
-    pub fn upload_texture(&mut self, data: &[u8], w: u32, h: u32, psm: u32) -> i32 {
-        self.upload_texture_flags(data, w, h, psm, 0)
+    pub fn upload_texture(&mut self, data: &[u8], w: u32, h: u32, format: u32) -> i32 {
+        self.upload_texture_flags(data, w, h, format, 0)
     }
 
     /// `upload_texture` honoring spec::img flags: FLAG_RLE marks the pixel
-    /// stream (for PSM_T8: the index bytes AFTER the palette — the palette
+    /// stream (for `INDEXED8`: the index bytes AFTER the palette — the palette
     /// itself is never compressed) as PackBits-RLE, which must decode to
     /// EXACTLY w*h*bpp bytes; FLAG_LINEAR requests bilinear sampling.
     pub fn upload_texture_flags(
@@ -1159,21 +1159,21 @@ impl Ui {
         data: &[u8],
         w: u32,
         h: u32,
-        psm: u32,
+        format: u32,
         flags: u8,
     ) -> i32 {
-        let bpp = match psm {
-            spec::psm::PSM_5650 | spec::psm::PSM_4444 => 2usize,
-            spec::psm::PSM_8888 => 4usize,
-            spec::psm::PSM_T8 => 1usize,
+        let bpp = match format {
+            spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2usize,
+            spec::tex_format::RGBA8 => 4usize,
+            spec::tex_format::INDEXED8 => 1usize,
             _ => return -1,
         };
         let pow2 = |v: u32| v > 0 && v <= spec::TEX_MAX_DIM && v & (v - 1) == 0;
         if !pow2(w) || !pow2(h) {
             return -1;
         }
-        // PSM_T8 leads with the raw CLUT; the pixel stream follows it.
-        let (palette, stream) = if psm == spec::psm::PSM_T8 {
+        // INDEXED8 leads with the raw CLUT; the pixel stream follows it.
+        let (palette, stream) = if format == spec::tex_format::INDEXED8 {
             if data.len() < TEX_PALETTE_BYTES {
                 return -1;
             }
@@ -1215,7 +1215,7 @@ impl Ui {
             byte_len,
             w,
             h,
-            psm,
+            format,
             palette,
             linear: flags & spec::img::FLAG_LINEAR != 0,
             revision: 0,
@@ -1237,19 +1237,19 @@ impl Ui {
         stream: core::ops::Range<usize>,
         w: u32,
         h: u32,
-        psm: u32,
+        format: u32,
         flags: u8,
     ) -> i32 {
         if flags & spec::img::FLAG_RLE != 0 {
             let Some(data) = (*storage).as_ref().get(stream) else {
                 return -1;
             };
-            return self.upload_texture_flags(data, w, h, psm, flags);
+            return self.upload_texture_flags(data, w, h, format, flags);
         }
-        let bpp = match psm {
-            spec::psm::PSM_5650 | spec::psm::PSM_4444 => 2usize,
-            spec::psm::PSM_8888 => 4usize,
-            spec::psm::PSM_T8 => 1usize,
+        let bpp = match format {
+            spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2usize,
+            spec::tex_format::RGBA8 => 4usize,
+            spec::tex_format::INDEXED8 => 1usize,
             _ => return -1,
         };
         let pow2 = |v: u32| v > 0 && v <= spec::TEX_MAX_DIM && v & (v - 1) == 0;
@@ -1261,7 +1261,7 @@ impl Ui {
             let Some(data) = (*storage).as_ref().get(stream.clone()) else {
                 return -1;
             };
-            if psm == spec::psm::PSM_T8 {
+            if format == spec::tex_format::INDEXED8 {
                 if data.len() < TEX_PALETTE_BYTES + byte_len {
                     return -1;
                 }
@@ -1286,7 +1286,7 @@ impl Ui {
             byte_len,
             w,
             h,
-            psm,
+            format,
             palette,
             linear: flags & spec::img::FLAG_LINEAR != 0,
             revision: 0,
@@ -1305,14 +1305,14 @@ impl Ui {
         storage: alloc::rc::Rc<dyn AsRef<[u8]>>,
         blob: core::ops::Range<usize>,
     ) -> i32 {
-        let Some((w, h, psm, flags)) = (*storage)
+        let Some((w, h, format, flags)) = (*storage)
             .as_ref()
             .get(blob.clone())
             .and_then(parse_img_header)
         else {
             return -1;
         };
-        self.upload_texture_from(storage, blob.start + 8..blob.end, w, h, psm, flags)
+        self.upload_texture_from(storage, blob.start + 8..blob.end, w, h, format, flags)
     }
 
     /// Package textures (`upload_texture_from`) beyond `bytes` of decoded
@@ -1376,18 +1376,18 @@ impl Ui {
     }
 
     /// Upload a self-contained IMG pak entry (spec op uploadImgEntry;
-    /// framework/compiler/pak.ts layout: u16 w, u16 h, u8 psm, u8 flags, u16 reserved,
-    /// then the payload — for PSM_T8 a 1024-byte palette then the pixel
+    /// framework/compiler/pak.ts layout: u16 w, u16 h, u8 format, u8 flags, u16 reserved,
+    /// then the payload — for `INDEXED8` a 1024-byte palette then the pixel
     /// stream). Returns the texture handle, or -1 on malformed blobs.
     pub fn upload_img_entry(&mut self, blob: &[u8]) -> i32 {
-        let Some((w, h, psm, flags)) = parse_img_header(blob) else {
+        let Some((w, h, format, flags)) = parse_img_header(blob) else {
             return -1;
         };
-        self.upload_texture_flags(&blob[8..], w, h, psm, flags)
+        self.upload_texture_flags(&blob[8..], w, h, format, flags)
     }
 
     /// Decode ONE tile of a TILESET pak entry (spec op loadTileTexture; blob
-    /// layout in spec.ts "TILESET pak entry") and upload it as a PSM_T8
+    /// layout in spec.ts "TILESET pak entry") and upload it as an `INDEXED8`
     /// texture sharing the entry's palette. Returns the handle, or -1 for
     /// ABSENT tiles, SOLID tiles (the host reads the directory itself and
     /// draws those as plain RECTs — this op only materializes pixel-stream
@@ -1397,7 +1397,7 @@ impl Ui {
         let Some(tile) = parse_tileset_tile(blob, index) else {
             return -1;
         };
-        // Reassemble the upload_texture_flags PSM_T8 layout (palette, then
+        // Reassemble the upload_texture_flags INDEXED8 layout (palette, then
         // pixel stream) — palette and stream live at unrelated offsets in
         // the entry.
         let mut data = Vec::with_capacity(TEX_PALETTE_BYTES + tile.stream.len());
@@ -1414,18 +1414,18 @@ impl Ui {
             &data,
             tile.tile_w,
             tile.tile_h,
-            spec::psm::PSM_T8,
+            spec::tex_format::INDEXED8,
             img_flags,
         )
     }
 
-    /// Overwrite a live PSM_T8 texture's palette + pixels IN PLACE (the video
+    /// Overwrite a live `INDEXED8` texture's palette + pixels IN PLACE (the video
     /// plane's per-frame path: one texture for the whole session, so image
     /// bindings and the GE's texture pointer stay stable while the bytes
     /// change under them). `palette` must be exactly the 1024-byte CLUT and
     /// `pixels` exactly w*h index bytes for the texture's own dimensions —
     /// this never resizes or re-formats a slot. Returns false (and changes
-    /// nothing) on stale handles, non-T8 textures, size mismatches, or a
+    /// nothing) on stale handles, non-INDEXED8 textures, size mismatches, or a
     /// released package texture whose pixels cannot be decoded.
     /// Callers on the PSP must writeback the texture after (the GE samples
     /// RAM, not the dcache). While an in-flight submission reads the texture
@@ -1444,7 +1444,7 @@ impl Ui {
         let Some(tex) = tex.as_mut() else {
             return false;
         };
-        if tex.psm != spec::psm::PSM_T8 || palette.len() != TEX_PALETTE_BYTES {
+        if tex.format != spec::tex_format::INDEXED8 || palette.len() != TEX_PALETTE_BYTES {
             return false;
         }
         if pixels.len() != tex.byte_len || tex.palette.is_none() {
@@ -1459,7 +1459,7 @@ impl Ui {
                 byte_len: tex.byte_len,
                 w: tex.w,
                 h: tex.h,
-                psm: tex.psm,
+                format: tex.format,
                 linear: tex.linear,
                 revision: tex.revision,
             };
@@ -1507,9 +1507,9 @@ impl Ui {
         let Some(tex) = self.textures[slot as usize].tex.as_mut() else {
             return false;
         };
-        let bpp = match tex.psm {
-            spec::psm::PSM_5650 | spec::psm::PSM_4444 => 2usize,
-            spec::psm::PSM_8888 => 4usize,
+        let bpp = match tex.format {
+            spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2usize,
+            spec::tex_format::RGBA8 => 4usize,
             _ => return false,
         };
         if w == 0
@@ -2973,15 +2973,15 @@ impl Ui {
 }
 
 /// Bounds-checked IMG entry header read (framework/compiler/pak.ts layout): returns
-/// (w, h, psm, flags); None when the blob is shorter than the 8-byte header
+/// (w, h, format, flags); None when the blob is shorter than the 8-byte header
 /// (which also guarantees `blob[8..]` — the payload — is indexable).
 fn parse_img_header(blob: &[u8]) -> Option<(u32, u32, u32, u8)> {
     let w = rd_u16(blob, 0)? as u32;
     let h = rd_u16(blob, 2)? as u32;
-    let psm = *blob.get(4)? as u32;
+    let format = *blob.get(4)? as u32;
     let flags = *blob.get(5)?;
     rd_u16(blob, 6)?; // reserved — read keeps the payload offset in bounds
-    Some((w, h, psm, flags))
+    Some((w, h, format, flags))
 }
 
 /// One decoded pixel-stream tile of a TILESET entry (borrowed from the blob).

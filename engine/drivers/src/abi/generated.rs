@@ -355,14 +355,14 @@ abi_record! {
 }
 
 abi_record! {
-    /// psm is the existing DrawList texture format, independent of display pixel_format. Borrowed pixels and palette follow the frame borrow.
+    /// format is the DrawList texture format (POCKET_TEX_FORMAT_*), independent of display pixel_format. Borrowed pixels and palette follow the frame borrow.
     pub struct PocketTextureView {
         pub struct_size: usize,
         pub pixels: *const u8,
         pub byte_length: usize,
         pub width: u32,
         pub height: u32,
-        pub psm: u32,
+        pub format: u32,
         pub palette: *const u8,
         pub palette_byte_length: usize,
         pub revision: u64,

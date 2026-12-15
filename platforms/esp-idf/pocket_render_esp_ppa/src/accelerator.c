@@ -28,7 +28,7 @@ static int32_t status_srm(void *context, uint16_t *destination, size_t pixels,
                           size_t source_size, uint32_t source_width, uint32_t source_height,
                           pocket_rect src, pocket_rect dst, uint32_t turn, bool mx, bool my) {
   pocketjs_esp32p4_ppa_t *ppa = context;
-  return pocketjs_ppa_srm_psm5650_rgb565(ppa->handle, destination, pixels, width, height,
+  return pocketjs_ppa_srm_bgr565_rgb565(ppa->handle, destination, pixels, width, height,
       source, source_size, source_width, source_height, src.x, src.y, src.width, src.height,
       dst.x, dst.y, dst.width, dst.height, turn, mx, my);
 }

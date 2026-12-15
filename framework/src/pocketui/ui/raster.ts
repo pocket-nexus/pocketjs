@@ -17,6 +17,7 @@
 //
 // Textures are shared by what they draw and how (the art and its ink), and
 // counted: one nobody shows is freed once there are more than a few.
+import { IMG_FLAG_LINEAR, TEX_FORMAT } from "../../../../contracts/spec/spec.ts";
 import { getOps } from "../../host.ts";
 import { platform } from "../../platform.ts";
 import type { GlyphArt, GlyphShape } from "./theme.ts";
@@ -119,8 +120,8 @@ function entryOf(shapes: readonly GlyphShape[], w: number, h: number, side: numb
   out[1] = side >> 8;
   out[2] = side & 0xff;
   out[3] = side >> 8;
-  out[4] = 3; // PSM_8888
-  out[5] = 2; // IMG_FLAG_LINEAR
+  out[4] = TEX_FORMAT.RGBA8;
+  out[5] = IMG_FLAG_LINEAR;
   const colours = shapes.map((shape) => rgba(shape.color ?? ink));
   // each shape's box in texels: a texel outside it takes no samples of it
   const boxes = shapes.map((shape) => {

@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use core::ffi::c_void;
 
 use pocketjs_core::spec::stream as st;
-use pocketjs_core::spec::{img, psm};
+use pocketjs_core::spec::{img, tex_format};
 use pocket_media::stream::{
     chunk_offset, chunk_size, parse_chunk_header, parse_header_block, parse_slot_header,
     slot_offset, StreamHeaders,
@@ -45,7 +45,7 @@ struct Session {
     /// per-tick reads refresh only cursors/epoch/flags.
     geo: StreamHeaders,
     epoch: u32,
-    /// The plane texture (core handle, PSM_T8 w x h, linear).
+    /// The plane texture (core handle, `INDEXED8` w x h, linear).
     tex: i32,
     /// Slot bytes actually carried per frame (header + CLUT + w*h) — the
     /// slot's tail padding is never read.
@@ -124,7 +124,7 @@ pub unsafe fn open(ui: &mut Ui, rel: &str) -> bool {
     // it immediately; linear sampling because the plane is drawn scaled.
     let mut init = alloc::vec![0u8; 1024 + px];
     init[3] = 0xff;
-    let tex = ui.upload_texture_flags(&init, w, h, psm::PSM_T8, img::FLAG_LINEAR);
+    let tex = ui.upload_texture_flags(&init, w, h, tex_format::INDEXED8, img::FLAG_LINEAR);
     if tex < 0 {
         sys::sceIoClose(fd);
         return false;

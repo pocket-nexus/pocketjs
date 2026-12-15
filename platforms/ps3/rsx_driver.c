@@ -16,11 +16,6 @@
 #define RSX_GLYPH_PAGE_DIM    2048u
 #define RSX_DEFAULT_BUDGET    (48u * 1024u * 1024u)
 
-#define PSM_5650 0u
-#define PSM_4444 2u
-#define PSM_8888 3u
-#define PSM_T8   5u
-
 #define HAS(p, type, field) \
   ((p) && (p)->struct_size >= offsetof(type, field) + sizeof((p)->field))
 
@@ -185,8 +180,8 @@ static void queue_flip(gcmContextData *ctx, u8 buffer_id) {
 static void fetch_texel(const pocket_texture_view *source, uint32_t x, uint32_t y, uint8_t *out) {
   size_t index = (size_t)y * source->width + x;
   out[0] = out[1] = out[2] = out[3] = 0;
-  switch (source->psm) {
-  case PSM_5650: {
+  switch (source->format) {
+  case POCKET_TEX_FORMAT_BGR565: {
     if ((index + 1) * 2 > source->byte_length) return;
     uint32_t pixel = (uint32_t)source->pixels[index * 2] |
                      ((uint32_t)source->pixels[index * 2 + 1] << 8);
@@ -199,7 +194,7 @@ static void fetch_texel(const pocket_texture_view *source, uint32_t x, uint32_t 
     out[3] = 255;
     return;
   }
-  case PSM_4444: {
+  case POCKET_TEX_FORMAT_ABGR4444: {
     if ((index + 1) * 2 > source->byte_length) return;
     uint32_t pixel = (uint32_t)source->pixels[index * 2] |
                      ((uint32_t)source->pixels[index * 2 + 1] << 8);
@@ -209,12 +204,12 @@ static void fetch_texel(const pocket_texture_view *source, uint32_t x, uint32_t 
     out[3] = (uint8_t)(((pixel >> 12) & 0x0fu) * 17u);
     return;
   }
-  case PSM_8888: {
+  case POCKET_TEX_FORMAT_RGBA8: {
     if ((index + 1) * 4 > source->byte_length) return;
     memcpy(out, source->pixels + index * 4, 4);
     return;
   }
-  case PSM_T8: {
+  case POCKET_TEX_FORMAT_INDEXED8: {
     if (index + 1 > source->byte_length || source->palette_byte_length < 1024) return;
     memcpy(out, source->palette + (size_t)source->pixels[index] * 4, 4);
     return;
@@ -242,7 +237,7 @@ static bool tex_upload_rgba(RsxTex *tex, const pocket_texture_view *src, bool li
 
   for (u32 y = 0; y < h; y++) {
     uint8_t *dst_row = vram + (size_t)y * pitch;
-    if (src->psm == PSM_8888 && (size_t)(y + 1) * w * 4 <= src->byte_length) {
+    if (src->format == POCKET_TEX_FORMAT_RGBA8 && (size_t)(y + 1) * w * 4 <= src->byte_length) {
       const uint8_t *srow = src->pixels + (size_t)y * w * 4;
       for (u32 x = 0; x < w; x++) {
         dst_row[x * 4 + 0] = srow[x * 4 + 3]; /* A */
@@ -423,12 +418,12 @@ static int32_t resolve_image_tex(RsxBuild *b, int32_t handle, const RsxTex **out
       src.width > RSX_MAX_TEX_DIM || src.height > RSX_MAX_TEX_DIM || !src.pixels) {
     return POCKET_STATUS_INVALID;
   }
-  size_t pixel_bytes = src.psm == PSM_8888 ? 4 : (src.psm == PSM_T8 ? 1 : 2);
-  if (src.psm != PSM_8888 && src.psm != PSM_T8 && src.psm != PSM_5650 && src.psm != PSM_4444) {
+  size_t pixel_bytes = src.format == POCKET_TEX_FORMAT_RGBA8 ? 4 : (src.format == POCKET_TEX_FORMAT_INDEXED8 ? 1 : 2);
+  if (src.format != POCKET_TEX_FORMAT_RGBA8 && src.format != POCKET_TEX_FORMAT_INDEXED8 && src.format != POCKET_TEX_FORMAT_BGR565 && src.format != POCKET_TEX_FORMAT_ABGR4444) {
     return POCKET_STATUS_UNSUPPORTED;
   }
   if (src.byte_length < (size_t)src.width * src.height * pixel_bytes ||
-      (src.psm == PSM_T8 && (!src.palette || src.palette_byte_length < 1024))) {
+      (src.format == POCKET_TEX_FORMAT_INDEXED8 && (!src.palette || src.palette_byte_length < 1024))) {
     return POCKET_STATUS_INVALID;
   }
   size_t bytes = (size_t)align_up(src.width * 4u, 64u) * src.height;

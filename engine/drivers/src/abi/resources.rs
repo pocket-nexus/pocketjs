@@ -41,7 +41,7 @@ impl RenderResources for CResources {
             pixels: unsafe { borrowed(output.pixels, output.byte_length) }.ok()?,
             w: output.width,
             h: output.height,
-            psm: output.psm,
+            format: output.format,
             palette: if output.palette_byte_length == 0 {
                 None
             } else {
@@ -137,7 +137,7 @@ unsafe extern "C" fn texture(
         byte_length: view.pixels.len(),
         width: view.w,
         height: view.h,
-        psm: view.psm,
+        format: view.format,
         palette: palette.as_ptr(),
         palette_byte_length: palette.len(),
         revision: source

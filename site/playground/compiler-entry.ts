@@ -42,7 +42,7 @@ import {
   type DecodedImage,
   type PakBlob,
 } from "../../framework/compiler/pak.ts";
-import { PSM } from "../../contracts/spec/spec.ts";
+import { resolveTexFormatName, TEX_FORMAT, type TexFormatName } from "../../contracts/spec/spec.ts";
 
 /** babel `moduleName` — the specifier the universal transform imports its
  *  runtime helpers from. The playground import-map points it at runtime.js. */
@@ -55,7 +55,7 @@ interface SpriteMeta {
   rows: number;
   frames: number;
   step: number;
-  psm?: number;
+  format?: Exclude<TexFormatName, "indexed8">;
 }
 
 export interface CompileResult {
@@ -320,11 +320,11 @@ export async function compileApp(
             frameStep: sprite.step,
             rgba: img.rgba,
           },
-          sprite.psm ?? PSM.PSM_8888,
+          resolveTexFormatName(sprite.format, `sprites.json (${name})`),
         ),
       });
     } else {
-      blobs.push({ key: keyImage(name), dtype: PAK_DTYPE.u8, data: encodeImageEntry(img, PSM.PSM_8888) });
+      blobs.push({ key: keyImage(name), dtype: PAK_DTYPE.u8, data: encodeImageEntry(img, TEX_FORMAT.RGBA8) });
     }
   }
 

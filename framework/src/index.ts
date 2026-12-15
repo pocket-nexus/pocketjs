@@ -111,7 +111,7 @@ function uploadPakImages(ops: HostOps): void {
 /**
  * Upload every ui:sprite.<name> atlas and register its animation metadata.
  * Same as uploadPakImages but for the SPRITE ATLAS entry (framework/compiler/pak.ts
- * encodeSpriteEntry): 16-byte header {u16 atlasW, u16 atlasH, u8 psm, u8 pad,
+ * encodeSpriteEntry): 16-byte header {u16 atlasW, u16 atlasH, u8 format, u8 pad,
  * u16 frameCount, u16 cols, u16 frameStep, 4B pad} + atlas pixels. The core
  * auto-plays the animation — nothing per-frame happens here.
  */
@@ -122,11 +122,11 @@ function uploadPakSprites(ops: HostOps): void {
     const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
     const w = dv.getUint16(0, true);
     const h = dv.getUint16(2, true);
-    const psm = blob[4];
+    const format = blob[4];
     const frames = dv.getUint16(6, true);
     const cols = dv.getUint16(8, true);
     const step = dv.getUint16(10, true);
-    const handle = ops.uploadTexture(blob.subarray(16), w, h, psm);
+    const handle = ops.uploadTexture(blob.subarray(16), w, h, format);
     if (handle >= 0) {
       rendererRegisterSprite(key.slice(SPRITE_PREFIX.length), { handle, frames, cols, step });
     }
@@ -229,7 +229,7 @@ export function render(code: () => unknown, opts: RenderOptions = {}): () => voi
         } else if (key.startsWith(FONT_PREFIX)) {
           host.ops.loadFontAtlas?.(pakGet(key));
         }
-        // images: hosts upload + registerTexture() themselves (w/h/psm live
+        // images: hosts upload + registerTexture() themselves (w/h/format live
         // in host-specific metadata, not in the runtime).
       }
     }

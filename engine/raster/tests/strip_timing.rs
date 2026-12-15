@@ -13,7 +13,7 @@ use pocket_drivers::{
     TexView,
 };
 use pocket_raster::RasterRenderer;
-use pocket_spec::{draw_op, psm};
+use pocket_spec::{draw_op, tex_format};
 use std::time::Instant;
 
 const WIDTH: u32 = 466;
@@ -90,17 +90,17 @@ impl RenderResources for Resources {
     }
     fn texture(&self, handle: i32) -> Option<TexView<'_>> {
         let (pixels, format, linear) = match handle {
-            0 => (&self.rgba, psm::PSM_8888, false),
-            1 => (&self.rgba, psm::PSM_8888, true),
-            2 => (&self.rgb565, psm::PSM_5650, false),
-            3 => (&self.rgba4444, psm::PSM_4444, false),
+            0 => (&self.rgba, tex_format::RGBA8, false),
+            1 => (&self.rgba, tex_format::RGBA8, true),
+            2 => (&self.rgb565, tex_format::BGR565, false),
+            3 => (&self.rgba4444, tex_format::ABGR4444, false),
             _ => return None,
         };
         Some(TexView {
             pixels,
             w: TEXTURE,
             h: TEXTURE,
-            psm: format,
+            format,
             palette: None,
             linear,
         })

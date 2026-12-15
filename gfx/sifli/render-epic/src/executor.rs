@@ -35,7 +35,7 @@ pub enum NativeFormat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureFormat {
     Native(NativeFormat),
-    /// A PocketJS PSM code; PSM_T8 carries a 1024-byte RGBA palette.
+    /// A PocketJS `tex_format` code; `INDEXED8` carries a 1024-byte RGBA palette.
     Portable(u32),
 }
 

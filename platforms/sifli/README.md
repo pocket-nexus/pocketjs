@@ -181,11 +181,11 @@ them and no submission reads them.
 
 `epic.ts` turns every `ui:img.*` entry of a bundle's pak into one 64-byte aligned
 payload in EPIC channel order: **RGB565 with red in the high bits, BGRA8888,
-or L8 behind a 1024-byte BGRA palette**. `--opaque RRGGBB` composites PSM_8888
-alpha over one color at bake time and stores opaque RGB565. `--rgb888` stores a
-PSM_8888 image without transparency as RGB888: 57x dithers it to the RGB565
+or L8 behind a 1024-byte BGRA palette**. `--opaque RRGGBB` composites `RGBA8`
+alpha over one color at bake time and stores opaque RGB565. `--rgb888` stores an
+`RGBA8` image without transparency as RGB888: 57x dithers it to the RGB565
 framebuffer, and VG Lite does not read it. The source digest
-is FNV-1a 64 over the texture's width, height, PSM code, PSM_T8 palette and
+is FNV-1a 64 over the texture's width, height, `TEX_FORMAT` code, `INDEXED8` palette and
 decoded pixels, as `native::source_digest` computes it. The core keeps the
 portable bytes, so software fallback reads the same texels.
 

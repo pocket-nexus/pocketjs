@@ -6,8 +6,8 @@
 // `loadTileTexture` op so tile bytes go .rodata -> core texture without ever
 // entering the JS heap. Hosts without the op (browser/sim wasm) fall back to
 // reading the entry from __pak here: parse the header once per key, PackBits-
-// decode the one tile, and upload it as a raw PSM_T8 texture (1024-byte
-// palette + indices — the upload_texture T8 layout).
+// decode the one tile, and upload it as a raw INDEXED8 texture (1024-byte
+// palette + indices — the upload_texture INDEXED8 layout).
 //
 // Handles are generation-tagged (spec TEX_SLOT_BITS): a freed handle draws
 // nothing rather than sampling whatever texture reused its slot, which is the
@@ -15,7 +15,7 @@
 
 import {
   IMG_FLAG_LINEAR,
-  PSM,
+  TEX_FORMAT,
   TILESET_ABSENT,
   TILESET_DIR_ENTRY_SIZE,
   TILESET_FLAG_LINEAR,
@@ -112,7 +112,7 @@ export function loadTileTexture(key: string, index: number): number {
   }
   if (!indices) return -1;
 
-  // Raw PSM_T8 upload layout: 1024-byte palette, then w*h index bytes.
+  // Raw INDEXED8 upload layout: 1024-byte palette, then w*h index bytes.
   const buf = new Uint8Array(1024 + px);
   buf.set(ts.bytes.subarray(ts.paletteOff, ts.paletteOff + 1024), 0);
   buf.set(indices, 1024);
@@ -123,12 +123,12 @@ export function loadTileTexture(key: string, index: number): number {
     const dv = new DataView(entry.buffer);
     dv.setUint16(0, ts.tileW, true);
     dv.setUint16(2, ts.tileH, true);
-    entry[4] = PSM.PSM_T8;
+    entry[4] = TEX_FORMAT.INDEXED8;
     entry[5] = ts.flags & TILESET_FLAG_LINEAR ? IMG_FLAG_LINEAR : 0;
     entry.set(buf, 8);
     return ops.uploadImgEntry(entry);
   }
-  return ops.uploadTexture(buf, ts.tileW, ts.tileH, PSM.PSM_T8);
+  return ops.uploadTexture(buf, ts.tileW, ts.tileH, TEX_FORMAT.INDEXED8);
 }
 
 /** Release a tile texture (no-op for -1 or on hosts without freeTexture). */

@@ -1,3 +1,4 @@
+import { TEX_FORMAT } from "../../contracts/spec/spec.ts";
 import { getOps, type HostOps } from "./host.ts";
 
 /** A bounded, opaque 16-color image. Low nibble is the first pixel. */
@@ -53,7 +54,7 @@ export function uploadIndexedImage(image: IndexedImage, ops: Pick<HostOps, "uplo
     }
   }
   if (bytes !== Math.ceil(width * height / 2)) throw new Error("Invalid indexed image length");
-  const handle = ops.uploadTexture(rgba, w, h, 3);
+  const handle = ops.uploadTexture(rgba, w, h, TEX_FORMAT.RGBA8);
   if (handle < 0) throw new Error("Indexed image upload failed");
   return { handle, width: w, height: h };
 }

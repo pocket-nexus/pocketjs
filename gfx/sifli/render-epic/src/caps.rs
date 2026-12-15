@@ -42,7 +42,7 @@ pub struct Capabilities {
     /// false only the modulate alpha applies and tinted blits stay on the
     /// CPU.
     pub blit_modulate: bool,
-    /// Textures register in their portable PSM layouts; without it only
+    /// Textures register in their portable `tex_format` layouts; without it only
     /// native copies from the `.epic` table reach hardware.
     pub portable_textures: bool,
     /// Largest transaction extent in physical pixels per axis (EPIC

@@ -8,9 +8,9 @@ pub struct TexView<'a> {
     pub pixels: &'a [u8],
     pub w: u32,
     pub h: u32,
-    /// spec::psm::* pixel format.
-    pub psm: u32,
-    /// 1024-byte CLUT (256 x u32 ABGR) — Some exactly when psm == PSM_T8.
+    /// `pocket_spec::tex_format::*` pixel format.
+    pub format: u32,
+    /// 1024-byte CLUT (256 x RGBA8) — `Some` exactly when `format == INDEXED8`.
     pub palette: Option<&'a [u8]>,
     /// Bilinear sampling hint (spec::img::FLAG_LINEAR); nearest otherwise.
     pub linear: bool,

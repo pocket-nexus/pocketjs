@@ -363,15 +363,15 @@ pub enum Easing {
     CubicBezier = 7,
 }
 
-/// PSM texture pixel formats — MUST equal rust-psp TexturePixelFormat
-/// (sceGuTexMode arg; verified against rust-psp/psp/src/sys/gu.rs).
-/// PSM_T8 (CLUT8) uploads as: 1024-byte palette (256 x u32 ABGR), then
+/// Portable texture pixel formats (little-endian storage; channel order
+/// preserves zero-copy PSP GE DMA while naming bit order explicitly).
+/// `INDEXED8` uploads as: 1024-byte palette (256 x RGBA8), then
 /// w*h index bytes.
-pub mod psm {
-    pub const PSM_5650: u32 = 0;
-    pub const PSM_4444: u32 = 2;
-    pub const PSM_8888: u32 = 3;
-    pub const PSM_T8: u32 = 5;
+pub mod tex_format {
+    pub const RGBA8: u32 = 0;
+    pub const BGR565: u32 = 1;
+    pub const ABGR4444: u32 = 2;
+    pub const INDEXED8: u32 = 3;
 }
 
 /// IMG entry flags (framework/compiler/pak.ts IMG entry byte 5; v1 wrote 0).

@@ -11,19 +11,19 @@
 //                 u8 format, u8 flags (IMG flags without RLE), u16 0, u64 0
 // Entries are sorted by source, one per distinct source. The source is the
 // FNV-1a 64 of the texture as the core holds it: u16 width, u16 height, u8
-// psm, the 1024-byte palette for PSM_T8, then the decoded pixel bytes. The
+// format, the 1024-byte palette for INDEXED8, then the decoded pixel bytes. The
 // renderer computes the same digest from the texture view to find a native
 // copy, so software fallback keeps reading the portable bytes.
-//   PSM_5650 -> RGB565 (red in the high bits)
-//   PSM_8888 -> BGRA8888, or RGB565 composited over --opaque at bake time, or
+//   BGR565   -> RGB565 (red in the high bits)
+//   RGBA8    -> BGRA8888, or RGB565 composited over --opaque at bake time, or
 //               RGB888 with --rgb888 when every pixel is opaque (VG Lite does
 //               not read it)
-//   PSM_4444 -> BGRA8888 (4-bit channels expanded)
-//   PSM_T8   -> L8: a 1024-byte BGRA palette, then the indices
+//   ABGR4444 -> BGRA8888 (4-bit channels expanded)
+//   INDEXED8 -> L8: a 1024-byte BGRA palette, then the indices
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { IMG_FLAG_RLE, PSM, TEX_MAX_DIM, packbitsDecode } from "../../../contracts/spec/spec.ts";
+import { IMG_FLAG_RLE, TEX_FORMAT, TEX_MAX_DIM, packbitsDecode } from "../../../contracts/spec/spec.ts";
 import { BUNDLE_SECTION, decodeBundle, findSection, fnv1a64 } from "../../../contracts/spec/bundle.ts";
 import { unpack } from "../../../framework/compiler/pak.ts";
 
@@ -43,16 +43,16 @@ const IMG_HEADER = 8;
 export interface PortableTexture {
   readonly width: number;
   readonly height: number;
-  readonly psm: number;
+  readonly format: number;
   readonly flags: number;
   readonly palette: Uint8Array | null;
   readonly pixels: Uint8Array;
 }
 
 export interface BakeOptions {
-  /** Composite PSM_8888 over this color and store opaque RGB565. */
+  /** Composite RGBA8 over this color and store opaque RGB565. */
   readonly opaque?: readonly [number, number, number];
-  /** Store opaque PSM_8888 images as RGB888, which EPIC dithers on SF32LB57x. */
+  /** Store opaque RGBA8 images as RGB888, which EPIC dithers on SF32LB57x. */
   readonly rgb888?: boolean;
 }
 
@@ -61,8 +61,8 @@ export function parseOpaque(hex: string): readonly [number, number, number] {
   return [0, 2, 4].map(at => Number.parseInt(hex.slice(at, at + 2), 16)) as [number, number, number];
 }
 
-const bytesPerPixel = (psm: number): number | undefined =>
-  psm === PSM.PSM_5650 || psm === PSM.PSM_4444 ? 2 : psm === PSM.PSM_8888 ? 4 : psm === PSM.PSM_T8 ? 1 : undefined;
+const bytesPerPixel = (format: number): number | undefined =>
+  format === TEX_FORMAT.BGR565 || format === TEX_FORMAT.ABGR4444 ? 2 : format === TEX_FORMAT.RGBA8 ? 4 : format === TEX_FORMAT.INDEXED8 ? 1 : undefined;
 
 /** Decode one IMG entry the way Ui::upload_img_entry does. */
 export function decodeImageEntry(key: string, blob: Uint8Array): PortableTexture {
@@ -70,16 +70,16 @@ export function decodeImageEntry(key: string, blob: Uint8Array): PortableTexture
   const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
   const width = view.getUint16(0, true);
   const height = view.getUint16(2, true);
-  const psm = blob[4]!;
+  const format = blob[4]!;
   const flags = blob[5]!;
-  const bpp = bytesPerPixel(psm);
-  if (bpp === undefined) throw new Error(`${key}: unsupported PSM ${psm}`);
+  const bpp = bytesPerPixel(format);
+  if (bpp === undefined) throw new Error(`${key}: unsupported texture format ${format}`);
   const pow2 = (value: number) => value > 0 && value <= TEX_MAX_DIM && (value & (value - 1)) === 0;
   if (!pow2(width) || !pow2(height)) throw new Error(`${key}: ${width}x${height} is not a power of two <= ${TEX_MAX_DIM}`);
   let stream = blob.subarray(IMG_HEADER);
   let palette: Uint8Array | null = null;
-  if (psm === PSM.PSM_T8) {
-    if (stream.length < PALETTE_BYTES) throw new Error(`${key}: truncated PSM_T8 palette`);
+  if (format === TEX_FORMAT.INDEXED8) {
+    if (stream.length < PALETTE_BYTES) throw new Error(`${key}: truncated INDEXED8 palette`);
     palette = stream.subarray(0, PALETTE_BYTES);
     stream = stream.subarray(PALETTE_BYTES);
   }
@@ -88,12 +88,12 @@ export function decodeImageEntry(key: string, blob: Uint8Array): PortableTexture
   if (flags & IMG_FLAG_RLE) pixels = packbitsDecode(stream, length);
   else pixels = stream.length >= length ? stream.subarray(0, length) : null;
   if (!pixels) throw new Error(`${key}: pixel stream does not hold ${length} bytes`);
-  return { width, height, psm, flags, palette, pixels };
+  return { width, height, format, flags, palette, pixels };
 }
 
 /** The digest the renderer computes from the core's texture view. */
 export function sourceDigest(texture: PortableTexture): bigint {
-  const header = new Uint8Array([texture.width & 0xff, texture.width >> 8, texture.height & 0xff, texture.height >> 8, texture.psm]);
+  const header = new Uint8Array([texture.width & 0xff, texture.width >> 8, texture.height & 0xff, texture.height >> 8, texture.format]);
   return texture.palette ? fnv1a64(header, texture.palette, texture.pixels) : fnv1a64(header, texture.pixels);
 }
 
@@ -104,7 +104,7 @@ export function convert(texture: PortableTexture, options: BakeOptions = {}): { 
   const { pixels } = texture;
   const count = texture.width * texture.height;
   const source = new DataView(pixels.buffer, pixels.byteOffset, pixels.byteLength);
-  if (texture.psm === PSM.PSM_8888 && options.opaque) {
+  if (texture.format === TEX_FORMAT.RGBA8 && options.opaque) {
     const [red, green, blue] = options.opaque;
     const payload = new Uint8Array(count * 2);
     const out = new DataView(payload.buffer);
@@ -119,7 +119,7 @@ export function convert(texture: PortableTexture, options: BakeOptions = {}): { 
     }
     return { format: EPIC_RGB565, payload };
   }
-  if (texture.psm === PSM.PSM_8888 && options.rgb888 && pixels.every((value, at) => at % 4 !== 3 || value === 255)) {
+  if (texture.format === TEX_FORMAT.RGBA8 && options.rgb888 && pixels.every((value, at) => at % 4 !== 3 || value === 255)) {
     const payload = new Uint8Array(count * 3);
     for (let index = 0; index < count; index++) {
       payload[index * 3] = pixels[index * 4 + 2]!;
@@ -128,12 +128,12 @@ export function convert(texture: PortableTexture, options: BakeOptions = {}): { 
     }
     return { format: EPIC_RGB888, payload };
   }
-  if (texture.psm === PSM.PSM_8888) {
+  if (texture.format === TEX_FORMAT.RGBA8) {
     const payload = pixels.slice();
     for (let at = 0; at < payload.length; at += 4) [payload[at], payload[at + 2]] = [payload[at + 2]!, payload[at]!];
     return { format: EPIC_BGRA8888, payload };
   }
-  if (texture.psm === PSM.PSM_5650) {
+  if (texture.format === TEX_FORMAT.BGR565) {
     const payload = new Uint8Array(count * 2);
     const out = new DataView(payload.buffer);
     for (let index = 0; index < count; index++) {
@@ -142,7 +142,7 @@ export function convert(texture: PortableTexture, options: BakeOptions = {}): { 
     }
     return { format: EPIC_RGB565, payload };
   }
-  if (texture.psm === PSM.PSM_4444) {
+  if (texture.format === TEX_FORMAT.ABGR4444) {
     const payload = new Uint8Array(count * 4);
     for (let index = 0; index < count; index++) {
       const value = source.getUint16(index * 2, true);

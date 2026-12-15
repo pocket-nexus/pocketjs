@@ -114,10 +114,10 @@ pub trait PpaOps {
         global_alpha: u8,
     ) -> Result<(), PpaError>;
 
-    /// Copy an opaque PSP PSM 5650 texture into the RGB565 destination with
-    /// PPA SRM. PSM 5650 stores R and B opposite to ESP RGB565, so the host
+    /// Copy an opaque BGR565 texture into the RGB565 destination with
+    /// PPA SRM. BGR565 stores R and B opposite to ESP RGB565, so the host
     /// must enable the PPA input RGB swap.
-    fn srm_psm5650_to_rgb565(
+    fn srm_bgr565_to_rgb565(
         &mut self,
         destination: &mut [u16],
         width: u32,
@@ -1081,7 +1081,7 @@ impl Painter {
             return Ok(None);
         };
 
-        if view.psm == spec::psm::PSM_5650 {
+        if view.format == spec::tex_format::BGR565 {
             let logical = logical_rect(op[2], op[3]).intersect(clip);
             let destination_rect = local_physical_rect(logical, surface, self.config.scale);
             if !destination_rect.is_empty() {
@@ -1096,7 +1096,7 @@ impl Painter {
                     // a transaction waits behind them: about a millisecond
                     // each on the Tab5, whatever the block's size.
                     if one_to_one && !mirror_x && !mirror_y && op[8] == 0xffff_ffff {
-                        copy_psm5650_rect(
+                        copy_bgr565_rect(
                             view.pixels,
                             view.w,
                             source_rect,
@@ -1115,7 +1115,7 @@ impl Painter {
                             mirror_y,
                             ..SrmTransform::default()
                         };
-                        if accelerated(ppa.srm_psm5650_to_rgb565(
+                        if accelerated(ppa.srm_bgr565_to_rgb565(
                             destination,
                             width,
                             height,
@@ -1266,7 +1266,7 @@ impl Painter {
     ) -> bool {
         // T8 video planes can replace their palette and indices in place, so
         // their classification is intentionally never cached.
-        if view.psm == spec::psm::PSM_T8 || revision.is_none() {
+        if view.format == spec::tex_format::INDEXED8 || revision.is_none() {
             return is_white_alpha_texture(view);
         }
         if let Some((_, _, result)) = self
@@ -1544,10 +1544,10 @@ fn fill_rgb565_rect(destination: &mut [u16], stride: u32, rect: Rect, color: u16
     }
 }
 
-/// Copy a PSM_5650 texture rect (little-endian u16, red in the low five
+/// Copy a BGR565 texture rect (little-endian u16, red in the low five
 /// bits) over an RGB565 rect of the same size, row by row, as the SRM path
 /// writes it with its red and blue fields swapped.
-fn copy_psm5650_rect(
+fn copy_bgr565_rect(
     pixels: &[u8],
     texture_width: u32,
     source: Rect,
@@ -1566,33 +1566,33 @@ fn copy_psm5650_rect(
         let Some(out) = destination.get_mut(to..to + w) else {
             return;
         };
-        copy_psm5650_row(texels, out);
+        copy_bgr565_row(texels, out);
     }
 }
 
-/// One PSM_5650 texel as RGB565: the red and blue fields change places.
+/// One BGR565 texel as RGB565: the red and blue fields change places.
 #[inline]
-fn psm5650_to_rgb565(texel: &[u8]) -> u16 {
+fn bgr565_to_rgb565(texel: &[u8]) -> u16 {
     let value = u16::from_le_bytes([texel[0], texel[1]]);
     (value << 11) | (value & 0x07e0) | (value >> 11)
 }
 
-/// Copy a row of PSM_5650 texels to RGB565 pixels. The texels at 32-bit
+/// Copy a row of BGR565 texels to RGB565 pixels. The texels at 32-bit
 /// addresses go two to a word: one aligned load, and the fields of both
 /// pixels move in the same shifts.
-fn copy_psm5650_row(texels: &[u8], out: &mut [u16]) {
+fn copy_bgr565_row(texels: &[u8], out: &mut [u16]) {
     // SAFETY: every bit pattern of four bytes is a valid u32.
     let (head, body, tail) = unsafe { texels.align_to::<u32>() };
     if head.len() % 2 != 0 {
         // The texels sit at odd addresses: no word holds two of them.
         for (pixel, texel) in out.iter_mut().zip(texels.chunks_exact(2)) {
-            *pixel = psm5650_to_rgb565(texel);
+            *pixel = bgr565_to_rgb565(texel);
         }
         return;
     }
     let (first, rest) = out.split_at_mut(head.len() / 2);
     for (pixel, texel) in first.iter_mut().zip(head.chunks_exact(2)) {
-        *pixel = psm5650_to_rgb565(texel);
+        *pixel = bgr565_to_rgb565(texel);
     }
     let (middle, last) = rest.split_at_mut(body.len() * 2);
     for (pair, &word) in middle.chunks_exact_mut(2).zip(body) {
@@ -1604,7 +1604,7 @@ fn copy_psm5650_row(texels: &[u8], out: &mut [u16]) {
         pair[1] = (swapped >> 16) as u16;
     }
     for (pixel, texel) in last.iter_mut().zip(tail.chunks_exact(2)) {
-        *pixel = psm5650_to_rgb565(texel);
+        *pixel = bgr565_to_rgb565(texel);
     }
 }
 
@@ -1723,16 +1723,16 @@ fn exact_texel_edge(uv: f32, extent: u32) -> Option<u32> {
 
 fn is_white_alpha_texture(view: &TexView<'_>) -> bool {
     let count = view.w as usize * view.h as usize;
-    match view.psm {
-        spec::psm::PSM_8888 => view.pixels[..count * 4].as_chunks::<4>().0.iter().all(|p| {
+    match view.format {
+        spec::tex_format::RGBA8 => view.pixels[..count * 4].as_chunks::<4>().0.iter().all(|p| {
             let white = p[0] == 255 && p[1] == 255 && p[2] == 255;
             white || (!view.linear && p[3] == 0)
         }),
-        spec::psm::PSM_4444 => view.pixels[..count * 2].as_chunks::<2>().0.iter().all(|p| {
+        spec::tex_format::ABGR4444 => view.pixels[..count * 2].as_chunks::<2>().0.iter().all(|p| {
             let pixel = u16::from_le_bytes([p[0], p[1]]);
             pixel & 0x0fff == 0x0fff || (!view.linear && pixel >> 12 == 0)
         }),
-        spec::psm::PSM_T8 => {
+        spec::tex_format::INDEXED8 => {
             let Some(palette) = view.palette else {
                 return false;
             };
@@ -1788,20 +1788,20 @@ fn for_each_texel_alpha(
     count: usize,
     mut visit: impl FnMut(usize, u32),
 ) {
-    match view.psm {
-        spec::psm::PSM_8888 => {
+    match view.format {
+        spec::tex_format::RGBA8 => {
             let texels = &view.pixels[first * 4..(first + count) * 4];
             for (offset, texel) in texels.as_chunks::<4>().0.iter().enumerate() {
                 visit(offset, texel[3] as u32);
             }
         }
-        spec::psm::PSM_4444 => {
+        spec::tex_format::ABGR4444 => {
             let texels = &view.pixels[first * 2..(first + count) * 2];
             for (offset, texel) in texels.as_chunks::<2>().0.iter().enumerate() {
                 visit(offset, ((u16::from_le_bytes([texel[0], texel[1]]) >> 12) as u32) * 17);
             }
         }
-        spec::psm::PSM_T8 => {
+        spec::tex_format::INDEXED8 => {
             let palette = view.palette.unwrap();
             for (offset, &index) in view.pixels[first..first + count].iter().enumerate() {
                 visit(offset, palette[index as usize * 4 + 3] as u32);
@@ -1816,13 +1816,13 @@ fn texel_alpha(view: &TexView<'_>, x: i32, y: i32) -> u32 {
     let x = x.clamp(0, view.w as i32 - 1) as usize;
     let y = y.clamp(0, view.h as i32 - 1) as usize;
     let index = y * view.w as usize + x;
-    match view.psm {
-        spec::psm::PSM_8888 => view.pixels[index * 4 + 3] as u32,
-        spec::psm::PSM_4444 => {
+    match view.format {
+        spec::tex_format::RGBA8 => view.pixels[index * 4 + 3] as u32,
+        spec::tex_format::ABGR4444 => {
             let o = index * 2;
             ((u16::from_le_bytes([view.pixels[o], view.pixels[o + 1]]) >> 12) as u32) * 17
         }
-        spec::psm::PSM_T8 => {
+        spec::tex_format::INDEXED8 => {
             let palette = view.palette.unwrap();
             palette[view.pixels[index] as usize * 4 + 3] as u32
         }
@@ -1909,7 +1909,7 @@ impl AlphaSink for BlendSink<'_> {
         count: usize,
         global_alpha: u8,
     ) {
-        if view.psm != spec::psm::PSM_8888 {
+        if view.format != spec::tex_format::RGBA8 {
             for_each_texel_alpha(view, first, count, |offset, mut alpha| {
                 if global_alpha != 255 {
                     alpha = (alpha * global_alpha as u32 + 127) / 255;
@@ -2005,8 +2005,8 @@ fn for_each_quad_alpha(
                 );
                 let columns = &columns[..count];
                 let pixels = view.pixels;
-                match view.psm {
-                    spec::psm::PSM_8888 => bilinear_row(
+                match view.format {
+                    spec::tex_format::RGBA8 => bilinear_row(
                         |i| pixels[i * 4 + 3] as u32,
                         columns,
                         rows,
@@ -2014,7 +2014,7 @@ fn for_each_quad_alpha(
                         start,
                         sink,
                     ),
-                    spec::psm::PSM_4444 => bilinear_row(
+                    spec::tex_format::ABGR4444 => bilinear_row(
                         |i| ((u16::from_le_bytes([pixels[i * 2], pixels[i * 2 + 1]]) >> 12) as u32) * 17,
                         columns,
                         rows,
@@ -2022,7 +2022,7 @@ fn for_each_quad_alpha(
                         start,
                         sink,
                     ),
-                    spec::psm::PSM_T8 => {
+                    spec::tex_format::INDEXED8 => {
                         let palette = view.palette.unwrap();
                         bilinear_row(
                             |i| palette[pixels[i] as usize * 4 + 3] as u32,

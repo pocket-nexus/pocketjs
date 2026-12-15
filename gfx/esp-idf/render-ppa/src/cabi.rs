@@ -127,7 +127,7 @@ impl PpaOps for PpaOpsV1 {
             )
         })
     }
-    fn srm_psm5650_to_rgb565(
+    fn srm_bgr565_to_rgb565(
         &mut self,
         d: &mut [u16],
         w: u32,

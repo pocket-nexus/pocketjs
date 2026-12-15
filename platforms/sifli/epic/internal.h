@@ -12,11 +12,6 @@
 #undef quad
 #endif
 
-/* PocketJS portable texture layouts (contracts/spec/spec.ts PSM). */
-#define EPIC_PSM_5650 0u
-#define EPIC_PSM_4444 2u
-#define EPIC_PSM_8888 3u
-#define EPIC_PSM_T8 5u
 #define EPIC_PALETTE_BYTES 1024u
 
 /* Engine results. */
@@ -34,7 +29,7 @@ typedef struct {
   uint32_t kind, format;
   const uint8_t *pixels;
   size_t pixel_bytes;
-  const uint8_t *palette; /* 1024 bytes for L8 (BGRA) and PSM_T8 (RGBA) */
+  const uint8_t *palette; /* 1024 bytes for L8 (BGRA) and INDEXED8 (RGBA) */
   uint32_t width, height;
 } epic_texture;
 

@@ -303,7 +303,7 @@ fn resource_bridge_writes_only_the_consumers_known_prefix() {
                 pixels: &[1, 2, 3, 4],
                 w: 1,
                 h: 1,
-                psm: 3,
+                format: pocket_spec::tex_format::RGBA8,
                 palette: None,
                 linear: false,
             })

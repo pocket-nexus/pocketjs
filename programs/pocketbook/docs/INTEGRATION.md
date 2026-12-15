@@ -273,8 +273,8 @@ pub fn install_ui_namespace(guest: &mut Guest, ui: &mut Ui) {
 
         ns.func("uploadTexture", |ctx, args| {
             let buf = args[0].as_bytes();
-            let (w, h, psm) = (args[1].as_i32(), args[2].as_i32(), args[3].as_i32());
-            let handle = ui.upload_texture(buf, w, h, psm);
+            let (w, h, format) = (args[1].as_i32(), args[2].as_i32(), args[3].as_i32());
+            let handle = ui.upload_texture(buf, w, h, format);
             Ok(handle.into())
         });
 
@@ -354,7 +354,7 @@ for atlas in &pak.font_atlases {
 // Feed images and build the __textures table
 let mut textures = HashMap::new();
 for (name, img) in &pak.images {
-    let handle = ui.upload_texture(&img.pixels, img.w, img.h, img.psm);
+    let handle = ui.upload_texture(&img.pixels, img.w, img.h, img.format);
     textures.insert(name.clone(), handle);
 }
 

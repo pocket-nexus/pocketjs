@@ -187,7 +187,7 @@ fn a_texture_overwritten_in_place_repaints_only_its_quad_exactly() {
     gradient(&mut ui, row, abgr(20, 120, 220, 255), abgr(10, 90, 180, 255));
     // A camera-like plane: one texture whose pixels change every frame,
     // under a translucent badge, beside a row that moves.
-    let plane = ui.upload_texture(&vec![0u8; 32 * 16 * 2], 32, 16, spec::psm::PSM_5650);
+    let plane = ui.upload_texture(&vec![0u8; 32 * 16 * 2], 32, 16, spec::tex_format::BGR565);
     let image = ui.create_node(spec::NodeType::Image as u8);
     ui.set_prop(image, spec::prop::POS_TYPE, spec::PosType::Absolute as u32 as f64);
     ui.set_prop(image, spec::prop::INSET_L, 10.0);

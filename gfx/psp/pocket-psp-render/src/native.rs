@@ -127,14 +127,14 @@ unsafe impl Device for NativeDevice {
             return;
         };
         sys::sceGuEnable(GuState::Texture2D);
-        let format = match t.psm {
-            spec::psm::PSM_T8 => {
+        let format = match t.format {
+            spec::tex_format::INDEXED8 => {
                 sys::sceGuClutMode(ClutPixelFormat::Psm8888, 0, 255, 0);
                 sys::sceGuClutLoad(32, t.palette.cast());
                 TexturePixelFormat::PsmT8
             }
-            spec::psm::PSM_5650 => TexturePixelFormat::Psm5650,
-            spec::psm::PSM_4444 => TexturePixelFormat::Psm4444,
+            spec::tex_format::BGR565 => TexturePixelFormat::Psm5650,
+            spec::tex_format::ABGR4444 => TexturePixelFormat::Psm4444,
             _ => TexturePixelFormat::Psm8888,
         };
         sys::sceGuTexMode(format, 0, 0, 0);

@@ -359,7 +359,7 @@ mod tests {
         output.register(&mut program).unwrap();
         let source = format!(
             "const t=ui.uploadTexture(new Uint8Array([255,0,0,255]).buffer,1,1,{});const n=ui.createNode({});ui.insertBefore(1,n,0);ui.setProp(n,{},4);ui.setProp(n,{},4);ui.setImage(n,t);globalThis.frame=()=>{{}};",
-            pocketjs_core::spec::psm::PSM_8888,
+            pocketjs_core::spec::tex_format::RGBA8,
             pocketjs_core::spec::NodeType::Image as u8,
             pocketjs_core::spec::prop::WIDTH,
             pocketjs_core::spec::prop::HEIGHT
