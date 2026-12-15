@@ -31,6 +31,8 @@ pub struct Capabilities {
     pub blit: bool,
     /// Axis-aligned blits honor Y mirror.
     pub blit_mirror_y: bool,
+    /// Axis-aligned blits accept arbitrary floating-point sub-texel UV spans.
+    pub blit_subtexel: bool,
     /// Four-point affine/projective blits of registered textures.
     pub blit_quad: bool,
     /// Blits multiply texels by the DrawList's RGB modulate color.

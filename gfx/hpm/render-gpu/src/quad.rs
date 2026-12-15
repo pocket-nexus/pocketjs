@@ -2,6 +2,7 @@
 
 use pocket_drivers::TexView;
 
+use crate::cmd::TexelUv;
 use crate::geom::{logical_rect, xy, Clip, Point, Rect};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -228,6 +229,63 @@ pub fn texture_source_rect(
         },
         source_u0 > source_u1,
         source_v0 > source_v1,
+    ))
+}
+
+pub fn texture_subtexel_rect(
+    view: &TexView<'_>,
+    op: &[u32],
+    clipped_destination: Clip,
+) -> Option<(Rect, TexelUv, bool, bool)> {
+    if view.w == 0 || view.h == 0 {
+        return None;
+    }
+    let destination = logical_rect(op[2], op[3]);
+    if destination.is_empty() || clipped_destination.is_empty() {
+        return None;
+    }
+    let u0 = f32::from_bits(op[4]);
+    let v0 = f32::from_bits(op[5]);
+    let u1 = f32::from_bits(op[6]);
+    let v1 = f32::from_bits(op[7]);
+    if !u0.is_finite() || !v0.is_finite() || !u1.is_finite() || !v1.is_finite() {
+        return None;
+    }
+    let destination_w = (destination.x1 - destination.x0) as f32;
+    let destination_h = (destination.y1 - destination.y0) as f32;
+    let map_u = |x: i32| u0 + (u1 - u0) * (x - destination.x0) as f32 / destination_w;
+    let map_v = |y: i32| v0 + (v1 - v0) * (y - destination.y0) as f32 / destination_h;
+    let max_u = view.w as f32;
+    let max_v = view.h as f32;
+    let su0 = map_u(clipped_destination.x0) * max_u;
+    let sv0 = map_v(clipped_destination.y0) * max_v;
+    let su1 = map_u(clipped_destination.x1) * max_u;
+    let sv1 = map_v(clipped_destination.y1) * max_v;
+    let in_range = |val: f32, limit: f32| val.is_finite() && val >= -1e-3 && val <= limit + 1e-3;
+    if !in_range(su0, max_u)
+        || !in_range(su1, max_u)
+        || !in_range(sv0, max_v)
+        || !in_range(sv1, max_v)
+    {
+        return None;
+    }
+    let su0 = su0.clamp(0.0, max_u);
+    let su1 = su1.clamp(0.0, max_u);
+    let sv0 = sv0.clamp(0.0, max_v);
+    let sv1 = sv1.clamp(0.0, max_v);
+    if (su1 - su0).abs() <= 1e-4 || (sv1 - sv0).abs() <= 1e-4 {
+        return None;
+    }
+    Some((
+        Rect {
+            x: 0,
+            y: 0,
+            w: view.w,
+            h: view.h,
+        },
+        TexelUv::new(su0, sv0, su1, sv1),
+        su0 > su1,
+        sv0 > sv1,
     ))
 }
 

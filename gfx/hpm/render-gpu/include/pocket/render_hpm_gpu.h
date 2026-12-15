@@ -38,6 +38,8 @@ extern "C" {
 /* Executor copies/owns registered texture storage, so portable textures stay
  * valid for deferred frames after render() returns. */
 #define POCKET_HPM_GPU_OWNED_TEXTURES (1u << 12)
+/* Axis-aligned blits accept fractional sub-texel source UV windows (src_uv). */
+#define POCKET_HPM_GPU_BLIT_SUBTEXEL (1u << 13)
 
 typedef struct {
   size_t struct_size;
@@ -71,6 +73,7 @@ typedef struct {
 #define POCKET_HPM_GPU_MIRROR_X (1u << 0)
 #define POCKET_HPM_GPU_MIRROR_Y (1u << 1)
 #define POCKET_HPM_GPU_LINEAR (1u << 2)
+#define POCKET_HPM_GPU_SUBTEXEL_UV (1u << 3)
 
 /* Matches pocket_spec::GradDir. */
 #define POCKET_HPM_GPU_GRAD_TO_BOTTOM 0u
@@ -99,14 +102,16 @@ typedef struct {
  * - GRADIENT renders a two-stop linear gradient (`grad_from` -> `grad_to` along
  *   `grad_dir`) over `grad_bounds` (signed physical coordinates of the full
  *   unclipped gradient box), clipped to `clip`.
- * - BLIT scales `src` texels from registered `texture` onto `dst`, clipped to
- *   `clip`; `color` is ABGR modulate.
+ * - BLIT scales `src` texels (or `src_uv` texel coordinates `[u0, v0, u1, v1]`
+ *   when `POCKET_HPM_GPU_SUBTEXEL_UV` is set in `flags`) from registered
+ *   `texture` onto `dst`, clipped to `clip`; `color` is ABGR modulate.
  * - BLIT_QUAD maps `src` edges onto `quad` (TL, BL, BR, TR), clipped to `clip`.
  * - TILE_OUT copies `clip` from target into packed RGB565 tile `tile`.
  * - TILE_IN copies packed RGB565 tile `tile` back over `dst`. */
 typedef struct {
   uint32_t op, flags;
   pocket_hpm_gpu_rect dst, clip, src;
+  float src_uv[4];
   pocket_hpm_gpu_bounds grad_bounds;
   pocket_hpm_gpu_point quad[4];
   uint32_t color;
@@ -139,6 +144,8 @@ typedef struct {
   uint16_t *(*tile)(void *, uint32_t tile, size_t *length);
   int32_t (*register_texture)(void *, const pocket_hpm_gpu_texture *, uint32_t *id);
   void (*release_texture)(void *, uint32_t id);
+  /* Optional: kick queued commands to hardware asynchronously without waiting. */
+  int32_t (*flush)(void *);
 } pocket_hpm_gpu_ops;
 
 typedef struct {

@@ -29,7 +29,7 @@ mod renderer;
 mod textures;
 
 pub use caps::{Capabilities, Thresholds};
-pub use cmd::{Bounds, Cmd, Filter, MaskId, MaskRef, Mirror, TileId, MODULATE_NONE};
+pub use cmd::{Bounds, Cmd, Filter, MaskId, MaskRef, Mirror, TexelUv, TileId, MODULATE_NONE};
 pub use executor::{ExecError, Executor, TextureSource};
 pub use geom::{Clip, Point, Quad, Rect};
 pub use renderer::{HpmGpuRenderer, RenderStats, RendererConfig, Submission};

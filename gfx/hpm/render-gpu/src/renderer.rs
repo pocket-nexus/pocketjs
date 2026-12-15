@@ -230,8 +230,15 @@ impl<E: Executor> HpmGpuRenderer<E> {
         if self.regions.is_empty() {
             return Ok(false);
         }
-        plan::build(res, &mut self.textures, words, surface, &mut self.plan)
-            .ok_or(RenderError::InvalidFrame)?;
+        plan::build(
+            res,
+            &mut self.textures,
+            &self.executor.caps(),
+            words,
+            surface,
+            &mut self.plan,
+        )
+        .ok_or(RenderError::InvalidFrame)?;
         plan::cut_covered(res, &self.textures, words, &mut self.plan);
         self.executor
             .begin(target.handle, width, height)
@@ -280,6 +287,11 @@ impl<E: Executor> HpmGpuRenderer<E> {
                 } else if self.regions.is_empty() {
                     Some(Ok(()))
                 } else {
+                    if self.executor.flush().is_err() {
+                        let _ = self.executor.end();
+                        self.textures.retire(&mut self.executor, id);
+                        return Err(RenderError::Failed);
+                    }
                     self.in_flight = Some(id);
                     None
                 };

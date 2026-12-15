@@ -1,8 +1,9 @@
 /* HPM6880 HPM_PDMA backend: interrupt-driven 2D RGB565 fills and strided copies
  * (CPU fallback TileOut / TileIn and 1:1 opaque un-tinted RGB565 blits).
  *
- * Framebuffers, fallback tiles, and staged textures live in SDRAM_NONCACHEABLE,
- * so PDMA transfers need no D-cache clean/invalidate calls. Tiny rectangles
+ * Framebuffers and staged textures live in SDRAM_NONCACHEABLE, while CPU
+ * fallback tiles live in L1-cached SDRAM with targeted l1c_dc_invalidate /
+ * l1c_dc_writeback maintenance around PDMA transfers. Tiny rectangles
  * (<= 8x8, rejected by PDMA block rules) execute directly with a tight CPU loop. */
 #include <stdio.h>
 #include <string.h>

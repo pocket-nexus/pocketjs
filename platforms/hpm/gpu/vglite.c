@@ -67,6 +67,7 @@ typedef struct {
 
 static bool g_ready;
 static bool g_pending;
+static bool g_unflushed;
 static bool g_scissor_valid;
 static int32_t g_scissor_x0;
 static int32_t g_scissor_y0;
@@ -187,6 +188,7 @@ bool hpm_vglite_open(uint32_t *chip_id_out, uint32_t *chip_rev_out) {
   g_scissor_valid = false;
   g_src_alpha_scaled = false;
   g_pending = false;
+  g_unflushed = false;
   g_ready = true;
   return true;
 }
@@ -202,6 +204,7 @@ void hpm_vglite_close(void) {
   g_clut_loaded = NULL;
   g_scissor_valid = false;
   g_src_alpha_scaled = false;
+  g_unflushed = false;
   g_ready = false;
 }
 
@@ -219,6 +222,20 @@ void hpm_vglite_forget_clut(const uint32_t *clut) {
     g_clut_loaded = NULL;
 }
 
+int hpm_vglite_flush(void) {
+  if (!g_ready || !g_unflushed)
+    return HPM_EXEC_OK;
+  const uint64_t started = pocket_hpm_now_us();
+  const vg_lite_error_t err = vg_lite_flush();
+  g_unflushed = false;
+  hpm_gpu_profile_flush_us(pocket_hpm_now_us() - started);
+  if (err != VG_LITE_SUCCESS) {
+    printf("[PocketJS] VG-Lite: flush failed (%d)\r\n", (int)err);
+    return HPM_EXEC_ERROR;
+  }
+  return HPM_EXEC_OK;
+}
+
 int hpm_vglite_wait(void) {
   if (!g_ready)
     return HPM_EXEC_OK;
@@ -227,6 +244,7 @@ int hpm_vglite_wait(void) {
   const uint64_t started = pocket_hpm_now_us();
   const vg_lite_error_t err = vg_lite_finish();
   g_pending = false;
+  g_unflushed = false;
   g_solid_white_px[0] = 0xFFFFFFFFu;
   __asm volatile("fence w, o");
   g_grad_used = 0u;
@@ -281,6 +299,7 @@ int hpm_vglite_fill(const pocket_hpm_gpu_cmd *cmd) {
     return HPM_EXEC_ERROR;
   }
   g_pending = true;
+  g_unflushed = true;
   hpm_gpu_profile_submit_us(pocket_hpm_now_us() - started, false);
   return HPM_EXEC_OK;
 }
@@ -341,6 +360,7 @@ int hpm_vglite_fill_quad(const pocket_hpm_gpu_cmd *cmd) {
     return HPM_EXEC_ERROR;
   }
   g_pending = true;
+  g_unflushed = true;
   hpm_gpu_profile_submit_us(pocket_hpm_now_us() - started, false);
   return HPM_EXEC_OK;
 }
@@ -395,6 +415,7 @@ int hpm_vglite_blend_a8(const pocket_hpm_gpu_cmd *cmd) {
     return HPM_EXEC_ERROR;
   }
   g_pending = true;
+  g_unflushed = true;
   hpm_gpu_profile_submit_us(pocket_hpm_now_us() - started, false);
   return HPM_EXEC_OK;
 }
@@ -522,6 +543,7 @@ int hpm_vglite_gradient(const pocket_hpm_gpu_cmd *cmd) {
   }
 
   g_pending = true;
+  g_unflushed = true;
   hpm_gpu_profile_submit_us(pocket_hpm_now_us() - started, false);
   return HPM_EXEC_OK;
 }
@@ -565,22 +587,35 @@ int hpm_vglite_blit(const pocket_hpm_gpu_cmd *cmd, bool quad) {
   if (alpha == 0u)
     return HPM_EXEC_OK;
 
+  const bool subtexel = !quad && ((cmd->flags & POCKET_HPM_GPU_SUBTEXEL_UV) != 0u);
   const hpm_gpu_texture *tex = hpm_gpu_texture_by_id(cmd->texture);
-  if (tex == NULL || cmd->src.w == 0u || cmd->src.h == 0u || cmd->src.x >= tex->width ||
-      cmd->src.y >= tex->height || cmd->src.w > tex->width - cmd->src.x ||
-      cmd->src.h > tex->height - cmd->src.y)
+  if (tex == NULL)
+    return HPM_EXEC_REJECT;
+  if (!subtexel && (cmd->src.w == 0u || cmd->src.h == 0u || cmd->src.x >= tex->width ||
+                    cmd->src.y >= tex->height || cmd->src.w > tex->width - cmd->src.x ||
+                    cmd->src.h > tex->height - cmd->src.y))
     return HPM_EXEC_REJECT;
 
   vg_lite_buffer_t source;
   if (!configure_source(tex, &source))
     return HPM_EXEC_REJECT;
 
-  vg_lite_rectangle_t rect = {
-      .x = (vg_lite_int32_t)cmd->src.x,
-      .y = (vg_lite_int32_t)cmd->src.y,
-      .width = (vg_lite_int32_t)cmd->src.w,
-      .height = (vg_lite_int32_t)cmd->src.h,
-  };
+  vg_lite_rectangle_t rect;
+  if (subtexel) {
+    rect = (vg_lite_rectangle_t){
+        .x = 0,
+        .y = 0,
+        .width = (vg_lite_int32_t)tex->width,
+        .height = (vg_lite_int32_t)tex->height,
+    };
+  } else {
+    rect = (vg_lite_rectangle_t){
+        .x = (vg_lite_int32_t)cmd->src.x,
+        .y = (vg_lite_int32_t)cmd->src.y,
+        .width = (vg_lite_int32_t)cmd->src.w,
+        .height = (vg_lite_int32_t)cmd->src.h,
+    };
+  }
 
   /* vg_lite_blit_rect programs (rect.x, rect.y) into HW source-origin register
    * 0x0A2D, so `matrix` maps rect-local coordinates [0..rect.width, 0..rect.height]
@@ -617,6 +652,27 @@ int hpm_vglite_blit(const pocket_hpm_gpu_cmd *cmd, bool quad) {
     need_scissor = min_x < (int32_t)cmd->clip.x || min_y < (int32_t)cmd->clip.y ||
                    max_x > (int32_t)(cmd->clip.x + cmd->clip.w) ||
                    max_y > (int32_t)(cmd->clip.y + cmd->clip.h);
+  } else if (subtexel) {
+    const float su0 = cmd->src_uv[0];
+    const float sv0 = cmd->src_uv[1];
+    const float su1 = cmd->src_uv[2];
+    const float sv1 = cmd->src_uv[3];
+    const float max_u = (float)tex->width + 1e-3f;
+    const float max_v = (float)tex->height + 1e-3f;
+    if (cmd->clip.w == 0u || cmd->clip.h == 0u || !isfinite(su0) || !isfinite(sv0) ||
+        !isfinite(su1) || !isfinite(sv1) || su0 < -1e-3f || sv0 < -1e-3f || su1 < -1e-3f ||
+        sv1 < -1e-3f || su0 > max_u || sv0 > max_v || su1 > max_u || sv1 > max_v ||
+        fabsf(su1 - su0) <= 1e-4f || fabsf(sv1 - sv0) <= 1e-4f)
+      return HPM_EXEC_REJECT;
+    const vg_lite_float_t sx = (vg_lite_float_t)cmd->clip.w / (su1 - su0);
+    const vg_lite_float_t sy = (vg_lite_float_t)cmd->clip.h / (sv1 - sv0);
+    matrix.m[0][0] = sx;
+    matrix.m[0][2] = (vg_lite_float_t)cmd->clip.x - sx * su0;
+    matrix.m[1][1] = sy;
+    matrix.m[1][2] = (vg_lite_float_t)cmd->clip.y - sy * sv0;
+    matrix.scaleX = fabsf(sx);
+    matrix.scaleY = fabsf(sy);
+    need_scissor = true;
   } else {
     if (cmd->dst.w == 0u || cmd->dst.h == 0u)
       return HPM_EXEC_REJECT;
@@ -661,7 +717,8 @@ int hpm_vglite_blit(const pocket_hpm_gpu_cmd *cmd, bool quad) {
    * preserves exact projective coordinates while bypassing that buggy path. */
   if (filter == VG_LITE_FILTER_POINT && matrix.m[2][0] == 0.0f && matrix.m[2][1] == 0.0f &&
       matrix.m[2][2] == 1.0f &&
-      (matrix.m[0][0] != 1.0f || matrix.m[1][1] != 1.0f || matrix.m[0][1] != 0.0f)) {
+      (subtexel || matrix.m[0][0] != 1.0f || matrix.m[1][1] != 1.0f || matrix.m[0][1] != 0.0f ||
+       matrix.m[1][0] != 0.0f)) {
     for (uint32_t r = 0; r < 3u; ++r) {
       for (uint32_t c = 0; c < 3u; ++c)
         matrix.m[r][c] *= 2.0f;
@@ -682,6 +739,7 @@ int hpm_vglite_blit(const pocket_hpm_gpu_cmd *cmd, bool quad) {
     return HPM_EXEC_ERROR;
   }
   g_pending = true;
+  g_unflushed = true;
   hpm_gpu_profile_submit_us(pocket_hpm_now_us() - started, false);
   return HPM_EXEC_OK;
 }

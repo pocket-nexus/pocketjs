@@ -313,10 +313,12 @@ void pocket_hpm_display_destroy(pocket_hpm_display *d) {
 
 static int32_t descriptor(void *context, pocket_display_descriptor *out) {
   pocket_hpm_display *d = context;
-  if (d == NULL || out == NULL || out->struct_size < sizeof(*out))
+  const size_t min_size = offsetof(pocket_display_descriptor, vsync_source) + sizeof(uint32_t);
+  if (d == NULL || out == NULL || out->struct_size < min_size)
     return POCKET_STATUS_INVALID;
-  *out = (pocket_display_descriptor){
-      .struct_size = sizeof(*out),
+  const size_t capacity = out->struct_size;
+  const pocket_display_descriptor value = {
+      .struct_size = capacity < sizeof(value) ? capacity : sizeof(value),
       .role = POCKET_DISPLAY_ROLE_PRIMARY,
       .width = d->width,
       .height = d->height,
@@ -330,7 +332,9 @@ static int32_t descriptor(void *context, pocket_display_descriptor *out) {
       .window_x_alignment = 1u,
       .window_y_alignment = 1u,
       .vsync_source = POCKET_VSYNC_DEVICE,
+      .buffer_count = d->count,
   };
+  memcpy(out, &value, value.struct_size);
   return POCKET_STATUS_OK;
 }
 
@@ -396,6 +400,8 @@ static int32_t flush(void *context, const pocket_rect *regions, size_t count, ui
 
   if (!settle(d, d->timeout_ms)) {
     printf("[PocketJS] display: previous VSYNC flip timed out\r\n");
+    if (d->presenting < d->count)
+      ++d->generations[d->presenting];
     ++d->generations[index];
     return POCKET_STATUS_FAILED;
   }
@@ -420,11 +426,18 @@ static int32_t flush(void *context, const pocket_rect *regions, size_t count, ui
 
 static int32_t wait_display(void *context, uint64_t token) {
   pocket_hpm_display *d = context;
-  if (d == NULL || token != d->presenting_token)
+  if (d == NULL || token == 0u || token != d->presenting_token)
     return POCKET_STATUS_INVALID;
+  d->presenting_token = 0u;
   if (d->presenting == NONE)
     return POCKET_STATUS_OK;
-  if (!settle(d, d->timeout_ms)) {
+  /* Non-blocking poll first; only block here when no spare swapchain buffer
+   * remains (double-buffered count == 2). With >= 3 buffers, select_buffer()
+   * skips both scanned and presenting while flush(), invalidate(), and
+   * destroy() settle pending VSYNC flips, allowing the next frame to render
+   * across the pending VSYNC shadow load. */
+  (void)settle(d, 0u);
+  if (d->presenting != NONE && choose_buffer(d) == NONE && !settle(d, d->timeout_ms)) {
     printf("[PocketJS] display: VSYNC wait timed out\r\n");
     return POCKET_STATUS_FAILED;
   }

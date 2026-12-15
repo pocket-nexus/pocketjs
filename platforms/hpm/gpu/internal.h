@@ -32,7 +32,11 @@
 #endif
 
 #ifndef POCKETJS_HPM_GPU_MIN_PIXELS
-#define POCKETJS_HPM_GPU_MIN_PIXELS 16u
+#define POCKETJS_HPM_GPU_MIN_PIXELS 1u
+#endif
+
+#ifndef POCKETJS_HPM_PDMA_MIN_PIXELS
+#define POCKETJS_HPM_PDMA_MIN_PIXELS 16u
 #endif
 
 #define HPM_GPU_COORD_MAX 2048u
@@ -79,6 +83,7 @@ uint8_t *hpm_gpu_mask_plane(uint32_t id, size_t *length);
 uint16_t *hpm_gpu_tile_plane(uint32_t id, size_t *length);
 bool hpm_gpu_rect_in_target(const pocket_hpm_gpu_rect *rect);
 void hpm_gpu_profile_submit_us(uint64_t elapsed_us, bool is_pdma);
+void hpm_gpu_profile_flush_us(uint64_t elapsed_us);
 void hpm_gpu_profile_wait_us(uint64_t elapsed_us);
 
 /* VG-Lite (Vivante GC555) backend implemented in vglite.c */
@@ -93,6 +98,7 @@ int hpm_vglite_fill_quad(const pocket_hpm_gpu_cmd *cmd);
 int hpm_vglite_blend_a8(const pocket_hpm_gpu_cmd *cmd);
 int hpm_vglite_gradient(const pocket_hpm_gpu_cmd *cmd);
 int hpm_vglite_blit(const pocket_hpm_gpu_cmd *cmd, bool quad);
+int hpm_vglite_flush(void);
 int hpm_vglite_wait(void);
 
 /* HPM_PDMA backend implemented in pdma.c */

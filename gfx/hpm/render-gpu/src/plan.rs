@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use pocket_drivers::RenderResources;
 use pocket_spec as spec;
 
+use crate::caps::Capabilities;
 use crate::geom::{logical_rect, point_bounds, Clip, Point, Rect};
 use crate::mesh::{self, TEX_TRI_WORDS};
 use crate::ops::{Decoder, Op};
@@ -78,11 +79,20 @@ pub(crate) enum PlanItem {
 pub(crate) fn build(
     res: &dyn RenderResources,
     textures: &mut Textures,
+    caps: &Capabilities,
     words: &[u32],
     screen: Clip,
     out: &mut Vec<PlanItem>,
 ) -> Option<()> {
     out.clear();
+    let hw_modulated_blit = caps.blit && caps.blit_modulate && caps.portable_textures;
+    let clip_area = |c: Clip| -> u64 {
+        if c.is_empty() {
+            0
+        } else {
+            (c.x1 - c.x0) as u64 * (c.y1 - c.y0) as u64
+        }
+    };
     let mut decoder = Decoder::new(words, screen);
     let mut pending: Option<Op<'_>> = None;
     loop {
@@ -136,7 +146,7 @@ pub(crate) fn build(
                     out.push(cpu(&op));
                     continue;
                 }
-                if !textures.coverage_only(res, handle) {
+                if hw_modulated_blit || !textures.coverage_only(res, handle) {
                     out.push(PlanItem::TexQuad {
                         at: op.offset,
                         handle,
@@ -148,18 +158,24 @@ pub(crate) fn build(
                 let modulate = op.words[8];
                 let mut count = 1usize;
                 let mut bounds = op.bounds;
+                let mut sum_area = clip_area(op.bounds);
                 while let Some(next) = decoder.next(res).ok()? {
                     if next.code == spec::draw_op::TEX_QUAD
                         && next.words[1] as i32 == handle
                         && next.words[8] == modulate
                         && next.clip == op.clip
                     {
-                        bounds = bounds.union(next.bounds);
-                        count += 1;
-                    } else {
-                        pending = Some(next);
-                        break;
+                        let merged = bounds.union(next.bounds);
+                        let next_sum = sum_area.saturating_add(clip_area(next.bounds));
+                        if clip_area(merged) <= next_sum.saturating_mul(2) {
+                            bounds = merged;
+                            sum_area = next_sum;
+                            count += 1;
+                            continue;
+                        }
                     }
+                    pending = Some(next);
+                    break;
                 }
                 out.push(PlanItem::AlphaQuads {
                     at: op.offset,
@@ -213,7 +229,7 @@ pub(crate) fn build(
                         break;
                     }
                 }
-                tex_tris(res, textures, words, &op, count, out);
+                tex_tris(res, words, &op, count, out);
             }
             _ => {}
         }
@@ -266,7 +282,6 @@ fn tri_pair(first: &Op<'_>, second: &Op<'_>) -> Option<PlanItem> {
 
 fn tex_tris(
     res: &dyn RenderResources,
-    textures: &mut Textures,
     words: &[u32],
     first: &Op<'_>,
     count: usize,
@@ -277,44 +292,42 @@ fn tex_tris(
     let run = &words[first.offset..first.offset + count * TEX_TRI_WORDS];
     if count >= 2 {
         if let Some(view) = res.texture(handle) {
-            if !textures.coverage_only(res, handle) {
-                if count == 2 {
-                    if let Some(vertices) =
-                        collect_texture_quad(&run[..TEX_TRI_WORDS], &run[TEX_TRI_WORDS..])
-                    {
-                        if let Some((source_rect, ordered)) = order_texture_quad(&view, vertices) {
-                            let bounds = texture_quad_bounds(ordered).intersect(first.clip);
-                            if !bounds.is_empty() {
-                                out.push(PlanItem::TexMesh {
-                                    at: first.offset,
-                                    count: 2,
-                                    handle,
-                                    modulate,
-                                    source_rect,
-                                    quad: ordered.map(|v| Point { x: v.x, y: v.y }),
-                                    bounds,
-                                    clip: first.clip,
-                                });
-                                return;
-                            }
+            if count == 2 {
+                if let Some(vertices) =
+                    collect_texture_quad(&run[..TEX_TRI_WORDS], &run[TEX_TRI_WORDS..])
+                {
+                    if let Some((source_rect, ordered)) = order_texture_quad(&view, vertices) {
+                        let bounds = texture_quad_bounds(ordered).intersect(first.clip);
+                        if !bounds.is_empty() {
+                            out.push(PlanItem::TexMesh {
+                                at: first.offset,
+                                count: 2,
+                                handle,
+                                modulate,
+                                source_rect,
+                                quad: ordered.map(|v| Point { x: v.x, y: v.y }),
+                                bounds,
+                                clip: first.clip,
+                            });
+                            return;
                         }
                     }
                 }
-                if let Some((source_rect, quad)) = mesh::recover(&view, run, first.clip) {
-                    let bounds = point_bounds(quad).intersect(first.clip);
-                    if !bounds.is_empty() {
-                        out.push(PlanItem::TexMesh {
-                            at: first.offset,
-                            count,
-                            handle,
-                            modulate,
-                            source_rect,
-                            quad,
-                            bounds,
-                            clip: first.clip,
-                        });
-                        return;
-                    }
+            }
+            if let Some((source_rect, quad)) = mesh::recover(&view, run, first.clip) {
+                let bounds = point_bounds(quad).intersect(first.clip);
+                if !bounds.is_empty() {
+                    out.push(PlanItem::TexMesh {
+                        at: first.offset,
+                        count,
+                        handle,
+                        modulate,
+                        source_rect,
+                        quad,
+                        bounds,
+                        clip: first.clip,
+                    });
+                    return;
                 }
             }
         }

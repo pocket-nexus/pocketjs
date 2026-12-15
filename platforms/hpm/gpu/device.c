@@ -124,6 +124,8 @@ void hpm_gpu_profile_submit_us(uint64_t elapsed_us, bool is_pdma) {
     ++g_gpu.profile.vglite_commands;
 }
 
+void hpm_gpu_profile_flush_us(uint64_t elapsed_us) { g_gpu.profile.submit_us += elapsed_us; }
+
 void hpm_gpu_profile_wait_us(uint64_t elapsed_us) { g_gpu.profile.wait_us += elapsed_us; }
 
 /* ---- Non-cacheable texture staging pool allocator ------------------------ */
@@ -225,7 +227,8 @@ static bool prefer_pdma_for_blit(const pocket_hpm_gpu_cmd *cmd) {
     return false;
   const hpm_gpu_texture *tex = hpm_gpu_texture_by_id(cmd->texture);
   if (tex == NULL || tex->psm != HPM_PSM_5650 || cmd->color != 0xFFFFFFFFu ||
-      (cmd->flags & (POCKET_HPM_GPU_MIRROR_X | POCKET_HPM_GPU_MIRROR_Y)) != 0u ||
+      (cmd->flags &
+       (POCKET_HPM_GPU_MIRROR_X | POCKET_HPM_GPU_MIRROR_Y | POCKET_HPM_GPU_SUBTEXEL_UV)) != 0u ||
       cmd->src.w != cmd->dst.w || cmd->src.h != cmd->dst.h)
     return false;
   if (g_gpu.policy == POCKET_HPM_GPU_POLICY_PDMA_PREFERRED)
@@ -240,14 +243,17 @@ static int32_t ops_caps(void *context, pocket_hpm_gpu_caps *out) {
   if (gpu != &g_gpu || !gpu->open || out == NULL || out->struct_size < sizeof(*out))
     return POCKET_STATUS_INVALID;
   uint32_t flags = 0u;
+  uint32_t min_px = POCKETJS_HPM_PDMA_MIN_PIXELS;
   if (gpu->policy == POCKET_HPM_GPU_POLICY_SW_ONLY) {
     flags = 0u;
   } else if (gpu->vglite_ok) {
     flags |= POCKET_HPM_GPU_FILL_OPAQUE | POCKET_HPM_GPU_FILL_ALPHA | POCKET_HPM_GPU_FILL_QUAD |
              POCKET_HPM_GPU_A8_BLEND | POCKET_HPM_GPU_GRADIENT | POCKET_HPM_GPU_GRADIENT_ALPHA |
              POCKET_HPM_GPU_GRADIENT_CLIP | POCKET_HPM_GPU_BLIT | POCKET_HPM_GPU_BLIT_MIRROR_Y |
-             POCKET_HPM_GPU_BLIT_QUAD | POCKET_HPM_GPU_BLIT_MODULATE |
-             POCKET_HPM_GPU_PORTABLE_TEXTURES | POCKET_HPM_GPU_OWNED_TEXTURES;
+             POCKET_HPM_GPU_BLIT_SUBTEXEL | POCKET_HPM_GPU_BLIT_QUAD |
+             POCKET_HPM_GPU_BLIT_MODULATE | POCKET_HPM_GPU_PORTABLE_TEXTURES |
+             POCKET_HPM_GPU_OWNED_TEXTURES;
+    min_px = POCKETJS_HPM_GPU_MIN_PIXELS;
   } else if (gpu->pdma_ok) {
     flags |= POCKET_HPM_GPU_FILL_OPAQUE;
   }
@@ -258,10 +264,10 @@ static int32_t ops_caps(void *context, pocket_hpm_gpu_caps *out) {
       .mask_row_align = HPM_GPU_MASK_ALIGN,
       .mask_bytes = MASK_BYTES,
       .tile_pixels = TILE_PIXELS,
-      .min_fill = POCKETJS_HPM_GPU_MIN_PIXELS,
-      .min_gradient = POCKETJS_HPM_GPU_MIN_PIXELS,
-      .min_blend = POCKETJS_HPM_GPU_MIN_PIXELS,
-      .min_blit = POCKETJS_HPM_GPU_MIN_PIXELS,
+      .min_fill = min_px,
+      .min_gradient = min_px,
+      .min_blend = min_px,
+      .min_blit = min_px,
   };
   return POCKET_STATUS_OK;
 }
@@ -379,6 +385,14 @@ static int32_t ops_submit(void *context, const pocket_hpm_gpu_cmd *cmds, size_t 
     }
     return POCKET_STATUS_FAILED;
   }
+  return POCKET_STATUS_OK;
+}
+
+static int32_t ops_flush(void *context) {
+  if (context != &g_gpu || !g_gpu.open)
+    return POCKET_STATUS_INVALID;
+  if (g_gpu.vglite_ok && hpm_vglite_flush() != HPM_EXEC_OK)
+    return POCKET_STATUS_FAILED;
   return POCKET_STATUS_OK;
 }
 
@@ -578,6 +592,7 @@ int32_t pocket_hpm_gpu_create(const pocket_hpm_gpu_config *config, pocket_hpm_gp
       .tile = ops_tile,
       .register_texture = ops_register_texture,
       .release_texture = ops_release_texture,
+      .flush = ops_flush,
   };
   g_gpu.open = true;
   *out = &g_gpu;

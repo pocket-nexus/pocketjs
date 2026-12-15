@@ -210,7 +210,7 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
   pocket_hpm_gpu_set_policy(gpu, POCKET_HPM_GPU_POLICY_VGLITE_ONLY);
   if (ops->begin(ops->context, handle, width, height) != POCKET_STATUS_OK)
     goto fail;
-  const pocket_hpm_gpu_cmd blit_vg_cmds[3] = {
+  const pocket_hpm_gpu_cmd blit_vg_cmds[4] = {
       {
           .op = POCKET_HPM_GPU_OP_BLIT,
           .texture = tid565,
@@ -229,6 +229,17 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
           .color = 0xFFFFFFFFu,
       },
       {
+          /* Fractional sub-texel UV window inside bottom-right cyan quadrant [8..16, 8..16]. */
+          .op = POCKET_HPM_GPU_OP_BLIT,
+          .flags = POCKET_HPM_GPU_SUBTEXEL_UV,
+          .texture = tid565,
+          .src = {0, 0, 16, 16},
+          .src_uv = {8.35f, 8.35f, 15.65f, 15.65f},
+          .dst = {217, 112, 15, 16},
+          .clip = {217, 112, 15, 16},
+          .color = 0xFFFFFFFFu,
+      },
+      {
           /* 90-degree rotated BLIT_QUAD of bottom-right cyan sub-rect. */
           .op = POCKET_HPM_GPU_OP_BLIT_QUAD,
           .texture = tid565,
@@ -238,11 +249,13 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
           .color = 0xFFFFFFFFu,
       },
   };
-  if (ops->submit(ops->context, blit_vg_cmds, 3u) != POCKET_STATUS_OK ||
+  if (ops->submit(ops->context, blit_vg_cmds, 4u) != POCKET_STATUS_OK ||
+      (ops->flush != NULL && ops->flush(ops->context) != POCKET_STATUS_OK) ||
       ops->end(ops->context) != POCKET_STATUS_OK)
     goto fail;
   record_check("vglite_blit_5650", fb, width, 0, 112, 16, 16, exp_rgb565, 0u, &res);
   record_check("vglite_blit_odd_subrect", fb, width, 19, 112, 16, 16, exp_cyan, 0u, &res);
+  record_check("vglite_blit_subtexel", fb, width, 217, 112, 15, 16, exp_cyan, 0u, &res);
   record_check("vglite_blit_quad", fb, width, 240, 112, 16, 16, exp_cyan, 0u, &res);
 
   pocket_hpm_gpu_set_policy(gpu, POCKET_HPM_GPU_POLICY_PDMA_PREFERRED);

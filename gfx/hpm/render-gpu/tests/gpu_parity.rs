@@ -5,10 +5,10 @@ use std::rc::Rc;
 use pocket_drivers::{
     DeviceTarget, FontView, PixelFormat, Rect as Region, RenderResources, Renderer, TexView,
 };
-use pocket_raster::{blend_rgb565_pixel, render_scaled_rgb565_over};
+use pocket_raster::{blend_rgb565_pixel, linear_sample_coordinates, render_scaled_rgb565_over};
 use pocket_render_hpm_gpu::geom::{pack_wh, pack_xy};
 use pocket_render_hpm_gpu::{
-    Bounds, Capabilities, Cmd, ExecError, Executor, HpmGpuRenderer, MaskId, RendererConfig,
+    Bounds, Capabilities, Cmd, ExecError, Executor, Filter, HpmGpuRenderer, MaskId, RendererConfig,
     TextureSource, Thresholds, TileId,
 };
 use pocket_spec::{draw_op, psm, GradDir};
@@ -91,6 +91,31 @@ impl TestResources {
             },
         );
     }
+
+    fn insert_coverage_disc(&mut self, handle: i32, dim: u32) {
+        let mut pixels = Vec::with_capacity((dim * dim * 4) as usize);
+        let center = dim as f32 * 0.5;
+        for y in 0..dim {
+            for x in 0..dim {
+                let dx = x as f32 + 0.5 - center;
+                let dy = y as f32 + 0.5 - center;
+                let dist2 = dx * dx + dy * dy;
+                let alpha = if dist2 <= center * center { 220u8 } else { 0u8 };
+                pixels.extend_from_slice(&[255, 255, 255, alpha]);
+            }
+        }
+        self.textures.insert(
+            handle,
+            TestTexture {
+                psm: psm::PSM_8888,
+                width: dim,
+                height: dim,
+                pixels,
+                palette: None,
+                linear: false,
+            },
+        );
+    }
 }
 
 impl RenderResources for TestResources {
@@ -136,6 +161,7 @@ struct State {
     pixels: Vec<u16>,
     width: usize,
     height: usize,
+    flushes: u32,
     ends: u32,
     fences: u32,
     next_tex: u32,
@@ -202,6 +228,33 @@ fn sample_stored(tex: &StoredTex, sx: u32, sy: u32) -> (u8, u8, u8, u8) {
         }
         _ => (0, 0, 0, 0),
     }
+}
+
+fn sample_stored_uv(tex: &StoredTex, u: f32, v: f32, filter: Filter) -> (u8, u8, u8, u8) {
+    if filter == Filter::Nearest {
+        let sx = (u * tex.width as f32).clamp(0.0, (tex.width - 1) as f32) as u32;
+        let sy = (v * tex.height as f32).clamp(0.0, (tex.height - 1) as f32) as u32;
+        return sample_stored(tex, sx, sy);
+    }
+    let Some(sample) = linear_sample_coordinates(tex.width, tex.height, u, v) else {
+        return (0, 0, 0, 0);
+    };
+    let c00 = sample_stored(tex, sample.x0, sample.y0);
+    let c10 = sample_stored(tex, sample.x1, sample.y0);
+    let c01 = sample_stored(tex, sample.x0, sample.y1);
+    let c11 = sample_stored(tex, sample.x1, sample.y1);
+    let lerp = |a: u8, b: u8, f: u32| ((a as u32 * (256 - f) + b as u32 * f) >> 8) as u8;
+    let bilerp = |p00: u8, p10: u8, p01: u8, p11: u8| {
+        let top = lerp(p00, p10, sample.fx);
+        let bot = lerp(p01, p11, sample.fx);
+        lerp(top, bot, sample.fy)
+    };
+    (
+        bilerp(c00.0, c10.0, c01.0, c11.0),
+        bilerp(c00.1, c10.1, c01.1, c11.1),
+        bilerp(c00.2, c10.2, c01.2, c11.2),
+        bilerp(c00.3, c10.3, c01.3, c11.3),
+    )
 }
 
 fn eval_gradient(
@@ -330,11 +383,12 @@ impl Executor for MockExecutor {
                 Cmd::Blit {
                     texture,
                     src_rect,
+                    subtexel,
                     dst,
                     clip,
                     mirror,
                     modulate,
-                    ..
+                    filter,
                 } => {
                     let tex = s
                         .textures
@@ -346,22 +400,36 @@ impl Executor for MockExecutor {
                     let mb = (modulate >> 16) & 0xff;
                     let ma = modulate >> 24;
                     for y in clip.y..clip.y + clip.h {
-                        let dy = y - dst.y;
-                        let sy_rel = (dy * src_rect.h) / dst.h;
-                        let sy = if mirror.y {
-                            src_rect.y + src_rect.h - 1 - sy_rel
-                        } else {
-                            src_rect.y + sy_rel
-                        };
                         for x in clip.x..clip.x + clip.w {
-                            let dx = x - dst.x;
-                            let sx_rel = (dx * src_rect.w) / dst.w;
-                            let sx = if mirror.x {
-                                src_rect.x + src_rect.w - 1 - sx_rel
+                            let (tr, tg, tb, ta) = if let Some(uv) = subtexel {
+                                let [su0, sv0, su1, sv1] = uv.coords();
+                                let tx =
+                                    su0 + (su1 - su0) * ((x - clip.x) as f32 + 0.5) / clip.w as f32;
+                                let ty =
+                                    sv0 + (sv1 - sv0) * ((y - clip.y) as f32 + 0.5) / clip.h as f32;
+                                sample_stored_uv(
+                                    &tex,
+                                    tx / tex.width as f32,
+                                    ty / tex.height as f32,
+                                    filter,
+                                )
                             } else {
-                                src_rect.x + sx_rel
+                                let dy = y - dst.y;
+                                let sy_rel = (dy * src_rect.h) / dst.h;
+                                let sy = if mirror.y {
+                                    src_rect.y + src_rect.h - 1 - sy_rel
+                                } else {
+                                    src_rect.y + sy_rel
+                                };
+                                let dx = x - dst.x;
+                                let sx_rel = (dx * src_rect.w) / dst.w;
+                                let sx = if mirror.x {
+                                    src_rect.x + src_rect.w - 1 - sx_rel
+                                } else {
+                                    src_rect.x + sx_rel
+                                };
+                                sample_stored(&tex, sx, sy)
                             };
-                            let (tr, tg, tb, ta) = sample_stored(&tex, sx, sy);
                             let r = (tr as u32 * mr + 127) / 255;
                             let g = (tg as u32 * mg + 127) / 255;
                             let b = (tb as u32 * mb + 127) / 255;
@@ -390,6 +458,11 @@ impl Executor for MockExecutor {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), ExecError> {
+        self.state.borrow_mut().flushes += 1;
         Ok(())
     }
 
@@ -444,6 +517,7 @@ fn hpm6880_caps() -> Capabilities {
         gradient_clip: true,
         blit: true,
         blit_mirror_y: true,
+        blit_subtexel: true,
         blit_quad: true,
         blit_modulate: true,
         portable_textures: true,
@@ -453,10 +527,10 @@ fn hpm6880_caps() -> Capabilities {
         mask_bytes: 128 * 1024,
         tile_pixels: 64 * 1024,
         thresholds: Thresholds {
-            min_fill: 16,
-            min_gradient: 16,
-            min_blend: 16,
-            min_blit: 16,
+            min_fill: 1,
+            min_gradient: 1,
+            min_blend: 1,
+            min_blit: 1,
         },
     }
 }
@@ -555,7 +629,8 @@ fn parity_fills_gradients_glyphs_blits_and_deferred_ownership() {
         .render_parts(&words, &res, &[full], &target)
         .expect("render");
 
-    // Owned textures stay asynchronous until wait() is called.
+    // Owned textures kick hardware asynchronously via flush() and remain in flight until wait().
+    assert_eq!(state.borrow().flushes, 1);
     assert_eq!(state.borrow().ends, 0);
     renderer.wait(&sub).expect("wait");
     assert_eq!(state.borrow().ends, 1);
@@ -707,6 +782,223 @@ fn cpu_fallback_tile_roundtrip_preserves_painter_order() {
     assert!(renderer.stats().cpu_tiles >= 1);
     assert!(renderer.stats().software_ops >= 1);
     let mut reference = vec![0u16; 32 * 32];
+    render_scaled_rgb565_over(&res, &words, &mut reference, 1);
+    assert_pixels_close(&state.borrow().pixels, &reference, 1);
+    renderer.retire(sub);
+}
+
+#[test]
+fn rounded_corners_and_rotated_glyphs_avoid_full_card_a8_blowup() {
+    let mut res = TestResources::new(64, 48);
+    res.insert_coverage_disc(7, 16);
+    let card_color = 0xffe0_8020u32;
+    let corner = |x: i32, y: i32, u0: f32, v0: f32, u1: f32, v1: f32| -> [u32; 9] {
+        [
+            draw_op::TEX_QUAD,
+            7,
+            pack_xy(x, y),
+            pack_wh(8, 8),
+            u0.to_bits(),
+            v0.to_bits(),
+            u1.to_bits(),
+            v1.to_bits(),
+            card_color,
+        ]
+    };
+    let mut words: Vec<u32> = vec![draw_op::RECT, pack_xy(0, 0), pack_wh(64, 48), 0xff10_1820];
+    // Four disjoint 8x8 corners of a 64x48 rounded card.
+    words.extend_from_slice(&corner(0, 0, 0.0, 0.0, 0.5, 0.5));
+    words.extend_from_slice(&corner(56, 0, 0.5, 0.0, 1.0, 0.5));
+    words.extend_from_slice(&corner(0, 40, 0.0, 0.5, 0.5, 1.0));
+    words.extend_from_slice(&corner(56, 40, 0.5, 0.5, 1.0, 1.0));
+    // Two adjacent 8x8 coverage quads (like horizontal scaled glyphs).
+    words.extend_from_slice(&corner(16, 20, 0.0, 0.0, 0.5, 0.5));
+    words.extend_from_slice(&corner(24, 20, 0.5, 0.0, 1.0, 0.5));
+
+    // 1. HPM6880 GC555 capabilities: all 6 coverage quads take hardware modulated Blit,
+    //    and a rotated coverage TEX_TRI pair takes hardware BlitQuad.
+    let mut words_with_rot = words.clone();
+    words_with_rot.extend_from_slice(&[
+        draw_op::TEX_TRI,
+        7,
+        pack_xy(30, 8),
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+        pack_xy(42, 12),
+        1.0f32.to_bits(),
+        0.0f32.to_bits(),
+        pack_xy(38, 24),
+        1.0f32.to_bits(),
+        1.0f32.to_bits(),
+        card_color,
+        draw_op::TEX_TRI,
+        7,
+        pack_xy(30, 8),
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+        pack_xy(38, 24),
+        1.0f32.to_bits(),
+        1.0f32.to_bits(),
+        pack_xy(26, 20),
+        0.0f32.to_bits(),
+        1.0f32.to_bits(),
+        card_color,
+    ]);
+
+    let (exec, state) = MockExecutor::new(hpm6880_caps());
+    let mut renderer = HpmGpuRenderer::new(RendererConfig::default(), exec).unwrap();
+    let full = Region::new(0, 0, 64, 48);
+    let target = DeviceTarget::new(1, full, PixelFormat::Rgb565);
+    let sub = renderer
+        .render_parts(&words_with_rot, &res, &[full], &target)
+        .unwrap();
+    renderer.wait(&sub).unwrap();
+    let stats = renderer.stats();
+    assert_eq!(stats.gpu_copies, 7);
+    assert_eq!(stats.gpu_blends, 0);
+    assert_eq!(stats.software_ops, 0);
+    assert!(state
+        .borrow()
+        .cmds
+        .iter()
+        .any(|cmd| matches!(cmd, Cmd::BlitQuad { .. })));
+    renderer.retire(sub);
+
+    // 2. Fallback capabilities without blit_modulate: disjoint corners split into 4 tight
+    //    8x8 BlendA8 ops instead of a 64x48 full-card mask, while adjacent glyphs merge.
+    let mut no_mod_caps = hpm6880_caps();
+    no_mod_caps.blit_modulate = false;
+    let (exec2, state2) = MockExecutor::new(no_mod_caps);
+    let mut renderer2 = HpmGpuRenderer::new(RendererConfig::default(), exec2).unwrap();
+    let sub2 = renderer2
+        .render_parts(&words, &res, &[full], &target)
+        .unwrap();
+    renderer2.wait(&sub2).unwrap();
+    let blend_areas: Vec<u32> = state2
+        .borrow()
+        .cmds
+        .iter()
+        .filter_map(|cmd| match *cmd {
+            Cmd::BlendA8 { dst, .. } => Some(dst.area()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blend_areas, vec![64, 64, 64, 64, 128]);
+    let mut reference = vec![0u16; 64 * 48];
+    render_scaled_rgb565_over(&res, &words, &mut reference, 1);
+    assert_pixels_close(&state2.borrow().pixels, &reference, 1);
+    renderer2.retire(sub2);
+}
+
+#[test]
+fn subtexel_clipped_scaled_tex_quad_stays_on_gpu_with_pixel_parity() {
+    for linear in [false, true] {
+        let mut res = TestResources::new(48, 36);
+        res.insert_rgba8888(3, 16, 16, linear);
+
+        // Non-integer scaled image clipped at scroll container edges (fractional texel UVs).
+        let words: Vec<u32> = vec![
+            draw_op::RECT,
+            pack_xy(0, 0),
+            pack_wh(48, 36),
+            0xff28_1c34,
+            draw_op::TEX_QUAD,
+            3,
+            pack_xy(4, 3),
+            pack_wh(19, 15),
+            (3.0f32 / 25.0).to_bits(),
+            (2.0f32 / 19.0).to_bits(),
+            (22.0f32 / 25.0).to_bits(),
+            (17.0f32 / 19.0).to_bits(),
+            0xd0ee_ccff,
+            // Mirrored X sub-texel blit
+            draw_op::TEX_QUAD,
+            3,
+            pack_xy(26, 6),
+            pack_wh(17, 21),
+            (21.0f32 / 23.0).to_bits(),
+            (1.0f32 / 13.0).to_bits(),
+            (4.0f32 / 23.0).to_bits(),
+            (12.0f32 / 13.0).to_bits(),
+            0xffff_ffff,
+        ];
+
+        let (exec, state) = MockExecutor::new(hpm6880_caps());
+        let mut renderer = HpmGpuRenderer::new(RendererConfig::default(), exec).unwrap();
+        let full = Region::new(0, 0, 48, 36);
+        let target = DeviceTarget::new(1, full, PixelFormat::Rgb565);
+        let sub = renderer
+            .render_parts(&words, &res, &[full], &target)
+            .unwrap();
+        renderer.wait(&sub).unwrap();
+
+        let stats = renderer.stats();
+        assert_eq!(stats.gpu_copies, 2);
+        assert_eq!(stats.software_ops, 0);
+        assert!(state.borrow().cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::Blit {
+                subtexel: Some(_),
+                ..
+            }
+        )));
+
+        let mut reference = vec![0u16; 48 * 36];
+        render_scaled_rgb565_over(&res, &words, &mut reference, 1);
+        assert_pixels_close(&state.borrow().pixels, &reference, 1);
+        renderer.retire(sub);
+    }
+}
+
+#[test]
+fn scanline_1x1_aa_edges_and_dual_mask_rollover_avoid_unnecessary_stalls() {
+    let res = TestResources::new(48, 24);
+    let mut caps = hpm6880_caps();
+    // Each 8x8 glyph run takes 16*8 = 128 bytes -> plane 0 holds 1 run, plane 1 holds 1 run.
+    caps.mask_bytes = 128;
+    let (exec, state) = MockExecutor::new(caps);
+    let mut renderer = HpmGpuRenderer::new(RendererConfig::default(), exec).unwrap();
+
+    let mut words: Vec<u32> = vec![draw_op::RECT, pack_xy(0, 0), pack_wh(48, 24), 0xff12_2436];
+    // 10 scanlines with 1x1 translucent AA left/right edges interleaved with 30x1 spans.
+    for y in 2..12 {
+        words.extend_from_slice(&[draw_op::RECT, pack_xy(4, y), pack_wh(1, 1), 0x6040_a0ff]);
+        words.extend_from_slice(&[draw_op::RECT, pack_xy(5, y), pack_wh(30, 1), 0xff40_a0ff]);
+        words.extend_from_slice(&[draw_op::RECT, pack_xy(35, y), pack_wh(1, 1), 0x6040_a0ff]);
+    }
+    // Two 8x8 glyph runs on distinct planes: switching plane 0 -> plane 1 flushes asynchronously
+    // with 0 fences!
+    words.extend_from_slice(&[
+        draw_op::GLYPH_RUN,
+        1u32 << 16,
+        0xffff_ffff,
+        pack_xy(2, 14),
+        1,
+    ]);
+    words.extend_from_slice(&[
+        draw_op::GLYPH_RUN,
+        1u32 << 16,
+        0xffff_cc44,
+        pack_xy(20, 14),
+        1,
+    ]);
+
+    let full = Region::new(0, 0, 48, 24);
+    let target = DeviceTarget::new(1, full, PixelFormat::Rgb565);
+    let sub = renderer
+        .render_parts(&words, &res, &[full], &target)
+        .unwrap();
+    // 1 flush on plane 0 -> plane 1 rollover + 1 flush at end of deferred render_parts = 2 flushes, 0 fences!
+    assert_eq!(state.borrow().fences, 0);
+    assert_eq!(state.borrow().flushes, 2);
+    renderer.wait(&sub).unwrap();
+
+    let stats = renderer.stats();
+    assert_eq!(stats.software_ops, 0);
+    assert_eq!(stats.cpu_tiles, 0);
+    assert_eq!(stats.fences, 0);
+
+    let mut reference = vec![0u16; 48 * 24];
     render_scaled_rgb565_over(&res, &words, &mut reference, 1);
     assert_pixels_close(&state.borrow().pixels, &reference, 1);
     renderer.retire(sub);

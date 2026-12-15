@@ -32,6 +32,11 @@ pub trait Executor {
     /// Submit `cmds` in painter order.
     fn submit(&mut self, cmds: &[Cmd]) -> Result<(), ExecError>;
 
+    /// Kick queued commands to hardware asynchronously without blocking.
+    fn flush(&mut self) -> Result<(), ExecError> {
+        Ok(())
+    }
+
     /// Complete all submitted commands.
     fn fence(&mut self) -> Result<(), ExecError>;
 

@@ -21,7 +21,7 @@ use crate::geom::{
 use crate::mask::{alpha_quad_into_mask, composite_glyph_run, fill_mask_window, QuadEdges};
 use crate::mesh::TEX_TRI_WORDS;
 use crate::plan::PlanItem;
-use crate::quad::{axis_aligned_texture_rect, texture_source_rect};
+use crate::quad::{axis_aligned_texture_rect, texture_source_rect, texture_subtexel_rect};
 use crate::renderer::RenderStats;
 use crate::textures::Textures;
 
@@ -126,6 +126,8 @@ impl<'r, E: Executor> Context<'r, E> {
         let next_idx = next as usize;
         if self.mask_pending[next_idx] {
             self.fence()?;
+        } else if self.mask_pending[cur] {
+            self.executor.flush().ok()?;
         }
         self.mask_cursor[next_idx] = required;
         Some((MaskId(next), 0))
@@ -333,7 +335,10 @@ impl<'r, E: Executor> Context<'r, E> {
                         continue;
                     }
                     let op = &words[at..at + 9];
-                    if !self.tex_quad(op, handle, logical)? {
+                    if !self.tex_quad(op, handle, logical)?
+                        && !(self.textures.coverage_only(self.res, handle)
+                            && self.alpha_quads(words, at, 1, handle, op[8], logical, logical)?)
+                    {
                         self.push_cpu(words, at, 9, logical);
                     }
                 }
@@ -665,9 +670,33 @@ impl<'r, E: Executor> Context<'r, E> {
         .then(|| texture_source_rect(&view, op, original))
         .flatten()
         .map(|source| (source, full_destination));
-        let Some(((source_rect, mirror_x, mirror_y), destination)) = full.or_else(|| {
+        if let Some(((source_rect, mirror_x, mirror_y), destination)) = full.or_else(|| {
             texture_source_rect(&view, op, logical).map(|source| (source, destination_clip))
-        }) else {
+        }) {
+            let Some(texture) = self.blit_texture(handle, &view, modulate, false, mirror_y)? else {
+                return Some(false);
+            };
+            self.submit(Cmd::Blit {
+                texture,
+                src_rect: source_rect,
+                subtexel: None,
+                dst: destination,
+                clip: destination_clip,
+                mirror: Mirror {
+                    x: mirror_x,
+                    y: mirror_y,
+                },
+                modulate,
+                filter: filter(&view),
+            })?;
+            self.stats.gpu_copies += 1;
+            return Some(true);
+        }
+        if !self.caps.blit_subtexel {
+            return Some(false);
+        }
+        let Some((source_rect, uv, mirror_x, mirror_y)) = texture_subtexel_rect(&view, op, logical)
+        else {
             return Some(false);
         };
         let Some(texture) = self.blit_texture(handle, &view, modulate, false, mirror_y)? else {
@@ -676,7 +705,8 @@ impl<'r, E: Executor> Context<'r, E> {
         self.submit(Cmd::Blit {
             texture,
             src_rect: source_rect,
-            dst: destination,
+            subtexel: Some(uv),
+            dst: destination_clip,
             clip: destination_clip,
             mirror: Mirror {
                 x: mirror_x,
@@ -794,6 +824,7 @@ impl<'r, E: Executor> Context<'r, E> {
                 self.submit(Cmd::Blit {
                     texture,
                     src_rect: source_rect,
+                    subtexel: None,
                     dst: destination,
                     clip: destination_clip,
                     mirror: Mirror::default(),

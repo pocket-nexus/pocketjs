@@ -504,6 +504,54 @@ fn queued_flush_flag_requires_a_device_owned_target() {
     assert!(unsafe { CDisplay::new(&table, (&mut kind as *mut u32).cast()) }.is_err());
 }
 
+#[test]
+fn c_display_propagates_buffer_count_and_rejects_invalid_values() {
+    unsafe extern "C" fn triple(context: *mut c_void, out: *mut PocketDisplayDescriptor) -> i32 {
+        let count = unsafe { *context.cast::<u32>() };
+        unsafe {
+            out.write(PocketDisplayDescriptor {
+                role: POCKET_DISPLAY_ROLE_PRIMARY,
+                width: 2,
+                height: 2,
+                pixel_format: POCKET_PIXEL_FORMAT_RGB565,
+                stride_bytes: 4,
+                target_kind: POCKET_TARGET_DEVICE_OWNED,
+                flags: POCKET_DISPLAY_DOUBLE_BUFFERED
+                    | POCKET_DISPLAY_PARTIAL_REFRESH
+                    | POCKET_DISPLAY_FRAME_STORAGE,
+                refresh_width: 1,
+                refresh_height: 1,
+                window_x_alignment: 1,
+                window_y_alignment: 1,
+                buffer_count: count,
+                ..PocketDisplayDescriptor::empty()
+            });
+        }
+        POCKET_STATUS_OK
+    }
+    let table = PocketDisplayOutputV1 {
+        descriptor: Some(triple),
+        acquire: Some(panel_acquire),
+        flush: Some(panel_flush),
+        wait: Some(panel_wait),
+        ..PocketDisplayOutputV1::empty()
+    };
+    let mut count = 3u32;
+    let display = unsafe { CDisplay::new(&table, (&mut count as *mut u32).cast()) }.unwrap();
+    assert_eq!(display.descriptor().buffer_count, 3);
+    assert_eq!(display.descriptor().effective_buffer_count(), 3);
+
+    count = 0;
+    let display = unsafe { CDisplay::new(&table, (&mut count as *mut u32).cast()) }.unwrap();
+    assert_eq!(display.descriptor().buffer_count, 0);
+    assert_eq!(display.descriptor().effective_buffer_count(), 2);
+
+    for invalid in [1u32, 256u32] {
+        count = invalid;
+        assert!(unsafe { CDisplay::new(&table, (&mut count as *mut u32).cast()) }.is_err());
+    }
+}
+
 static TRANSFERRED: [u8; 4] = [1, 2, 3, 4];
 static RELEASED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 unsafe extern "C" fn package_length(_: *mut c_void, out: *mut usize) -> i32 {

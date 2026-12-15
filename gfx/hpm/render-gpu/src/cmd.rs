@@ -20,6 +20,23 @@ pub struct Mirror {
 /// Identity modulate word (no RGB tint, full alpha).
 pub const MODULATE_NONE: u32 = 0xffff_ffff;
 
+/// Floating-point source texel coordinates `[u0, v0, u1, v1]` stored as IEEE-754
+/// bit patterns so [`Cmd`] remains `Eq`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexelUv([u32; 4]);
+
+impl TexelUv {
+    #[inline]
+    pub fn new(u0: f32, v0: f32, u1: f32, v1: f32) -> Self {
+        Self([u0.to_bits(), v0.to_bits(), u1.to_bits(), v1.to_bits()])
+    }
+
+    #[inline]
+    pub fn coords(self) -> [f32; 4] {
+        self.0.map(f32::from_bits)
+    }
+}
+
 /// Signed physical bounds for an unclipped gradient box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bounds {
@@ -74,11 +91,13 @@ pub enum Cmd {
         to: u32,
         direction: u32,
     },
-    /// Axis-aligned blit of registered `texture` scaling `src_rect` onto `dst`,
+    /// Axis-aligned blit of registered `texture` scaling `src_rect` (or
+    /// fractional `subtexel` texel coordinates across `clip`) onto `dst`,
     /// writes clipped to `clip`.
     Blit {
         texture: u32,
         src_rect: Rect,
+        subtexel: Option<TexelUv>,
         dst: Rect,
         clip: Rect,
         mirror: Mirror,

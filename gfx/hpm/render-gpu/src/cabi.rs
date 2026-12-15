@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::{
     cell::RefCell,
     ffi::c_void,
-    mem::{align_of, size_of},
+    mem::{align_of, offset_of, size_of},
     ptr, slice,
 };
 
@@ -31,6 +31,7 @@ pub const POCKET_HPM_GPU_FILL_QUAD: u32 = 1 << 9;
 pub const POCKET_HPM_GPU_BLIT_MODULATE: u32 = 1 << 10;
 pub const POCKET_HPM_GPU_PORTABLE_TEXTURES: u32 = 1 << 11;
 pub const POCKET_HPM_GPU_OWNED_TEXTURES: u32 = 1 << 12;
+pub const POCKET_HPM_GPU_BLIT_SUBTEXEL: u32 = 1 << 13;
 
 const OP_FILL: u32 = 1;
 const OP_FILL_ALPHA: u32 = 2;
@@ -46,6 +47,7 @@ const OP_FENCE: u32 = 10;
 const MIRROR_X: u32 = 1 << 0;
 const MIRROR_Y: u32 = 1 << 1;
 const LINEAR: u32 = 1 << 2;
+const SUBTEXEL_UV: u32 = 1 << 3;
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
@@ -95,6 +97,7 @@ pub struct HpmGpuCmd {
     pub dst: HpmGpuRect,
     pub clip: HpmGpuRect,
     pub src: HpmGpuRect,
+    pub src_uv: [f32; 4],
     pub grad_bounds: HpmGpuBounds,
     pub quad: [HpmGpuPoint; 4],
     pub color: u32,
@@ -144,6 +147,7 @@ pub struct HpmGpuOps {
     pub tile: Option<HpmGpuTileFn>,
     pub register_texture: Option<HpmGpuRegisterFn>,
     pub release_texture: Option<HpmGpuReleaseFn>,
+    pub flush: Option<HpmGpuStatusFn>,
 }
 
 #[derive(Clone, Copy)]
@@ -237,6 +241,7 @@ fn encode(cmd: &Cmd) -> HpmGpuCmd {
         Cmd::Blit {
             texture,
             src_rect,
+            subtexel,
             dst,
             clip,
             mirror,
@@ -252,6 +257,10 @@ fn encode(cmd: &Cmd) -> HpmGpuCmd {
             out.flags = (mirror.x as u32 * MIRROR_X)
                 | (mirror.y as u32 * MIRROR_Y)
                 | ((filter == Filter::Linear) as u32 * LINEAR);
+            if let Some(uv) = subtexel {
+                out.src_uv = uv.coords();
+                out.flags |= SUBTEXEL_UV;
+            }
         }
         Cmd::BlitQuad {
             texture,
@@ -311,6 +320,7 @@ impl COps {
             gradient_clip: flag(POCKET_HPM_GPU_GRADIENT_CLIP),
             blit: registers && flag(POCKET_HPM_GPU_BLIT),
             blit_mirror_y: flag(POCKET_HPM_GPU_BLIT_MIRROR_Y),
+            blit_subtexel: registers && flag(POCKET_HPM_GPU_BLIT_SUBTEXEL),
             blit_quad: registers && flag(POCKET_HPM_GPU_BLIT_QUAD),
             blit_modulate: flag(POCKET_HPM_GPU_BLIT_MODULATE),
             portable_textures: registers && flag(POCKET_HPM_GPU_PORTABLE_TEXTURES),
@@ -369,6 +379,13 @@ impl Executor for COps {
             self.ops.submit.unwrap()(self.ops.context, self.encoded.as_ptr(), self.encoded.len())
         });
         result.map_err(|_| ExecError::Failed)
+    }
+
+    fn flush(&mut self) -> Result<(), ExecError> {
+        let Some(flush) = self.ops.flush else {
+            return Ok(());
+        };
+        status(unsafe { flush(self.ops.context) })
     }
 
     fn fence(&mut self) -> Result<(), ExecError> {
@@ -445,13 +462,48 @@ unsafe fn full_prefix<T: Copy>(pointer: *const T) -> Option<T> {
     Some(unsafe { pointer.read_unaligned() })
 }
 
+unsafe fn read_ops_prefix(pointer: *const HpmGpuOps) -> Option<HpmGpuOps> {
+    if pointer.is_null() {
+        return None;
+    }
+    let size = unsafe { pointer.cast::<usize>().read_unaligned() };
+    let min_size = offset_of!(HpmGpuOps, flush);
+    if size < min_size || size > isize::MAX as usize {
+        return None;
+    }
+    let mut ops = HpmGpuOps {
+        struct_size: size,
+        context: ptr::null_mut(),
+        caps: None,
+        begin: None,
+        submit: None,
+        fence: None,
+        end: None,
+        mask: None,
+        tile: None,
+        register_texture: None,
+        release_texture: None,
+        flush: None,
+    };
+    let copy_bytes = size.min(size_of::<HpmGpuOps>());
+    unsafe {
+        ptr::copy_nonoverlapping(
+            pointer.cast::<u8>(),
+            (&mut ops as *mut HpmGpuOps).cast::<u8>(),
+            copy_bytes,
+        );
+    }
+    Some(ops)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pocket_render_hpm_gpu_create(
     config: *const HpmGpuConfig,
     ops: *const HpmGpuOps,
 ) -> *mut NativeHpmGpuRenderer {
-    let (Some(config), Some(ops)) = (unsafe { full_prefix(config) }, unsafe { full_prefix(ops) })
-    else {
+    let (Some(config), Some(ops)) = (unsafe { full_prefix(config) }, unsafe {
+        read_ops_prefix(ops)
+    }) else {
         return ptr::null_mut();
     };
     let Some(executor) = (unsafe { COps::new(ops) }) else {
