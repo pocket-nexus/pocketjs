@@ -275,7 +275,7 @@ const HELP = `${C.bold("pocket")} — PocketJS applications and runtimes
       --aot-dir DIR          consume generated AOT sources
       --generic              build a reusable runtime
       --deploy               deploy the resulting artifact
-  pocket pack [--config FILE] [--target ID] --bundle FILE [--runtime DIR] [--out FILE]
+  pocket pack [--config FILE] [--target ID] [--bundle FILE] [--runtime DIR] [--out FILE] [--deploy] [-- ...args]
   pocket host export [--config FILE] [--target ID] --out DIR [--depfile FILE]
   pocket host fetch --target ID --out FILE   the host contract a release publishes
   pocket show [--json]       host selection and toolchain status

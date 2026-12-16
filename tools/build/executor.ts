@@ -97,8 +97,11 @@ async function buildRuntimeUnlocked(selected: ResolvedProfile, outdir: string, o
   if (selected.hostAbi !== POCKET_BINDING_GENERATION) throw new Error("runtime build requires the current binding generation");
   if (options.bundle && options.aotDirectory) throw new Error("choose either --bundle or --aot-dir");
   outdir = resolve(outdir);
-  const recipe = config.value.build;
+  const recipe = selected.target?.build ?? config.value.build;
   if (!recipe) {
+    if (selected.target?.genericRuntime && (options.bundle || options.aotDirectory || options.deploy || options.args?.length)) {
+      throw new Error(`host target ${selected.profile.id} provides a prebuilt generic runtime without a native build recipe; use pocket pack instead`);
+    }
     if (options.bundle || options.aotDirectory || options.deploy || options.args?.length) throw new Error("this program exports a profile; its external build system owns native compilation and deployment");
     const exported = exportProfile(selected, outdir);
     console.log(`✓ Profile exported: ${exported.header}`);
@@ -114,7 +117,7 @@ async function buildRuntimeUnlocked(selected: ResolvedProfile, outdir: string, o
   const application = options.bundle ? prepareApplication(selected, options.bundle, outdir) : undefined;
   const aot = options.aotDirectory ? prepareAot(selected, options.aotDirectory, outdir) : undefined;
   const output = application?.plan.app.output ?? aot?.output ?? (/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(selected.profile.id) ? selected.profile.id : selected.profileHash.slice(7, 23));
-  const configDirectory = dirname(config.path);
+  const configDirectory = selected.target?.root ?? dirname(config.path);
   exportProfile(selected, outdir);
   const descriptor: TargetDescriptor = {
     id: recipe.toolchain?.target ?? selected.profile.id, title: selected.profile.id,

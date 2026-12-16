@@ -55,20 +55,28 @@ function row(descriptor: TargetDescriptor, state: TargetState): StatusRow {
   }
 }
 
-/** The program's declared toolchain is independent of its profile ids. */
-function projectDescriptor(project: ProjectConfiguration | null): TargetDescriptor | undefined {
-  if (!project?.toolchain || !project.profiles.length) return;
-  return {
-    id: project.toolchain.target, title: project.toolchain.target,
-    hosts: (project.hosts ?? HOST_IDS) as readonly HostId[], toolchain: project.toolchain,
-    contract: { kind: "profile", target: project.profiles[0]!.id, registry: () => profileRegistry(project.profiles[0]!) },
-  };
+/** Every declared toolchain of the project, independent of profile ids. */
+function projectDescriptors(project: ProjectConfiguration | null): TargetDescriptor[] {
+  if (!project) return [];
+  const entries = project.toolchains?.length
+    ? project.toolchains
+    : project.toolchain && project.profiles.length
+    ? [{ toolchain: project.toolchain, hosts: project.hosts ?? HOST_IDS, profile: project.profiles[0]! }]
+    : [];
+  return entries.map(entry => ({
+    id: entry.toolchain.target,
+    title: entry.title ?? entry.toolchain.target,
+    hosts: entry.hosts as readonly HostId[],
+    toolchain: entry.toolchain,
+    contract: { kind: "profile", target: entry.profile.id, registry: () => profileRegistry(entry.profile) },
+  }));
 }
 
 export function statusRows(project: ProjectConfiguration | null): StatusRow[] {
-  const descriptor = projectDescriptor(project);
-  const rows = CATALOG.filter(item => item.id !== descriptor?.id).map(item => row(item, targetState(item)));
-  if (descriptor) rows.push(row(descriptor, targetState(descriptor)));
+  const declared = projectDescriptors(project);
+  const declaredIds = new Set(declared.map(item => item.id));
+  const rows = CATALOG.filter(item => !declaredIds.has(item.id)).map(item => row(item, targetState(item)));
+  for (const descriptor of declared) rows.push(row(descriptor, targetState(descriptor)));
   return rows;
 }
 
@@ -85,15 +93,15 @@ async function projectHere(): Promise<ProjectConfiguration> {
 
 async function add(ids: string[]): Promise<number> {
   const project = await projectHere();
-  const declared = projectDescriptor(project);
-  const requested = ids.length ? ids : declared ? [declared.id] : [];
+  const declared = projectDescriptors(project);
+  const requested = ids.length ? ids : declared.map(item => item.id);
   if (!requested.length) {
     if (project.config && !project.build) { console.log("Native compilation is owned by the external build system; no toolchain is declared."); return 0; }
     throw new InstallError("name toolchain ids, or declare build.toolchain in pocket.host.config.ts");
   }
   let failed = 0;
   for (const id of requested) {
-    const descriptor = declared?.id === id ? declared : catalogEntry(id);
+    const descriptor = declared.find(item => item.id === id) ?? catalogEntry(id);
     if (!descriptor) {
       console.error(`✗ unknown target ${id}; targets: ${CATALOG.map((entry) => entry.id).join(", ")}`);
       failed++;
@@ -128,18 +136,24 @@ async function list(flags: string[]): Promise<number> {
   else for (const item of rows) console.log(`${item.id.padEnd(20)} ${item.state.padEnd(18)} ${item.detail}`);
   if (!flags.includes("--check")) return 0;
   if (!project.config) { console.error("--check requires pocket.host.config.ts"); return 1; }
-  const declared = projectDescriptor(project);
-  if (!declared) return 0;
-  const notReady = rows.filter(item => item.id === declared.id && !ready(item));
-  for (const item of notReady) console.error(stateMessage(declared, targetState(declared)) ?? item.detail);
-  return notReady.length > 0 ? 1 : 0;
+  const declared = projectDescriptors(project);
+  if (!declared.length) return 0;
+  let notReadyCount = 0;
+  for (const descriptor of declared) {
+    const match = rows.find(item => item.id === descriptor.id);
+    if (match && !ready(match)) {
+      console.error(stateMessage(descriptor, targetState(descriptor)) ?? match.detail);
+      notReadyCount++;
+    }
+  }
+  return notReadyCount > 0 ? 1 : 0;
 }
 
 async function remove(ids: string[]): Promise<number> {
   if (ids.length === 0) throw new InstallError("usage: pocket target remove <id> …");
-  const declared = projectDescriptor(await projectHere());
+  const declared = projectDescriptors(await projectHere());
   for (const id of ids) {
-    if (!catalogEntry(id) && declared?.id !== id) throw new InstallError(`unknown target ${id}`);
+    if (!catalogEntry(id) && !declared.some(item => item.id === id)) throw new InstallError(`unknown target ${id}`);
     const { records, pruned } = await removeTarget(id);
     console.log(`✓ ${id}: ${records} install record(s) removed, ${pruned.length} store entr${pruned.length === 1 ? "y" : "ies"} pruned`);
   }

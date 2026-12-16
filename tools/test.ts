@@ -120,6 +120,7 @@ const SUITE: readonly Stage[] = [
       "tests/toolchain-definitions.test.ts",
       "tests/runtime-build.test.ts",
       "tests/runtime-programs.test.ts",
+      "tests/external-host-target.test.ts",
       "tests/targets-project.test.ts",
       "tests/targets-install.test.ts",
       "tests/class-diagnostics.test.ts",

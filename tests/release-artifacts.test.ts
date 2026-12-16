@@ -4,8 +4,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { dirname, join, resolve } from "node:path";
 import { POCKET_BINDING_GENERATION } from "../contracts/spec/binding-generation.ts";
 import { exportReleasedSdk, releasedProfile, releasedRuntime } from "../tools/release/fetch.ts";
-import { validateReleaseManifest } from "../tools/release/manifest.ts";
-import { prepareRelease } from "../tools/release/publish.ts";
+import { validateReleaseManifest, validateRuntimeReleaseManifest } from "../tools/release/manifest.ts";
+import { prepareRelease, prepareRuntimeRelease } from "../tools/release/publish.ts";
+import { packRuntime } from "../tools/build/pack.ts";
+import { encodeBundle } from "../contracts/spec/bundle.ts";
+import { makeBundle } from "../tools/bundle.ts";
+import { resolveAppPlan } from "../framework/compiler/app-plan.ts";
+import { profileRegistry } from "../tools/profile-resolver.ts";
+import { PORTABLE_APP } from "./app-fixtures.ts";
 import { verifySdk, type SdkManifest } from "../tools/release/receipt.ts";
 import { archiveDirectory } from "../tools/release/tar.ts";
 import { hashPocketProfile } from "../framework/src/profile.ts";
@@ -123,3 +129,98 @@ test("source distribution records the exact clean Git revision and archive prefi
   writeFileSync(join(source, "README.md"), "dirty\n");
   await expect(prepareRelease({ ...inputs, sourceRoot: source }, join(directory, "dirty-release"))).rejects.toThrow("clean matching revision");
 });
+
+test("external runtime releases (pocket-runtime-release/1) pack and cache independently of pocketjs version", async () => {
+  const directory = scratch();
+  const boardProfile = { ...POCKET_PROFILES["psp-runtime"], id: "m5stack-tab5-fixture" };
+  const boardHash = hashPocketProfile(boardProfile);
+  const boardRevision = "b".repeat(40);
+  const runtimeDir = join(directory, "board-runtime");
+  mkdirSync(runtimeDir);
+  const runtimeFiles = runtimeDirectory(boardProfile, new Map([["bootloader.bin", new TextEncoder().encode("esp32p4-fw")]]), { pocketjs: "v0.17.0" });
+  for (const [name, bytes] of runtimeFiles) writeFileSync(join(runtimeDir, name), bytes);
+
+  const releaseOut = join(directory, "board-release");
+  const manifest = await prepareRuntimeRelease({
+    version: "0.2.0",
+    revision: boardRevision,
+    repository: "pocket-nexus/pocket-targets",
+    pocketjs: "v0.17.0",
+    runtimes: { [boardProfile.id]: runtimeDir },
+  }, releaseOut);
+  expect(manifest.schema).toBe("pocket-runtime-release/1");
+  expect(manifest.version).toBe("0.2.0");
+
+  // Validation rejects dirty pocketjs provenance and stale binding generations.
+  expect(() => validateRuntimeReleaseManifest({ ...manifest, pocketjs: "abc-dirty" })).toThrow("pocketjs provenance");
+  expect(() => validateRuntimeReleaseManifest({ ...manifest, hostAbi: 1 })).toThrow("binding generation");
+
+  let downloads = 0;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request) {
+      const file = new URL(request.url).pathname.slice(1);
+      if (file === "pocket-runtime-release.json") return Response.json(manifest);
+      if (file === manifest.runtimes[boardProfile.id]?.profile?.file) return new Response(readFileSync(join(releaseOut, file)));
+      if (file === manifest.runtimes[boardProfile.id]?.file) {
+        downloads++;
+        return new Response(readFileSync(join(releaseOut, file)));
+      }
+      return new Response("missing", { status: 404 });
+    },
+  });
+
+  const prevCache = process.env.POCKET_NEXUS_CACHE_DIR;
+  process.env.POCKET_NEXUS_CACHE_DIR = join(directory, "cache");
+  try {
+    const manifestUrl = server.url + "pocket-runtime-release.json";
+    // `releasedProfile` works against `pocket-runtime-release/1` with no framework version match required.
+    const fetchedProfile = await releasedProfile(boardProfile.id, { manifestUrl });
+    expect(fetchedProfile).toEqual({ ...boardProfile, hostAbi: POCKET_BINDING_GENERATION });
+
+    // An external HostTarget pointing at `manifestUrl` packs via `packRuntime` and reuses the cache.
+    const boardDir = join(directory, "board-pkg");
+    mkdirSync(boardDir);
+    writeFileSync(join(boardDir, "pocket.host.json"), JSON.stringify(boardProfile));
+    const configPath = join(directory, "pocket.host.config.ts");
+    writeFileSync(configPath, `
+import { defineHostConfig, defineHostTarget } from "@pocketjs/framework/host-config";
+const tab5 = defineHostTarget({
+  host: "./pocket.host.json",
+  root: ${JSON.stringify(boardDir)},
+  genericRuntime: {
+    release: { manifestUrl: ${JSON.stringify(manifestUrl)}, version: "0.2.0" },
+    extension: ".merged.bin",
+    async repack(input) {
+      const fw = input.runtime.get("bootloader.bin")!;
+      const out = new Uint8Array(fw.length + input.bundle.length);
+      out.set(fw, 0); out.set(input.bundle, fw.length);
+      return out;
+    },
+  },
+});
+export default defineHostConfig({ hosts: [tab5] });
+`);
+    const resolvedPlan = resolveAppPlan(PORTABLE_APP, { target: boardProfile.id }, profileRegistry(boardProfile));
+    if (!resolvedPlan.ok) throw new Error(JSON.stringify(resolvedPlan.diagnostics));
+    const bundlePath = join(directory, "app.pkb");
+    writeFileSync(bundlePath, encodeBundle(makeBundle({
+      plan: resolvedPlan.plan,
+      js: new TextEncoder().encode("globalThis.frame = () => {};"),
+      pak: new Uint8Array([9, 8, 7]),
+    })));
+
+    const firstOut = await packRuntime({ config: configPath, target: boardProfile.id, bundle: bundlePath, output: join(directory, "first.merged.bin") }, directory);
+    expect(readFileSync(firstOut).subarray(0, 10).toString()).toBe("esp32p4-fw");
+    expect(downloads).toBe(1);
+
+    await packRuntime({ config: configPath, target: boardProfile.id, bundle: bundlePath, output: join(directory, "second.merged.bin") }, directory);
+    expect(downloads).toBe(1);
+    expect((await releasedRuntime(boardProfile.id, boardHash, { manifestUrl })).get("bootloader.bin")).toEqual(new Uint8Array(Buffer.from("esp32p4-fw")));
+  } finally {
+    if (prevCache === undefined) delete process.env.POCKET_NEXUS_CACHE_DIR;
+    else process.env.POCKET_NEXUS_CACHE_DIR = prevCache;
+    server.stop(true);
+  }
+}, 30_000);

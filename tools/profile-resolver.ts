@@ -6,7 +6,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
 import ts from "typescript";
 import { BuildInputs } from "../framework/compiler/build-inputs.ts";
-import { defineHostConfig, isBuiltinHostId, type PocketHostConfig } from "../framework/src/host-config.ts";
+import {
+  defineHostConfig,
+  isBuiltinHostId,
+  isHostTarget,
+  type GenericRuntimeConfig,
+  type PocketHostConfig,
+  type RuntimeBuild,
+} from "../framework/src/host-config.ts";
 import { canonicalProfileJson, hashPocketProfile, readPocketProfile, type PocketProfile } from "../framework/src/profile.ts";
 import { POCKET_BINDING_GENERATION } from "../contracts/spec/binding-generation.ts";
 import { POCKET_CAPABILITIES } from "../contracts/spec/capabilities.ts";
@@ -27,12 +34,23 @@ export interface ResolutionInputs {
   readonly resolutionFiles?: readonly string[];
   readonly moduleResolutions?: readonly { specifier: string; from: string; resolved: string | null }[];
 }
+export interface LoadedHostTarget {
+  readonly profile: PocketProfile;
+  readonly profilePath: string;
+  readonly title?: string;
+  /** Base directory for relative paths in `build` and `genericRuntime`. */
+  readonly root: string;
+  readonly build?: RuntimeBuild;
+  readonly genericRuntime?: GenericRuntimeConfig;
+}
 export interface LoadedHostConfig extends ResolutionInputs {
   readonly path: string;
   readonly value: PocketHostConfig;
   readonly profiles: readonly PocketProfile[];
   /** The host contract of each entry of `profiles`. */
   readonly profilePaths: readonly string[];
+  /** Resolved per-host metadata and recipes, aligned 1:1 with `profiles`. */
+  readonly targets?: readonly LoadedHostTarget[];
   readonly dependencies: readonly string[];
 }
 export interface ResolvedProfile extends ResolutionInputs {
@@ -43,6 +61,8 @@ export interface ResolvedProfile extends ResolutionInputs {
   /** The document the profile was read from. */
   readonly path?: string;
   readonly config?: LoadedHostConfig;
+  /** The selected entry's per-host target metadata and recipe, when resolved from a config. */
+  readonly target?: LoadedHostTarget;
 }
 
 export function findHostConfig(from: string): string | null {
@@ -212,21 +232,51 @@ export function loadProfileDocument(path: string): PocketProfile {
 /** A `--target` that names a file rather than a built-in host id. */
 export const isProfilePath = (target: string) => target.endsWith(".json") || target.includes("/") || target.includes("\\");
 
+function checkToolchain(toolchain: RuntimeBuild["toolchain"] | GenericRuntimeConfig["toolchain"]): void {
+  if (!toolchain) return;
+  const problems = validateToolchain(toolchain, toolchain.target);
+  if (problems.length) throw new TypeError(`invalid runtime toolchain: ${problems.join("; ")}`);
+}
+
 export async function loadHostConfig(path: string): Promise<LoadedHostConfig> {
   path = resolve(path);
   if (!existsSync(path)) throw new Error(`host config not found: ${path}`);
   const module = await evaluateModule(path);
   const value = defineHostConfig(module.value as PocketHostConfig);
-  if (value.build?.toolchain) {
-    const problems = validateToolchain(value.build.toolchain, value.build.toolchain.target);
-    if (problems.length) throw new TypeError(`invalid runtime toolchain: ${problems.join("; ")}`);
-  }
-  // A host entry is a built-in host id or a JSON file named relative to the config.
+  checkToolchain(value.build?.toolchain);
+  checkToolchain(value.build?.genericRuntime?.toolchain);
+  const configDir = dirname(path);
+  // A host entry is a built-in host id, a JSON file relative to the config, or a defineHostTarget() object.
   const entries = value.hosts ?? [value.host];
-  const paths = entries.map(entry => isBuiltinHostId(entry) ? builtinProfilePath(entry) : resolve(dirname(path), entry));
-  const profiles = entries.map((entry, index) => isBuiltinHostId(entry) ? builtinProfile(entry)! : loadProfileDocument(paths[index]!));
+  const targets: LoadedHostTarget[] = entries.map(entry => {
+    if (isHostTarget(entry)) {
+      checkToolchain(entry.build?.toolchain);
+      checkToolchain(entry.build?.genericRuntime?.toolchain);
+      checkToolchain(entry.genericRuntime?.toolchain);
+      const targetRoot = entry.root ? resolve(configDir, entry.root) : configDir;
+      const profilePath = resolve(targetRoot, entry.host);
+      const profile = loadProfileDocument(profilePath);
+      const genericRuntime = entry.genericRuntime ?? entry.build?.genericRuntime;
+      return {
+        profile, profilePath, root: targetRoot,
+        ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.build ? { build: entry.build } : {}),
+        ...(genericRuntime ? { genericRuntime } : {}),
+      };
+    }
+    const profilePath = isBuiltinHostId(entry) ? builtinProfilePath(entry) : resolve(configDir, entry);
+    const profile = isBuiltinHostId(entry) ? builtinProfile(entry)! : loadProfileDocument(profilePath);
+    const genericRuntime = value.build?.genericRuntime;
+    return {
+      profile, profilePath, root: configDir,
+      ...(value.build ? { build: value.build } : {}),
+      ...(genericRuntime ? { genericRuntime } : {}),
+    };
+  });
+  const profiles = targets.map(item => item.profile);
+  const paths = targets.map(item => item.profilePath);
   if (new Set(profiles.map(profile => profile.id)).size !== profiles.length) throw new TypeError(`${path}: profile ids must be unique`);
-  return { path, value, profiles, profilePaths: paths, dependencies: [...module.dependencies, ...paths],
+  return { path, value, profiles, profilePaths: paths, targets, dependencies: [...module.dependencies, ...paths],
     resolutionDirectories: module.resolutionDirectories, resolutionFiles: module.resolutionFiles, moduleResolutions: module.moduleResolutions };
 }
 
@@ -301,8 +351,9 @@ export function selectConfigHost(config: LoadedHostConfig, target?: string): Res
   }
   profile ??= config.profiles[index]!;
   path ??= config.profilePaths[index]!;
+  const selectedTarget = config.targets?.[index];
   return { profile, profileHash: hashPocketProfile(profile), hostAbi: POCKET_BINDING_GENERATION,
     dependencies: config.dependencies.includes(path) ? config.dependencies : [...config.dependencies, path], path,
     resolutionDirectories: config.resolutionDirectories, resolutionFiles: config.resolutionFiles,
-    moduleResolutions: config.moduleResolutions, config };
+    moduleResolutions: config.moduleResolutions, config, ...(selectedTarget ? { target: selectedTarget } : {}) };
 }

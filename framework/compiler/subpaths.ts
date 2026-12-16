@@ -94,6 +94,10 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
   "io/mqtt": { file: "framework/src/io/mqtt.ts", domains: ["worker"] },
   profile: { file: "framework/src/profile.ts" },
   "host-config": { file: "framework/src/host-config.ts" },
+  // Repack helpers for external board/device packagers (Web-platform APIs only).
+  repack: { file: "tools/repack/shared/runtime.ts" },
+  // Release manifest & runtime packaging helpers for external board repositories (Node/Bun).
+  "runtime-release": { file: "tools/release/runtime-release.ts" },
   // Build plans: resolve an application for a host and verify a plan.
   plan: { file: "framework/src/plan.ts" },
   hosts: { file: "hosts/index.ts" },

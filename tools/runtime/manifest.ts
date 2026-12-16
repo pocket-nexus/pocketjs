@@ -30,6 +30,8 @@ export async function writeRuntimeManifest(
     /** The host contract the runtime was built for. */
     profile: PocketProfile;
     files: readonly string[];
+    /** PocketJS commit or version the runtime was built against (defaults to this checkout's HEAD). */
+    pocketjs?: string;
     /** Target-specific fields written beside the common runtime identity. */
     extra?: Readonly<Record<string, unknown>>;
   },
@@ -47,7 +49,7 @@ export async function writeRuntimeManifest(
     ...fields.extra,
     target: fields.target,
     hostAbi: fields.hostAbi,
-    pocketjs: pocketjsCommit(),
+    pocketjs: fields.pocketjs ?? pocketjsCommit(),
     profile: fields.profile.id,
     profileHash: hashPocketProfile(fields.profile),
     files,
