@@ -166,6 +166,7 @@ export function resizeViewport(w: number, h: number): void {
       insetB: 0,
       insetL: 0,
       zIndex: 1000,
+      hitPass: 1,
     },
     undefined,
   );

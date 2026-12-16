@@ -330,7 +330,7 @@ export function createHud(cfg: HudConfig): Hud {
         </View>
       );
       return (
-        <View class="absolute left-0 top-0" style={{ width: W, height: H }}>
+        <View class="absolute left-0 top-0" style={{ width: W, height: H, hitPass: 1 }}>
           <Show when={worldOn()}>
             <Show when={trackText()}>
               <View class="absolute flex-col right-[4] top-[4] px-2 py-1" style={{ width: 196, bgColor: "#05060cc0", borderWidth: 1, borderColor: T.lineDim }}>

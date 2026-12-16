@@ -73,11 +73,11 @@ behind it. On top of `ViewProps` it takes `active`, `autoFocus` and
 `restoreFocus` — all default `true`, `active` also accepts an accessor
 ([signature](/docs/api/#focusscope)).
 
-While the scope is active, navigation is confined to its focusables; when it
-tears down it restores the previous focus (unless `restoreFocus={false}`). You
-rarely reach for this directly — `Modal` wraps its panel in one for you — but it
-is the right tool for a side panel or tab region that should own the d-pad while
-open.
+Navigation visits focusable nodes in the active scope. **`display: 1` and the
+`hidden` class exclude the subtree from focus traversal** and clear focus on a
+descendant. When the scope closes, it restores the previous focus if the target
+is visible and in the enclosing scope. Set `restoreFocus={false}` to skip
+restoration.
 
 ## FocusGrid
 
@@ -201,18 +201,24 @@ import { Portal, View, Text } from "@pocketjs/framework/components";
 </Portal>;
 ```
 
-`Portal` renders nothing in place and cleans up its overlay host on unmount. It
-throws `PocketJS: overlay root is not installed` if used outside a mounted app —
-which only happens if you render components without `mount()`. `Modal` and
-`ActionBar` are both built on `Portal`, so you usually reach for those instead.
+The portal host fills the overlay root through four zero insets. It follows
+viewport changes without a remount. **`hitPass: 1` excludes the host's own box
+from hit testing**. Children still receive hits. A conditional child can mount
+and unmount while the portal stays in place.
+
+`Portal` removes its host on unmount. It throws
+`PocketJS: overlay root is not installed` outside a mounted app.
 
 ## Modal
 
-`Modal` is a portalled panel that centers itself over a dimmed backdrop, owns a
-[`FocusScope`](#focusscope) on its panel, and — crucially — **blocks background
-button handlers** while open. Any [`ActionHandler`](#actionhandler) /
-`onButtonPress` handler in the rest of the app stops firing until the modal
-closes, so the page behind can't react to input it can't see.
+An open `Modal` centers a panel over a dimmed backdrop. The backdrop intercepts
+hits outside the panel. The panel owns a [`FocusScope`](#focusscope) and the
+modal **blocks background button handlers**.
+
+**A closed modal keeps its children mounted** and hides the frame with
+`display: 1`. Closing cancels pending taps in the panel and ends an open
+`TextField` session inside it. A release after closing cannot press a hidden
+button or the page behind it.
 
 `ModalProps` is `open` (`true`, accepts an accessor), `class` for the centering
 layer, `panelClass` for the panel, and `children` — no `focusable`, `onPress` or
@@ -328,16 +334,14 @@ import { Grid, Image, Text, View } from "@pocketjs/framework/components";
 
 ## Lazy
 
-`Lazy` mounts a subtree **on demand**. While `when` is false nothing is built —
-the native subtree is destroyed by the end-of-frame [sweep](/docs/architecture/)
-(one recursive `destroyNode`), so an off-screen region costs nothing. When `when`
-turns true the content is created, optionally after a short `reveal` delay that
-shows a `fallback` (a spinner or skeleton). The reveal is a **one-shot latch**:
-it runs the first time the subtree activates and then stays revealed for the
-component's lifetime, so re-activating shows the content immediately (no replayed
-spinner). With `reveal` at its `0` default `Lazy` is a plain gate with no
-per-frame cost. `LazyProps` is `when`, `reveal`, `fallback` and a `children`
-*factory* — no `class`, `style` or `ref` ([signature](/docs/api/#lazy)).
+`Lazy` mounts its content when `when` becomes true. **Inactive content takes no
+layout space and receives no hits.** The end-of-frame [sweep](/docs/architecture/)
+destroys the removed content. Vue Vapor keeps a hidden wrapper for the slot.
+
+`reveal` sets the number of active frames to show `fallback` before mounting
+the content. The delay runs once per component lifetime. The default is
+`0`. Solid takes a `children` factory and Vue Vapor takes a default slot
+([signature](/docs/api/#lazy)).
 
 > **What "lazy" means here.** Textures upload at pak load and there is no runtime
 > texture streaming, so `Lazy` defers content build, layout and draw, not texture

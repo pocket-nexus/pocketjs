@@ -16,7 +16,7 @@ import { MICROTS_RELATIVE_AXES } from "../../contracts/spec/microts.ts";
 import { MOTION_DEFAULT_MIN_QUALITY, type MotionMinQualityName, type MotionValueName } from "./motion.ts";
 import { BTN } from "./input-api.ts";
 import { pushFocusGrid, pushFocusScope, type FocusGridOptions, type FocusScopeOptions } from "./input.ts";
-import { getOverlayRoot } from "./overlay.ts";
+import { createModalFrame, createPortalHost, getOverlayRoot } from "./overlay.ts";
 import { getAuxiliarySurfaceRoots } from "./display.ts";
 import {
   createCommentNode,
@@ -422,24 +422,7 @@ export interface PortalProps {
 
 function createPortalRoot(): { marker: NodeMirror; host: NodeMirror; root: RenderRoot } {
   const marker = createCommentNode("portal");
-  const host = createElement("view");
-  setProp(
-    host,
-    "style",
-    {
-      width: SCREEN_W,
-      height: SCREEN_H,
-      posType: ENUMS.PosType.Absolute,
-      insetT: 0,
-      insetR: 0,
-      insetB: 0,
-      insetL: 0,
-      zIndex: 1000,
-      hitPass: 1,
-    },
-    undefined,
-  );
-  insertNode(getOverlayRoot(), host);
+  const host = createPortalHost(getOverlayRoot());
   return { marker, host, root: createRenderRoot(host) };
 }
 
@@ -490,23 +473,7 @@ export const AuxiliaryPortal = definePocketVueComponent(
   (_props: AuxiliarySurfaceProps, { slots }: { slots: SlotBag }) => {
     const surface = getAuxiliarySurfaceRoots();
     const marker = createCommentNode("auxiliary-portal");
-    const host = createElement("view");
-    setProp(
-      host,
-      "style",
-      {
-        width: surface.viewport.width,
-        height: surface.viewport.height,
-        posType: ENUMS.PosType.Absolute,
-        insetT: 0,
-        insetR: 0,
-        insetB: 0,
-        insetL: 0,
-        hitPass: 1,
-      },
-      undefined,
-    );
-    insertNode(surface.overlay, host);
+    const host = createPortalHost(surface.overlay);
     const root = createRenderRoot(host);
     watchEffect(() => root.update(defaultBlock(slots)));
     onScopeDispose(() => {
@@ -527,40 +494,12 @@ export interface ModalProps {
 
 export const Modal = definePocketVueComponent((_props: ModalProps, { attrs, slots }: VaporCtx) => {
   const state = createPortalRoot();
-  const frame = createElement("view");
-  const backdrop = createElement("view");
-  const panel = createElement("view");
-  let unblockButtons: (() => void) | undefined;
-
-  setProp(frame, "class", attrs.class ?? "absolute inset-0 z-50 flex-col items-center justify-center", undefined);
-  setProp(backdrop, "class", "absolute inset-0 bg-slate-950", undefined);
-  setProp(backdrop, "style", { opacity: 0 }, undefined);
-  setProp(
-    panel,
-    "class",
-    attrs.panelClass ?? "flex-col gap-2 w-[328] p-3 rounded-xl shadow-lg bg-white border-slate-200",
-    undefined,
-  );
-  setProp(panel, "style", { opacity: 0, translateY: 0, scale: 1 }, undefined);
-  insertNode(frame, backdrop);
-  insertNode(frame, panel);
-  state.root.update(frame);
-  insertBlock(slotDefault(slots), panel);
-
-  watchEffect((registerCleanup) => {
-    const visible = resolveActive(attrs.open);
-    if (visible && !unblockButtons) {
-      unblockButtons = pushButtonHandlerBlock();
-    } else if (!visible && unblockButtons) {
-      unblockButtons();
-      unblockButtons = undefined;
-    }
-    setProp(backdrop, "style", { opacity: visible ? 0.62 : 0 }, undefined);
-    setProp(panel, "style", { opacity: visible ? 1 : 0, translateY: 0, scale: 1 }, undefined);
-    registerCleanup(() => unblockButtons?.());
-  });
+  const modal = createModalFrame(attrs.class, attrs.panelClass, pushButtonHandlerBlock);
+  state.root.update(modal.frame);
+  insertBlock(slotDefault(slots), modal.panel);
+  watchEffect(() => modal.setOpen(resolveActive(attrs.open)));
   onScopeDispose(() => {
-    unblockButtons?.();
+    modal.dispose();
     state.root.dispose();
     if (state.host.parent) detachNode(state.host.parent, state.host);
   });
@@ -632,29 +571,33 @@ export interface LazyProps extends Omit<ViewProps, "children"> {
 export const Lazy = definePocketVueComponent((_props: LazyProps, { attrs, slots }: VaporCtx) => {
   const reveal = Math.max(0, Math.floor((valueOf(attrs.reveal) as number | undefined) ?? 0));
   const ready = shallowRef(reveal === 0);
+  const active = () => resolveActive(attrs.when);
+  const visible = shallowRef(active());
   let elapsed = 0;
   const root = createPrimitiveNode("view", attrs, undefined, {
-    omit: ["when", "reveal", "fallback", "children"],
-    extra: () =>
-      attrs.class
-        ? {}
-        : {
-            style: {
-              grow: 1,
-              width: SCREEN_W,
-              flexDir: ENUMS.FlexDir.Col,
-              justify: ENUMS.Justify.Center,
-              align: ENUMS.Align.Center,
-            },
-          },
+    omit: ["when", "reveal", "fallback", "children", "style"],
+    extra: () => {
+      const style: StyleObject = attrs.class || attrs.className ? {} : {
+        grow: 1,
+        width: -1,
+        flexDir: ENUMS.FlexDir.Col,
+        justify: ENUMS.Justify.Center,
+        align: ENUMS.Align.Center,
+        hitPass: 1,
+      };
+      Object.assign(style, normalizeStyleValue(attrs.style));
+      // An inactive wrapper must also release its space in the flex layout.
+      if (!visible.value) style.display = ENUMS.Display.None;
+      return { style };
+    },
   });
   const renderRoot = createRenderRoot(root);
-  const active = () => resolveActive(attrs.when);
   let renderedState: "hidden" | "fallback" | "ready" | undefined;
   const renderLazy = (): void => {
     const nextState = !active() ? "hidden" : ready.value ? "ready" : "fallback";
     if (nextState === renderedState) return;
     renderedState = nextState;
+    visible.value = nextState !== "hidden";
     if (nextState === "hidden") {
       renderRoot.update(null);
       return;

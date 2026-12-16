@@ -54,11 +54,11 @@ export interface ClassicSelectionProps {
  *  opaque fill, so the tint and the rim never share a node. Render it as
  *  the LAST child of a `relative` row so it paints above the content. */
 export function ClassicSelection(props: ClassicSelectionProps) {
-  const tint = View({ get style() { return { posType: 1, insetL: 0, insetT: 0, insetR: 0, insetB: 0, bgColor: "#2676cb22",
+  const tint = View({ get style() { return { posType: 1, hitPass: 1, insetL: 0, insetT: 0, insetR: 0, insetB: 0, bgColor: "#2676cb22",
     display: props.active ? 0 : 1 }; } });
-  const bar = View({ get style() { return { posType: 1, insetL: 0, insetT: 4, width: 3, height: Math.max(8, (props.height ?? 64) - 8),
+  const bar = View({ get style() { return { posType: 1, hitPass: 1, insetL: 0, insetT: 4, width: 3, height: Math.max(8, (props.height ?? 64) - 8),
     bgColor: CLASSIC.selectedBar, display: props.active ? 0 : 1 }; } });
-  const rim = View({ get style() { return { posType: 1, insetL: 0, insetT: 0, insetR: 0, insetB: 0, radius: 6, borderWidth: 1,
+  const rim = View({ get style() { return { posType: 1, hitPass: 1, insetL: 0, insetT: 0, insetR: 0, insetB: 0, radius: 6, borderWidth: 1,
     borderColor: "#9cbce4", display: props.active && props.ring ? 0 : 1 }; } });
   return [tint, bar, rim] as unknown as ReturnType<typeof View>;
 }
