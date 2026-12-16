@@ -23,6 +23,7 @@
       "@pocketjs/framework/gesture": ["./framework/src/gesture.ts"],
       "@pocketjs/framework/input": ["./framework/src/input-api.ts"],
       "@pocketjs/framework/kinetics": ["./framework/src/kinetics.ts"],
+      "@pocketjs/framework/mote": ["./framework/src/mote.ts"],
       "@pocketjs/framework/lifecycle": ["./framework/src/lifecycle.ts"],
       "@pocketjs/framework/host-config": ["./framework/src/host-config.ts"],
       "@pocketjs/framework/plan": ["./framework/src/plan.ts"],

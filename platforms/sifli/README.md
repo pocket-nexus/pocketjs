@@ -18,6 +18,7 @@ starts the runner thread. It owns board files, the partition table,
 | Framebuffer ring over the RT-Thread `lcd` device | `display/display.c` | `POCKETJS_DISPLAY` |
 | Board keys, touch contacts | `input/keys.c`, `input/touch.c` | `POCKETJS_INPUT_KEYS`, `POCKETJS_INPUT_TOUCH` |
 | Generated QuickJS guest with heap and stack limits | `guest/guest.c` | `POCKETJS_GUEST_QUICKJS` |
+| Mote scene textures in the QuickJS-NG guest | [`mote/bridge.c`](mote/bridge.c), [shared bindings](../mote/bridge.c) | `POCKETJS_MOTE` |
 | Runner thread | `runner/runner.c` | `POCKETJS_RUNNER` |
 | Native texture baker | `tools/build/sifli/epic.ts` | |
 
@@ -169,15 +170,25 @@ that call only. The renderer does not declare zero-copy: the C renderer
 adapter waits inside zero-copy calls, which would remove the overlap with the
 next guest turn.
 
+## Three.js scenes in TSX
+
+[Mote](https://github.com/pocket-nexus/pocket-mote) compiles Three.js scenes
+into binary assets at build time. **One guest drives the TSX page
+and its scene clocks.** The program attaches the Mote bindings before boot,
+then calls `pocket_mote_draw` between the guest update and presentation.
+Each changed scene updates a PocketJS image texture. The component supports
+layout, clipping and overlays in the same DrawList as the rest of the page.
+
 ## Native textures
 
-**Textures reach hardware through registrations.** On the first blit of a
-texture revision the renderer computes the source digest of its texture view
-and looks it up in the `.epic` table the program passed at creation. A match
-registers the native copy; without one, an executor with VG Lite registers the
-portable bytes; otherwise the texture stays on the CPU. Registrations are
-cached by handle and revision and released when a newer revision replaces
-them and no submission reads them.
+**Textures reach hardware through registrations.** If a program provides
+an `.epic` table, the first blit of a texture revision computes a source
+digest to find a native copy. Without a match, VG Lite can register portable
+bytes. On SF32LB57, `POCKETJS_EPIC_BGR565` converts a portable BGR565
+texture to a 64-byte aligned RGB565 copy in the PocketJS heap. Each live
+copy uses two bytes per pixel. An unsupported layout or allocation failure
+leaves the texture on the CPU. The cache keys registrations by handle and
+revision and releases old revisions after their last submission completes.
 
 `epic.ts` turns every `ui:img.*` entry of a bundle's pak into one 64-byte aligned
 payload in EPIC channel order: **RGB565 with red in the high bits, BGRA8888,

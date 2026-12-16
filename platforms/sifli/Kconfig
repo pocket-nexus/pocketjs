@@ -47,10 +47,17 @@ config POCKETJS_INPUT_TOUCH
     default y
     depends on BSP_USING_TOUCHD
 
+config POCKETJS_QUICKJS_EXTERNAL
+    bool "The program supplies QuickJS"
+    depends on !PKG_USING_QUICKJS
+    default n
+    help
+      The project provides quickjs.h and the engine objects in its SConscript.
+
 config POCKETJS_GUEST_QUICKJS
     bool "Generated QuickJS guest"
     default y
-    depends on PKG_USING_QUICKJS
+    depends on PKG_USING_QUICKJS || POCKETJS_QUICKJS_EXTERNAL
 
 config POCKETJS_QUICKJS_BELLARD
     bool "The SDK's QuickJS is Bellard's engine"
@@ -60,6 +67,15 @@ config POCKETJS_QUICKJS_BELLARD
       Selects the JSMallocState allocator and JS_BOOL rejection tracker
       signatures and defines POCKET_QJS_BELLARD for the generated guest.
       Turn off for a QuickJS-NG package.
+
+config POCKETJS_MOTE
+    bool "Mote scene textures for QuickJS-NG"
+    depends on POCKETJS_GUEST_QUICKJS && !POCKETJS_QUICKJS_BELLARD
+    default n
+    help
+      Link the reader and CPU rasterizer from POCKET_MOTE_ROOT. Attach
+      pocket_mote_create to the guest before boot and call pocket_mote_draw
+      between each guest update and presentation. Scene textures are 256x256.
 
 config POCKETJS_RUNNER
     bool "Runner thread"
@@ -104,6 +120,15 @@ config POCKETJS_EPIC_SRAM_TEXTURES
       from PSRAM or flash, and draws a palette image only from a copy here.
       A copy takes 16, 32 or 64 KB. When the projected images on screen need
       more than this, every frame copies.
+
+config POCKETJS_EPIC_BGR565
+    bool "Stage BGR565 textures for EPIC blits"
+    depends on SOC_SF32LB57X
+    default n
+    help
+      Convert dynamic PocketJS BGR565 images to aligned RGB565 on registration.
+      Each registered revision uses two bytes per pixel from the PocketJS heap.
+      If a copy does not fit, the renderer uses a CPU tile.
 
 config POCKETJS_EPIC_MAX_TEXTURES
     int "Registered textures"

@@ -263,6 +263,7 @@ const SUITE: readonly Stage[] = [
       "tests/microts-layout-baked.test.ts",
       "tests/solid-for.test.ts",
       "tests/solid-viewport.test.ts",
+      "tests/mote.test.ts",
       "tests/solid-aot-lab.test.ts",
       "tests/vue-vapor-frame-flush.test.ts",
     ],

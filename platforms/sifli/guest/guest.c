@@ -298,6 +298,10 @@ static const pocket_guest_v1 VTABLE = {sizeof(VTABLE), evaluate, frame,
 
 const pocket_guest_v1 *pocket_sifli_guest_vtable(void) { return &VTABLE; }
 
+JSContext *pocket_sifli_guest_context(pocket_sifli_guest *guest) {
+  return guest == NULL ? NULL : guest->context;
+}
+
 const char *pocket_sifli_guest_error(const pocket_sifli_guest *guest) {
   return guest != NULL ? pocket_guest_quickjs_error(guest->binding) : "invalid guest";
 }
