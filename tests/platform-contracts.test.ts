@@ -163,7 +163,7 @@ describe("the app section of a host config", () => {
     expect(defineHostConfig({ hosts: ["./pocket.host.json", ...BUILTIN_PROFILE_IDS] }).hosts).toHaveLength(BUILTIN_PROFILE_IDS.length + 1);
     expect(() => defineHostConfig({ host: "switch" })).toThrow("built-in host ids");
     expect(() => defineHostConfig({ hosts: ["psp", "psp"] })).toThrow("unique");
-    expect(() => defineHostConfig({ host: "psp", app: PORTABLE_APP, presentations: [] } as never)).toThrow("host/hosts, app and build only");
+    expect(() => defineHostConfig({ host: "psp", app: PORTABLE_APP, presentations: [] } as never)).toThrow("host/hosts, app, build and assets only");
     expect(() => defineHostConfig({ host: "psp", app: { ...PORTABLE_APP, entry: "../main.tsx" } })).toThrow("/app/entry:");
     expect(() => defineHostConfig({ host: "psp", app: { ...PORTABLE_APP, viewport: { logical: [480], presentation: "native" } } as never }))
       .toThrow("/app/viewport:");
