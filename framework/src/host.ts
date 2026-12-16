@@ -14,9 +14,12 @@
 import {
   abgr,
   PROP_VALUE_KIND,
+  TEX_FORMAT,
   VALUE_KIND,
   type PropName,
+  type TexFormat,
 } from "../../contracts/spec/spec.ts";
+export { TEX_FORMAT, type TexFormat };
 import type { AxisDelta } from "./relative-axis.ts";
 import type { MotionState } from "./motion.ts";
 import type { TextEventRecord } from "./text-input.ts";

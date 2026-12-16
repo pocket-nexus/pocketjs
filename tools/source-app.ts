@@ -5,8 +5,9 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { AppConfig } from "../contracts/spec/app-config.ts";
+import type { PakAssetBaker } from "../framework/src/host-config.ts";
 import { registerApplication, registeredApplication } from "../microts/compiler/aot-model-config.ts";
-import { findHostConfig, loadHostConfig } from "./profile-resolver.ts";
+import { findHostConfig, loadHostConfig, type LoadedHostConfig } from "./profile-resolver.ts";
 
 /** The application a source file belongs to: the nearest host config above it
  *  and its `app` section. */
@@ -14,6 +15,8 @@ export interface SourceApplication {
   readonly configPath: string;
   readonly directory: string;
   readonly app: AppConfig;
+  readonly config?: LoadedHostConfig;
+  readonly assets?: readonly PakAssetBaker[];
   /** The config module and every file it imports (its theme, for example). */
   readonly dependencies: readonly string[];
 }
@@ -28,7 +31,14 @@ export function sourceApplication(file: string): Promise<SourceApplication | und
   let loaded = configs.get(path);
   if (!loaded) {
     loaded = loadHostConfig(path).then(config => config.value.app
-      ? { configPath: path, directory: dirname(path), app: config.value.app, dependencies: config.dependencies }
+      ? {
+        configPath: path,
+        directory: dirname(path),
+        app: config.value.app,
+        config,
+        ...(config.value.assets ? { assets: config.value.assets } : {}),
+        dependencies: config.dependencies,
+      }
       : undefined);
     configs.set(path, loaded);
   }

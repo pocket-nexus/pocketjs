@@ -171,13 +171,14 @@ next guest turn.
 
 ## Native textures
 
-**Textures reach hardware through registrations.** On the first blit of a
-texture revision the renderer computes the source digest of its texture view
-and looks it up in the `.epic` table the program passed at creation. A match
-registers the native copy; without one, an executor with VG Lite registers the
-portable bytes; otherwise the texture stays on the CPU. Registrations are
-cached by handle and revision and released when a newer revision replaces
-them and no submission reads them.
+**Textures reach hardware through registrations.** If a program provides
+an `.epic` table, the first blit of a texture revision computes a source
+digest to find a native copy. Without a match, VG Lite can register portable
+bytes. On SF32LB57, `POCKETJS_EPIC_BGR565` converts a portable BGR565
+texture to a 64-byte aligned RGB565 copy in the PocketJS heap. Each live
+copy uses two bytes per pixel. An unsupported layout or allocation failure
+leaves the texture on the CPU. The cache keys registrations by handle and
+revision and releases old revisions after their last submission completes.
 
 `epic.ts` turns every `ui:img.*` entry of a bundle's pak into one 64-byte aligned
 payload in EPIC channel order: **RGB565 with red in the high bits, BGRA8888,

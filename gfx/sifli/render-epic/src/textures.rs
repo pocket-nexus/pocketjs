@@ -82,7 +82,10 @@ impl Textures {
         if self.missing.contains(&key) {
             return Ok(None);
         }
-        let native = source_digest(view).and_then(|digest| self.native?.find(digest));
+        let native = self
+            .native
+            .as_ref()
+            .and_then(|table| source_digest(view).and_then(|digest| table.find(digest)));
         let source = match native {
             Some(native) => TextureSource {
                 format: TextureFormat::Native(native.format),

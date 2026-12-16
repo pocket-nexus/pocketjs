@@ -185,6 +185,11 @@ trait RenderTarget {
     fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32);
     fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32);
 
+    /// An aligned span of little-endian RGB565 destination words, if available.
+    fn rgb565_span(&mut self, _start: usize, _len: usize) -> Option<&mut [u16]> {
+        None
+    }
+
     /// Blend one colour over `len` pixels from `start`.
     #[inline]
     fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
@@ -1682,6 +1687,10 @@ impl<'a> Texels<'a> {
 /// a << 24`: the channels [`texel`] returns for the format.
 trait Fetch: Copy {
     fn fetch(self, index: usize) -> u32;
+
+    fn bgr565_words(&self) -> Option<&[u16]> {
+        None
+    }
 }
 
 /// A format's storage: its bytes and, when they start on a word boundary,
@@ -1722,6 +1731,10 @@ fn texel32(bytes: &[u8], words: Option<&[u32]>, index: usize) -> u32 {
 }
 
 impl Fetch for FetchRgb565<'_> {
+    fn bgr565_words(&self) -> Option<&[u16]> {
+        self.1
+    }
+
     #[inline(always)]
     fn fetch(self, index: usize) -> u32 {
         let px16 = texel16(self.0, self.1, index);
@@ -2167,6 +2180,11 @@ fn tex_quad_nearest<F: Fetch>(
     let (twf, thf) = (quad.width as f32, quad.height as f32);
     let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
     let width = quad.width as i32;
+    let packed = if quad.modulate.is_none() {
+        fetch.bgr565_words()
+    } else {
+        None
+    };
     let mut columns = [0i32; SPAN];
     let mut colors = [0u32; SPAN];
     let mut band = c.x0;
@@ -2180,13 +2198,25 @@ fn tex_quad_nearest<F: Fetch>(
             let v = quad.v(py);
             let ty = ((v * thf) as i32).clamp(0, th_max);
             let row = ty * width;
+            let start = (py * stride + band) as usize;
+            // A nearest, untinted BGR565 texel is opaque. Swap its red and
+            // blue fields directly, preserving the existing sample positions.
+            if let Some(src) = packed {
+                if let Some(dst) = target.rgb565_span(start, count) {
+                    for (pixel, &tx) in dst.iter_mut().zip(&columns[..count]) {
+                        let v = u16::from_le(src[(row + tx) as usize]);
+                        *pixel = ((v >> 11) | (v & 0x07e0) | (v << 11)).to_le();
+                    }
+                    continue;
+                }
+            }
             for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
                 *color = fetch.fetch((row + tx) as usize);
             }
             if let Some(modulate) = quad.modulate {
                 modulate_span(&mut colors[..count], modulate);
             }
-            target.blend_span((py * stride + band) as usize, &colors[..count]);
+            target.blend_span(start, &colors[..count]);
         }
         band += count as i32;
     }

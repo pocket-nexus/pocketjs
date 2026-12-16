@@ -94,6 +94,9 @@ const pocket_display_output_v1 *pocket_sifli_display_vtable(void);
 /* After external writes to a framebuffer, while no runtime call is active:
  * pending presents finish and the next frame repaints everything. */
 void pocket_sifli_display_invalidate(pocket_sifli_display *display);
+/* After pocket_runtime_complete_presentation, wait for the LCD transfer and
+ * borrow the most recent framebuffer until the next acquire. */
+const uint16_t *pocket_sifli_display_readback(pocket_sifli_display *display, uint64_t *transfers);
 /* Waits for the pending present and closes the LCD device. The panel may
  * keep scanning the last framebuffer: it outlives the display. */
 void pocket_sifli_display_destroy(pocket_sifli_display *display);
@@ -150,6 +153,8 @@ typedef struct {
 typedef struct pocket_sifli_guest pocket_sifli_guest;
 pocket_sifli_guest *pocket_sifli_guest_create(const pocket_sifli_guest_config *config);
 const pocket_guest_v1 *pocket_sifli_guest_vtable(void);
+/* Borrow the context to install program-specific bindings before boot. */
+struct JSContext *pocket_sifli_guest_context(pocket_sifli_guest *guest);
 const char *pocket_sifli_guest_error(const pocket_sifli_guest *guest);
 void pocket_sifli_guest_interrupt(pocket_sifli_guest *guest);
 /* Only after pocket_runtime_destroy released the registered guest. */
