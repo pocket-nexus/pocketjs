@@ -200,6 +200,7 @@ const SUITE: readonly Stage[] = [
       "tests/virtual-list.test.ts",
       "tests/touch-activation.test.ts",
       "tests/portal-hit.test.ts",
+      "tests/overlay-input.test.ts",
       "tests/cursor.test.ts",
       "tests/action-handler-vue-vapor.test.ts",
       "tests/vue-vapor-dom.test.ts",

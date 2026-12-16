@@ -40,18 +40,19 @@
 //     already work, nothing to adapt.
 
 import { createEffect, createMemo, createSignal, Index, onCleanup, Show, untrack, type Accessor, type JSX as SolidJSX } from "solid-js";
-import { BTN, ENUMS, SCREEN_H, SCREEN_W } from "../../contracts/spec/spec.ts";
+import { BTN, ENUMS } from "../../contracts/spec/spec.ts";
 import { animate } from "./anim.ts";
 import { simulationHz, virtualFrame, virtualNow } from "./clock.ts";
-import { AuxiliaryPortal, Focusable, FocusScope, Portal, Text, View } from "./components.ts";
+import { AuxiliaryPortal, Focusable, FocusScope, Portal, Text, useViewport, View } from "./components.ts";
 import { auxiliaryViewport, type SurfaceId } from "./display.ts";
 import { pushButtonHandlerBlock } from "./frame.ts";
 import { createGesture, pushTouchBlock } from "./gesture.ts";
-import { getOps, hostViewport } from "./host.ts";
+import { getOps } from "./host.ts";
 import {
   focusNode,
   getFocused,
   hitFocusable,
+  onInputHidden,
   pushFocusController,
   setActiveNode,
   type FocusDirection,
@@ -188,12 +189,10 @@ export function Osk(props: OskProps): SolidJSX.Element {
 }
 
 function keyboardViewport(surface: SurfaceId) {
-  if (surface === "auxiliary") {
-    const viewport = auxiliaryViewport();
-    if (!viewport) throw new Error("Auxiliary keyboard requires display.auxiliary");
-    return { w: viewport.width, h: viewport.height };
-  }
-  return hostViewport(getOps()) ?? { w: SCREEN_W, h: SCREEN_H };
+  if (surface === "primary") return useViewport();
+  const viewport = auxiliaryViewport();
+  if (!viewport) throw new Error("Auxiliary keyboard requires display.auxiliary");
+  return () => ({ w: viewport.width, h: viewport.height });
 }
 
 /** The metrics a panel uses: the caller's key height, else the layout's
@@ -226,19 +225,19 @@ function OskPanel(props: {
   const kind = mode.layout;
   const metrics = oskPanelMetrics(mode, props.theme, props.keyHeight);
   const rowHeight = metrics.rowH;
-  const innerWidth = viewport.w - 2 * metrics.pad;
+  const innerWidth = () => viewport().w - 2 * metrics.pad;
   const panelHeight = oskPanelHeight(metrics);
   const rowsTop = oskRowsTop(metrics);
-  if (!Number.isFinite(rowHeight) || rowHeight < OSK_ROW_H || panelHeight > viewport.h) {
+  if (!Number.isFinite(rowHeight) || rowHeight < OSK_ROW_H || panelHeight > untrack(viewport).h) {
     throw new Error("Keyboard key height does not fit its surface");
   }
 
   // -- state: the device-wide memory decides the opening layer and key ------
-  const memory = recallPanel(kind, innerWidth);
+  const memory = recallPanel(kind, untrack(innerWidth));
   const [layer, setLayerRaw] = createSignal<OskLayerName>(memory.layer);
   const [locked, setLocked] = createSignal(false);
   const [tracking, setTracking] = createSignal(false);
-  const rows = createMemo(() => layoutRows(oskLayer(kind, layer()), innerWidth, metrics.gap));
+  const rows = createMemo(() => layoutRows(oskLayer(kind, layer()), innerWidth(), metrics.gap));
   let lastPos: OskPos = memory.pos;
   // A contact surface opens without a visible focus ring; the first d-pad
   // press reveals it at the remembered key, the next touch hides it again.
@@ -420,7 +419,7 @@ function OskPanel(props: {
     let owner = -1;
     const keyRectPx = (rect: OskKeyRect) => ({
       x: metrics.pad + rect.x,
-      y: viewport.h - panelHeight + rowsTop + rect.row * (rowHeight + metrics.gap),
+      y: viewport().h - panelHeight + rowsTop + rect.row * (rowHeight + metrics.gap),
       w: rect.w,
       h: rowHeight,
     });
@@ -449,7 +448,7 @@ function OskPanel(props: {
       region: {
         node: () => rootNode,
         // Dock-at-the-bottom geometry for hosts without hitTest.
-        rect: () => ({ x: 0, y: viewport.h - panelHeight, w: viewport.w, h: panelHeight }),
+        rect: () => ({ x: 0, y: viewport().h - panelHeight, w: viewport().w, h: panelHeight }),
       },
       allowWhenBlocked: true, // exempt from the OSK's own touch block
       tapSlop: 9999, // the panel owns its press model — no tap/pan recognition
@@ -496,7 +495,7 @@ function OskPanel(props: {
     if (node) return nodeInfo.get(node) ?? null;
     if (props.surface === "auxiliary" ? getOps().hitTestAuxiliary : getOps().hitTest) return null;
     // No hitTest op: assume the panel is docked at the bottom of the screen.
-    const pos = keyAtPoint(rows(), x - metrics.pad, y - (viewport.h - panelHeight) - rowsTop, rowHeight, metrics.gap);
+    const pos = keyAtPoint(rows(), x - metrics.pad, y - (viewport().h - panelHeight) - rowsTop, rowHeight, metrics.gap);
     return pos ? rows()[pos.row][pos.col] : null;
   };
 
@@ -526,12 +525,12 @@ function OskPanel(props: {
         rootNode = n;
       }}
       class={PANEL[props.theme]}
-      style={{ height: panelHeight, width: viewport.w, translateY: panelHeight }}
+      style={{ height: panelHeight, width: viewport().w, translateY: panelHeight }}
     >
-      {classic ? <View class="absolute" style={{ insetL: 0, insetT: 0, width: viewport.w, height: 1, bgColor: "#7f8a99" }} /> : null}
-      {classic ? <View class="absolute" style={{ insetL: 0, insetT: 1, width: viewport.w, height: 1, bgColor: "#f5f7fa" }} /> : null}
+      {classic ? <View class="absolute" style={{ insetL: 0, insetT: 0, width: viewport().w, height: 1, bgColor: "#7f8a99" }} /> : null}
+      {classic ? <View class="absolute" style={{ insetL: 0, insetT: 1, width: viewport().w, height: 1, bgColor: "#f5f7fa" }} /> : null}
       <Show when={metrics.hint > 0}>
-        <View class="absolute items-center justify-center" style={{ insetL: 0, insetT: 2, width: viewport.w, height: metrics.hint }}>
+        <View class="absolute items-center justify-center" style={{ insetL: 0, insetT: 2, width: viewport().w, height: metrics.hint }}>
           <Text class="text-xs" style={{ textColor: HINT_INK, lineHeight: 12 }}>
             {legend()}
           </Text>
@@ -541,7 +540,7 @@ function OskPanel(props: {
         {(row, r) => (
           <View
             class="absolute"
-            style={{ insetT: rowsTop + r * (rowHeight + metrics.gap), insetL: metrics.pad, width: innerWidth, height: rowHeight }}
+            style={{ insetT: rowsTop + r * (rowHeight + metrics.gap), insetL: metrics.pad, width: innerWidth(), height: rowHeight }}
           >
             <Index each={row()}>
               {(rect) => {
@@ -623,7 +622,7 @@ const FIELD_TEXT: Readonly<Record<OskThemeName, string>> = {
 };
 
 export function TextField(props: TextFieldProps): SolidJSX.Element {
-  const surface = props.surface ?? "primary", viewport = keyboardViewport(surface);
+  const surface = props.surface ?? "primary";
   const Overlay = surface === "auxiliary" ? AuxiliaryPortal : Portal;
   const osk = createOsk({
     value: props.value,
@@ -631,9 +630,15 @@ export function TextField(props: TextFieldProps): SolidJSX.Element {
     onCommit: (text) => props.onSubmit?.(text),
     closeOnCommit: true,
   });
+  let field: NodeMirror;
+  createEffect(() => {
+    if (osk.isOpen()) onCleanup(onInputHidden(field, osk.close));
+  });
+  onCleanup(osk.close);
   props.ref?.(osk);
   return [
     Focusable({
+      ref: (node) => { field = node; },
       onPress: () => osk.open(),
       get class() {
         return (
@@ -662,7 +667,7 @@ export function TextField(props: TextFieldProps): SolidJSX.Element {
     Overlay({
       children: () =>
         View({
-          style: { posType: ENUMS.PosType.Absolute, insetB: 0, insetL: 0, width: viewport.w, hitPass: 1 },
+          style: { posType: ENUMS.PosType.Absolute, insetB: 0, insetL: 0, insetR: 0, hitPass: 1 },
           get children() {
             return Osk({
               osk,

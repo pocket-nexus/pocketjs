@@ -14,7 +14,8 @@
 // pump never delivers a contact and the recognizer costs nothing.
 
 import { createGesture, type GestureHandle } from "./gesture.ts";
-import { pressNode, setActiveNode, touchFocusable } from "./input.ts";
+import { cancelGestureRegions } from "./gesture-core.ts";
+import { pressNode, setActiveNode, setGestureCancellation, touchFocusable } from "./input.ts";
 
 export function installTouchActivation(): GestureHandle {
   const install = (surface: "primary" | "auxiliary") => createGesture({
@@ -33,15 +34,18 @@ export function installTouchActivation(): GestureHandle {
   });
   const primary = install("primary");
   const auxiliary = install("auxiliary");
+  const cancel = () => {
+    primary.cancel();
+    auxiliary.cancel();
+  };
+  setGestureCancellation({ cancelActivation: cancel, cancelWithin: cancelGestureRegions });
   return {
     dispose() {
+      setGestureCancellation(undefined);
       primary.dispose();
       auxiliary.dispose();
     },
-    cancel() {
-      primary.cancel();
-      auxiliary.cancel();
-    },
+    cancel,
     get panning() {
       return primary.panning || auxiliary.panning;
     },

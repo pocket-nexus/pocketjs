@@ -1,9 +1,9 @@
 // Native tree mirror + HostOps mutation helpers shared by the Solid and Vue
 // Vapor renderers.
 
-import { NODE_TYPE, PROP, ROOT_ID, STYLE_ID_NONE, type PropName } from "../../contracts/spec/spec.ts";
+import { ENUMS, NODE_TYPE, PROP, ROOT_ID, STYLE_ID_NONE, type PropName } from "../../contracts/spec/spec.ts";
 import { encodePropValue, getHost, getOps } from "./host.ts";
-import { __notifyTreeMutation, notifyDetached, registerFocusable, registerPress } from "./input.ts";
+import { __notifyTreeMutation, notifyDetached, registerFocusable, registerPress, setDisplayNone } from "./input.ts";
 import { clearNodeReferences } from "./model-node-ref.ts";
 import { isNativeNode, markNativeNode, nativeRoots } from "./native-roots.ts";
 export { isConnected, isNativeNode } from "./native-roots.ts";
@@ -19,6 +19,9 @@ export interface NodeMirror {
   text?: string;
   /** The `class` prop, for the DevTools tree. */
   class?: string;
+  /** Base display for focus traversal. An inline value takes precedence. */
+  displayNone?: boolean;
+  inlineDisplay?: number | null;
   /** An empty text node that marks a position. */
   anchor?: boolean;
   /** The `sprite` and `frameStep` props of an animated image. */
@@ -362,11 +365,29 @@ export function getNextSibling(node: NodeMirror): NodeMirror | undefined {
   return i >= 0 ? p.children[i + 1] : undefined;
 }
 
+/** The compiler's two base display utilities, in declaration order. */
+function syncClassDisplay(node: NodeMirror): void {
+  if (node.inlineDisplay != null) return;
+  const cls = node.class;
+  let hidden = false;
+  if (cls?.includes("hidden")) {
+    const tokens = cls.split(/\s+/);
+    hidden = tokens.lastIndexOf("hidden") > tokens.lastIndexOf("flex");
+  }
+  // The host has no clear-override op. Once a display override was removed,
+  // keep its slot (null) in sync with subsequent class changes.
+  if (node.inlineDisplay === null) {
+    getOps().setProp(node.id, PROP.display, hidden ? ENUMS.Display.None : ENUMS.Display.Flex);
+  }
+  setDisplayNone(node, hidden);
+}
+
 function setClass(node: NodeMirror, value: unknown): void {
   const ops = getOps();
   treeMutated();
   if (value == null || value === "") {
     ops.setStyle(node.id, STYLE_ID_NONE);
+    syncClassDisplay(node);
     return;
   }
   if (typeof value !== "string") {
@@ -384,6 +405,7 @@ function setClass(node: NodeMirror, value: unknown): void {
     return;
   }
   ops.setStyle(node.id, styleId);
+  syncClassDisplay(node);
 }
 
 function setSrc(node: NodeMirror, value: unknown): void {
@@ -438,14 +460,30 @@ function setStyleObject(node: NodeMirror, value: unknown, prev: unknown): void {
   const next = (value ?? {}) as StyleObject;
   const before = (prev ?? {}) as StyleObject;
   let changed = false;
+  // Only a replacement style has a previous object. Imperative patches
+  // (e.g. changing opacity) must leave unrelated input properties intact.
+  if (before.hitPass !== undefined && next.hitPass === undefined) {
+    ops.setProp(node.id, PROP.hitPass, 0);
+    changed = true;
+  }
+  if (before.display !== undefined && next.display === undefined) {
+    node.inlineDisplay = null;
+    syncClassDisplay(node);
+    changed = true;
+  }
   for (const key in next) {
     const v = next[key];
-    if (before[key] === v) continue;
+    if (before[key] === v || v === undefined) continue;
     const propId = (PROP as Record<string, number>)[key];
     if (propId === undefined) {
       throw new Error(`PocketJS: unknown style prop '${key}' (see spec PROP)`);
     }
-    ops.setProp(node.id, propId, encodePropValue(key as PropName, v));
+    const encoded = encodePropValue(key as PropName, v);
+    ops.setProp(node.id, propId, encoded);
+    if (propId === PROP.display) {
+      node.inlineDisplay = encoded;
+      setDisplayNone(node, encoded === ENUMS.Display.None);
+    }
     changed = true;
   }
   // Inline style props move geometry — signal per-frame consumers (cursor
