@@ -479,6 +479,40 @@ fn quad_words() -> [u32; 9] {
     ]
 }
 
+#[test]
+fn scaled_bgr565_matches_unaligned_sampling_in_a_clipped_rgb565_surface() {
+    #[repr(align(2))]
+    struct Aligned<const N: usize>([u8; N]);
+    static PIXELS: Aligned<8> = Aligned([0x1f, 0, 0xe0, 7, 0, 0xf8, 0xaa, 0x55]);
+    let resources = Views {
+        texture: Some(TexView {
+            pixels: &PIXELS.0,
+            w: 2,
+            h: 2,
+            format: tex_format::BGR565,
+            palette: None,
+            linear: false,
+        }),
+        font: None,
+    };
+    let mut quad = quad_words();
+    quad[3] = wh(8, 6);
+    let region = Rect::new(1, 1, 6, 4);
+    let draw = |pixels: &mut [u8]| {
+        let mut surface = Surface::new(pixels, region, 16, PixelFormat::Rgb565).unwrap();
+        render_surface(&resources, &quad, &mut surface, 1).unwrap();
+    };
+    let mut aligned = Aligned([0x79; 64]);
+    let mut unaligned = Aligned([0x79; 65]);
+    draw(&mut aligned.0);
+    draw(&mut unaligned.0[1..]);
+    assert_eq!(aligned.0, unaligned.0[1..]);
+    assert_eq!(&aligned.0[..2], &0xf800u16.to_le_bytes());
+    assert_eq!(&aligned.0[6..8], &0x07e0u16.to_le_bytes());
+    assert_eq!(&aligned.0[32..34], &0x001fu16.to_le_bytes());
+    assert_eq!(&aligned.0[12..16], &[0x79; 4]);
+}
+
 fn assert_invalid_resource(resources: &impl RenderResources, words: &[u32]) {
     let mut pixels = [0; 8 * 6 * 4];
     let mut surface = Surface::new(

@@ -18,7 +18,7 @@ starts the runner thread. It owns board files, the partition table,
 | Framebuffer ring over the RT-Thread `lcd` device | `display/display.c` | `POCKETJS_DISPLAY` |
 | Board keys, touch contacts | `input/keys.c`, `input/touch.c` | `POCKETJS_INPUT_KEYS`, `POCKETJS_INPUT_TOUCH` |
 | Generated QuickJS guest with heap and stack limits | `guest/guest.c` | `POCKETJS_GUEST_QUICKJS` |
-| Mote scene textures in the QuickJS-NG guest | [`mote/bridge.c`](mote/bridge.c) | `POCKETJS_MOTE` |
+| Mote scene textures in the QuickJS-NG guest | [`mote/bridge.c`](mote/bridge.c), [shared bindings](../mote/bridge.c) | `POCKETJS_MOTE` |
 | Runner thread | `runner/runner.c` | `POCKETJS_RUNNER` |
 | Native texture baker | `tools/build/sifli/epic.ts` | |
 

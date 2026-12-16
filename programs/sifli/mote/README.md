@@ -44,7 +44,7 @@ export function Reef() {
 `autoplay: false` is set. Canvases bound to the same scene share one texture.
 Removing the last canvas releases the native scene and texture.
 
-The [example](app/main.tsx) uses a 352×264 viewport. A 352×352 canvas
+The [shared page](../../native/mote/OceanAtlas.tsx) uses a 352×264 viewport. A 352×352 canvas
 offset by −55 pixels samples source rows [40, 232). **EPIC scales the
 RGB565 image when the crop lands on integer texel edges.** Fractional
 edges take the CPU path. The scene renderer handles 3D on the CPU.

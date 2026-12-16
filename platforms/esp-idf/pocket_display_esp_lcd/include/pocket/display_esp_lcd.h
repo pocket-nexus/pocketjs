@@ -76,6 +76,9 @@ size_t pocket_display_esp_lcd_buffer_bytes(const pocket_display_esp_lcd *);
 /* False when out is too small or the display is not staged. */
 bool pocket_display_esp_lcd_get_stats(const pocket_display_esp_lcd *,
                                       pocket_display_esp_lcd_stats *out);
+/* Wait for all staged copies and DMA transfers without invalidating the
+ * panel. Call between frames, after completing the runtime presentation. */
+void pocket_display_esp_lcd_drain(pocket_display_esp_lcd *);
 /* Call after external writes/reset, while no runtime call is active. Pending
  * transfers terminate first; the next frame repaints the panel. */
 void pocket_display_esp_lcd_invalidate(pocket_display_esp_lcd *);

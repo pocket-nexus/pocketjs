@@ -108,6 +108,7 @@ if GetDepend('POCKETJS'):
 
     CPPPATH = [
         os.path.join(cwd, 'include'),
+        os.path.join(root, 'platforms', 'mote', 'include'),
         os.path.join(root, 'gfx', 'sifli', 'render-epic', 'include'),
         os.path.join(root, 'contracts', 'generated'),
         os.path.join(root, 'engine', 'guest-quickjs', 'include'),
@@ -156,6 +157,9 @@ if GetDepend('POCKETJS'):
             objs += env.Object(os.path.join(out, 'mote_' + unit + '.o'),
                                os.path.join(runtime, unit + '.c'),
                                CCFLAGS=mote_flags + ['-O3', '-fno-math-errno', '-fno-trapping-math'])
+        objs += env.Object(os.path.join(out, 'mote_quickjs.o'),
+                           os.path.join(root, 'platforms', 'mote', 'bridge.c'),
+                           CCFLAGS=mote_flags + ['-I', runtime, '-Wall', '-Wextra', '-Werror'])
         objs += env.Object(os.path.join(out, 'bridge.o'), File('mote/bridge.c'),
                            CCFLAGS=mote_flags + ['-I', runtime, '-Wall', '-Wextra', '-Werror'])
 
