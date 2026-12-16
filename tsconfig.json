@@ -53,5 +53,5 @@
       "@pocketjs/framework/octane/renderer": ["./framework/src/renderer-octane.ts"]
     }
   },
-  "include": ["framework", "apps", "tests", "contracts", "programs/sifli/mote/app", "programs/web", "platforms/web", "programs/sim", "platforms/sim"]
+  "include": ["framework", "apps", "tests", "contracts", "programs/web", "platforms/web", "programs/sim", "platforms/sim"]
 }

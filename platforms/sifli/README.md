@@ -172,8 +172,8 @@ next guest turn.
 
 ## Three.js scenes in TSX
 
-The [Mote program](../../programs/sifli/mote/README.md) compiles Three.js
-scenes into binary assets at build time. **One guest drives the TSX page
+[Mote](https://github.com/pocket-nexus/pocket-mote) compiles Three.js scenes
+into binary assets at build time. **One guest drives the TSX page
 and its scene clocks.** The program attaches the Mote bindings before boot,
 then calls `pocket_mote_draw` between the guest update and presentation.
 Each changed scene updates a PocketJS image texture. The component supports

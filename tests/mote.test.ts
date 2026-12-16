@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createSignal } from "solid-js";
 import { PAK_DTYPE, TEX_FORMAT } from "../contracts/spec/spec.ts";
 import { pack } from "../framework/compiler/pak.ts";
@@ -132,18 +135,29 @@ test("a rejected scene returns its texture to PocketJS", () => {
   expect(log).toEqual(["free 7"]);
 });
 
-test.skipIf(!process.env.POCKET_MOTE_ROOT)(
-  "the orca manifest packs a binary clip and tracks its model",
-  async () => {
+test("the manifest passes the scene, camera and clip to the compiler and tracks imports", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pocket-mote-test-"));
+  const previous = process.env.POCKET_MOTE_ROOT;
+  try {
+    process.env.POCKET_MOTE_ROOT = root;
+    mkdirSync(join(root, "compiler"));
+    writeFileSync(
+      join(root, "compiler/scene.ts"),
+      "export const compileAsset = (scene, camera, clip) => new Uint8Array([scene, camera, clip]);",
+    );
+    writeFileSync(join(root, "geometry.ts"), "export const mesh = 7;");
+    writeFileSync(
+      join(root, "scene.ts"),
+      'export { mesh as default } from "./geometry.ts"; export const camera = 8, clip = 9;',
+    );
+    writeFileSync(join(root, "mote.json"), JSON.stringify({ sample: "mote:scene.ts" }));
     const inputs = new BuildInputs();
-    const entries = await bakeMoteScenes("programs/sifli/mote/app", inputs);
-    expect(entries.map((entry) => entry.key)).toEqual(["mote:reef"]);
-    const bytes = entries[0].data;
-    const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    expect(header.getUint32(0, true)).toBe(0x45544f4d);
-    expect(header.getUint32(8, true)).toBe(bytes.length);
-    expect(header.getUint16(18, true)).toBe(48);
-    expect(header.getFloat32(20, true)).toBeCloseTo(3.2);
-    expect(inputs.paths().some((path) => path.endsWith("/examples/orca.ts"))).toBe(true);
-  },
-);
+    const entries = await bakeMoteScenes(root, inputs);
+    expect(entries).toEqual([{ key: "mote:sample", dtype: PAK_DTYPE.u8, data: new Uint8Array([7, 8, 9]) }]);
+    expect(inputs.paths().some((path) => path.endsWith("/geometry.ts"))).toBe(true);
+  } finally {
+    if (previous === undefined) delete process.env.POCKET_MOTE_ROOT;
+    else process.env.POCKET_MOTE_ROOT = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
