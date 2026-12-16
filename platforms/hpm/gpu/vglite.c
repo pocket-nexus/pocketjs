@@ -550,18 +550,18 @@ int hpm_vglite_gradient(const pocket_hpm_gpu_cmd *cmd) {
 
 static bool configure_source(const hpm_gpu_texture *tex, vg_lite_buffer_t *source) {
   vg_lite_buffer_format_t format;
-  switch (tex->psm) {
-  case HPM_PSM_5650:
+  switch (tex->format) {
+  case POCKET_TEX_FORMAT_BGR565:
     /* Staged as standard RGB565 (R=15:11, G=10:5, B=4:0) = VG_LITE_BGR565. */
     format = VG_LITE_BGR565;
     break;
-  case HPM_PSM_4444:
+  case POCKET_TEX_FORMAT_ABGR4444:
     format = VG_LITE_RGBA4444;
     break;
-  case HPM_PSM_8888:
+  case POCKET_TEX_FORMAT_RGBA8:
     format = VG_LITE_RGBA8888;
     break;
-  case HPM_PSM_T8:
+  case POCKET_TEX_FORMAT_INDEXED8:
     format = VG_LITE_INDEX_8;
     if (tex->clut == NULL)
       return false;

@@ -7,12 +7,6 @@
 
 #include "pocket/hpm.h"
 
-/* Portable PocketJS texture PSM codes (mirror pocket_spec::psm). */
-#define HPM_PSM_5650 0u
-#define HPM_PSM_4444 2u
-#define HPM_PSM_8888 3u
-#define HPM_PSM_T8 5u
-
 #define HPM_PALETTE_BYTES 1024u
 
 #ifndef POCKETJS_HPM_GPU_MASK_KB
@@ -54,14 +48,14 @@ typedef struct {
 
 typedef struct {
   bool used;
-  /* Portable PocketJS PSM code of the registered texture. */
-  uint32_t psm;
+  /* Portable `POCKET_TEX_FORMAT_*` code of the registered texture. */
+  uint32_t format;
   /* Width and height in texels. */
   uint32_t width;
   uint32_t height;
   /* Non-cacheable SDRAM copy aligned to 64 bytes with row stride aligned to
    * 16 * bpp bytes (satisfies GC555 gcFEATURE_VG_16PIXELS_ALIGNED).
-   * For HPM_PSM_5650, texels are converted to standard RGB565 (R=15:11, G=10:5,
+   * For POCKET_TEX_FORMAT_BGR565, texels are converted to standard RGB565 (R=15:11, G=10:5,
    * B=4:0) so both VG-Lite (VG_LITE_BGR565) and PDMA (display_pixel_format_rgb565)
    * can read the same staging buffer. */
   uint8_t *pixels;
@@ -69,7 +63,7 @@ typedef struct {
   uint32_t pixel_alloc_bytes;
   uint32_t pool_offset;
   uint32_t pool_size;
-  /* Non-null for HPM_PSM_T8: 256 ARGB8888 CLUT words ready for vg_lite_set_CLUT. */
+  /* Non-null for POCKET_TEX_FORMAT_INDEXED8: 256 ARGB8888 CLUT words ready for vg_lite_set_CLUT. */
   uint32_t *clut;
   bool has_alpha;
 } hpm_gpu_texture;

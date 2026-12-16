@@ -74,13 +74,13 @@ fn texel_alpha(view: &TexView<'_>, x: i32, y: i32) -> u32 {
     let x = x.clamp(0, view.w as i32 - 1) as usize;
     let y = y.clamp(0, view.h as i32 - 1) as usize;
     let index = y * view.w as usize + x;
-    match view.psm {
-        spec::psm::PSM_8888 => view.pixels[index * 4 + 3] as u32,
-        spec::psm::PSM_4444 => {
+    match view.format {
+        spec::tex_format::RGBA8 => view.pixels[index * 4 + 3] as u32,
+        spec::tex_format::ABGR4444 => {
             let o = index * 2;
             ((u16::from_le_bytes([view.pixels[o], view.pixels[o + 1]]) >> 12) as u32) * 17
         }
-        spec::psm::PSM_T8 => view.palette.map_or(0, |palette| {
+        spec::tex_format::INDEXED8 => view.palette.map_or(0, |palette| {
             palette[view.pixels[index] as usize * 4 + 3] as u32
         }),
         _ => 0,
