@@ -115,10 +115,43 @@ export default defineHostConfig({
 ```
 
 Use `hosts: ["psp", "vita", "./boards/a/pocket.host.json"]` for several host
-contracts. `host` and `hosts` are alternatives. The `app` section owns the
+contracts, or import `defineHostTarget()` objects from external board packages.
+`host` and `hosts` are alternatives. The `app` section owns the
 entry, framework, viewport, tick rate, theme, font faces and features
 ([Application config](/docs/app-config/)); the host contract supplies display
 geometry, cadences and capabilities.
+
+### External host targets
+
+**`defineHostTarget()` packages a host contract with its optional native build
+recipe and prebuilt generic runtime adapter.** Applications import external
+targets into `host` or `hosts` in `pocket.host.config.ts`; `@pocketjs/framework`
+has no dependency on external board packages.
+
+```ts
+import { defineHostTarget } from "@pocketjs/framework/host-config";
+
+export const board = defineHostTarget({
+  host: "./pocket.host.json",
+  root: import.meta.dir,
+  title: "Example Board",
+  genericRuntime: {
+    release: { manifestUrl: "https://example.invalid/pocket-runtime-release.json" },
+    repack: repackBoard,
+    extension: ".bin",
+    deploy: flashBoard,
+  },
+});
+```
+
+Relative paths in `host`, `build` and `genericRuntime.runtimeDirectory` resolve
+against `root` (or the importing config directory when `root` is absent).
+**`pocket pack` compiles `app` when `--bundle` is omitted, fetches and caches
+verified `pocket-runtime-release/1` runtimes by binding generation and
+`profileHash`, runs `repack`, and executes `genericRuntime.deploy` with
+`--deploy`.** Board release pipelines import `writeRuntimeManifest` and
+`prepareRuntimeRelease` from `@pocketjs/framework/runtime-release`; pure
+repack modules import `@pocketjs/framework/repack`.
 
 `pocket show --json` reports the selected framework, host config, host
 contract selection, build machine and toolchain states. `--host-config <file>`

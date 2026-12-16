@@ -8,7 +8,7 @@ import { profileRegistry, type ResolvedProfile } from "./profile-resolver.ts";
 import { readRuntimeDirectory } from "./repack.ts";
 import { readRuntime } from "./repack/shared/runtime.ts";
 import { targetState } from "./targets/store.ts";
-import { currentHost } from "./targets/types.ts";
+import { currentHost, HOST_IDS } from "./targets/types.ts";
 
 export interface DoctorOptions {
   target?: string; config?: string; generic?: boolean; from?: string;
@@ -54,18 +54,30 @@ export async function inspectProgram(options: DoctorOptions) {
     if (selected.hostAbi !== POCKET_BINDING_GENERATION) throw new Error("unsupported binding generation");
     return selected.profileHash;
   });
-  const recipe = selected.config?.value.build, host = currentHost();
+  const recipe = selected.target?.build ?? selected.config?.value.build;
+  const genericRuntime = selected.target?.genericRuntime ?? recipe?.genericRuntime;
+  const host = currentHost();
   if (recipe) await check("build host", () => {
     if (!host || !recipe.hosts.includes(host)) throw new Error("unsupported build host: " + host);
     return host;
   });
-  if (recipe?.toolchain) await check("toolchain", () => {
-    const state = targetState({ id: recipe.toolchain!.target, title: selected.profile.id, hosts: recipe.hosts,
-      toolchain: recipe.toolchain, contract: { kind: "profile", target: selected.profile.id, registry: () => profileRegistry(selected.profile) } });
-    if (state.state !== "installed" && state.state !== "nothing to install")
-      throw new Error(JSON.stringify(state));
-    return state.state;
-  });
+  const toolchains = [
+    ...(recipe?.toolchain ? [{ label: "toolchain", manifest: recipe.toolchain, hosts: recipe.hosts }] : []),
+    ...(genericRuntime?.toolchain && genericRuntime.toolchain.target !== recipe?.toolchain?.target
+      ? [{ label: recipe?.toolchain ? "pack toolchain" : "toolchain", manifest: genericRuntime.toolchain, hosts: recipe?.hosts ?? HOST_IDS }]
+      : []),
+  ];
+  if (toolchains.length) {
+    for (const item of toolchains) {
+      await check(item.label, () => {
+        const state = targetState({ id: item.manifest.target, title: selected.target?.title ?? selected.profile.id, hosts: item.hosts,
+          toolchain: item.manifest, contract: { kind: "profile", target: selected.profile.id, registry: () => profileRegistry(selected.profile) } });
+        if (state.state !== "installed" && state.state !== "nothing to install")
+          throw new Error(JSON.stringify(state));
+        return state.state;
+      });
+    }
+  }
   else unverified("toolchain", "External tools are checked by the program's native build.");
   if (options.buildReceipt) await check("build receipt", () => {
     verifyBuildReceipt(options.buildReceipt!, selected);

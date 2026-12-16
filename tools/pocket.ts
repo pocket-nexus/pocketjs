@@ -22,7 +22,7 @@ function usage(message?: string): never {
   console.error("usage: pocket check|compile [--config pocket.host.config.ts] [--target <id|pocket.host.json>] [--project-root DIR]\n" +
     "       pocket compile [--output app.pkb] [--depfile FILE] [--aot --out DIR]\n" +
     "       pocket build [--config pocket.host.config.ts] [--target ID] [--out DIR] [--bundle FILE | --aot-dir DIR] [--generic] [--deploy]\n" +
-    "       pocket pack [--config FILE] [--target ID] --bundle FILE [--runtime DIR] [--out FILE]\n" +
+    "       pocket pack [--config FILE] [--target ID] [--bundle FILE] [--runtime DIR] [--out FILE] [--deploy] [-- ...args]\n" +
     "       pocket host export [--config FILE] [--target ID] --out DIR [--depfile FILE]\n" +
     "       pocket host fetch --target ID --out FILE [--release-version V] [--manifest-url URL]\n" +
     "       pocket doctor --target ID [--config FILE] [--generic] [--build-receipt FILE] [--runtime DIR] [--evidence FILE --identity FILE] [--device KEY] [--json]");
@@ -132,18 +132,20 @@ async function main() {
     return;
   }
   if (command === "pack") {
+    const separator = argv.indexOf("--");
+    const args = separator < 0 ? [] : argv.splice(separator).slice(1);
     const config = takeOption("config") ?? takeOption("host-config");
     const target = takeOption("target");
     const runtime = takeOption("runtime");
     const releaseVersion = takeOption("release-version"), manifestUrl = takeOption("manifest-url");
     const output = takeOption("output") ?? takeOption("out");
     const id = takeOption("id"), title = takeOption("title"), author = takeOption("author"), version = takeOption("version"), icon = takeOption("icon");
+    const deploy = flag("deploy");
     refusePocketOption();
     const bundle = takeOption("bundle") ?? argv.shift();
     noArguments();
-    if (!bundle) usage("pack requires a compiled application bundle: --bundle app.pkb");
     const { packRuntime } = await import("./build/pack.ts");
-    await packRuntime({ config, target, runtime, releaseVersion, manifestUrl, output, id, title, author, version, icon, bundle });
+    await packRuntime({ config, target, runtime, releaseVersion, manifestUrl, output, id, title, author, version, icon, bundle, deploy, args });
     return;
   }
   if (command === "build") {
@@ -159,7 +161,7 @@ async function main() {
     const generic = flag("generic");
     noArguments();
     const selected = await resolveRuntimeProgram({ from: process.cwd(), target, hostConfig: config, generic, env: process.env });
-    const recipe = selected.config!.value.build;
+    const recipe = selected.target?.build ?? selected.config!.value.build;
     // From an application's directory the build compiles the application
     // the recipe takes, unless --bundle or --aot-dir supplies it.
     const application = selected.application;

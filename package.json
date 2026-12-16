@@ -96,6 +96,8 @@
     "./io/mqtt": "./framework/src/io/mqtt.ts",
     "./profile": "./framework/src/profile.ts",
     "./host-config": "./framework/src/host-config.ts",
+    "./repack": "./tools/repack/shared/runtime.ts",
+    "./runtime-release": "./tools/release/runtime-release.ts",
     "./plan": "./framework/src/plan.ts",
     "./hosts": "./hosts/index.ts",
     "./hosts/psp-runtime": "./hosts/psp-runtime/pocket.host.json",

@@ -161,13 +161,64 @@ native program build.
 input identity, toolchain digest, native commands and artifact checksums.
 A failed command writes a failed receipt. `--deploy` invokes a host config's
 deploy hook after the artifact check; an absent hook is an error.
-`pack` uses `build.genericRuntime.repack` and checks the runtime's own
+`pack` uses `genericRuntime.repack` and checks the runtime's own
 `runtime.json` before writing the installation package, then admits the bundle
-by the runtime's `pocket.host.json`. The default runtime comes from the
-framework release; `--runtime` supplies a local build. Identity defaults to the
+by the runtime's `pocket.host.json`. When `--bundle` is omitted in an
+application directory, `pack` compiles the `app` section into a `.pkb` bundle
+before packing. The default runtime comes from the target's `genericRuntime.runtimeDirectory`,
+its `genericRuntime.release` manifest, or the framework release; `--runtime`
+supplies a local build. `--deploy` invokes `genericRuntime.deploy` after
+packaging and forwards arguments after `--`. Identity defaults to the
 compiled application's id, title and version and the bundle's icon section
 (`app.icon`). The author is `--author`, the `app.author` of the application's host
 config when `pack` runs in its directory, or `Unspecified`.
+
+## External board and host targets
+
+**An external board package exports a `defineHostTarget()` value that
+applications import into `hosts` in `pocket.host.config.ts`.** PocketJS
+retains no dependency on board repositories.
+
+```ts
+// External target package (e.g. @pocketjs/targets/m5stack-tab5)
+import { defineHostTarget } from "@pocketjs/framework/host-config";
+
+export const m5stackTab5 = defineHostTarget({
+  host: "./pocket.host.json",
+  root: import.meta.dir,
+  title: "M5Stack Tab5 (ESP32-P4)",
+  genericRuntime: {
+    release: { manifestUrl: "https://example.invalid/pocket-runtime-release.json" },
+    repack: repackTab5,
+    extension: ".bin",
+    deploy: flashTab5,
+  },
+});
+```
+
+```ts
+// Application pocket.host.config.ts
+import { defineHostConfig } from "@pocketjs/framework/host-config";
+import { m5stackTab5 } from "@pocketjs/targets/m5stack-tab5";
+
+export default defineHostConfig({
+  hosts: ["psp", m5stackTab5],
+  app: { /* ... */ },
+});
+```
+
+```sh
+pocket +m5stack-tab5 check
+pocket +m5stack-tab5 pack --deploy -- --app-only
+```
+
+External runtime releases use the `pocket-runtime-release/1` manifest format
+produced by `prepareRuntimeRelease()` from `@pocketjs/framework/runtime-release`.
+`pocket pack` and `pocket host fetch --manifest-url` check binding generation,
+`profileHash`, archive SHA-256 and per-file hashes without coupling the board
+repository's version to `@pocketjs/framework`. Pure repack modules import
+`@pocketjs/framework/repack`, which uses Web-platform APIs with no Node or Bun
+dependencies.
 
 The toolchain definitions live under `tools/build/toolchains/`.
 `pocket-toolchain/2` installs only declared components. Targets that require
