@@ -647,6 +647,14 @@ impl RenderTarget for SurfaceTarget<'_> {
         self.geometry.width as usize * self.geometry.height as usize
     }
 
+    fn rgb565_span(&mut self, start: usize, len: usize) -> Option<&mut [u16]> {
+        if self.format != PixelFormat::Rgb565 {
+            return None;
+        }
+        let offset = self.local_offset(start, len);
+        aligned_words_mut(&mut self.pixels[offset..offset + 2 * len])
+    }
+
     #[inline]
     fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32) {
         let local = self.local_offset(offset, 1);

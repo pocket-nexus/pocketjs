@@ -126,6 +126,38 @@ export interface RuntimeBuild {
   readonly deploy?: (context: RuntimeBuildContext) => void | Promise<void>;
 }
 export const POCKET_HOST_TARGET_KIND = "pocket-host-target/1" as const;
+
+/** One binary asset entry emitted by a build-time `.pak` asset baker. */
+export interface PakAssetInput {
+  readonly key: string;
+  readonly data: Uint8Array;
+}
+
+/** Build context passed to each `.pak` asset baker during compilation. */
+export interface PakAssetContext {
+  /** Directory containing the application entry module. */
+  readonly appDirectory: string;
+  /** Directory containing the host config file. */
+  readonly configDirectory: string;
+  /** Compilation project root. */
+  readonly projectRoot: string;
+  /** Selected host target id when compiling with a resolved build plan. */
+  readonly target?: string;
+  /** Target raster density multiplier (1, 2, ...). */
+  readonly rasterDensity: number;
+  /** Record a file the build depends on for depfiles. */
+  addInput(path: string): void;
+  /** Record an optional file whose appearance or modification invalidates the build. */
+  addOptionalInput(path: string): void;
+  /** Record JS/TS modules and their transitive imports under `root`. */
+  addModuleInputs(files: readonly string[], root?: string): Promise<void>;
+}
+
+/** Build-time hook that generates raw binary entries packed into `<app>.pak`. */
+export type PakAssetBaker = (
+  context: PakAssetContext,
+) => readonly PakAssetInput[] | Promise<readonly PakAssetInput[]>;
+
 /** An external board or device target imported into `pocket.host.config.ts`. */
 export interface PocketHostTarget {
   readonly kind: typeof POCKET_HOST_TARGET_KIND;
@@ -136,6 +168,8 @@ export interface PocketHostTarget {
   readonly root?: string;
   readonly build?: RuntimeBuild;
   readonly genericRuntime?: GenericRuntimeConfig;
+  /** Build-time `.pak` asset bakers contributed by this target or its modules. */
+  readonly assets?: readonly PakAssetBaker[];
 }
 export type PocketHostEntry = string | PocketHostTarget;
 /** `host` names one host contract or external host target, `hosts` several:
@@ -145,7 +179,12 @@ export type PocketHostEntry = string | PocketHostTarget;
 export type PocketHostConfig = (
   | { readonly host: PocketHostEntry; readonly hosts?: never }
   | { readonly hosts: readonly PocketHostEntry[]; readonly host?: never }
-) & { readonly build?: RuntimeBuild; readonly app?: AppConfig };
+) & {
+  readonly build?: RuntimeBuild;
+  readonly app?: AppConfig;
+  /** Build-time `.pak` asset bakers for this application configuration. */
+  readonly assets?: readonly PakAssetBaker[];
+};
 
 /** A host entry that names a built-in host contract rather than a file. */
 export const isBuiltinHostId = (host: string): boolean => BUILTIN_PROFILE_IDS.includes(host);
@@ -203,13 +242,19 @@ function validateRuntimeBuild(build: RuntimeBuild): void {
   if (build.run !== undefined && typeof build.run !== "function") throw new TypeError("runtime build.run must be a function");
 }
 
+function validatePakAssets(assets: readonly PakAssetBaker[], label: string): void {
+  if (!Array.isArray(assets) || assets.some(baker => typeof baker !== "function")) {
+    throw new TypeError(`${label} assets must be an array of functions`);
+  }
+}
+
 /** Define an external host or board target that applications can import into `pocket.host.config.ts`. */
 export function defineHostTarget<const T extends Omit<PocketHostTarget, "kind"> & { readonly kind?: typeof POCKET_HOST_TARGET_KIND }>(
   target: T,
 ): PocketHostTarget {
   if (!target || typeof target !== "object") throw new TypeError("host target must be an object");
-  if (Object.keys(target).some(key => !["kind", "host", "title", "root", "build", "genericRuntime"].includes(key))) {
-    throw new TypeError("host target accepts kind, host, title, root, build and genericRuntime only");
+  if (Object.keys(target).some(key => !["kind", "host", "title", "root", "build", "genericRuntime", "assets"].includes(key))) {
+    throw new TypeError("host target accepts kind, host, title, root, build, genericRuntime and assets only");
   }
   if (target.kind !== undefined && target.kind !== POCKET_HOST_TARGET_KIND) {
     throw new TypeError(`host target kind must be ${POCKET_HOST_TARGET_KIND}`);
@@ -228,6 +273,7 @@ export function defineHostTarget<const T extends Omit<PocketHostTarget, "kind"> 
   if (target.genericRuntime !== undefined && target.build?.genericRuntime !== undefined) {
     throw new TypeError("host target cannot declare both genericRuntime and build.genericRuntime");
   }
+  if (target.assets !== undefined) validatePakAssets(target.assets, "host target");
   return { ...target, kind: POCKET_HOST_TARGET_KIND };
 }
 
@@ -237,8 +283,8 @@ export function defineHostConfig<const C extends PocketHostConfig>(config: C): C
   if (!config || typeof config !== "object" || ("host" in config) === ("hosts" in config)) {
     throw new TypeError("host config requires exactly one of host or hosts");
   }
-  if (Object.keys(config).some(key => !["host", "hosts", "build", "app"].includes(key))) {
-    throw new TypeError("host config accepts host/hosts, app and build only");
+  if (Object.keys(config).some(key => !["host", "hosts", "build", "app", "assets"].includes(key))) {
+    throw new TypeError("host config accepts host/hosts, app, build and assets only");
   }
   const hosts = config.hosts ?? [config.host];
   if (!hosts.length) {
@@ -274,6 +320,7 @@ export function defineHostConfig<const C extends PocketHostConfig>(config: C): C
     }
     validateRuntimeBuild(config.build);
   }
+  if (config.assets !== undefined) validatePakAssets(config.assets, "host config");
   return config;
 }
 export const cargo = (options: Omit<CargoStep, "kind"> = {}): CargoStep => ({ ...options, kind: "cargo" });

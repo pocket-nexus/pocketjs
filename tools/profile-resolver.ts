@@ -11,6 +11,7 @@ import {
   isBuiltinHostId,
   isHostTarget,
   type GenericRuntimeConfig,
+  type PakAssetBaker,
   type PocketHostConfig,
   type RuntimeBuild,
 } from "../framework/src/host-config.ts";
@@ -42,6 +43,7 @@ export interface LoadedHostTarget {
   readonly root: string;
   readonly build?: RuntimeBuild;
   readonly genericRuntime?: GenericRuntimeConfig;
+  readonly assets?: readonly PakAssetBaker[];
 }
 export interface LoadedHostConfig extends ResolutionInputs {
   readonly path: string;
@@ -262,6 +264,7 @@ export async function loadHostConfig(path: string): Promise<LoadedHostConfig> {
         ...(entry.title ? { title: entry.title } : {}),
         ...(entry.build ? { build: entry.build } : {}),
         ...(genericRuntime ? { genericRuntime } : {}),
+        ...(entry.assets ? { assets: entry.assets } : {}),
       };
     }
     const profilePath = isBuiltinHostId(entry) ? builtinProfilePath(entry) : resolve(configDir, entry);

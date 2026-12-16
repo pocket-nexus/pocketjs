@@ -228,6 +228,19 @@ pocket_sifli_display *pocket_sifli_display_create(const pocket_sifli_display_con
   return d;
 }
 
+const uint16_t *pocket_sifli_display_readback(pocket_sifli_display *d, uint64_t *transfers) {
+  /* A frame with no damage can call identity without acquire or flush.
+   * That leaves a selected buffer, while the last presented pixels are intact. */
+  if (d == NULL || d->queued != NONE || !d->order || !settle(d, d->timeout))
+    return NULL;
+  if (transfers)
+    *transfers = d->order;
+  for (uint32_t i = 0; i < d->count; ++i)
+    if (d->presented[i] == d->order)
+      return d->framebuffers[i];
+  return NULL;
+}
+
 void pocket_sifli_display_invalidate(pocket_sifli_display *d) {
   if (d == NULL)
     return;

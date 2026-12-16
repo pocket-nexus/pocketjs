@@ -2,7 +2,8 @@ import { registerAppSettings, registerSourceApplication, resolveSourceEntry, sou
 import { resolveModelPath } from "../framework/compiler/model-path.ts";
 import { modelPreviews } from "../microts/compiler/aot-previews.ts";
 import { modelConfiguration, registerApplication, setApplicationAnimation } from "../microts/compiler/aot-model-config.ts";
-import { loadHostConfig } from "./profile-resolver.ts";
+import { loadHostConfig, type LoadedHostConfig } from "./profile-resolver.ts";
+import type { PakAssetBaker, PakAssetContext } from "../framework/src/host-config.ts";
 import { BuildInputs } from "../framework/compiler/build-inputs.ts";
 import { buildWorker } from "./build-worker.ts";
 // tools/build.ts <app> — the TWO-PASS app build (docs/DESIGN.md "Build pipeline").
@@ -139,6 +140,7 @@ for (const a of args) {
 }
 
 let buildPlan: ResolvedBuildPlan | undefined;
+let loadedHostConfig: LoadedHostConfig | undefined;
 if (planPath) {
   buildPlan = await Bun.file(planPath).json() as ResolvedBuildPlan;
   if (!verifyPlanHash(buildPlan) || !verifyPlanProfile(buildPlan)) {
@@ -157,6 +159,7 @@ if (planPath) {
   // settings are the application's.
   if (configPath) {
     const loaded = await loadHostConfig(configPath);
+    loadedHostConfig = loaded;
     if (!loaded.value.app) throw new Error(`PocketJS build: ${configPath} has no app section`);
     loaded.dependencies.forEach(path => buildInputs.add(path));
     registerAppSettings(dirname(configPath), loaded.value.app);
@@ -580,6 +583,55 @@ if (existsSync(pakManifestPath)) {
     }
   }
   console.log(`  raw: ${rawEntries.length} prebaked blob(s) from pak.json, ${rawBytes} bytes`);
+}
+
+const assetBakers: PakAssetBaker[] = [];
+if (loadedHostConfig) {
+  const selectedTarget = buildPlan
+    ? loadedHostConfig.targets?.find((t) => t.profile.id === buildPlan.target.id)
+    : undefined;
+  if (selectedTarget?.assets) assetBakers.push(...selectedTarget.assets);
+  if (loadedHostConfig.value.assets) assetBakers.push(...loadedHostConfig.value.assets);
+} else if (source) {
+  if (source.config?.targets?.length === 1 && source.config.targets[0]!.assets) {
+    assetBakers.push(...source.config.targets[0]!.assets);
+  }
+  if (source.assets) assetBakers.push(...source.assets);
+}
+if (assetBakers.length > 0) {
+  const seenKeys = new Set(blobs.map((b) => b.key));
+  const assetContext: PakAssetContext = {
+    appDirectory: appDir,
+    configDirectory: loadedHostConfig ? dirname(loadedHostConfig.path) : (source?.directory ?? projectRoot),
+    projectRoot: appProjectRoot,
+    ...(buildPlan ? { target: buildPlan.target.id } : {}),
+    rasterDensity,
+    addInput: (path) => buildInputs.add(path),
+    addOptionalInput: (path) => buildInputs.optional(path),
+    addModuleInputs: (files, root) => buildInputs.compiler(files, root ?? appProjectRoot),
+  };
+  for (const baker of assetBakers) {
+    const produced = await baker(assetContext);
+    if (!Array.isArray(produced)) {
+      throw new Error("PocketJS build: asset baker must return an array of { key, data } entries");
+    }
+    for (const item of produced) {
+      if (!item || typeof item.key !== "string" || !item.key) {
+        throw new Error("PocketJS build: asset baker entry requires a nonempty string key");
+      }
+      if (item.key.startsWith("ui:")) {
+        throw new Error(`PocketJS build: asset baker key ${JSON.stringify(item.key)} uses reserved prefix "ui:"`);
+      }
+      if (!(item.data instanceof Uint8Array)) {
+        throw new Error(`PocketJS build: asset baker entry ${JSON.stringify(item.key)} requires Uint8Array data`);
+      }
+      if (seenKeys.has(item.key)) {
+        throw new Error(`PocketJS build: duplicate pak asset key ${JSON.stringify(item.key)}`);
+      }
+      seenKeys.add(item.key);
+      blobs.push({ key: item.key, dtype: PAK_DTYPE.u8, data: item.data });
+    }
+  }
 }
 
 const pak = pack(blobs);
