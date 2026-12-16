@@ -183,20 +183,20 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
   record_check("vglite_grad_alpha_vert_mid", fb, width, 144, 80, 32, 1,
                blend565(pack565(0, 255, 0), 123, 0, 132, 128), 2u, &res);
 
-  /* 6. PSM_5650 (BGR565) texture blit via VG-Lite (even X, odd X 2x scaled, sub-rect) AND PDMA. */
+  /* 6. BGR565 texture blit via VG-Lite (even X, odd X 2x scaled, sub-rect) AND PDMA. */
   static uint16_t tex565[16 * 16];
-  const uint16_t psm565_red_orange = (31u) | (32u << 5) | (4u << 11); /* R=31, G=32, B=4 */
-  const uint16_t psm565_cyan = (2u) | (56u << 5) | (28u << 11);       /* R=2, G=56, B=28 */
+  const uint16_t bgr565_red_orange = (31u) | (32u << 5) | (4u << 11); /* R=31, G=32, B=4 */
+  const uint16_t bgr565_cyan = (2u) | (56u << 5) | (28u << 11);       /* R=2, G=56, B=28 */
   const uint16_t exp_rgb565 = (31u << 11) | (32u << 5) | 4u;
   const uint16_t exp_cyan = (2u << 11) | (56u << 5) | 28u;
   for (uint32_t y = 0; y < 16u; ++y) {
     for (uint32_t x = 0; x < 16u; ++x)
-      tex565[y * 16u + x] = (x >= 8u && y >= 8u) ? psm565_cyan : psm565_red_orange;
+      tex565[y * 16u + x] = (x >= 8u && y >= 8u) ? bgr565_cyan : bgr565_red_orange;
   }
 
   const pocket_hpm_gpu_texture tdesc565 = {
       .struct_size = sizeof(tdesc565),
-      .psm = HPM_PSM_5650,
+      .format = POCKET_TEX_FORMAT_BGR565,
       .width = 16u,
       .height = 16u,
       .pixels = (const uint8_t *)tex565,
@@ -275,7 +275,7 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
   record_check("pdma_blit_5650", fb, width, 40, 112, 8, 8, exp_rgb565, 0u, &res);
   ops->release_texture(ops->context, tid565);
 
-  /* 7. PSM_8888 straight-alpha blit + RGB modulate (tests VG_LITE_BLEND_NORMAL_LVGL). */
+  /* 7. RGBA8 straight-alpha blit + RGB modulate (tests VG_LITE_BLEND_NORMAL_LVGL). */
   static uint8_t tex8888[16 * 16 * 4];
   for (uint32_t i = 0; i < 256u; ++i) {
     tex8888[i * 4u + 0u] = 0x20u; /* R */
@@ -285,7 +285,7 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
   }
   const pocket_hpm_gpu_texture tdesc8888 = {
       .struct_size = sizeof(tdesc8888),
-      .psm = HPM_PSM_8888,
+      .format = POCKET_TEX_FORMAT_RGBA8,
       .width = 16u,
       .height = 16u,
       .pixels = tex8888,
@@ -329,14 +329,14 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
   record_check("vglite_blit_modulate", fb, width, 64, 136, 16, 16, exp_mod, 2u, &res);
   ops->release_texture(ops->context, tid8888);
 
-  /* 8. PSM_4444 straight-alpha blit. */
+  /* 8. ABGR4444 straight-alpha blit. */
   static uint16_t tex4444[16 * 16];
   /* A=8 (136), B=12 (204), G=4 (68), R=15 (255) -> (8<<12)|(12<<8)|(4<<4)|15 */
   for (uint32_t i = 0; i < 256u; ++i)
     tex4444[i] = (uint16_t)((8u << 12) | (12u << 8) | (4u << 4) | 15u);
   const pocket_hpm_gpu_texture tdesc4444 = {
       .struct_size = sizeof(tdesc4444),
-      .psm = HPM_PSM_4444,
+      .format = POCKET_TEX_FORMAT_ABGR4444,
       .width = 16u,
       .height = 16u,
       .pixels = (const uint8_t *)tex4444,
@@ -366,7 +366,7 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
   record_check("vglite_blit_4444", fb, width, 264, 112, 16, 16, exp4444, 2u, &res);
   ops->release_texture(ops->context, tid4444);
 
-  /* 9. PSM_T8 indexed CLUT blit. */
+  /* 9. INDEXED8 indexed CLUT blit. */
   static uint8_t tex_t8[16 * 16];
   static uint8_t pal_t8[1024];
   memset(tex_t8, 7, sizeof(tex_t8));
@@ -377,7 +377,7 @@ int32_t pocket_hpm_gpu_selftest(pocket_hpm_gpu *gpu, uint32_t fb_index,
   pal_t8[7 * 4 + 3] = 0xFFu; /* A */
   const pocket_hpm_gpu_texture tdesc_t8 = {
       .struct_size = sizeof(tdesc_t8),
-      .psm = HPM_PSM_T8,
+      .format = POCKET_TEX_FORMAT_INDEXED8,
       .width = 16u,
       .height = 16u,
       .pixels = tex_t8,

@@ -14,7 +14,7 @@ pub enum ExecError {
 /// Portable PocketJS texture descriptor passed to [`Executor::register_texture`].
 #[derive(Clone, Copy, Debug)]
 pub struct TextureSource<'a> {
-    pub psm: u32,
+    pub format: u32,
     pub width: u32,
     pub height: u32,
     pub pixels: &'a [u8],

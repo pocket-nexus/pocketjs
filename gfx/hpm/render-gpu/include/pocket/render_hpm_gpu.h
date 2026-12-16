@@ -33,7 +33,7 @@ extern "C" {
 #define POCKET_HPM_GPU_FILL_QUAD (1u << 9)
 /* Blits apply the RGB of the modulate color. */
 #define POCKET_HPM_GPU_BLIT_MODULATE (1u << 10)
-/* register_texture accepts PocketJS portable PSM layouts. */
+/* register_texture accepts PocketJS portable `POCKET_TEX_FORMAT_*` layouts. */
 #define POCKET_HPM_GPU_PORTABLE_TEXTURES (1u << 11)
 /* Executor copies/owns registered texture storage, so portable textures stay
  * valid for deferred frames after render() returns. */
@@ -121,11 +121,11 @@ typedef struct {
   uint32_t tile;
 } pocket_hpm_gpu_cmd;
 
-/* Portable texture descriptor: `psm` is a PocketJS PSM_* code; PSM_T8 carries
+/* Portable texture descriptor: `format` is a `POCKET_TEX_FORMAT_*` code; `POCKET_TEX_FORMAT_INDEXED8` carries
  * a 1024-byte RGBA palette. */
 typedef struct {
   size_t struct_size;
-  uint32_t psm;
+  uint32_t format;
   uint32_t width, height;
   const uint8_t *pixels;
   size_t pixel_bytes;

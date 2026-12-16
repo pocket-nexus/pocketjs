@@ -11,10 +11,10 @@ use pocket_render_hpm_gpu::{
     Bounds, Capabilities, Cmd, ExecError, Executor, Filter, HpmGpuRenderer, MaskId, RendererConfig,
     TextureSource, Thresholds, TileId,
 };
-use pocket_spec::{draw_op, psm, GradDir};
+use pocket_spec::{draw_op, tex_format, GradDir};
 
 struct TestTexture {
-    psm: u32,
+    format: u32,
     width: u32,
     height: u32,
     pixels: Vec<u8>,
@@ -57,7 +57,7 @@ impl TestResources {
         self.textures.insert(
             handle,
             TestTexture {
-                psm: psm::PSM_8888,
+                format: tex_format::RGBA8,
                 width: w,
                 height: h,
                 pixels,
@@ -67,14 +67,14 @@ impl TestResources {
         );
     }
 
-    fn insert_rgb565_psm(&mut self, handle: i32, w: u32, h: u32) {
+    fn insert_bgr565(&mut self, handle: i32, w: u32, h: u32) {
         let mut pixels = Vec::with_capacity((w * h * 2) as usize);
         for y in 0..h {
             for x in 0..w {
                 let r5 = ((x * 3) & 31) as u16;
                 let g6 = ((y * 5) & 63) as u16;
                 let b5 = (((x + y) * 2) & 31) as u16;
-                // PocketJS PSM_5650 is BGR565: R in low 5, G in mid 6, B in high 5.
+                // PocketJS BGR565: R in low 5, G in mid 6, B in high 5.
                 let word = r5 | (g6 << 5) | (b5 << 11);
                 pixels.extend_from_slice(&word.to_le_bytes());
             }
@@ -82,7 +82,7 @@ impl TestResources {
         self.textures.insert(
             handle,
             TestTexture {
-                psm: psm::PSM_5650,
+                format: tex_format::BGR565,
                 width: w,
                 height: h,
                 pixels,
@@ -107,7 +107,7 @@ impl TestResources {
         self.textures.insert(
             handle,
             TestTexture {
-                psm: psm::PSM_8888,
+                format: tex_format::RGBA8,
                 width: dim,
                 height: dim,
                 pixels,
@@ -130,7 +130,7 @@ impl RenderResources for TestResources {
             pixels: &t.pixels,
             w: t.width,
             h: t.height,
-            psm: t.psm,
+            format: t.format,
             palette: t.palette.as_deref(),
             linear: t.linear,
         })
@@ -148,7 +148,7 @@ impl RenderResources for TestResources {
 
 #[derive(Clone)]
 struct StoredTex {
-    psm: u32,
+    format: u32,
     width: u32,
     height: u32,
     pixels: Vec<u8>,
@@ -202,8 +202,8 @@ fn sample_stored(tex: &StoredTex, sx: u32, sy: u32) -> (u8, u8, u8, u8) {
     let sx = sx.min(tex.width - 1) as usize;
     let sy = sy.min(tex.height - 1) as usize;
     let idx = sy * tex.width as usize + sx;
-    match tex.psm {
-        psm::PSM_5650 => {
+    match tex.format {
+        tex_format::BGR565 => {
             let w = u16::from_le_bytes([tex.pixels[idx * 2], tex.pixels[idx * 2 + 1]]);
             let r5 = (w & 0x1f) as u8;
             let g6 = ((w >> 5) & 0x3f) as u8;
@@ -215,13 +215,13 @@ fn sample_stored(tex: &StoredTex, sx: u32, sy: u32) -> (u8, u8, u8, u8) {
                 255,
             )
         }
-        psm::PSM_8888 => (
+        tex_format::RGBA8 => (
             tex.pixels[idx * 4],
             tex.pixels[idx * 4 + 1],
             tex.pixels[idx * 4 + 2],
             tex.pixels[idx * 4 + 3],
         ),
-        psm::PSM_T8 => {
+        tex_format::INDEXED8 => {
             let palette = tex.palette.as_deref().expect("T8 palette");
             let i = tex.pixels[idx] as usize * 4;
             (palette[i], palette[i + 1], palette[i + 2], palette[i + 3])
@@ -491,7 +491,7 @@ impl Executor for MockExecutor {
         s.textures.insert(
             id,
             StoredTex {
-                psm: source.psm,
+                format: source.format,
                 width: source.width,
                 height: source.height,
                 pixels: source.pixels.to_vec(),
@@ -559,7 +559,7 @@ fn assert_pixels_close(actual: &[u16], expected: &[u16], max_diff: i32) {
 #[test]
 fn parity_fills_gradients_glyphs_blits_and_deferred_ownership() {
     let mut res = TestResources::new(64, 48);
-    res.insert_rgb565_psm(1, 16, 16);
+    res.insert_bgr565(1, 16, 16);
     res.insert_rgba8888(2, 16, 16, false);
 
     // DrawList: opaque bg rect, clipped translucent linear gradient, alpha rect,
