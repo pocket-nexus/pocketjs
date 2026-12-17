@@ -26,7 +26,9 @@ relaunch, `q` quit. [`pocket devtools`](/docs/cli/#host-development-commands)
 runs the same script.
 
 Browser-host debugging needs nothing extra — any demo loaded from the dev
-server connects to the panel on load.
+server connects to the panel on load. Under [`pocket dev`](/docs/cli/#dev) the
+preview's status-bar button docks the panel beside the application, and the
+panel follows the application across restarts.
 
 The PS Vita wired development loop is in
 [pocket-nexus/pocket-devkit](https://github.com/pocket-nexus/pocket-devkit).

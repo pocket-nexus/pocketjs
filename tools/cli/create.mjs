@@ -153,9 +153,9 @@ function defaultProfile(name) {
   };
 }
 
-/** The commands that check and compile a scaffolded application. The host
- *  config names the one host; `config` is its path when the commands run
- *  outside the application's directory. */
+/** The commands that check, compile and preview a scaffolded application.
+ *  The host config names the one host; `config` is its path when the
+ *  commands run outside the application's directory. */
 export function pocketCommands({ name, config }) {
   const input = config ? ` --config ${config}` : "";
   const compile = `pocket compile${input} --output dist/${name}.pkb`;
@@ -163,6 +163,7 @@ export function pocketCommands({ name, config }) {
     check: `pocket check${input}`,
     compile,
     build: compile,
+    dev: `pocket dev${input}`,
   };
 }
 
@@ -211,6 +212,10 @@ bun install
 bun run check
 bun run compile
 \`\`\`
+
+**\`bun run dev\` runs the application in the browser** at the host's viewport,
+and compiles and restarts it when a file it was compiled from changes
+(\`pocket dev\`).
 `;
   if (target === "esp-idf") {
     const cmakeName = name.replace(/-/g, "_");

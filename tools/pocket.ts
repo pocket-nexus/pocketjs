@@ -21,6 +21,7 @@ function usage(message?: string): never {
   if (message) console.error(`PocketJS: ${message}`);
   console.error("usage: pocket check|compile [--config pocket.host.config.ts] [--target <id|pocket.host.json>] [--project-root DIR]\n" +
     "       pocket compile [--output app.pkb] [--depfile FILE] [--aot --out DIR]\n" +
+    "       pocket dev [--config pocket.host.config.ts] [--target <id|pocket.host.json>] [--port N] [--open]\n" +
     "       pocket build [--config pocket.host.config.ts] [--target ID] [--out DIR] [--bundle FILE | --aot-dir DIR] [--generic] [--deploy]\n" +
     "       pocket pack [--config FILE] [--target ID] [--bundle FILE] [--runtime DIR] [--out FILE] [--deploy] [-- ...args]\n" +
     "       pocket host export [--config FILE] [--target ID] --out DIR [--depfile FILE]\n" +
@@ -146,6 +147,31 @@ async function main() {
     noArguments();
     const { packRuntime } = await import("./build/pack.ts");
     await packRuntime({ config, target, runtime, releaseVersion, manifestUrl, output, id, title, author, version, icon, bundle, deploy, args });
+    return;
+  }
+  if (command === "dev") {
+    const target = takeOption("target") ?? (process.env.POCKET_TARGET?.trim() || undefined);
+    const configOption = takeOption("config") ?? takeOption("host-config");
+    const portOption = takeOption("port");
+    const open = flag("open");
+    noArguments();
+    const port = portOption === undefined ? undefined : Number(portOption);
+    if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) usage(`--port expects a port number, not ${portOption}`);
+    const configPath = configOption ? resolve(configOption) : findHostConfig(process.cwd());
+    if (!configPath) usage(`no ${HOST_CONFIG_FILE} above ${process.cwd()}; name one with --config`);
+    if (!existsSync(configPath)) usage(`host config not found: ${configPath}`);
+    const { startPreview } = await import("./dev/preview.ts");
+    const preview = await startPreview({ configPath, target, port, open });
+    // Stop the server and the watchers, then die by the signal as a process
+    // without a handler does.
+    const stop = (signal: NodeJS.Signals) => {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      preview.stop();
+      process.kill(process.pid, signal);
+    };
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
     return;
   }
   if (command === "build") {

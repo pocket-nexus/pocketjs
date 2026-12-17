@@ -8,6 +8,12 @@
 // Device → panel : hello · tree · inspect · stats · log · error · evalResult ·
 //                  tape · screenshot(frame, data:image/png;base64 URL)
 // Hub notices    : deviceConnected · deviceGone
+//
+// Opened as `?page=<id>` (the `pocket dev` preview, tools/dev/preview.ts), the
+// device is the preview page in another tab of this origin, reached over a
+// BroadcastChannel (programs/web/preview/preview.js speaks the other end); an
+// empty id follows the first preview page that answers. Without `page` the
+// panel connects to the WebSocket hub of `bun run devtools`.
 
 const $ = (id) => document.getElementById(id);
 
@@ -15,10 +21,15 @@ const MAX_LOG_LINES = 500; // console cap
 const DEFAULT_EXPAND_DEPTH = 6; // tree rows deeper than this start collapsed
 const MAX_TREE_NODES = 20000; // DOM safety cap for malformed/giant trees
 const MAX_TAPE_FRAMES = 4_000_000; // RLE expansion safety cap (~18 h)
+const PREVIEW_PAGE = new URLSearchParams(location.search).get("page"); // null: the WebSocket hub
+const PREVIEW_CHANNEL = "pocket-dev-devtools";
+const PREVIEW_HEARTBEAT = 2000; // ms between attach messages to the preview page
+const PREVIEW_TIMEOUT = 5000; // a preview page silent this long has closed
 
 // ---------------------------------------------------------------- state ----
 
 let ws = null;
+let link = null; // { send(text) } while the hub or the preview page is reachable
 let backoff = 500; // ms, doubles to 8 s
 let hubUp = false;
 let deviceUp = false; // saw hello / stats / deviceConnected since last drop
@@ -48,6 +59,10 @@ let shotTimer = null; // pending-screenshot timeout id (null = not pending)
 // ------------------------------------------------------------ websocket ----
 
 function connect() {
+  if (PREVIEW_PAGE !== null) {
+    connectPreview();
+    return;
+  }
   try {
     ws = new WebSocket(`ws://${location.host}/ws?role=panel`);
   } catch {
@@ -55,32 +70,12 @@ function connect() {
     return;
   }
   ws.onopen = () => {
-    hubUp = true;
     backoff = 500;
-    lastInspectSent = null; // device state unknown after (re)connect
-    send({ t: "getTree" });
-    renderStatus();
+    linkUp({ send: (text) => ws.readyState === WebSocket.OPEN && ws.send(text) });
   };
-  ws.onmessage = (ev) => {
-    let msg;
-    try {
-      msg = JSON.parse(ev.data);
-    } catch {
-      return; // malformed — ignore
-    }
-    if (!msg || typeof msg.t !== "string") return;
-    try {
-      const h = HANDLERS[msg.t];
-      if (h) h(msg); // unknown t — ignore
-    } catch {
-      /* a bad message must never take the panel down */
-    }
-  };
+  ws.onmessage = (ev) => receive(ev.data);
   ws.onclose = () => {
-    hubUp = false;
-    deviceUp = false;
-    endShot();
-    renderStatus();
+    linkDown();
     scheduleReconnect();
   };
   ws.onerror = () => {
@@ -90,13 +85,85 @@ function connect() {
   };
 }
 
+/** The `pocket dev` preview page as the device (programs/web/preview/preview.js). */
+function connectPreview() {
+  const channel = new BroadcastChannel(PREVIEW_CHANNEL);
+  const panel = Math.random().toString(36).slice(2, 10);
+  let page = PREVIEW_PAGE || null;
+  let heardAt = 0;
+  const post = (message) => channel.postMessage({ ...message, panel, page });
+  const drop = () => {
+    linkDown();
+    if (!PREVIEW_PAGE) page = null; // follow the next page that answers
+  };
+  channel.onmessage = ({ data }) => {
+    // Other panels on the channel carry a panel id; only pages speak for a device.
+    if (!data || typeof data !== "object" || typeof data.page !== "string" || data.panel !== undefined) return;
+    if (page === null) {
+      if (data.kind !== "page") return;
+      page = data.page;
+      post({ kind: "attach" }); // counts as a listener from now on
+    }
+    if (data.page !== page) return;
+    heardAt = performance.now();
+    if (data.kind === "page") {
+      if (!hubUp) linkUp({ send: (line) => post({ kind: "line", line }) });
+      if (data.running && !deviceUp) HANDLERS.deviceConnected();
+    } else if (data.kind === "line") {
+      receive(data.line);
+    } else if (data.kind === "deviceConnected" || data.kind === "deviceGone") {
+      HANDLERS[data.kind]();
+    } else if (data.kind === "pageGone") {
+      drop();
+    }
+  };
+  post({ kind: "attach" });
+  setInterval(() => {
+    if (hubUp && performance.now() - heardAt > PREVIEW_TIMEOUT) drop();
+    post({ kind: "attach" });
+  }, PREVIEW_HEARTBEAT);
+  addEventListener("pagehide", () => post({ kind: "detach" }));
+}
+
+function linkUp(next) {
+  link = next;
+  hubUp = true;
+  lastInspectSent = null; // device state unknown after (re)connect
+  send({ t: "getTree" });
+  renderStatus();
+}
+
+function linkDown() {
+  link = null;
+  hubUp = false;
+  deviceUp = false;
+  endShot();
+  renderStatus();
+}
+
+function receive(text) {
+  let msg;
+  try {
+    msg = JSON.parse(text);
+  } catch {
+    return; // malformed — ignore
+  }
+  if (!msg || typeof msg.t !== "string") return;
+  try {
+    const h = HANDLERS[msg.t];
+    if (h) h(msg); // unknown t — ignore
+  } catch {
+    /* a bad message must never take the panel down */
+  }
+}
+
 function scheduleReconnect() {
   setTimeout(connect, backoff);
   backoff = Math.min(backoff * 2, 8000);
 }
 
 function send(obj) {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+  link?.send(JSON.stringify(obj));
 }
 
 // ------------------------------------------------------ message handlers ----
@@ -111,6 +178,8 @@ const HANDLERS = {
   },
   tree(m) {
     if (m.root && typeof m.root === "object") setTree(m.root);
+    // A restarted device knows no selection: highlight the pinned node again.
+    if (pinnedId !== null) sendInspect(pinnedId);
   },
   inspect(m) {
     if (typeof m.id !== "number") return;
@@ -131,7 +200,7 @@ const HANDLERS = {
     addLine(levelClass(m.level), text);
   },
   error(m) {
-    const line = addLine("error", `✖ frame ${m.frame ?? "?"}: ${m.message ?? "error"}`);
+    const line = addLine("error", `frame ${m.frame ?? "?"}: ${m.message ?? "error"}`);
     if (m.stack) {
       const pre = document.createElement("pre");
       pre.className = "stack";
@@ -141,8 +210,8 @@ const HANDLERS = {
   },
   evalResult(m) {
     const value = typeof m.value === "string" ? m.value : safeJson(m.value);
-    if (m.ok) addLine("result", "= " + value);
-    else addLine("error", "✖ " + value);
+    if (m.ok) addLine("result", value);
+    else addLine("error", value);
   },
   tape(m) {
     if (m.tape) setTape(m.tape);
@@ -190,15 +259,15 @@ function renderStatus() {
   const app = $("appInfo");
   if (!hubUp) {
     dot.className = "dot bad";
-    txt.textContent = "disconnected — retrying…";
+    txt.textContent = PREVIEW_PAGE === null ? "disconnected — retrying…" : "waiting for the pocket dev page…";
     app.textContent = "";
   } else if (!deviceUp) {
     dot.className = "dot warn";
-    txt.textContent = "hub connected — waiting for device…";
+    txt.textContent = PREVIEW_PAGE === null ? "hub connected — waiting for device…" : "page connected — waiting for the app…";
     app.textContent = "";
   } else {
     dot.className = "dot ok";
-    txt.textContent = "device connected";
+    txt.textContent = PREVIEW_PAGE === null ? "device connected" : "app connected";
     app.textContent = appInfo ? `${appInfo.app} @ ${appInfo.host}` : "";
   }
   $("treeEmpty").classList.toggle("hidden", !!root);
@@ -211,7 +280,8 @@ function renderStats() {
   $("statNodes").textContent = num(stats.nodes);
   $("statTape").textContent = num(stats.tapeLen);
   $("statPaused").classList.toggle("hidden", !stats.paused);
-  $("btnPause").classList.toggle("active", !!stats.paused);
+  $("btnPause").classList.toggle("hidden", !!stats.paused);
+  $("btnResume").classList.toggle("hidden", !stats.paused);
 }
 
 function num(v) {
@@ -244,30 +314,13 @@ function buildNode(node, depth, parentEl) {
   const row = document.createElement("div");
   row.className = "row" + (node.i === pinnedId ? " pinned" : "");
   row.dataset.id = String(node.i);
-  row.style.paddingLeft = 8 + depth * 14 + "px";
+  row.style.paddingLeft = 4 + depth * 12 + "px";
 
   const caret = document.createElement("span");
   caret.className = "caret" + (kids.length ? "" : " none");
-  caret.textContent = kids.length ? (collapsed ? "▸" : "▾") : "·";
+  caret.textContent = kids.length ? (collapsed ? "▸" : "▾") : "";
   row.appendChild(caret);
-
-  if (node.n) {
-    const b = document.createElement("b");
-    b.textContent = String(node.n);
-    row.appendChild(b);
-  }
-  const ty = document.createElement("span");
-  ty.className = node.n ? "type dim" : "type";
-  ty.textContent = String(node.t ?? "?");
-  row.appendChild(ty);
-
-  const sum = summarize(node);
-  if (sum) {
-    const s = document.createElement("span");
-    s.className = "sum";
-    s.textContent = sum;
-    row.appendChild(s);
-  }
+  row.appendChild(nodeLabel(node));
   parentEl.appendChild(row);
 
   if (kids.length) {
@@ -284,11 +337,41 @@ function isCollapsed(id, depth) {
   return o !== undefined ? o : depth >= DEFAULT_EXPAND_DEPTH;
 }
 
-function summarize(node) {
-  const parts = [];
-  if (node.c) parts.push(String(node.c));
-  if (node.x) parts.push(`"${String(node.x)}"`);
-  return parts.join("  ");
+/** A row's label in the form of an element tag: a component name, then
+ *  <tag class="…">, then its text; a text node is its quoted text. */
+function nodeLabel(node) {
+  const label = document.createElement("span");
+  label.className = "label";
+  const part = (cls, text) => {
+    const el = document.createElement("span");
+    el.className = cls;
+    el.textContent = text;
+    label.appendChild(el);
+  };
+  if (node.t === "#text") {
+    part("txt", `"${String(node.x ?? "")}"`);
+  } else if (node.v) {
+    part("virtual", String(node.n ?? node.t ?? "?"));
+  } else if (node.t === "root") {
+    part("rootName", node.n ? String(node.n) : "root");
+  } else {
+    if (node.n) part("cname", String(node.n));
+    part("punct", "<");
+    part("tag", String(node.t ?? "?"));
+    if (node.c) {
+      label.append(" ");
+      part("attr", "class");
+      part("punct", '="');
+      part("val", String(node.c));
+      part("punct", '"');
+    }
+    part("punct", ">");
+    if (node.x) {
+      label.append(" ");
+      part("txt", `"${String(node.x)}"`);
+    }
+  }
+  return label;
 }
 
 function toggleRow(row, id) {
@@ -373,44 +456,46 @@ function renderDetails() {
   const id = pinnedId ?? hoveredId;
   const node = id !== null && id !== undefined ? nodeById.get(id) : undefined;
   const body = $("detailsBody");
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
   if (!node) {
-    const d = document.createElement("div");
-    d.className = "dim";
-    d.style.fontStyle = "italic";
-    d.textContent = root ? "hover or click a node in the tree" : "waiting for device…";
-    body.replaceChildren(d);
+    body.replaceChildren(el("div", "empty", root ? "Hover or click a node in the tree to see its properties." : "Waiting for the application…"));
     return;
   }
-  const frag = document.createDocumentFragment();
-  const kv = (k, v, cls) => {
-    const r = document.createElement("div");
-    r.className = "kv";
-    const kEl = document.createElement("span");
-    kEl.className = "k";
-    kEl.textContent = k;
-    const vEl = document.createElement("span");
-    vEl.className = "v" + (cls ? " " + cls : "");
-    vEl.textContent = v;
-    r.append(kEl, vEl);
-    frag.appendChild(r);
-    return vEl;
-  };
-  const idEl = kv("id", String(node.i));
-  if (pinnedId === node.i) {
-    const tag = document.createElement("span");
-    tag.className = "pinTag";
-    tag.textContent = "pinned — Esc to release";
-    idEl.appendChild(tag);
-  }
-  kv("type", String(node.t ?? "?"));
-  kv("debugName", node.n ? String(node.n) : "—", node.n ? "" : "dim");
-  kv("class", node.c ? String(node.c) : "—", node.c ? "" : "dim");
-  kv("text", node.x ? String(node.x) : "—", node.x ? "" : "dim");
+  // <tag> #id, and the pin state
+  const head = el("div", "head");
+  head.appendChild(nodeLabel({ ...node, c: undefined, x: node.t === "#text" ? node.x : undefined }));
+  head.appendChild(el("span", "id", `#${node.i}`));
+  if (pinnedId === node.i) head.appendChild(el("span", "pinTag", "Pinned · Esc releases"));
+  // The border box the device reported for the highlight, in logical pixels.
   const rect = lastInspect && lastInspect.id === node.i ? lastInspect.rect : undefined;
-  if (rect === undefined) kv("rect", "…", "dim"); // inspect response not in yet
-  else if (rect === null) kv("rect", "not painted", "dim");
-  else kv("rect", `[${rect.join(", ")}]  (x, y, w, h)`);
-  body.replaceChildren(frag);
+  const box = el("div", "box" + (rect ? "" : " none"));
+  if (rect) {
+    box.appendChild(el("span", "at", `x ${rect[0]}, y ${rect[1]}`));
+    box.appendChild(el("span", "size", `${rect[2]} × ${rect[3]}`));
+  } else {
+    box.appendChild(el("span", "size", rect === null ? "not painted" : "measuring…"));
+  }
+  const props = el("div", "props");
+  const prop = (k, value) => {
+    props.appendChild(el("span", "k", k));
+    props.appendChild(value);
+  };
+  prop("type", el("span", "v", String(node.t ?? "?")));
+  prop("name", node.n ? el("span", "v", String(node.n)) : el("span", "v dim", "—"));
+  if (node.c) {
+    const chips = el("span", "v chips");
+    for (const token of String(node.c).split(/\s+/).filter(Boolean)) chips.appendChild(el("span", "", token));
+    prop("class", chips);
+  } else {
+    prop("class", el("span", "v dim", "—"));
+  }
+  prop("text", node.x ? el("span", "v", String(node.x)) : el("span", "v dim", "—"));
+  body.replaceChildren(head, box, props);
 }
 
 // --------------------------------------------------------- console + REPL ----
@@ -436,7 +521,7 @@ function addLine(cls, text) {
       replHistory.push(code);
       histIdx = replHistory.length;
       histDraft = "";
-      addLine("input", "› " + code);
+      addLine("input", code);
       send({ t: "eval", id: ++evalSeq, code });
       repl.value = "";
     } else if (e.key === "ArrowUp") {
@@ -529,6 +614,7 @@ function addShot(dataUrl, frame, name) {
 
 // -------------------------------------------------- time travel / tape bar ----
 
+$("btnClear").addEventListener("click", () => $("consoleLog").replaceChildren());
 $("btnPause").addEventListener("click", () => send({ t: "pause" }));
 $("btnResume").addEventListener("click", () => send({ t: "resume" }));
 $("btnStep").addEventListener("click", () => send({ t: "step" }));
@@ -623,20 +709,20 @@ function drawStrip() {
   const W = strip.width;
   const H = strip.height;
   if (!W || !H) return;
-  stripCtx.fillStyle = "#0b0e17";
+  stripCtx.fillStyle = "#1f1f1f";
   stripCtx.fillRect(0, 0, W, H);
   if (!tapeMasks || !tapeMasks.length) {
-    stripCtx.fillStyle = "#334155";
-    stripCtx.font = `${12 * dpr()}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    stripCtx.fillStyle = "#6f7377";
+    stripCtx.font = `${11 * dpr()}px system-ui, -apple-system, sans-serif`;
     stripCtx.textBaseline = "middle";
-    stripCtx.fillText("no tape — click Load tape to dump the flight recorder", 8 * dpr(), H / 2);
+    stripCtx.fillText("Load the flight recorder to see the input of every frame", 8 * dpr(), H / 2);
     return;
   }
   // idle lane + active columns
-  stripCtx.fillStyle = "#1e293b";
+  stripCtx.fillStyle = "#3a3a3a";
   stripCtx.fillRect(0, (H * 0.45) | 0, W, Math.max(1, (H * 0.1) | 0));
   const act = activity(W);
-  stripCtx.fillStyle = "#818cf8";
+  stripCtx.fillStyle = "#8ab4f8";
   const y = (H * 0.15) | 0;
   const h = (H * 0.7) | 0;
   for (let x = 0; x < W; x++) if (act[x]) stripCtx.fillRect(x, y, 1, h);
@@ -644,8 +730,8 @@ function drawStrip() {
   const cur = stats && typeof stats.frame === "number" ? stats.frame : null;
   if (cur !== null) {
     const x = Math.max(0, Math.min(W - 1, ((cur * W) / tapeMasks.length) | 0));
-    stripCtx.fillStyle = "#e2e8f0";
-    stripCtx.fillRect(x, 0, Math.max(1, dpr() | 0), H);
+    stripCtx.fillStyle = "#fdd663";
+    stripCtx.fillRect(x, 0, Math.max(2, dpr() | 0), H);
   }
 }
 

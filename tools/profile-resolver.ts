@@ -203,7 +203,8 @@ async function evaluateModule(path: string): Promise<{ value: unknown; dependenc
   packageResolutionInputs(inputs, dirname(path), tracking);
   const code = await bundle.outputs[0]!.text();
   let module: Record<string, unknown>;
-  const tmpFile = join(tmpdir(), `pocket-config-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
+  // A dotfile: file watchers (`pocket dev`) leave it out when TMPDIR is a directory they watch.
+  const tmpFile = join(tmpdir(), `.pocket-config-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
   writeFileSync(tmpFile, code, "utf8");
   try {
     module = await import(pathToFileURL(tmpFile).href) as Record<string, unknown>;
