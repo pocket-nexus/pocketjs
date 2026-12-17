@@ -158,7 +158,8 @@ interface DevtoolsState {
   frame: number; // frames actually executed (== core frame counter)
   // tape ring (masks + packed analog + touch share indices/start/len)
   tape: Uint16Array;
-  tapeAnalog: Uint16Array;
+  /** Allocated at the first frame whose stick is off center, like the right stick's. */
+  tapeAnalog: Uint16Array | null;
   tapeRightAnalog: Uint16Array | null;
   /** Packed pages cover 128 frames and grow their word stride with contact
    *  count. A page is released when its last recorded frame expires. */
@@ -201,7 +202,7 @@ const state: DevtoolsState = {
   app: undefined,
   frame: 0,
   tape: new Uint16Array(TAPE_CAP),
-  tapeAnalog: new Uint16Array(TAPE_CAP),
+  tapeAnalog: null,
   tapeRightAnalog: null,
   tapeTouch: null,
   tapeTouchSurfaces: null,
@@ -251,6 +252,7 @@ export function initDevtools(ops: HostOps): void {
   state.tapeLen = 0;
   state.tapeFirstFrame = 0;
   state.tapeTouch = null;
+  state.tapeAnalog = null;
   state.tapeRightAnalog = null;
   state.tapeTouchSurfaces = null;
   state.tapeAxes = null;
@@ -437,6 +439,7 @@ function recordMask(
   const axes = axisDeltas?.length ? axisDeltas.map(value => ({ ...value })) : null;
   if (axes && !state.tapeAxes) state.tapeAxes = new Array<AxisDelta[] | null>(TAPE_CAP).fill(null);
   if (motion && !state.tapeMotion) state.tapeMotion = new Array<MotionState | null>(state.transport ? TAPE_CAP : MOTION_TAPE_CAP).fill(null);
+  if (analog !== ANALOG_CENTER && !state.tapeAnalog) state.tapeAnalog = new Uint16Array(TAPE_CAP).fill(ANALOG_CENTER);
   const right = rightAnalog ?? ANALOG_CENTER;
   if (right !== ANALOG_CENTER && !state.tapeRightAnalog) state.tapeRightAnalog = new Uint16Array(TAPE_CAP).fill(ANALOG_CENTER);
   // writeTouch copies the words into pages before a host can reuse its buffer.
@@ -468,7 +471,7 @@ function recordMask(
   }
   const at = (state.tapeStart + state.tapeLen) % TAPE_CAP;
   state.tape[at] = mask;
-  state.tapeAnalog[at] = analog;
+  if (state.tapeAnalog) state.tapeAnalog[at] = analog;
   if (state.tapeRightAnalog) state.tapeRightAnalog[at] = right;
   if (state.tapeTouch) writeTouch(state.tapeTouch, at, contacts, contactCount);
   if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, at, surfaces, contactCount);
@@ -498,9 +501,11 @@ function exportTape(): Tape {
   };
   // An all-center session omits the analog track entirely, keeping tapes from
   // stickless hosts (and every pre-analog golden) byte-identical.
-  const analog = rlePairs(state.tapeAnalog);
-  if (analog.length > 1 || (analog.length === 1 && analog[0][0] !== ANALOG_CENTER)) {
-    tape.analog = analog;
+  if (state.tapeAnalog) {
+    const analog = rlePairs(state.tapeAnalog);
+    if (analog.length > 1 || (analog.length === 1 && analog[0][0] !== ANALOG_CENTER)) {
+      tape.analog = analog;
+    }
   }
   if (state.tapeRightAnalog) {
     const right = rlePairs(state.tapeRightAnalog);

@@ -47,6 +47,8 @@ import { ENUMS, SCREEN_H, SCREEN_W } from "../../contracts/spec/spec.ts";
 
 /** Gesture recognition for one frame's deferred presses; shared across frames. */
 const runDeferredGestures = (defer: DeferredPress): void => withDeferredPress(defer, __runGestures);
+/** Not a closure of the frame handler: that would be one allocation per frame. */
+const resolveFrameInput = (defer: DeferredPress, buttons: number): void => handleFrame(buttons, defer);
 
 export interface RenderOptions {
   /** web/wasm/test hosts inject their ops here; omit on PSP (globalThis.ui). */
@@ -246,13 +248,7 @@ export function render(code: VaporRenderRoot, opts: RenderOptions = {}): () => v
       runServicePumps();
       __drainEffects();
       __dispatchScroll();
-      runFrameHooks(
-        buttons,
-        axisDeltas,
-        defer => handleFrame(buttons, defer),
-        runDeferredGestures,
-        motion,
-      );
+      runFrameHooks(buttons, axisDeltas, resolveFrameInput, runDeferredGestures, motion);
       runSweep();
     }),
   );

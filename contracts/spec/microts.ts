@@ -31,10 +31,13 @@ export function parseMicroTsColor(value: string): number {
   return (((rgba & 255) << 24) | (((rgba >>> 8) & 255) << 16) | (((rgba >>> 16) & 255) << 8) | ((rgba >>> 24) & 255)) >>> 0;
 }
 
-const pixelProps = new Set<string>(["width", "height", "minW", "minH", "maxW", "maxH", "paddingT", "paddingR", "paddingB", "paddingL", "marginT", "marginR", "marginB", "marginL", "gap", "basis", "insetT", "insetR", "insetB", "insetL", "radius", "borderWidth", "bevelWidth", "lineHeight", "tracking", "translateX", "translateY", "translateZ", "perspective", "arcWidth"]);
-const degreeProps = new Set<string>(["rotate", "rotateX", "rotateY", "arcStart", "arcSweep", "skewX"]);
+// The tables below serve the MicroTS compiler and the code generators. A guest
+// imports a few constants of this module; the pure annotations let its bundler
+// drop every table it does not read, which otherwise is built at each boot.
+const pixelProps = /* @__PURE__ */ new Set<string>(["width", "height", "minW", "minH", "maxW", "maxH", "paddingT", "paddingR", "paddingB", "paddingL", "marginT", "marginR", "marginB", "marginL", "gap", "basis", "insetT", "insetR", "insetB", "insetL", "radius", "borderWidth", "bevelWidth", "lineHeight", "tracking", "translateX", "translateY", "translateZ", "perspective", "arcWidth"]);
+const degreeProps = /* @__PURE__ */ new Set<string>(["rotate", "rotateX", "rotateY", "arcStart", "arcSweep", "skewX"]);
 
-export const MICROTS_ELEMENTS = {
+export const MICROTS_ELEMENTS = /* @__PURE__ */ (() => ({
   View: {
     nodeType: NODE_TYPE.view,
     attributes: ["class", "style", "focusable", "debug-name"],
@@ -44,15 +47,15 @@ export const MICROTS_ELEMENTS = {
    *  no measured size, so a layout computed at compile time stays valid. */
   Text: { nodeType: NODE_TYPE.text, attributes: ["class", "style"], styleProps: ["textColor", "opacity"], events: [] },
   Image: { nodeType: NODE_TYPE.image, attributes: ["class", "src"], events: [] },
-} as const;
+} as const))();
 
-export const MICROTS_STYLE_PROPS = Object.fromEntries(
+export const MICROTS_STYLE_PROPS = /* @__PURE__ */ (() => Object.fromEntries(
   Object.entries(PROP).map(([name, id]) => {
     const kind = PROP_VALUE_KIND[name as keyof typeof PROP];
     const unit: MicroTsUnitType | undefined = kind === VALUE_KIND.color ? "Color" : pixelProps.has(name) ? "Px" : degreeProps.has(name) ? "Deg" : undefined;
     return [name, { id, type: kind === VALUE_KIND.f32 ? "f32" : kind === VALUE_KIND.color ? "u32" : "i32", ...(unit ? { unit } : {}) }];
   }),
-) as { [P in keyof typeof PROP]: { id: (typeof PROP)[P]; type: "f32" | "i32" | "u32"; unit?: MicroTsUnitType } };
+) as { [P in keyof typeof PROP]: { id: (typeof PROP)[P]; type: "f32" | "i32" | "u32"; unit?: MicroTsUnitType } })();
 
 export type MicroTsElement = keyof typeof MICROTS_ELEMENTS;
 /** The style props an element's `style` admits; undefined admits every MICROTS_STYLE_PROPS entry. */
@@ -85,7 +88,7 @@ export type MicroTsBuiltin = keyof typeof MICROTS_BUILTINS;
 export const MICROTS_MATH_BUILTINS = ["sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log"] as const;
 export const MICROTS_MATH2_BUILTINS = ["atan2", "pow", "hypot"] as const;
 export const MICROTS_MUTATION_BUILTINS = ["push", "pop", "insert", "removeAt", "clear", "truncate", "fillRange", "copyRange", "fillRect", "copyRect"] as const;
-export const MICROTS_EXTENDED_BUILTINS: Record<string, string> = {
+export const MICROTS_EXTENDED_BUILTINS: Record<string, string> = /* @__PURE__ */ (() => ({
   ...Object.fromEntries(MICROTS_NUMERIC_TYPES.map(name => [name, `export declare function ${name}(value: number): N.${name};`])),
   ...Object.fromEntries(MICROTS_MATH_BUILTINS.map(name => [name, `export declare function ${name}<T extends N.f32 | N.f64>(value: T): T;`])),
   ...Object.fromEntries(MICROTS_MATH2_BUILTINS.map(name => [name, `export declare function ${name}<T extends N.f32 | N.f64>(value: T, other: NoInfer<T> | MicroTsPlainNumber): T;`])),
@@ -103,7 +106,7 @@ export const MICROTS_EXTENDED_BUILTINS: Record<string, string> = {
   codePoints: "export declare function codePoints(value: string): N.i32[];",
   fromCodePoint: "export declare function fromCodePoint(code: N.i32): string;",
   embedBytes: "export declare function embedBytes(path: string): N.u8[];",
-};
+}))();
 /** Numeric aliases are declared by name so conversion functions can share them. */
 export function microTsTypeAliases(): string[] {
   return [...MICROTS_NUMERIC_TYPES, ...Object.keys(MICROTS_UNIT_TYPES)].map(name => `export type ${name} = N.${name};`);

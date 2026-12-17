@@ -31,7 +31,7 @@ export function resetFrameHooks(): void {
   resetLifecycleHooks();
 }
 
-export function runFrameHooks(buttons: number, axisDeltas?: readonly AxisDelta[], resolveInput?: (defer: DeferredPress) => void, beforeHooks?: (defer: DeferredPress) => void, motion?: MotionState | null): void {
+export function runFrameHooks(buttons: number, axisDeltas?: readonly AxisDelta[], resolveInput?: (defer: DeferredPress, buttons: number) => void, beforeHooks?: (defer: DeferredPress) => void, motion?: MotionState | null): void {
   __beginAxisFrame(axisDeltas);
   try {
     __beginMotionFrame(motion);

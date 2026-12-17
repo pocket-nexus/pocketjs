@@ -138,6 +138,7 @@ const regions = new Set<ModelRegion>();
 export function registerModelRegion(region: ModelRegion): ModelRegion { regions.add(region); return region; }
 export function liveModelRegions(): ModelRegion[] { return [...regions].filter(region => !region.disposed); }
 export function reactModelRegions(): void {
+  if (regions.size === 0) return; // every frame and every hook round asks
   for (const region of regions) {
     if (region.disposed) { regions.delete(region); continue; }
     if (!region.initial && region.dirty) { region.react(); region.settle(); }

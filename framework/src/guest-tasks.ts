@@ -15,6 +15,8 @@ const clock = () => boundary ?? { frame: virtualFrame(), now: virtualNow() * 100
 /** Virtual milliseconds at the last frame boundary. */
 export const taskTime = (): number => clock().now;
 const live = new Set<Task>();
+/** The live tasks of the frame boundary being read (resumeGuestTasks). */
+const polled: Task[] = [];
 /** Errors no task or promise has received. The frame after the failure reports them. */
 const failures = new Map<Task, unknown>();
 export const liveTasks = (): number => live.size;
@@ -137,12 +139,32 @@ export class Task implements PromiseLike<any> {
  *  error nothing has received since the frame before ends the frame after the
  *  tasks have run. */
 export function resumeGuestTasks(frame: number, now: number): void {
-  boundary = { frame, now };
+  if (boundary) { boundary.frame = frame; boundary.now = now; }
+  else boundary = { frame, now };
   if (!live.size && !failures.size) return;
-  const earlier = [...failures.keys()], ready = [...live].flatMap(task => task.ready() ?? []);
-  for (const run of ready) run();
-  const unreceived = earlier.filter(task => failures.has(task)).map(task => { const error = failures.get(task); failures.delete(task); return error; });
-  if (unreceived.length) throw unreceived[0];
+  // A frame in which a task waits allocates no list: the tasks are copied into
+  // `polled`, and the lists of failures and of resumed tasks exist once there
+  // is a failure or a task to resume.
+  const earlier = failures.size ? [...failures.keys()] : undefined;
+  const from = polled.length;
+  for (const task of live) polled.push(task);
+  let ready: (() => void)[] | undefined;
+  try {
+    for (let i = from; i < polled.length; i++) {
+      const run = polled[i]!.ready();
+      if (run) (ready ??= []).push(run);
+    }
+  } finally { polled.length = from; }
+  if (ready) for (let i = 0; i < ready.length; i++) ready[i]!();
+  if (!earlier) return;
+  let unreceived = false, first: unknown;
+  for (let i = 0; i < earlier.length; i++) {
+    const task = earlier[i]!;
+    if (!failures.has(task)) continue;
+    if (!unreceived) { unreceived = true; first = failures.get(task); }
+    failures.delete(task);
+  }
+  if (unreceived) throw first;
 }
 export function resetGuestTaskClock(): void { boundary = undefined; failures.clear(); }
 /** The application's unmount cancels the tasks no component owns. */

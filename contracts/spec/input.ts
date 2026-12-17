@@ -36,7 +36,9 @@ export function inputClassesForCapabilities(capabilities: readonly string[]): nu
 }
 
 const constantName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase();
-export const INPUT_ABI_CONSTANTS: Readonly<Record<string, number>> = {
+// Read by driver-abi.ts. A guest imports this module for TEXT_EVENT_KINDS; the pure
+// annotation lets its bundler drop the table, which otherwise is built at each boot.
+export const INPUT_ABI_CONSTANTS: Readonly<Record<string, number>> = /* @__PURE__ */ (() => ({
   ...Object.fromEntries(Object.values(INPUT_CLASSES).map(value => [`POCKET_INPUT_CLASS_${value.constant}`, value.bit])),
   ...Object.fromEntries(Object.entries(BTN).map(([name, value]) => [`POCKET_BUTTON_${name}`, value])),
   POCKET_ANALOG_CENTER: ANALOG_CENTER,
@@ -48,4 +50,4 @@ export const INPUT_ABI_CONSTANTS: Readonly<Record<string, number>> = {
   ...Object.fromEntries(Object.entries(MotionQuality).map(([name, value]) => [`POCKET_MOTION_QUALITY_${constantName(name)}`, value])),
   ...Object.fromEntries(Object.entries(MotionReferenceFrame).map(([name, value]) => [`POCKET_MOTION_REFERENCE_${constantName(name)}`, value])),
   ...Object.fromEntries(Object.entries(MOTION_VALUES).map(([name, value]) => [`POCKET_MOTION_VALUE_${constantName(name)}`, value.id])),
-};
+}))();

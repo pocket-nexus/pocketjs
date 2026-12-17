@@ -53,7 +53,10 @@ export function registerModelCommandHandler(handler: ModelCommandHandler): () =>
 /** Runs after the view update, in emission order with the model's other commands. */
 export function queueModelCommand(command: () => void): void { commands.push(command); }
 /** The input bridge drains host requests after the view update. */
-export function drainModelCommands(): void { const queue = commands; commands = []; for (const command of queue) command(); }
+export function drainModelCommands(): void {
+  if (commands.length === 0) return; // every frame drains: most have no command
+  const queue = commands; commands = []; for (const command of queue) command();
+}
 
 
 export class ModelTasks {
@@ -221,7 +224,9 @@ export function disposeModelTasks(region: ModelRegion): void {
   for (const runtime of taskRuntimes) if (runtime.region === region) runtime.dispose();
 }
 export function resumeModelTasks(frame = virtualFrame() + 1, now = virtualNow() * 1000): void {
-  lastBoundary = { frame, now };
+  // One record for the run: a frame writes its boundary, it does not allocate one.
+  if (lastBoundary) { lastBoundary.frame = frame; lastBoundary.now = now; }
+  else lastBoundary = { frame, now };
   resumeGuestTasks(frame, now);
   if (taskRuntimes.size === 0 && deliveries.length === 0) return;
   const incoming = deliveries; deliveries = [];

@@ -177,6 +177,8 @@ export function resizeViewport(w: number, h: number): void {
 
 /** Gesture recognition for one frame's deferred presses; shared across frames. */
 const runDeferredGestures = (defer: DeferredPress): void => withDeferredPress(defer, __runGestures);
+/** Not a closure of the frame handler: that would be one allocation per frame. */
+const resolveFrameInput = (defer: DeferredPress, buttons: number): void => handleFrame(buttons, defer);
 
 /**
  * Mount the app into the native root node and wire the frame loop. Returns a
@@ -315,9 +317,7 @@ export function render(code: () => unknown, opts: RenderOptions = {}): () => voi
       __drainEffects(); // frame-boundary deliveries enter the world first
       __dispatchTextEvents(); // typed text lands before button handlers run
       __dispatchScroll(); // then the frame's scrolling
-      runFrameHooks(buttons, axisDeltas,
-        defer => handleFrame(buttons, defer),
-        runDeferredGestures, motion);
+      runFrameHooks(buttons, axisDeltas, resolveFrameInput, runDeferredGestures, motion);
       runSweep(); // then destroy subtrees still detached [R]
     }),
   );
