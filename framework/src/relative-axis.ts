@@ -22,21 +22,27 @@ export function feedAxisDelta(axis: RelativeAxisId, delta: i32): void {
 
 /** Consume a host sample before recording it. Explicit input isolates replays. */
 export function __takeAxisDeltas(deltas?: readonly AxisDelta[]): readonly AxisDelta[] {
+  // Index loops: both functions run every frame, and `for of` allocates an
+  // iterator for an empty sample too.
   if (deltas !== undefined) {
-    for (const { axis, delta } of deltas) validate(axis, delta);
+    for (let i = 0; i < deltas.length; i++) validate(deltas[i]!.axis, deltas[i]!.delta);
     pending[0] = pending[1] = 0;
     return deltas;
   }
-  const result = pending.some(delta => delta !== 0)
-    ? pending.flatMap((delta, axis) => delta === 0 ? [] : [{ axis: axis as RelativeAxisId, delta }])
-    : EMPTY_AXIS_DELTAS;
+  if (pending[0] === 0 && pending[1] === 0) return EMPTY_AXIS_DELTAS;
+  const result: AxisDelta[] = [];
+  for (let axis = 0; axis < pending.length; axis++) {
+    if (pending[axis] !== 0) result.push({ axis: axis as RelativeAxisId, delta: pending[axis]! });
+  }
   pending[0] = pending[1] = 0;
   return result;
 }
 /** An explicit frame sample, including [], replaces queued motion for replay. */
 export function __beginAxisFrame(deltas?: readonly AxisDelta[]): void {
   current[0] = current[1] = 0;
-  for (const { axis, delta } of __takeAxisDeltas(deltas)) {
+  const taken = __takeAxisDeltas(deltas);
+  for (let i = 0; i < taken.length; i++) {
+    const { axis, delta } = taken[i]!;
     current[axis] = sum(current[axis]!, delta);
   }
 }

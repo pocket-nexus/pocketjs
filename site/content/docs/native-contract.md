@@ -574,6 +574,8 @@ export function removeNode(parent: NodeMirror, node: NodeMirror): void {
 
 If the same node is inserted again before the frame ends, `insertNode` removes it from the sweep set (`sweepSet.delete(node)`) and it survives untouched. Whatever is still detached when `runSweep()` runs at the end of `frame()` gets `destroyNode`'d — a single recursive native destroy per orphaned subtree.
 
+After the native destroy, `runSweep` empties the `children` list of every mirror in the destroyed subtree. A mirror and its children refer to each other, and QuickJS frees a reference cycle when its cycle collector runs, not when the last outside reference drops. **With the lists empty, reference counting frees each mirror when its last holder drops it.** Parent pointers stay. A computation that outlives its nodes can write to them after the sweep: its ops carry stale ids and are no-ops in the core, `insertNode` appends when the anchor's parent is that node and its list does not hold the anchor, and `replaceText` and `getNextSibling` accept a missing node.
+
 ### `retain()` / `release()`
 
 Sometimes you want to detach a subtree and keep it alive across frames — cache an offscreen panel, hold a pooled row. That opts out of the sweep:

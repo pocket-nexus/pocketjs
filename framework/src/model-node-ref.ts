@@ -25,7 +25,10 @@ export function createNodeRef(): NodeSlot {
   return slot;
 }
 export function clearNodeReferences(node: NodeMirror): void {
-  for (const child of node.children) clearNodeReferences(child);
-  for (const slot of references.get(node) ?? []) slot.current = null;
+  const children = node.children;
+  for (let i = 0; i < children.length; i++) clearNodeReferences(children[i]!);
+  const slots = references.get(node);
+  if (!slots) return;
+  for (const slot of slots) slot.current = null;
   references.delete(node);
 }

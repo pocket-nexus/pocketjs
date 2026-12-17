@@ -163,7 +163,7 @@ function registerStyles(table: Record<string, number>): void
 function resolveStyle(cls: string): number | undefined
 ```
 
-`registerStyles` loads a class-literal → styleId table (the compiler's `STYLE_IDS`); it also registers a token-sorted alias so `"a b"` resolves the id for `"b a"`. `resolveStyle` returns the styleId for a class string, or `undefined` if the compiler never saw it (or the token reordering is ambiguous). See [Styling](/docs/styling/).
+`registerStyles` loads a class-literal → styleId table (the compiler's `STYLE_IDS`). A token-sorted alias lets `"a b"` resolve the id for `"b a"`; **the aliases are built by the first lookup that no registered literal answers, and the runtime holds the registered tables until then**. `resolveStyle` returns the styleId for a class string, or `undefined` if the compiler never saw it (or the token reordering is ambiguous). See [Styling](/docs/styling/).
 
 ### Data pack (pak)
 

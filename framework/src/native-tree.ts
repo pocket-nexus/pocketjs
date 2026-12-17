@@ -185,6 +185,18 @@ function subtreeHasRetained(node: NodeMirror): boolean {
   return false;
 }
 
+/** Empties the child lists of a destroyed subtree. A node and its children
+ *  refer to each other, which keeps the mirror until the engine's cycle
+ *  collector runs; without the lists the last reference to a node frees it.
+ *  Parent pointers stay, so a renderer that still holds one of these nodes
+ *  finds the parent it expects: insertNode, replaceText and getNextSibling
+ *  accept what such a renderer then passes. */
+function severSubtree(node: NodeMirror): void {
+  const children = node.children;
+  for (let i = 0; i < children.length; i++) severSubtree(children[i]!);
+  children.length = 0;
+}
+
 /**
  * Destroy every subtree removed during the frame and still detached. Called
  * once per frame by globalThis.frame after app code and input handlers ran.
@@ -192,20 +204,21 @@ function subtreeHasRetained(node: NodeMirror): boolean {
 export function runSweep(): void {
   if (sweepSet.size === 0) return;
   const ops = getOps();
-  const keep: NodeMirror[] = [];
+  let keep: NodeMirror[] | undefined;
   for (const node of sweepSet) {
     if (!node) continue;
     if (node.parent !== null) continue;
     if (nativeRoots.has(node)) continue;
     if (subtreeHasRetained(node)) {
-      keep.push(node);
+      (keep ??= []).push(node);
       continue;
     }
     clearNodeReferences(node);
     ops.destroyNode(node.id);
+    severSubtree(node);
   }
   sweepSet.clear();
-  for (let i = 0; i < keep.length; i++) sweepSet.add(keep[i]);
+  if (keep) for (let i = 0; i < keep.length; i++) sweepSet.add(keep[i]!);
 }
 
 /** Tests: drop sweep/retain state without touching the native tree. */
@@ -269,7 +282,9 @@ export function createCommentNode(data = ""): NodeMirror {
   return node;
 }
 
-export function replaceText(node: NodeMirror, value: string): void {
+export function replaceText(node: NodeMirror | undefined, value: string): void {
+  // Solid names a lone text child as its parent's first child, and a destroyed parent has none.
+  if (!node) return;
   value = String(value);
   getOps().replaceText(node.id, value);
   node.text = value;
@@ -313,8 +328,10 @@ function unlink(node: NodeMirror): void {
 
 export function insertNode(parent: NodeMirror, node: NodeMirror, anchor?: NodeMirror | null): void {
   const ops = getOps();
-  if (anchor && (anchor.parent !== parent || !parent.children.includes(anchor))) {
-    throw new Error("PocketJS: insert anchor is not a child of parent");
+  if (anchor) {
+    if (anchor.parent !== parent) throw new Error("PocketJS: insert anchor is not a child of parent");
+    // A destroyed parent has an empty child list: its anchors name no position.
+    if (!parent.children.includes(anchor)) anchor = null;
   }
   if (anchor === node) {
     // DOM pre-insertion re-anchors on the node's next sibling, so inserting a
@@ -358,11 +375,24 @@ export function getFirstChild(node: NodeMirror): NodeMirror | undefined {
   return node.children[0];
 }
 
-export function getNextSibling(node: NodeMirror): NodeMirror | undefined {
-  const p = node.parent;
+export function getNextSibling(node: NodeMirror | undefined): NodeMirror | undefined {
+  // Solid reconciles against the first child of a parent, which a destroyed parent lacks.
+  const p = node?.parent;
   if (!p) return undefined;
-  const i = p.children.indexOf(node);
+  const i = p.children.indexOf(node!);
   return i >= 0 ? p.children[i + 1] : undefined;
+}
+
+/** False when no `hidden` in `cls` can be a whole token: each occurrence
+ *  touches a character in 33..126, and none of those is whitespace. This
+ *  spares `overflow-hidden` and its like the token split below. */
+function mayHoldHiddenToken(cls: string): boolean {
+  for (let at = cls.indexOf("hidden"); at >= 0; at = cls.indexOf("hidden", at + 1)) {
+    const before = at === 0 ? 32 : cls.charCodeAt(at - 1);
+    const after = at + 6 === cls.length ? 32 : cls.charCodeAt(at + 6);
+    if ((before < 33 || before > 126) && (after < 33 || after > 126)) return true;
+  }
+  return false;
 }
 
 /** The compiler's two base display utilities, in declaration order. */
@@ -370,7 +400,7 @@ function syncClassDisplay(node: NodeMirror): void {
   if (node.inlineDisplay != null) return;
   const cls = node.class;
   let hidden = false;
-  if (cls?.includes("hidden")) {
+  if (cls && mayHoldHiddenToken(cls)) {
     const tokens = cls.split(/\s+/);
     hidden = tokens.lastIndexOf("hidden") > tokens.lastIndexOf("flex");
   }

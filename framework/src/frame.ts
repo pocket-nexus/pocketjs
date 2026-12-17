@@ -74,16 +74,26 @@ export function resetFrameHooks(): void {
   resetLifecycleHooks();
 }
 
-export function runFrameHooks(buttons: number, axisDeltas?: readonly AxisDelta[], resolveInput?: (defer: DeferredPress) => void, beforeHooks?: (defer: DeferredPress) => void, motion?: MotionState | null): void {
+// What `runFrame` reads. A closure over the arguments of runFrameHooks would
+// be allocated in every frame; the batch takes this one function instead.
+let frameButtons = 0;
+let frameResolveInput: ((defer: DeferredPress, buttons: number) => void) | undefined;
+let frameBeforeHooks: ((defer: DeferredPress) => void) | undefined;
+const runFrame = (): void => {
+  const buttons = frameButtons, resolveInput = frameResolveInput, beforeHooks = frameBeforeHooks;
+  frameResolveInput = frameBeforeHooks = undefined;
+  const frame = frameSnapshot();
+  pollModelAnimations(); resumeModelTasks();
+  dispatchFrame(frame, buttons, runInRow, beforeHooks, resolveInput);
+  reactModelRegions();
+};
+
+export function runFrameHooks(buttons: number, axisDeltas?: readonly AxisDelta[], resolveInput?: (defer: DeferredPress, buttons: number) => void, beforeHooks?: (defer: DeferredPress) => void, motion?: MotionState | null): void {
   __beginAxisFrame(axisDeltas);
   try {
     __beginMotionFrame(motion);
-    const frame = frameSnapshot();
-    batch(() => {
-      pollModelAnimations(); resumeModelTasks();
-      dispatchFrame(frame, buttons, runInRow, beforeHooks, resolveInput);
-      reactModelRegions();
-    });
+    frameButtons = buttons; frameResolveInput = resolveInput; frameBeforeHooks = beforeHooks;
+    batch(runFrame);
     flushLifecycleHooks();
   } finally { __endAxisFrame(); __endMotionFrame(); }
 }
