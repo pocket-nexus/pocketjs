@@ -1313,15 +1313,16 @@ impl Painter {
         revision: Option<u64>,
         view: &TexView<'_>,
     ) -> bool {
-        // T8 video planes can replace their palette and indices in place, so
-        // their classification is intentionally never cached.
-        if view.format == spec::tex_format::INDEXED8 || revision.is_none() {
+        // Resources without per-texture content revisions cannot invalidate
+        // in-place updates (`update_texture_t8` bumps both `raster_revision`
+        // and `texture_revision`), so only versioned handles are cached.
+        let Some(revision) = revision else {
             return is_white_alpha_texture(view);
-        }
+        };
         if let Some((_, _, result)) = self
             .alpha_texture_cache
             .iter()
-            .find(|(cached, version, _)| *cached == handle && Some(*version) == revision)
+            .find(|(cached, version, _)| *cached == handle && *version == revision)
         {
             return *result;
         }
@@ -1331,8 +1332,7 @@ impl Painter {
         }
         self.alpha_texture_cache
             .retain(|(cached, _, _)| *cached != handle);
-        self.alpha_texture_cache
-            .push((handle, revision.unwrap(), result));
+        self.alpha_texture_cache.push((handle, revision, result));
         result
     }
 }

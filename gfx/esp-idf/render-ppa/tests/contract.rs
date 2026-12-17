@@ -456,7 +456,11 @@ fn operation_resource_cache_rejects_missing_words_without_panicking() {
 }
 #[test]
 fn texture_revision_invalidates_classification_without_global_revision_change() {
-    struct Dynamic(std::cell::Cell<bool>);
+    struct Dynamic {
+        red: std::cell::Cell<bool>,
+        white_pal: [u8; 1024],
+        red_pal: [u8; 1024],
+    }
     impl RenderResources for Dynamic {
         fn viewport(&self) -> (f32, f32) {
             (8.0, 6.0)
@@ -465,64 +469,91 @@ fn texture_revision_invalidates_classification_without_global_revision_change() 
             0
         }
         fn texture_revision(&self, _: i32) -> Option<u64> {
-            Some(self.0.get() as u64)
+            Some(self.red.get() as u64)
         }
-        fn texture(&self, _: i32) -> Option<TexView<'_>> {
-            Some(TexView {
-                pixels: if self.0.get() {
-                    &[255, 0, 0, 255]
-                } else {
-                    &[255, 255, 255, 255]
-                },
-                w: 1,
-                h: 1,
-                format: pocket_spec::tex_format::RGBA8,
-                palette: None,
-                linear: false,
-            })
+        fn texture(&self, handle: i32) -> Option<TexView<'_>> {
+            match handle {
+                0 => Some(TexView {
+                    pixels: if self.red.get() {
+                        &[255, 0, 0, 255]
+                    } else {
+                        &[255, 255, 255, 255]
+                    },
+                    w: 1,
+                    h: 1,
+                    format: pocket_spec::tex_format::RGBA8,
+                    palette: None,
+                    linear: false,
+                }),
+                1 => Some(TexView {
+                    pixels: &[255],
+                    w: 1,
+                    h: 1,
+                    format: pocket_spec::tex_format::INDEXED8,
+                    palette: Some(if self.red.get() {
+                        &self.red_pal
+                    } else {
+                        &self.white_pal
+                    }),
+                    linear: false,
+                }),
+                _ => None,
+            }
         }
         fn font_atlas(&self, _: u8) -> Option<FontView<'_>> {
             None
         }
     }
-    let resources = Dynamic(std::cell::Cell::new(false));
+    let mut white_pal = [0u8; 1024];
+    let mut red_pal = [0u8; 1024];
+    for i in 0..256 {
+        white_pal[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, i as u8]);
+        red_pal[i * 4..i * 4 + 4].copy_from_slice(&[255, 0, 0, i as u8]);
+    }
+    let resources = Dynamic {
+        red: std::cell::Cell::new(false),
+        white_pal,
+        red_pal,
+    };
     let mut painter = Painter::new(config(), 48).unwrap();
     let mut device = Device::default();
-    let ops = [
-        draw_op::TEX_QUAD,
-        0,
-        0,
-        wh(8, 6),
-        0,
-        0,
-        1f32.to_bits(),
-        1f32.to_bits(),
-        0xffff_ffff,
-    ];
-    for red in [false, true] {
-        resources.0.set(red);
-        let mut d = vec![0u16; 48];
-        let mut s = Surface::new(
-            bytes(&mut d),
-            Region::new(0, 0, 8, 6),
-            16,
-            PixelFormat::Rgb565,
-        )
-        .unwrap();
-        let before = device.blends;
-        painter
-            .render(&resources, &ops, &mut s, &mut device)
+    for handle in [0u32, 1u32] {
+        let ops = [
+            draw_op::TEX_QUAD,
+            handle,
+            0,
+            wh(8, 6),
+            0,
+            0,
+            1f32.to_bits(),
+            1f32.to_bits(),
+            0xffff_ffff,
+        ];
+        for red in [false, true] {
+            resources.red.set(red);
+            let mut d = vec![0u16; 48];
+            let mut s = Surface::new(
+                bytes(&mut d),
+                Region::new(0, 0, 8, 6),
+                16,
+                PixelFormat::Rgb565,
+            )
             .unwrap();
-        if red {
-            assert_eq!(
-                device.blends, before,
-                "color texture must leave the alpha-only path"
-            );
-        } else {
-            assert!(
-                device.blends > before,
-                "white texture uses the alpha-only path"
-            );
+            let before = device.blends;
+            painter
+                .render(&resources, &ops, &mut s, &mut device)
+                .unwrap();
+            if red {
+                assert_eq!(
+                    device.blends, before,
+                    "color texture handle={handle} must leave the alpha-only path"
+                );
+            } else {
+                assert!(
+                    device.blends > before,
+                    "white texture handle={handle} uses the alpha-only path"
+                );
+            }
         }
     }
 }
