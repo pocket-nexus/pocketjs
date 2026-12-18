@@ -186,6 +186,7 @@ const SUITE: readonly Stage[] = [
       "tests/psp-arena.test.ts",
       "tests/psp-qjs-allocator.test.ts",
       "tests/cli.test.ts",
+      "tests/dev-preview.test.ts",
       "tests/npm-package.test.ts",
       "tests/video-outro.test.ts",
       "tests/osk-layout.test.ts",

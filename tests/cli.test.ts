@@ -110,6 +110,7 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
       { cliArgs: ["check", "--target", "psp"], script: "pocket.ts", args: ["check", "--target", "psp", "--cli-protocol", "1"] },
       { cliArgs: ["compile", "--target", "vita"], script: "pocket.ts", args: ["compile", "--target", "vita", "--cli-protocol", "1"] },
       { cliArgs: ["build", "--target", "vita", "--", "--release"], script: "pocket.ts", args: ["build", "--target", "vita", "--cli-protocol", "1", "--", "--release"] },
+      { cliArgs: ["dev", "--target", "psp", "--port", "9000"], script: "pocket.ts", args: ["dev", "--target", "psp", "--cli-protocol", "1", "--port", "9000"] },
       { cliArgs: ["play", "vita", "hero"], script: "play.ts", args: ["vita", "hero"] },
       { cliArgs: ["vita", "hero", "--release"], script: "vita.ts", args: ["hero", "--release"] },
       { cliArgs: ["symbian", "doctor", "--device"], script: "symbian.ts", args: ["doctor", "--device"] },
@@ -208,6 +209,7 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
       check: "pocket check",
       compile: "pocket compile --output dist/counter.pkb",
       build: "pocket compile --output dist/counter.pkb",
+      dev: "pocket dev",
     });
     expect(existsSync(join(app, "pocket.config.ts"))).toBe(false);
     expect(readFileSync(join(app, "main.tsx"), "utf8")).toContain('from "@pocketjs/framework/solid"');
@@ -370,6 +372,13 @@ await Bun.write(log,JSON.stringify([...previous,Bun.argv.slice(2)]));`);
     expect(pocket(framework,["check"]).calls).toEqual([["check","--cli-protocol","1"]]);
     expect(pocket(framework,["compile"],project([{id:"psp"},{id:"vita"}])).calls).toEqual([["compile","--cli-protocol","1"]]);
   });
+  test("dev keeps a selected host and leaves the config's one host to each compile",()=>{
+    const framework=fakeFramework();
+    expect(pocket(framework,["dev"],project([{id:"vita"}])).calls[0]).toEqual(["dev","--host-config","/work/game/pocket.host.config.ts","--cli-protocol","1"]);
+    expect(pocket(framework,["dev"],project([{id:"vita"}]),{POCKET_TARGET:"psp"}).calls[0]).toEqual(["dev","--target","psp","--cli-protocol","1"]);
+    expect(pocket(framework,["+psp","dev","--open"],project([{id:"vita"}])).calls[0]).toEqual(["dev","--target","psp","--cli-protocol","1","--open"]);
+    expect(pocket(framework,["dev"],project([{id:"psp"},{id:"vita"}])).calls).toEqual([["dev","--cli-protocol","1"]]);
+  });
   test("CLI overrides env, which overrides the single runtime profile",()=>{
     const framework=fakeFramework();
     const first=pocket(framework,["check"],project([{id:"vita"}]));
@@ -390,7 +399,7 @@ await Bun.write(log,JSON.stringify([...previous,Bun.argv.slice(2)]));`);
     expect(pocket(framework,["check","--target=psp","--target=vita"]).err).toContain("conflicting targets");
     expect(pocket(framework,["check","--target="]).err).toContain("requires a value");
     expect(pocket(framework,["check","--config","pocket.host.config.ts","+psp"]).err).toContain("must come right after");
-    expect(pocket(framework,["+psp","create","x"]).err).toContain("selects a target for check, compile, build, pack or show");
+    expect(pocket(framework,["+psp","create","x"]).err).toContain("selects a target for check, compile, dev, build, pack or show");
   });
   test("retired matrix and JSON host-profile options fail before execution",()=>{
     const framework=fakeFramework();

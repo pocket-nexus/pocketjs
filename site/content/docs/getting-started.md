@@ -27,7 +27,7 @@ the targets that compile the core natively — you don't need them to write UI.
 | You want to…                          | You need                                                        |
 | ------------------------------------- | --------------------------------------------------------------- |
 | Write components, build bundles       | [Bun](https://bun.sh) (drives the build, tests, and dev host)   |
-| Run the local **browser** dev host    | Bun + Rust with the wasm target (`rustup target add wasm32-unknown-unknown`) |
+| Preview an application in the browser | Bun; in a checkout, also Rust with the wasm target (`rustup target add wasm32-unknown-unknown`) |
 | Ship a **PSP EBOOT** | rustup, then `bun run pocket target add psp` (pinned Rust, [`cargo-psp`](https://github.com/pocket-nexus/rust-psp), the verified SDK and a prebuilt QuickJS) |
 | Ship a **PS Vita VPK** | [VitaSDK](https://vitasdk.org/), `cargo-vita` 0.2.2, and Rust nightly `2026-05-28` with `rust-src` |
 | Embed PocketJS in **ESP-IDF** | ESP-IDF 6.0 or 6.1; Registry releases include the P4/S3 native core archives |
@@ -245,9 +245,23 @@ A few notes on the low-level command:
 
 ## Run it
 
+### In the browser preview
+
+`pocket dev` compiles the application for its host and runs it in a browser
+page at that host's viewport. A saved change to a file the application was
+compiled from compiles it again and restarts it in the page:
+
+```sh
+pocket dev --target psp --open
+```
+
+Options, key bindings and the watch set are in
+[dev](/docs/cli/#dev).
+
 ### In the browser dev host
 
-The dev host builds the wasm core, builds the mounted demo, and serves it:
+In a checkout, the demo host builds the wasm core, builds the mounted demos
+under `apps/` by name, and serves them with the DevTools panel:
 
 ```sh
 bun tools/dev.ts          # builds the wasm core + hero-main, then serves
@@ -262,7 +276,7 @@ bun tools/dev.ts hero-main cards
 PORT=9000 bun tools/dev.ts
 ```
 
-Rebuild-on-change is manual: after editing a component, re-run
+The demo host does not watch files: after editing a component, re-run
 `bun tools/build.ts <app>` (or the whole `dev` script) and reload the page.
 The first run compiles the Rust core to wasm with cargo, so it takes a moment;
 subsequent runs are fast.

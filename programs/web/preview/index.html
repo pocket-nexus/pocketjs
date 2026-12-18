@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocketJS preview</title>
+<style>
+  :root { color-scheme: dark; --bar: 28px; --dock: 0px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; overflow: hidden; }
+  #stage { position: absolute; inset: 0 var(--dock) var(--bar) 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+  #stage.dynamic { justify-content: flex-start; gap: 0; }
+  canvas { display: block; image-rendering: pixelated; background: #000; touch-action: none; outline: none; }
+  canvas[hidden] { display: none; }
+  #stage.stale canvas { opacity: 0.35; }
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; height: var(--bar); display: flex; align-items: center; gap: 16px; padding: 0 10px; background: #1b1b1b; border-top: 1px solid #2a2a2a; white-space: nowrap; }
+  #status::before { content: "●"; margin-right: 6px; color: var(--dot, #888); }
+  #status[data-phase="ready"] { --dot: #4caf50; }
+  #status[data-phase="building"] { --dot: #e0b000; }
+  #status[data-phase="failed"], #status[data-phase="error"], #status[data-phase="offline"] { --dot: #e5484d; }
+  #info { color: #888; overflow: hidden; text-overflow: ellipsis; }
+  #keys { margin-left: auto; color: #666; overflow: hidden; text-overflow: ellipsis; }
+  #devtools { flex: none; font: inherit; color: #8ab4f8; background: none; border: 0; padding: 0; cursor: pointer; }
+  #devtools:hover, body.docked #devtools { text-decoration: underline; }
+  #dock { position: absolute; top: 0; right: 0; bottom: var(--bar); width: var(--dock); display: none; border-left: 1px solid #2a2a2a; background: #0b0e17; }
+  body.docked #dock { display: block; }
+  #dock iframe { display: block; width: 100%; height: 100%; border: 0; }
+  #dock-edge { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 1; }
+  body.resizing #dock iframe { pointer-events: none; }
+  body.resizing { cursor: col-resize; user-select: none; }
+  #panel { position: absolute; left: 12px; right: calc(var(--dock) + 12px); bottom: calc(var(--bar) + 12px); max-height: calc(100% - var(--bar) - 24px); display: flex; flex-direction: column; background: rgba(24, 10, 12, 0.96); border: 1px solid #5c1f24; border-radius: 6px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5); }
+  #panel[hidden] { display: none; }
+  #panel header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid #3a1a1d; color: #ff8a8f; font-weight: bold; }
+  #panel button { font: inherit; color: #bbb; background: none; border: 1px solid #444; border-radius: 4px; padding: 0 8px; cursor: pointer; }
+  #panel pre { margin: 0; padding: 10px 12px; overflow: auto; color: #f3d6d8; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<main id="stage"><canvas id="screen" tabindex="0" width="480" height="272"></canvas><canvas id="auxiliary" hidden></canvas></main>
+<aside id="dock" aria-label="DevTools"><div id="dock-edge" title="Drag to resize"></div></aside>
+<section id="panel" role="alert" hidden><header><span id="panel-title"></span><button id="panel-close" type="button" title="Hide until the next build">hide</button></header><pre id="panel-text"></pre></section>
+<footer id="bar"><span id="status" data-phase="building">connecting</span><span id="info"></span><span id="keys"></span><button id="devtools" type="button" title="Component tree, console and time travel beside the application" aria-expanded="false">DevTools</button></footer>
+<script type="module" src="/programs/web/preview/preview.js"></script>
+</body>
+</html>
