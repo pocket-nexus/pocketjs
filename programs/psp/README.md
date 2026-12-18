@@ -23,6 +23,10 @@ once.** The library holds the blocks a PSP program composes:
   EBOOT's path, and `frame::start` sets the clock to 333 MHz, initializes
   graphics and the controller, then calls `entry` on a **1 MiB** QuickJS
   worker thread.
+- `module!(name, entry, graphics = Some(setup))` calls
+  `setup() -> host::GfxConfig` on that worker after clock setup and before
+  GU initialization. A 3D program can present its title and request a depth
+  buffer. The two-argument form uses the default graphics settings.
 - `frame::run(source, Options, &mut impl frame::Program)` boots one guest
   from a `PackageSource` and runs its frames: controller, guest turn,
   collection on arena pressure, paced present. Trace (`POCKETJS_TRACE`),
@@ -38,6 +42,11 @@ once.** The library holds the blocks a PSP program composes:
     there (`service_bindings::add_fn`, `libquickjs_sys` re-exported as
     `pocketjs_psp::libquickjs_sys`).
   - `buttons(u32)` filters the buttons the guest receives each frame.
+  - `underlay()` selects an optional native drawing callback at startup.
+    The callback runs after the clear and before the guest's first draw in
+    the **same GU list**. Its commands must stay within the first 512 KiB
+    and its textures and vertices must survive the GE wait. See
+    [City Cruise](../psp-shenzhen/) for a moving map and 3D vehicles.
   - `commit(&mut Ui)` runs inside `Runtime::present` with the core guard
     held, after the video plane's commit and before the frame's list is
     encoded. A texture the program updates there (`Ui::update_texture_t8`)
