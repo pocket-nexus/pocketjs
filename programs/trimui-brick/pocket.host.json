@@ -1,0 +1,17 @@
+{
+  "format": "pocket-host/2",
+  "id": "trimui-brick",
+  "platform": "linux",
+  "form": "takeover",
+  "cadences": [60],
+  "display": {
+    "logicalViewports": [[512, 384]],
+    "presentations": ["native"],
+    "rasterDensity": 2,
+    "animation": "composited"
+  },
+  "panel": {
+    "primary": [1024, 768]
+  },
+  "capabilities": ["input.buttons", "text.glyphs.baked", "audio.pcm", "net.http", "runtime.worker"]
+}
