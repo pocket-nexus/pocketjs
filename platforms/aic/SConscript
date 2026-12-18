@@ -1,0 +1,232 @@
+# platforms/aic/SConscript: Luban-Lite (RT-Thread) integration for PocketJS.
+#
+# Include from an application SConscript:
+#   objs += SConscript(os.path.join(POCKETJS_ROOT, 'platforms', 'aic', 'SConscript'),
+#                      variant_dir='pocketjs', duplicate=0)
+import os
+import re
+import shutil
+import subprocess
+import sys
+import building
+from building import *
+
+cwd = GetCurrentDir()
+root = os.path.abspath(os.path.join(cwd, '..', '..'))
+env = building.Env
+RUST_TARGET = 'riscv32imafc-unknown-none-elf'
+ARCHIVE = 'libpocket_aic_runtime.a'
+
+
+def _fail(message):
+    print('pocketjs: ' + message)
+    sys.exit(1)
+
+
+def PocketjsEmbed(name, path):
+    """Link `path` 64-byte aligned in .rodata as pocketjs_<name>_data, with its
+    length in the 32-bit pocketjs_<name>_size."""
+    if not re.match(r'^[a-z][a-z0-9_]*$', name):
+        _fail('embed name %r must match [a-z][a-z0-9_]*' % name)
+    source = os.path.abspath(path)
+    if not GetOption('clean') and not os.path.isfile(source):
+        _fail('missing embedded file ' + source)
+    out = os.path.join(Dir('.').abspath, 'pocketjs_embed_%s.S' % name)
+    if not os.path.isdir(os.path.dirname(out)):
+        os.makedirs(os.path.dirname(out))
+    symbol = 'pocketjs_' + name
+    text = '\n'.join([
+        '    .section .rodata.%s, "a"' % symbol,
+        '    .balign 64',
+        '    .global %s_data' % symbol,
+        '%s_data:' % symbol,
+        '    .incbin "%s"' % source.replace('\\', '/').replace('"', '\\"'),
+        '%s_end:' % symbol,
+        '    .balign 4',
+        '    .global %s_size' % symbol,
+        '%s_size:' % symbol,
+        '    .word %s_end - %s_data' % (symbol, symbol),
+        '',
+    ])
+    previous = None
+    if os.path.isfile(out):
+        with open(out) as handle:
+            previous = handle.read()
+    if previous != text:
+        with open(out, 'w') as handle:
+            handle.write(text)
+    objs = DefineGroup('PocketJS ' + name, [out], depend=[''])
+    Depends(env.Object(objs), source)
+    return objs
+
+
+Export('PocketjsEmbed')
+
+
+def _find_archiver():
+    ar = env.get('AR', '')
+    if ar:
+        ar_expanded = env.subst(ar)
+        if os.path.isabs(ar_expanded) and os.path.isfile(ar_expanded):
+            return ar_expanded
+        exec_path = env['ENV'].get('PATH', '')
+        for directory in exec_path.split(os.pathsep):
+            cand = os.path.join(directory, ar_expanded)
+            if os.path.isfile(cand):
+                return cand
+    for name in ('riscv64-unknown-elf-ar', 'llvm-ar', 'ar'):
+        found = shutil.which(name)
+        if found:
+            return found
+    _fail('cannot locate GNU ar or llvm-ar to prepare the Rust archive')
+
+
+def _resolve_quickjs():
+    explicit = os.environ.get('POCKETJS_QUICKJS_SOURCE', '')
+    if explicit and os.path.isfile(os.path.join(explicit, 'quickjs.c')):
+        return os.path.abspath(explicit)
+    script = os.path.join(cwd, 'tools', 'resolve_quickjs.py')
+    try:
+        out = subprocess.check_output([sys.executable, script, root], text=True).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        _fail('failed to resolve QuickJS-NG sources (%s); set POCKETJS_QUICKJS_SOURCE' % error)
+    if not os.path.isfile(os.path.join(out, 'quickjs.c')):
+        _fail('QuickJS-NG quickjs.c not found in %s' % out)
+    return out
+
+
+objs = []
+enabled = GetDepend('POCKETJS') or os.environ.get('POCKETJS_ENABLE', '') == '1'
+if enabled:
+    profile = os.environ.get('POCKET_PROFILE_EXPORT_DIR', '')
+    if not profile or not os.path.isfile(os.path.join(profile, 'pocket_profile.h')):
+        _fail('run `pocket host export --config <pocket.host.config.ts> --out <dir>` '
+              'and set POCKET_PROFILE_EXPORT_DIR to <dir>')
+
+    build_dir = Dir('.').abspath
+    if not os.path.isdir(build_dir):
+        os.makedirs(build_dir)
+
+    raw_archive = os.environ.get('POCKET_RUNTIME_ARCHIVE', '')
+    if GetDepend('POCKETJS_RUST_FROM_SOURCE') or not raw_archive:
+        target_dir = os.path.join(build_dir, 'cargo')
+        raw_archive = os.path.join(target_dir, RUST_TARGET, 'release', ARCHIVE)
+        if not GetOption('clean'):
+            cargo_bin = os.environ.get('POCKETJS_CARGO') or shutil.which('cargo') or os.path.expanduser('~/.cargo/bin/cargo')
+            command = [cargo_bin, 'build', '--release', '--locked', '--no-default-features',
+                       '--target', RUST_TARGET, '--manifest-path',
+                       os.path.join(root, 'programs', 'aic', 'archive', 'Cargo.toml')]
+            cargo_env = dict(os.environ, CARGO_TARGET_DIR=target_dir,
+                             CARGO_PROFILE_RELEASE_PANIC='abort')
+            cargo_dir = os.path.dirname(cargo_bin)
+            if cargo_dir:
+                cargo_env['PATH'] = cargo_dir + os.pathsep + cargo_env.get('PATH', '')
+            print('pocketjs: ' + ' '.join(command))
+            try:
+                subprocess.check_call(command, cwd=root, env=cargo_env)
+            except (OSError, subprocess.CalledProcessError) as error:
+                _fail('cargo build failed: %s' % error)
+
+    raw_archive = os.path.abspath(raw_archive)
+    prepared_archive = os.path.join(build_dir, ARCHIVE)
+    if not GetOption('clean'):
+        if not os.path.isfile(raw_archive):
+            _fail('missing Rust archive ' + raw_archive)
+        shutil.copyfile(raw_archive, prepared_archive)
+        archiver = _find_archiver()
+        objcopy = os.path.join(os.path.dirname(archiver),
+                               re.sub(r'ar$', 'objcopy', os.path.basename(archiver)))
+        if not os.path.isfile(objcopy):
+            objcopy = shutil.which('riscv64-unknown-elf-objcopy') or shutil.which('llvm-objcopy') or ''
+        prepare_script = os.path.join(cwd, 'tools', 'prepare_archive.py')
+        try:
+            cmd = [sys.executable, prepare_script, prepared_archive, archiver]
+            if objcopy:
+                cmd.append(objcopy)
+            subprocess.check_call(cmd)
+        except (OSError, subprocess.CalledProcessError) as error:
+            _fail('prepare_archive failed: %s' % error)
+
+    # Link the Rust staticlib outside Luban-Lite's --whole-archive wrapper so
+    # unused compiler_builtins objects are not forced into the image.
+    env['POCKETJS_RUST_ARCHIVE'] = prepared_archive
+    linkcom = env.get('LINKCOM', '')
+    if '$POCKETJS_RUST_ARCHIVE' not in linkcom:
+        tail = ' -Wl,--start-group $POCKETJS_RUST_ARCHIVE -lm -lc -lgcc -Wl,--end-group'
+        if '--no-whole-archive' in linkcom:
+            env['LINKCOM'] = linkcom.replace('--no-whole-archive', '--no-whole-archive' + tail, 1)
+        else:
+            env.AppendUnique(LINKFLAGS=[prepared_archive, '-lm'])
+
+    def _runtime_dependency(target, source, env, archive=prepared_archive):
+        env.Depends(target, archive)
+        return target, source
+
+    env.Append(PROGEMITTER=[_runtime_dependency])
+    pocketjs_runtime_archive = prepared_archive
+    Export('pocketjs_runtime_archive')
+
+    heap_kb = os.environ.get('POCKETJS_AIC_HEAP_KB', '')
+    cppdefines = []
+    if heap_kb:
+        cppdefines.append(('POCKETJS_AIC_HEAP_KB', heap_kb))
+
+    CPPPATH = [
+        os.path.join(cwd, 'include'),
+        os.path.join(root, 'contracts', 'generated'),
+        os.path.join(root, 'engine', 'guest-quickjs', 'include'),
+        os.path.join(root, 'gfx', 'aic', 'render-ge2d', 'include'),
+        os.path.abspath(profile),
+    ]
+    strict_flags = (
+        ' -O2 -Wall -Werror'
+        ' -Wno-unused-parameter -Wno-sign-compare'
+        ' -Wno-absolute-value -Wno-cast-function-type'
+    )
+
+    src = [File('hooks/hooks.c'), File('hooks/package.c')]
+    if GetDepend('POCKETJS_DISPLAY') or os.environ.get('POCKETJS_ENABLE', '') == '1':
+        src.append(File('display/display.c'))
+    if GetDepend('POCKETJS_GE2D') or os.environ.get('POCKETJS_ENABLE', '') == '1':
+        src.append(File('ge2d/ge2d.c'))
+        src.append(File('ge2d/selftest.c'))
+    if GetDepend('POCKETJS_INPUT_TOUCH') or os.environ.get('POCKETJS_ENABLE', '') == '1':
+        src.append(File('input/touch.c'))
+    if GetDepend('POCKETJS_RUNNER') or os.environ.get('POCKETJS_ENABLE', '') == '1':
+        src.append(File('runner/runner.c'))
+
+    objs += DefineGroup('PocketJS', src, depend=[''], CPPPATH=CPPPATH,
+                        CPPDEFINES=cppdefines, LOCAL_CCFLAGS=strict_flags)
+
+    if GetDepend('POCKETJS_GUEST_QUICKJS') or os.environ.get('POCKETJS_ENABLE', '') == '1':
+        qjs_dir = _resolve_quickjs()
+        qjs_cpppath = env['CPPPATH'] + [qjs_dir]
+        qjs_flags = (
+            ' -O2 -DNDEBUG -fno-strict-aliasing -funsigned-char'
+            ' -DQUICKJS_NG_BUILD -D__DJGPP'
+            ' -Wno-undef -Wno-unused-parameter -Wno-sign-compare'
+            ' -Wno-implicit-fallthrough -Wno-missing-field-initializers'
+            ' -Wno-unused-but-set-variable -Wno-unused-function'
+            ' -Wno-maybe-uninitialized -Wno-array-bounds -Wno-format'
+        )
+        qjs_build = os.path.join(build_dir, 'quickjs')
+        if not os.path.isdir(qjs_build):
+            os.makedirs(qjs_build)
+        for qjs_file in ('dtoa.c', 'libregexp.c', 'libunicode.c', 'quickjs.c'):
+            obj_name = os.path.splitext(qjs_file)[0] + '.o'
+            objs += env.Object(os.path.join(qjs_build, obj_name),
+                               os.path.join(qjs_dir, qjs_file),
+                               CPPPATH=qjs_cpppath,
+                               CCFLAGS=env['CCFLAGS'] + qjs_flags)
+
+        guest_cpppath = CPPPATH + [qjs_dir]
+        objs += DefineGroup('PocketJS guest', [File('guest/guest.c')],
+                            depend=[''], CPPPATH=guest_cpppath,
+                            LOCAL_CCFLAGS=strict_flags)
+        generated = os.path.join(root, 'engine', 'guest-quickjs', 'src')
+        objs += env.Object(os.path.join(build_dir, 'pocket_guest_quickjs.o'),
+                           os.path.join(generated, 'guest.c'),
+                           CPPPATH=env['CPPPATH'] + guest_cpppath + [generated],
+                           CCFLAGS=env['CCFLAGS'] + strict_flags)
+
+Return('objs')

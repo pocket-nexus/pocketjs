@@ -20,6 +20,7 @@
 | `esp-idf/render-ppa` | `pocket-render-esp-ppa` | ESP32-P4 PPA hardware-accelerated DrawList renderer |
 | `sifli/render-epic` | `pocket-render-sifli-epic` | SiFli SF32LB5x EPIC DrawList renderer |
 | `hpm/render-gpu` | `pocket-render-hpm-gpu` | HPM6880 VG-Lite (GC555) and PDMA hybrid DrawList renderer |
+| `aic/render-ge2d` | `pocket-render-aic-ge2d` | ArtInChip D12x/D13x GE2D DrawList renderer |
 
 ## Pocket3D device kernels
 

@@ -79,8 +79,10 @@ members = [
     "gfx/esp-idf/render-ppa",
     "gfx/hpm/render-gpu",
     "gfx/sifli/render-epic",
+    "gfx/aic/render-ge2d",
     "programs/hpm/archive",
     "programs/sifli/archive",
+    "programs/aic/archive",
     "platforms/linux/alsa",
     "platforms/linux/drm",
     "platforms/linux/evdev",
@@ -207,10 +209,12 @@ pocket-render = { path = "engine/render", version = "0.17.0", default-features =
 pocket-render-esp-ppa = { path = "gfx/esp-idf/render-ppa", version = "0.17.0", default-features = false }
 pocket-render-hpm-gpu = { path = "gfx/hpm/render-gpu", version = "0.17.0", default-features = false }
 pocket-render-sifli-epic = { path = "gfx/sifli/render-epic", version = "0.17.0", default-features = false }
+pocket-render-aic-ge2d = { path = "gfx/aic/render-ge2d", version = "0.17.0", default-features = false }
 pocket-runtime = { path = "engine/runtime", version = "0.17.0", default-features = false }
 pocket-archive = { path = "programs/sdk/archive", version = "0.17.0", default-features = false }
 pocket-hpm-runtime = { path = "programs/hpm/archive", version = "0.17.0", default-features = false }
 pocket-sifli-runtime = { path = "programs/sifli/archive", version = "0.17.0", default-features = false }
+pocket-aic-runtime = { path = "programs/aic/archive", version = "0.17.0", default-features = false }
 pocket-sim = { path = "engine/sim", version = "0.17.0", default-features = false }
 pocket-solid-aot-lab = { path = "apps/solid-aot-lab", version = "0.17.0", default-features = false }
 pocket-spec = { path = "engine/spec", version = "0.17.0", default-features = false }
@@ -296,6 +300,10 @@ codegen-units = 16
 opt-level = 3
 
 [profile.release.package."pocket-hpm-runtime"]
+codegen-units = 16
+opt-level = 3
+
+[profile.release.package."pocket-aic-runtime"]
 codegen-units = 16
 opt-level = 3
 

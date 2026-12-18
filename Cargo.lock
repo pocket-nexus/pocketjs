@@ -1984,6 +1984,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket-aic-runtime"
+version = "0.17.0"
+dependencies = [
+ "pocket-archive",
+ "pocket-render-aic-ge2d",
+]
+
+[[package]]
 name = "pocket-apple"
 version = "0.17.0"
 dependencies = [
@@ -2353,6 +2361,17 @@ version = "0.17.0"
 dependencies = [
  "pocket-drivers",
  "pocket-spec",
+]
+
+[[package]]
+name = "pocket-render-aic-ge2d"
+version = "0.17.0"
+dependencies = [
+ "pocket-drivers",
+ "pocket-raster",
+ "pocket-render",
+ "pocket-spec",
+ "pocket-tex-cache",
 ]
 
 [[package]]
