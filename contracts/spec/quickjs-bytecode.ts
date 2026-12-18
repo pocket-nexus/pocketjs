@@ -127,7 +127,44 @@ export const ESP_IDF_QUICKJS_NG_0_14_0 = engineAbi("esp-idf-quickjs-ng-0.14.0", 
   },
 });
 
-export const QUICKJS_ENGINE_ABIS: readonly QuickJsEngineAbi[] = [ESP_IDF_QUICKJS_NG_0_14_0];
+/** The QuickJS-NG 0.16.2 build linked from Cargo's locked `rquickjs-sys`
+ *  0.14.0 crate by 32-bit little-endian embedded platforms (AIC D125, HPM,
+ *  SiFli): 32-bit, NaN-boxed, little-endian, function source stripped. */
+export const EMBEDDED_QUICKJS_NG_0_16_2 = engineAbi("embedded-quickjs-ng-0.16.2", {
+  schema: "pocketjs.quickjs-engine-abi/v1",
+  binding: {
+    name: "rquickjs-sys",
+    version: "0.14.0",
+    checksum: "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423",
+    revision: "d7ef5eeae702fea24c03643064de454f1c1dd4b0",
+  },
+  engine: {
+    family: "quickjs-ng",
+    repository: "https://github.com/quickjs-ng/quickjs.git",
+    revision: "1ab8676f4b6d6d669baeb5f21790fb9734636a20",
+    version: "0.16.2",
+    bytecodeVersion: 28,
+  },
+  build: {
+    defines: ["QUICKJS_NG_BUILD", "_GNU_SOURCE"],
+    flags: ["-fno-strict-aliasing"],
+    endianness: "little",
+    pointerWidth: 32,
+    valueRepresentation: "nan-boxed",
+  },
+  serialization: {
+    filename: QUICKJS_BYTECODE_FILENAME,
+    evalType: "global",
+    strict: false,
+    evalFlags: ["JS_EVAL_TYPE_GLOBAL", "JS_EVAL_FLAG_COMPILE_ONLY"],
+    writeFlags: ["JS_WRITE_OBJ_BYTECODE", "JS_WRITE_OBJ_STRIP_SOURCE"],
+  },
+});
+
+export const QUICKJS_ENGINE_ABIS: readonly QuickJsEngineAbi[] = [
+  ESP_IDF_QUICKJS_NG_0_14_0,
+  EMBEDDED_QUICKJS_NG_0_16_2,
+];
 
 export function quickJsEngineAbiByName(name: string): QuickJsEngineAbi | undefined {
   return QUICKJS_ENGINE_ABIS.find((abi) => abi.name === name);
