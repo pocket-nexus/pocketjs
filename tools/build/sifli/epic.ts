@@ -14,7 +14,8 @@
 // format, the 1024-byte palette for INDEXED8, then the decoded pixel bytes. The
 // renderer computes the same digest from the texture view to find a native
 // copy, so software fallback keeps reading the portable bytes.
-//   BGR565   -> RGB565 (red in the high bits)
+//   RGB565   -> RGB565 (copied directly, red in the high bits)
+//   BGR565   -> RGB565 (red and blue swapped)
 //   RGBA8    -> BGRA8888, or RGB565 composited over --opaque at bake time, or
 //               RGB888 with --rgb888 when every pixel is opaque (VG Lite does
 //               not read it)
@@ -62,7 +63,13 @@ export function parseOpaque(hex: string): readonly [number, number, number] {
 }
 
 const bytesPerPixel = (format: number): number | undefined =>
-  format === TEX_FORMAT.BGR565 || format === TEX_FORMAT.ABGR4444 ? 2 : format === TEX_FORMAT.RGBA8 ? 4 : format === TEX_FORMAT.INDEXED8 ? 1 : undefined;
+  format === TEX_FORMAT.BGR565 || format === TEX_FORMAT.RGB565 || format === TEX_FORMAT.ABGR4444
+    ? 2
+    : format === TEX_FORMAT.RGBA8
+      ? 4
+      : format === TEX_FORMAT.INDEXED8
+        ? 1
+        : undefined;
 
 /** Decode one IMG entry the way Ui::upload_img_entry does. */
 export function decodeImageEntry(key: string, blob: Uint8Array): PortableTexture {
@@ -132,6 +139,9 @@ export function convert(texture: PortableTexture, options: BakeOptions = {}): { 
     const payload = pixels.slice();
     for (let at = 0; at < payload.length; at += 4) [payload[at], payload[at + 2]] = [payload[at + 2]!, payload[at]!];
     return { format: EPIC_BGRA8888, payload };
+  }
+  if (texture.format === TEX_FORMAT.RGB565) {
+    return { format: EPIC_RGB565, payload: pixels.slice() };
   }
   if (texture.format === TEX_FORMAT.BGR565) {
     const payload = new Uint8Array(count * 2);

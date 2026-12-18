@@ -599,9 +599,10 @@ export const ENUMS = {
 // ---------------------------------------------------------------------------
 // Portable texture pixel formats
 // ---------------------------------------------------------------------------
-// Contiguous 0..3 codes stored in IMG/SPRITE entries and passed to
-// `uploadTexture`. Little-endian bit layouts preserve zero-copy DMA on PSP GE
-// while naming channel order explicitly for every other renderer.
+// Contiguous 0..4 codes stored in IMG/SPRITE entries and passed to
+// `uploadTexture`. Little-endian bit layouts name channel order explicitly;
+// BGR565 preserves zero-copy DMA on PSP GE while RGB565 matches native RGB565
+// framebuffers without channel swapping.
 
 export const TEX_FORMAT = {
   /** 32-bit RGBA, 4 bytes/px in [R, G, B, A] byte order (LE u32 A8:B8:G8:R8). */
@@ -612,6 +613,8 @@ export const TEX_FORMAT = {
   ABGR4444: 2,
   /** 8-bit indexed color: 1024-byte palette (256 x RGBA8) followed by w*h index bytes. */
   INDEXED8: 3,
+  /** 16-bit opaque color, LE u16 R5:G6:B5 (red in bits 11..15). */
+  RGB565: 4,
 } as const;
 
 export type TexFormat = (typeof TEX_FORMAT)[keyof typeof TEX_FORMAT];
@@ -619,7 +622,8 @@ export type TexFormat = (typeof TEX_FORMAT)[keyof typeof TEX_FORMAT];
 /** Author-facing format strings accepted in `images.json` and `sprites.json`. */
 export const TEX_FORMAT_NAMES = {
   rgba8: TEX_FORMAT.RGBA8,
-  rgb565: TEX_FORMAT.BGR565,
+  rgb565: TEX_FORMAT.RGB565,
+  bgr565: TEX_FORMAT.BGR565,
   rgba4: TEX_FORMAT.ABGR4444,
   indexed8: TEX_FORMAT.INDEXED8,
 } as const;

@@ -1544,6 +1544,21 @@ pub fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> {
                 255,
             ))
         }
+        spec::tex_format::RGB565 => {
+            // RGB565: u16 LE, R5:G6:B5 (red in the high bits). Always
+            // opaque — there is no alpha channel to expand.
+            let o = idx * 2;
+            let px16 = view.pixels[o] as u32 | ((view.pixels[o + 1] as u32) << 8);
+            let r5 = (px16 >> 11) & 0x1f;
+            let g6 = (px16 >> 5) & 0x3f;
+            let b5 = px16 & 0x1f;
+            Some((
+                (r5 << 3) | (r5 >> 2),
+                (g6 << 2) | (g6 >> 4),
+                (b5 << 3) | (b5 >> 2),
+                255,
+            ))
+        }
         spec::tex_format::RGBA8 => {
             let o = idx * 4;
             Some((
@@ -1650,6 +1665,7 @@ fn sample_linear(view: &TexView, u: f32, v: f32) -> Option<(u32, u32, u32, u32)>
 /// behaviour of [`texel`] for them.
 #[derive(Clone, Copy)]
 enum Texels<'a> {
+    Bgr565(&'a [u8]),
     Rgb565(&'a [u8]),
     Rgba8888(&'a [u8]),
     Rgba4444(&'a [u8]),
@@ -1671,7 +1687,8 @@ impl<'a> Texels<'a> {
                 .is_some_and(|bytes| bytes <= view.pixels.len())
         };
         match view.format {
-            spec::tex_format::BGR565 if holds(2) => Some(Self::Rgb565(view.pixels)),
+            spec::tex_format::BGR565 if holds(2) => Some(Self::Bgr565(view.pixels)),
+            spec::tex_format::RGB565 if holds(2) => Some(Self::Rgb565(view.pixels)),
             spec::tex_format::RGBA8 if holds(4) => Some(Self::Rgba8888(view.pixels)),
             spec::tex_format::ABGR4444 if holds(2) => Some(Self::Rgba4444(view.pixels)),
             spec::tex_format::INDEXED8 if holds(1) => {
@@ -1683,18 +1700,27 @@ impl<'a> Texels<'a> {
     }
 }
 
+/// Word-aligned 16-bit opaque texel storage for direct RGB565 target writes.
+#[derive(Clone, Copy)]
+enum Packed565<'a> {
+    Rgb565(&'a [u16]),
+    Bgr565(&'a [u16]),
+}
+
 /// Texel `index` (row-major) as a packed colour, `r | g << 8 | b << 16 |
 /// a << 24`: the channels [`texel`] returns for the format.
 trait Fetch: Copy {
     fn fetch(self, index: usize) -> u32;
 
-    fn bgr565_words(&self) -> Option<&[u16]> {
+    fn packed_565(&self) -> Option<Packed565<'_>> {
         None
     }
 }
 
 /// A format's storage: its bytes and, when they start on a word boundary,
 /// the same texels as words. Both hold at least `w * h` texels.
+#[derive(Clone, Copy)]
+struct FetchBgr565<'a>(&'a [u8], Option<&'a [u16]>);
 #[derive(Clone, Copy)]
 struct FetchRgb565<'a>(&'a [u8], Option<&'a [u16]>);
 #[derive(Clone, Copy)]
@@ -1730,9 +1756,9 @@ fn texel32(bytes: &[u8], words: Option<&[u32]>, index: usize) -> u32 {
     }
 }
 
-impl Fetch for FetchRgb565<'_> {
-    fn bgr565_words(&self) -> Option<&[u16]> {
-        self.1
+impl Fetch for FetchBgr565<'_> {
+    fn packed_565(&self) -> Option<Packed565<'_>> {
+        self.1.map(Packed565::Bgr565)
     }
 
     #[inline(always)]
@@ -1741,6 +1767,24 @@ impl Fetch for FetchRgb565<'_> {
         let r5 = px16 & 0x1f;
         let g6 = (px16 >> 5) & 0x3f;
         let b5 = (px16 >> 11) & 0x1f;
+        ((r5 << 3) | (r5 >> 2))
+            | (((g6 << 2) | (g6 >> 4)) << 8)
+            | (((b5 << 3) | (b5 >> 2)) << 16)
+            | (255 << 24)
+    }
+}
+
+impl Fetch for FetchRgb565<'_> {
+    fn packed_565(&self) -> Option<Packed565<'_>> {
+        self.1.map(Packed565::Rgb565)
+    }
+
+    #[inline(always)]
+    fn fetch(self, index: usize) -> u32 {
+        let px16 = texel16(self.0, self.1, index);
+        let r5 = (px16 >> 11) & 0x1f;
+        let g6 = (px16 >> 5) & 0x3f;
+        let b5 = px16 & 0x1f;
         ((r5 << 3) | (r5 >> 2))
             | (((g6 << 2) | (g6 >> 4)) << 8)
             | (((b5 << 3) | (b5 >> 2)) << 16)
@@ -1778,6 +1822,10 @@ impl Fetch for FetchIndexed<'_> {
 macro_rules! with_fetch {
     ($texels:expr, $fetch:ident => $body:expr) => {
         match $texels {
+            Texels::Bgr565(pixels) => {
+                let $fetch = FetchBgr565(pixels, aligned_words(pixels));
+                $body
+            }
             Texels::Rgb565(pixels) => {
                 let $fetch = FetchRgb565(pixels, aligned_words(pixels));
                 $body
@@ -1797,6 +1845,56 @@ macro_rules! with_fetch {
             }
         }
     };
+}
+
+/// Swap the red and blue 5-bit fields of a little-endian 565 word.
+#[inline(always)]
+fn swap_rb565(v: u16) -> u16 {
+    let v = u16::from_le(v);
+    ((v >> 11) | (v & 0x07e0) | (v << 11)).to_le()
+}
+
+/// Copy a contiguous run of little-endian BGR565 words into RGB565 words,
+/// swapping red and blue two pixels at a time when both spans share 32-bit
+/// alignment.
+fn copy_bgr565_words(src: &[u16], dst: &mut [u16]) {
+    debug_assert_eq!(src.len(), dst.len());
+    // SAFETY: any 4-byte aligned pair of u16 is a valid u32.
+    let (s_head, s_body, s_tail) = unsafe { src.align_to::<u32>() };
+    let (d_head, d_body, d_tail) = unsafe { dst.align_to_mut::<u32>() };
+    if s_head.len() == d_head.len() && s_body.len() == d_body.len() {
+        for (d, &s) in d_head.iter_mut().zip(s_head) {
+            *d = swap_rb565(s);
+        }
+        for (d, &s) in d_body.iter_mut().zip(s_body) {
+            let w = u32::from_le(s);
+            let swapped = ((w & 0x001f_001f) << 11)
+                | (w & 0x07e0_07e0)
+                | ((w >> 11) & 0x001f_001f);
+            *d = swapped.to_le();
+        }
+        for (d, &s) in d_tail.iter_mut().zip(s_tail) {
+            *d = swap_rb565(s);
+        }
+    } else {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = swap_rb565(s);
+        }
+    }
+}
+
+/// True when `columns` walks consecutive texels starting at `columns[0]`.
+#[inline]
+fn is_contiguous_columns(columns: &[i32]) -> bool {
+    let Some(&first) = columns.first() else {
+        return false;
+    };
+    let last = columns[columns.len() - 1];
+    last - first == columns.len() as i32 - 1
+        && columns
+            .iter()
+            .enumerate()
+            .all(|(i, &tx)| tx == first + i as i32)
 }
 
 /// The blend of [`sample_linear`] over four fetched neighbours. Two
@@ -2008,12 +2106,69 @@ impl TexTriangle {
 fn tex_tri_nearest<F: Fetch>(
     target: &mut dyn RenderTarget,
     stride: i32,
-    triangle: TexTriangle,
+    mut triangle: TexTriangle,
     fetch: F,
 ) {
     let (twf, thf) = (triangle.width as f32, triangle.height as f32);
     let (tw_max, th_max) = (triangle.width as i32 - 1, triangle.height as i32 - 1);
     let width = triangle.width as i32;
+    if triangle.modulate.is_none() {
+        if let Some(packed) = fetch.packed_565() {
+            let step = triangle.rows.step.map(|step| step as i32);
+            let mut colors = [0u32; SPAN];
+            for py in triangle.min_y..triangle.max_y {
+                let row = triangle.rows.next_row();
+                if row.x >= row.end {
+                    continue;
+                }
+                let mut w = row.weights.map(|weight| weight as i32);
+                let mut px = row.x;
+                while px < row.end {
+                    let count = ((row.end - px) as usize).min(SPAN);
+                    let start = (py * stride + px) as usize;
+                    if let Some(dst) = target.rgb565_span(start, count) {
+                        match packed {
+                            Packed565::Rgb565(src) => {
+                                for pixel in dst {
+                                    let (u, v) = triangle.uv(w);
+                                    let tx = ((u * twf) as i32).clamp(0, tw_max);
+                                    let ty = ((v * thf) as i32).clamp(0, th_max);
+                                    *pixel = src[(ty * width + tx) as usize];
+                                    for (weight, &step) in w.iter_mut().zip(&step) {
+                                        *weight = weight.wrapping_add(step);
+                                    }
+                                }
+                            }
+                            Packed565::Bgr565(src) => {
+                                for pixel in dst {
+                                    let (u, v) = triangle.uv(w);
+                                    let tx = ((u * twf) as i32).clamp(0, tw_max);
+                                    let ty = ((v * thf) as i32).clamp(0, th_max);
+                                    *pixel = swap_rb565(src[(ty * width + tx) as usize]);
+                                    for (weight, &step) in w.iter_mut().zip(&step) {
+                                        *weight = weight.wrapping_add(step);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for color in &mut colors[..count] {
+                            let (u, v) = triangle.uv(w);
+                            let tx = ((u * twf) as i32).clamp(0, tw_max);
+                            let ty = ((v * thf) as i32).clamp(0, th_max);
+                            *color = fetch.fetch((ty * width + tx) as usize);
+                            for (weight, &step) in w.iter_mut().zip(&step) {
+                                *weight = weight.wrapping_add(step);
+                            }
+                        }
+                        target.blend_span(start, &colors[..count]);
+                    }
+                    px += count as i32;
+                }
+            }
+            return;
+        }
+    }
     triangle.draw(target, stride, #[inline(always)]
     |u, v| {
         let tx = ((u * twf) as i32).clamp(0, tw_max);
@@ -2094,6 +2249,8 @@ fn tex_quad<T: RenderTarget>(
             clip: c,
             x,
             y,
+            w,
+            h,
             u0,
             v0,
             u1,
@@ -2145,6 +2302,8 @@ struct TexQuad {
     clip: Clip,
     x: i32,
     y: i32,
+    w: i32,
+    h: i32,
     u0: f32,
     v0: f32,
     u1: f32,
@@ -2181,10 +2340,62 @@ fn tex_quad_nearest<F: Fetch>(
     let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
     let width = quad.width as i32;
     let packed = if quad.modulate.is_none() {
-        fetch.bgr565_words()
+        fetch.packed_565()
     } else {
         None
     };
+    // Full-row 1:1 fast path when the quad covers the whole texture with unit
+    // UV bounds and writes directly into an aligned RGB565 surface.
+    if let Some(packed) = packed {
+        let unit_x = quad.u0 == 0.0
+            && quad.u1 == 1.0
+            && quad.w == width
+            && quad.width <= 65536;
+        if unit_x {
+            let unit_y = quad.v0 == 0.0
+                && quad.v1 == 1.0
+                && quad.h == quad.height as i32
+                && quad.height <= 65536;
+            let row_len = (c.x1 - c.x0) as usize;
+            let sx = (c.x0 - quad.x) as usize;
+            let first_start = (c.y0 * stride + c.x0) as usize;
+            if target.rgb565_span(first_start, row_len).is_some() {
+                for py in c.y0..c.y1 {
+                    let ty = if unit_y {
+                        py - quad.y
+                    } else {
+                        ((quad.v(py) * thf) as i32).clamp(0, th_max)
+                    };
+                    let src_start = (ty * width) as usize + sx;
+                    let start = (py * stride + c.x0) as usize;
+                    if let Some(dst) = target.rgb565_span(start, row_len) {
+                        match packed {
+                            Packed565::Rgb565(src) => {
+                                dst.copy_from_slice(&src[src_start..src_start + row_len]);
+                            }
+                            Packed565::Bgr565(src) => {
+                                copy_bgr565_words(&src[src_start..src_start + row_len], dst);
+                            }
+                        }
+                        continue;
+                    }
+                    // Unaligned row (e.g. odd byte stride): fall back per row.
+                    let mut band = c.x0;
+                    let mut colors = [0u32; SPAN];
+                    while band < c.x1 {
+                        let count = ((c.x1 - band) as usize).min(SPAN);
+                        let bx = (band - quad.x) as usize;
+                        for (i, color) in colors[..count].iter_mut().enumerate() {
+                            *color = fetch.fetch((ty * width) as usize + bx + i);
+                        }
+                        target.blend_span((py * stride + band) as usize, &colors[..count]);
+                        band += count as i32;
+                    }
+                }
+                return;
+            }
+        }
+    }
     let mut columns = [0i32; SPAN];
     let mut colors = [0u32; SPAN];
     let mut band = c.x0;
@@ -2194,18 +2405,39 @@ fn tex_quad_nearest<F: Fetch>(
             let u = quad.u(band + index as i32);
             *tx = ((u * twf) as i32).clamp(0, tw_max);
         }
+        let contiguous = packed.is_some() && is_contiguous_columns(&columns[..count]);
         for py in c.y0..c.y1 {
             let v = quad.v(py);
             let ty = ((v * thf) as i32).clamp(0, th_max);
             let row = ty * width;
             let start = (py * stride + band) as usize;
-            // A nearest, untinted BGR565 texel is opaque. Swap its red and
-            // blue fields directly, preserving the existing sample positions.
-            if let Some(src) = packed {
+            // A nearest, untinted 565 texel is opaque. Copy RGB565 directly or
+            // swap BGR565 red and blue fields, preserving exact sample positions.
+            if let Some(packed) = packed {
                 if let Some(dst) = target.rgb565_span(start, count) {
-                    for (pixel, &tx) in dst.iter_mut().zip(&columns[..count]) {
-                        let v = u16::from_le(src[(row + tx) as usize]);
-                        *pixel = ((v >> 11) | (v & 0x07e0) | (v << 11)).to_le();
+                    if contiguous {
+                        let src_start = (row + columns[0]) as usize;
+                        match packed {
+                            Packed565::Rgb565(src) => {
+                                dst.copy_from_slice(&src[src_start..src_start + count]);
+                            }
+                            Packed565::Bgr565(src) => {
+                                copy_bgr565_words(&src[src_start..src_start + count], dst);
+                            }
+                        }
+                    } else {
+                        match packed {
+                            Packed565::Rgb565(src) => {
+                                for (pixel, &tx) in dst.iter_mut().zip(&columns[..count]) {
+                                    *pixel = src[(row + tx) as usize];
+                                }
+                            }
+                            Packed565::Bgr565(src) => {
+                                for (pixel, &tx) in dst.iter_mut().zip(&columns[..count]) {
+                                    *pixel = swap_rb565(src[(row + tx) as usize]);
+                                }
+                            }
+                        }
                     }
                     continue;
                 }

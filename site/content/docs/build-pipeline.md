@@ -399,12 +399,14 @@ Each image is packed as `ui:img.<name>`, encoded `TEX_FORMAT.RGBA8` (`"rgba8"`,
 32-bit RGBA) unless the app overrides it. An optional `images.json` next to the
 entry maps an asset name to `{ linear, format }`: **`format: "rgba4"` selects
 `TEX_FORMAT.ABGR4444` and halves that texture's memory**, **`format: "rgb565"`
-selects `TEX_FORMAT.BGR565` for opaque 16-bit art**, **`format: "indexed8"`
+selects `TEX_FORMAT.RGB565` for opaque 16-bit art in native RGB565 bit order**,
+**`format: "bgr565"` selects `TEX_FORMAT.BGR565` for opaque 16-bit art in PSP GE
+bit order**, **`format: "indexed8"`
 selects `TEX_FORMAT.INDEXED8`, one byte per pixel behind a 1024-byte palette
 that the build computes**, and `linear` sets `IMG_FLAG_LINEAR` so the core
 samples it with bilinear filtering (rotated or scaled art). A name listed in the
 app's `sprites.json` becomes a `ui:sprite.<name>` atlas entry instead; its
-`format` accepts `"rgba8"`, `"rgba4"` or `"rgb565"`. Texture dimensions must be
+`format` accepts `"rgba8"`, `"rgba4"`, `"rgb565"`, or `"bgr565"`. Texture dimensions must be
 power-of-two and within the hardware limit.
 
 For density-2 targets the compiler prefers a sibling `@2x` PNG and otherwise

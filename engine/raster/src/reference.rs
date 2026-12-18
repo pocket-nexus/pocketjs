@@ -662,6 +662,21 @@ pub(crate) fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> 
                 255,
             ))
         }
+        spec::tex_format::RGB565 => {
+            // RGB565: u16 LE, R5:G6:B5 (red in the high bits). Always
+            // opaque — there is no alpha channel to expand.
+            let o = idx * 2;
+            let px16 = view.pixels[o] as u32 | ((view.pixels[o + 1] as u32) << 8);
+            let r5 = (px16 >> 11) & 0x1f;
+            let g6 = (px16 >> 5) & 0x3f;
+            let b5 = px16 & 0x1f;
+            Some((
+                (r5 << 3) | (r5 >> 2),
+                (g6 << 2) | (g6 >> 4),
+                (b5 << 3) | (b5 >> 2),
+                255,
+            ))
+        }
         spec::tex_format::RGBA8 => {
             let o = idx * 4;
             Some((

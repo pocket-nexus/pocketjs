@@ -552,6 +552,7 @@ static bool configure_source(const hpm_gpu_texture *tex, vg_lite_buffer_t *sourc
   vg_lite_buffer_format_t format;
   switch (tex->format) {
   case POCKET_TEX_FORMAT_BGR565:
+  case POCKET_TEX_FORMAT_RGB565:
     /* Staged as standard RGB565 (R=15:11, G=10:5, B=4:0) = VG_LITE_BGR565. */
     format = VG_LITE_BGR565;
     break;

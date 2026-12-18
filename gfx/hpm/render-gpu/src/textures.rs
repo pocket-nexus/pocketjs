@@ -136,13 +136,16 @@ impl Textures {
     }
 
     pub fn opaque(&self, res: &dyn RenderResources, handle: i32) -> bool {
-        res.texture(handle)
-            .is_some_and(|view| view.format == spec::tex_format::BGR565)
-            || res.texture_revision(handle).is_some_and(|revision| {
-                self.cache
-                    .get(TextureKey { handle, revision })
-                    .is_some_and(|entry| entry.opaque)
-            })
+        res.texture(handle).is_some_and(|view| {
+            matches!(
+                view.format,
+                spec::tex_format::BGR565 | spec::tex_format::RGB565
+            )
+        }) || res.texture_revision(handle).is_some_and(|revision| {
+            self.cache
+                .get(TextureKey { handle, revision })
+                .is_some_and(|entry| entry.opaque)
+        })
     }
 
     pub fn coverage_only(&mut self, res: &dyn RenderResources, handle: i32) -> bool {
@@ -180,7 +183,10 @@ fn remember(memo: &mut Vec<TextureKey>, key: TextureKey) {
 
 fn portable_layout(view: &TexView<'_>) -> bool {
     match view.format {
-        spec::tex_format::BGR565 | spec::tex_format::ABGR4444 | spec::tex_format::RGBA8 => true,
+        spec::tex_format::BGR565
+        | spec::tex_format::RGB565
+        | spec::tex_format::ABGR4444
+        | spec::tex_format::RGBA8 => true,
         spec::tex_format::INDEXED8 => view.palette.is_some(),
         _ => false,
     }
@@ -189,7 +195,7 @@ fn portable_layout(view: &TexView<'_>) -> bool {
 fn is_opaque_texture(view: &TexView<'_>) -> bool {
     let count = view.w as usize * view.h as usize;
     match view.format {
-        spec::tex_format::BGR565 => true,
+        spec::tex_format::BGR565 | spec::tex_format::RGB565 => true,
         spec::tex_format::RGBA8 => view
             .pixels
             .get(..count * 4)

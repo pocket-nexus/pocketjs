@@ -203,6 +203,7 @@ fn gpu_drawlist_composition_and_resource_lifecycle() {
         for (format, data) in [
             (spec::tex_format::RGBA8, vec![32, 64, 128, 128]),
             (spec::tex_format::BGR565, vec![0x1f, 0x78]),
+            (spec::tex_format::RGB565, vec![0x0f, 0xf8]),
             (spec::tex_format::ABGR4444, vec![0x84, 0x8c]),
         ] {
             let handle = ui.upload_texture(&data, 1, 1, format);

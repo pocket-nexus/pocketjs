@@ -194,6 +194,19 @@ static void fetch_texel(const pocket_texture_view *source, uint32_t x, uint32_t 
     out[3] = 255;
     return;
   }
+  case POCKET_TEX_FORMAT_RGB565: {
+    if ((index + 1) * 2 > source->byte_length) return;
+    uint32_t pixel = (uint32_t)source->pixels[index * 2] |
+                     ((uint32_t)source->pixels[index * 2 + 1] << 8);
+    uint32_t red = (pixel >> 11) & 0x1fu;
+    uint32_t green = (pixel >> 5) & 0x3fu;
+    uint32_t blue = pixel & 0x1fu;
+    out[0] = (uint8_t)((red << 3) | (red >> 2));
+    out[1] = (uint8_t)((green << 2) | (green >> 4));
+    out[2] = (uint8_t)((blue << 3) | (blue >> 2));
+    out[3] = 255;
+    return;
+  }
   case POCKET_TEX_FORMAT_ABGR4444: {
     if ((index + 1) * 2 > source->byte_length) return;
     uint32_t pixel = (uint32_t)source->pixels[index * 2] |
@@ -419,7 +432,7 @@ static int32_t resolve_image_tex(RsxBuild *b, int32_t handle, const RsxTex **out
     return POCKET_STATUS_INVALID;
   }
   size_t pixel_bytes = src.format == POCKET_TEX_FORMAT_RGBA8 ? 4 : (src.format == POCKET_TEX_FORMAT_INDEXED8 ? 1 : 2);
-  if (src.format != POCKET_TEX_FORMAT_RGBA8 && src.format != POCKET_TEX_FORMAT_INDEXED8 && src.format != POCKET_TEX_FORMAT_BGR565 && src.format != POCKET_TEX_FORMAT_ABGR4444) {
+  if (src.format != POCKET_TEX_FORMAT_RGBA8 && src.format != POCKET_TEX_FORMAT_INDEXED8 && src.format != POCKET_TEX_FORMAT_BGR565 && src.format != POCKET_TEX_FORMAT_RGB565 && src.format != POCKET_TEX_FORMAT_ABGR4444) {
     return POCKET_STATUS_UNSUPPORTED;
   }
   if (src.byte_length < (size_t)src.width * src.height * pixel_bytes ||

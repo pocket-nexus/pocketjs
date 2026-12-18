@@ -18,6 +18,9 @@ typedef struct {
   int32_t (*blend)(void *, uint16_t *, size_t, uint32_t, uint32_t, const uint8_t *, size_t, pocket_rect, uint8_t, uint8_t, uint8_t, uint8_t);
   int32_t (*srm)(void *, uint16_t *, size_t, uint32_t, uint32_t, const uint8_t *, size_t, uint32_t, uint32_t, pocket_rect, pocket_rect, uint32_t, bool, bool);
   size_t (*buffer_alignment)(void *);
+  /* Optional trailing callback (prefix-compatible via struct_size): SRM for
+   * RGB565 sources without channel swap. */
+  int32_t (*srm_rgb565)(void *, uint16_t *, size_t, uint32_t, uint32_t, const uint8_t *, size_t, uint32_t, uint32_t, pocket_rect, pocket_rect, uint32_t, bool, bool);
 } pocket_ppa_ops;
 typedef struct {
   size_t struct_size;

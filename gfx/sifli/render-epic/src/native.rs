@@ -149,7 +149,7 @@ impl<'a> NativeTable<'a> {
 /// layout the baker does not convert.
 pub fn source_digest(view: &TexView<'_>) -> Option<u64> {
     let bytes_per_texel = match view.format {
-        spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2,
+        spec::tex_format::BGR565 | spec::tex_format::RGB565 | spec::tex_format::ABGR4444 => 2,
         spec::tex_format::RGBA8 => 4,
         spec::tex_format::INDEXED8 => 1,
         _ => return None,
@@ -194,4 +194,33 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_digest_distinguishes_rgb565_from_bgr565() {
+        let pixels = [0x00, 0xf8, 0x1f, 0x00];
+        let rgb = source_digest(&TexView {
+            pixels: &pixels,
+            w: 2,
+            h: 1,
+            format: spec::tex_format::RGB565,
+            palette: None,
+            linear: false,
+        });
+        let bgr = source_digest(&TexView {
+            pixels: &pixels,
+            w: 2,
+            h: 1,
+            format: spec::tex_format::BGR565,
+            palette: None,
+            linear: false,
+        });
+        assert!(rgb.is_some());
+        assert!(bgr.is_some());
+        assert_ne!(rgb, bgr);
+    }
 }

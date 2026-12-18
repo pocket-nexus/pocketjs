@@ -130,6 +130,25 @@ pub trait PpaOps {
         transform: SrmTransform,
     ) -> Result<(), PpaError>;
 
+    /// Copy an opaque RGB565 texture into the RGB565 destination with
+    /// PPA SRM (no RGB swap). Defaults to `Unsupported` so existing hosts
+    /// fall back to software.
+    #[allow(clippy::too_many_arguments)]
+    fn srm_rgb565_to_rgb565(
+        &mut self,
+        _destination: &mut [u16],
+        _width: u32,
+        _height: u32,
+        _source: &[u8],
+        _source_width: u32,
+        _source_height: u32,
+        _source_rect: Rect,
+        _destination_rect: Rect,
+        _transform: SrmTransform,
+    ) -> Result<(), PpaError> {
+        Err(PpaError::Unsupported)
+    }
+
     /// Byte alignment the device requires of a destination address and of the
     /// strip's byte length. The renderer reads it once at construction and
     /// draws strips that miss it in software. Zero means one.
@@ -1081,7 +1100,11 @@ impl Painter {
             return Ok(None);
         };
 
-        if view.format == spec::tex_format::BGR565 {
+        if matches!(
+            view.format,
+            spec::tex_format::BGR565 | spec::tex_format::RGB565
+        ) {
+            let is_rgb565 = view.format == spec::tex_format::RGB565;
             let logical = logical_rect(op[2], op[3]).intersect(clip);
             let destination_rect = local_physical_rect(logical, surface, self.config.scale);
             if !destination_rect.is_empty() {
@@ -1091,19 +1114,30 @@ impl Painter {
                     let one_to_one = source_rect.w == destination_rect.w
                         && source_rect.h == destination_rect.h;
                     // An unscaled, unmirrored, untinted copy is a row loop
-                    // that swaps the red and blue fields. The PPA's SRM
-                    // engine is the one that presents the lanes' strips, so
-                    // a transaction waits behind them: about a millisecond
-                    // each on the Tab5, whatever the block's size.
+                    // (direct memcpy for RGB565; red/blue swap for BGR565).
+                    // The PPA's SRM engine is the one that presents the lanes'
+                    // strips, so a transaction waits behind them: about a
+                    // millisecond each on the Tab5, whatever the block's size.
                     if one_to_one && !mirror_x && !mirror_y && op[8] == 0xffff_ffff {
-                        copy_bgr565_rect(
-                            view.pixels,
-                            view.w,
-                            source_rect,
-                            destination,
-                            width,
-                            destination_rect,
-                        );
+                        if is_rgb565 {
+                            copy_rgb565_rect(
+                                view.pixels,
+                                view.w,
+                                source_rect,
+                                destination,
+                                width,
+                                destination_rect,
+                            );
+                        } else {
+                            copy_bgr565_rect(
+                                view.pixels,
+                                view.w,
+                                source_rect,
+                                destination,
+                                width,
+                                destination_rect,
+                            );
+                        }
                         return Ok(Some(start + 9));
                     }
                     if destination_rect.area() >= self.config.min_srm_pixels
@@ -1115,17 +1149,32 @@ impl Painter {
                             mirror_y,
                             ..SrmTransform::default()
                         };
-                        if accelerated(ppa.srm_bgr565_to_rgb565(
-                            destination,
-                            width,
-                            height,
-                            view.pixels,
-                            view.w,
-                            view.h,
-                            source_rect,
-                            destination_rect,
-                            transform,
-                        ))? {
+                        let result = if is_rgb565 {
+                            ppa.srm_rgb565_to_rgb565(
+                                destination,
+                                width,
+                                height,
+                                view.pixels,
+                                view.w,
+                                view.h,
+                                source_rect,
+                                destination_rect,
+                                transform,
+                            )
+                        } else {
+                            ppa.srm_bgr565_to_rgb565(
+                                destination,
+                                width,
+                                height,
+                                view.pixels,
+                                view.w,
+                                view.h,
+                                source_rect,
+                                destination_rect,
+                                transform,
+                            )
+                        };
+                        if accelerated(result)? {
                             stats.ppa_srm += 1;
                             return Ok(Some(start + 9));
                         }
@@ -1541,6 +1590,45 @@ fn fill_rgb565_rect(destination: &mut [u16], stride: u32, rect: Rect, color: u16
     for y in rect.y..rect.y + rect.h {
         let start = y as usize * stride as usize + rect.x as usize;
         fill_span(&mut destination[start..start + rect.w as usize], color);
+    }
+}
+
+/// Copy an RGB565 texture rect (little-endian u16, red in the high five bits)
+/// over an RGB565 rect of the same size, row by row, without channel swapping.
+fn copy_rgb565_rect(
+    pixels: &[u8],
+    texture_width: u32,
+    source: Rect,
+    destination: &mut [u16],
+    stride: u32,
+    target: Rect,
+) {
+    let w = source.w.min(target.w) as usize;
+    let h = source.h.min(target.h) as usize;
+    for row in 0..h {
+        let from = ((source.y as usize + row) * texture_width as usize + source.x as usize) * 2;
+        let to = (target.y as usize + row) * stride as usize + target.x as usize;
+        let Some(texels) = pixels.get(from..from + w * 2) else {
+            return;
+        };
+        let Some(out) = destination.get_mut(to..to + w) else {
+            return;
+        };
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: `out` holds `w` writable u16 values (2 * w bytes) in
+            // little-endian byte order matching `texels`.
+            let dst_bytes = unsafe {
+                core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), w * 2)
+            };
+            dst_bytes.copy_from_slice(texels);
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            for (pixel, texel) in out.iter_mut().zip(texels.chunks_exact(2)) {
+                *pixel = u16::from_le_bytes([texel[0], texel[1]]);
+            }
+        }
     }
 }
 

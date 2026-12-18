@@ -158,6 +158,20 @@ static void fetch_texel(const pocket_texture_view *source, uint32_t x,
     out[3] = 255;
     return;
   }
+  case POCKET_TEX_FORMAT_RGB565: {
+    if ((index + 1) * 2 > source->byte_length)
+      return;
+    uint32_t pixel = (uint32_t)source->pixels[index * 2] |
+                     ((uint32_t)source->pixels[index * 2 + 1] << 8);
+    uint32_t red = (pixel >> 11) & 0x1fu;
+    uint32_t green = (pixel >> 5) & 0x3fu;
+    uint32_t blue = pixel & 0x1fu;
+    out[0] = (uint8_t)((red << 3) | (red >> 2));
+    out[1] = (uint8_t)((green << 2) | (green >> 4));
+    out[2] = (uint8_t)((blue << 3) | (blue >> 2));
+    out[3] = 255;
+    return;
+  }
   case POCKET_TEX_FORMAT_ABGR4444: {
     if ((index + 1) * 2 > source->byte_length)
       return;
@@ -406,6 +420,7 @@ static int32_t image_texture(Build *b, int32_t handle, C3D_Tex **out, float *us,
   if (source.format != POCKET_TEX_FORMAT_RGBA8 &&
       source.format != POCKET_TEX_FORMAT_INDEXED8 &&
       source.format != POCKET_TEX_FORMAT_BGR565 &&
+      source.format != POCKET_TEX_FORMAT_RGB565 &&
       source.format != POCKET_TEX_FORMAT_ABGR4444)
     return POCKET_STATUS_UNSUPPORTED;
   if (source.byte_length < (size_t)source.width * source.height * pixel_bytes ||

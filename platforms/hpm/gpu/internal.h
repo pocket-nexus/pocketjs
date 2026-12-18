@@ -56,8 +56,8 @@ typedef struct {
   /* Non-cacheable SDRAM copy aligned to 64 bytes with row stride aligned to
    * 16 * bpp bytes (satisfies GC555 gcFEATURE_VG_16PIXELS_ALIGNED).
    * For POCKET_TEX_FORMAT_BGR565, texels are converted to standard RGB565 (R=15:11, G=10:5,
-   * B=4:0) so both VG-Lite (VG_LITE_BGR565) and PDMA (display_pixel_format_rgb565)
-   * can read the same staging buffer. */
+   * B=4:0); POCKET_TEX_FORMAT_RGB565 is copied directly. Both VG-Lite (VG_LITE_BGR565) and
+   * PDMA (display_pixel_format_rgb565) read the same staging buffer. */
   uint8_t *pixels;
   uint32_t stride_bytes;
   uint32_t pixel_alloc_bytes;

@@ -664,3 +664,143 @@ fn unscaled_bgr565_copies_match_the_software_raster_at_every_alignment() {
         }
     }
 }
+
+#[test]
+fn unscaled_rgb565_copies_match_the_software_raster_at_every_alignment() {
+    struct Offset(Vec<u8>, usize);
+    impl RenderResources for Offset {
+        fn viewport(&self) -> (f32, f32) {
+            (16.0, 4.0)
+        }
+        fn raster_revision(&self) -> u64 {
+            0
+        }
+        fn texture(&self, _: i32) -> Option<TexView<'_>> {
+            Some(TexView {
+                pixels: &self.0[self.1..self.1 + 16 * 4 * 2],
+                w: 16,
+                h: 4,
+                format: pocket_spec::tex_format::RGB565,
+                palette: None,
+                linear: false,
+            })
+        }
+        fn font_atlas(&self, _: u8) -> Option<FontView<'_>> {
+            None
+        }
+    }
+    let xy = |x: i16, y: i16| x as u16 as u32 | (y as u16 as u32) << 16;
+    for offset in 0..4 {
+        let mut storage = vec![0u8; 16 * 4 * 2 + 8];
+        for (index, texel) in storage[offset..offset + 16 * 4 * 2]
+            .chunks_exact_mut(2)
+            .enumerate()
+        {
+            let value = (index as u16).wrapping_mul(0x9e37) ^ 0x5a5a;
+            texel.copy_from_slice(&value.to_le_bytes());
+        }
+        let resources = Offset(storage, offset);
+        for x in -3i16..=3 {
+            let ops = [
+                draw_op::TEX_QUAD,
+                0,
+                xy(x, 0),
+                wh(16, 4),
+                0,
+                0,
+                1f32.to_bits(),
+                1f32.to_bits(),
+                0xffff_ffff,
+            ];
+            let mut expected = vec![0u16; 64];
+            let mut s = Surface::new(
+                bytes(&mut expected),
+                Region::new(0, 0, 16, 4),
+                32,
+                PixelFormat::Rgb565,
+            )
+            .unwrap();
+            pocket_raster::render_surface(&resources, &ops, &mut s, 1).unwrap();
+            let mut actual = vec![0u16; 64];
+            let mut s = Surface::new(
+                bytes(&mut actual),
+                Region::new(0, 0, 16, 4),
+                32,
+                PixelFormat::Rgb565,
+            )
+            .unwrap();
+            let mut device = Device::default();
+            Painter::new(config(), 64)
+                .unwrap()
+                .render(&resources, &ops, &mut s, &mut device)
+                .unwrap();
+            assert_eq!(actual, expected, "rgb565 byte offset {offset}, quad at x {x}");
+        }
+    }
+}
+
+#[test]
+fn mirrored_rgb565_dispatches_to_srm_rgb565() {
+    #[derive(Default)]
+    struct SrmProbe {
+        bgr_calls: usize,
+        rgb_calls: usize,
+    }
+    impl PpaOps for SrmProbe {
+        fn fill_rgb565(&mut self, _: &mut [u16], _: u32, _: u32, _: Rect, _: u16) -> Result<(), PpaError> {
+            Err(PpaError::Unsupported)
+        }
+        fn blend_a8_rgb565(&mut self, _: &mut [u16], _: u32, _: u32, _: &[u8], _: Rect, _: [u8; 3], _: u8) -> Result<(), PpaError> {
+            Err(PpaError::Unsupported)
+        }
+        fn srm_bgr565_to_rgb565(
+            &mut self, _: &mut [u16], _: u32, _: u32, _: &[u8], _: u32, _: u32, _: Rect, _: Rect, _: SrmTransform,
+        ) -> Result<(), PpaError> {
+            self.bgr_calls += 1;
+            Ok(())
+        }
+        fn srm_rgb565_to_rgb565(
+            &mut self, _: &mut [u16], _: u32, _: u32, _: &[u8], _: u32, _: u32, _: Rect, _: Rect, t: SrmTransform,
+        ) -> Result<(), PpaError> {
+            assert!(t.mirror_x);
+            self.rgb_calls += 1;
+            Ok(())
+        }
+    }
+    struct Tex(Vec<u8>);
+    impl RenderResources for Tex {
+        fn viewport(&self) -> (f32, f32) { (8.0, 4.0) }
+        fn raster_revision(&self) -> u64 { 0 }
+        fn texture(&self, _: i32) -> Option<TexView<'_>> {
+            Some(TexView {
+                pixels: &self.0,
+                w: 8,
+                h: 4,
+                format: pocket_spec::tex_format::RGB565,
+                palette: None,
+                linear: false,
+            })
+        }
+        fn font_atlas(&self, _: u8) -> Option<FontView<'_>> { None }
+    }
+    let resources = Tex(vec![0u8; 8 * 4 * 2]);
+    let ops = [
+        draw_op::TEX_QUAD,
+        0,
+        0,
+        wh(8, 4),
+        1f32.to_bits(),
+        0,
+        0,
+        1f32.to_bits(),
+        0xffff_ffff,
+    ];
+    let mut pixels = vec![0u16; 32];
+    let mut s = Surface::new(bytes(&mut pixels), Region::new(0, 0, 8, 4), 16, PixelFormat::Rgb565).unwrap();
+    let mut probe = SrmProbe::default();
+    let stats = Painter::new(config(), 64)
+        .unwrap()
+        .render(&resources, &ops, &mut s, &mut probe)
+        .unwrap();
+    assert_eq!((probe.bgr_calls, probe.rgb_calls, stats.ppa_srm), (0, 1, 1));
+}

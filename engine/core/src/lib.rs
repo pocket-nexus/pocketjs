@@ -94,7 +94,7 @@ pub struct Texture {
     pub format: u32,
     /// CLUT (`INDEXED8` only): exactly TEX_PALETTE_BYTES bytes (256 x RGBA8)
     /// in a 16-byte-aligned backing like `data`, so the PSP GE can point
-    /// sceGuClutLoad at it directly. None for BGR565/ABGR4444/RGBA8.
+    /// sceGuClutLoad at it directly. None for BGR565/RGB565/ABGR4444/RGBA8.
     palette: Option<Vec<u128>>,
     /// Sample with bilinear filtering (spec::img::FLAG_LINEAR). Pure sampling
     /// hint for backends — the pixel bytes are identical either way.
@@ -1163,7 +1163,9 @@ impl Ui {
         flags: u8,
     ) -> i32 {
         let bpp = match format {
-            spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2usize,
+            spec::tex_format::BGR565 | spec::tex_format::RGB565 | spec::tex_format::ABGR4444 => {
+                2usize
+            }
             spec::tex_format::RGBA8 => 4usize,
             spec::tex_format::INDEXED8 => 1usize,
             _ => return -1,
@@ -1247,7 +1249,9 @@ impl Ui {
             return self.upload_texture_flags(data, w, h, format, flags);
         }
         let bpp = match format {
-            spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2usize,
+            spec::tex_format::BGR565 | spec::tex_format::RGB565 | spec::tex_format::ABGR4444 => {
+                2usize
+            }
             spec::tex_format::RGBA8 => 4usize,
             spec::tex_format::INDEXED8 => 1usize,
             _ => return -1,
@@ -1508,7 +1512,9 @@ impl Ui {
             return false;
         };
         let bpp = match tex.format {
-            spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2usize,
+            spec::tex_format::BGR565 | spec::tex_format::RGB565 | spec::tex_format::ABGR4444 => {
+                2usize
+            }
             spec::tex_format::RGBA8 => 4usize,
             _ => return false,
         };

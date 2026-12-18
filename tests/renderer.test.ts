@@ -103,7 +103,8 @@ import {
 } from "../framework/src/deepzoom.ts";
 import { resetPack } from "../framework/src/pak.ts";
 import { ResourceImage, pending, ready, failed, type ResourceState, type TextureResource } from "../framework/src/resource.ts";
-import { encodeImageEntry, pack } from "../framework/compiler/pak.ts";
+import { encodeImageEntry, encodeSpriteEntry, pack } from "../framework/compiler/pak.ts";
+import { convert as convertEpic, EPIC_RGB565 } from "../tools/build/sifli/epic.ts";
 import {
   BTN,
   IMG_FLAG_LINEAR,
@@ -342,6 +343,57 @@ describe("pak image formats", () => {
           rgba: new Uint8Array([255, 255, 255, 254]),
         },
         TEX_FORMAT.BGR565,
+      ),
+    ).toThrow(/fully opaque/);
+  });
+
+  test("RGB565 packs opaque RGBA as little-endian R5:G6:B5 for images and sprites", () => {
+    const rgba = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+    const image = encodeImageEntry({ width: 4, height: 1, rgba }, TEX_FORMAT.RGB565);
+    expect(Array.from(image)).toEqual([
+      4,
+      0,
+      1,
+      0,
+      TEX_FORMAT.RGB565,
+      0,
+      0,
+      0,
+      0x00,
+      0xf8,
+      0xe0,
+      0x07,
+      0x1f,
+      0x00,
+      0xff,
+      0xff,
+    ]);
+
+    const sprite = encodeSpriteEntry(
+      { atlasW: 4, atlasH: 1, frameCount: 2, cols: 2, frameStep: 1, rgba },
+      TEX_FORMAT.RGB565,
+    );
+    expect(sprite[4]).toBe(TEX_FORMAT.RGB565);
+    expect(Array.from(sprite.subarray(16))).toEqual([0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0xff, 0xff]);
+
+    const baked = convertEpic({
+      width: 4,
+      height: 1,
+      format: TEX_FORMAT.RGB565,
+      flags: 0,
+      palette: null,
+      pixels: image.subarray(8),
+    });
+    expect(baked.format).toBe(EPIC_RGB565);
+    expect(Array.from(baked.payload)).toEqual([0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0xff, 0xff]);
+
+    expect(() =>
+      encodeImageEntry({ width: 1, height: 1, rgba: new Uint8Array([255, 255, 255, 254]) }, TEX_FORMAT.RGB565),
+    ).toThrow(/fully opaque/);
+    expect(() =>
+      encodeSpriteEntry(
+        { atlasW: 1, atlasH: 1, frameCount: 1, cols: 1, frameStep: 1, rgba: new Uint8Array([255, 255, 255, 254]) },
+        TEX_FORMAT.RGB565,
       ),
     ).toThrow(/fully opaque/);
   });
