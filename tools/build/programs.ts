@@ -17,6 +17,7 @@ export const PROGRAMS: readonly ProgramEntry[] = [
   { id: "ios-simulator", profile: "ios-dev", directory: "ios-simulator" },
   { id: "ipodtouch6", profile: "ipodtouch-dev", directory: "ipodtouch6" },
   { id: "ipodtouch4", profile: "ipodtouch4-dev", directory: "ipodtouch4", generic: { directory: "ipodtouch4", profile: "ipodtouch4-dev" } },
+  { id: "ipad2-ios9", profile: "ipad2-ios9-dev", directory: "ipad2-ios9" },
   { id: "psp", profile: "psp", directory: "psp", generic: { directory: "psp/runtime", profile: "psp-runtime" } },
   { id: "vita", profile: "vita", directory: "vita", generic: { directory: "vita/runtime", profile: "vita" } },
   { id: "3ds", profile: "3ds-runtime", directory: "3ds", generic: { directory: "3ds", profile: "3ds-runtime" } },
