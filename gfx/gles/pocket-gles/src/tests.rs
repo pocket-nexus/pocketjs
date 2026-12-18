@@ -110,6 +110,16 @@ fn tex_format_fixtures_expand_to_rgba_and_reject_short_input() {
         Some(vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,]),
     );
 
+    let rgb565 = [
+        0x00, 0xf8, // red
+        0xe0, 0x07, // green
+        0x1f, 0x00, // blue
+    ];
+    assert_eq!(
+        texture_rgba(view(&rgb565, 3, 1, spec::tex_format::RGB565, None)),
+        Some(vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,]),
+    );
+
     assert_eq!(
         texture_rgba(view(&[0x21, 0x43], 1, 1, spec::tex_format::ABGR4444, None)),
         Some(vec![17, 34, 51, 68]),

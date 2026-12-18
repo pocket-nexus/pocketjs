@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { BUNDLE_SECTION, decodeBundle } from "../contracts/spec/bundle.ts";
 import { defineHostConfig, defineHostTarget, type PakAssetBaker } from "../framework/src/host-config.ts";
+import { resolveTexFormatName } from "../contracts/spec/spec.ts";
 import { TEX_FORMAT } from "../framework/src/host.ts";
 import { get as pakGet, loadPack, resetPack } from "../framework/src/pak.ts";
 import type { PocketProfile } from "../framework/src/profile.ts";
@@ -47,6 +48,9 @@ describe("custom .pak asset bakers and host texture format export", () => {
     expect(TEX_FORMAT.BGR565).toBe(1);
     expect(TEX_FORMAT.ABGR4444).toBe(2);
     expect(TEX_FORMAT.INDEXED8).toBe(3);
+    expect(TEX_FORMAT.RGB565).toBe(4);
+    expect(resolveTexFormatName("rgb565")).toBe(TEX_FORMAT.RGB565);
+    expect(resolveTexFormatName("bgr565")).toBe(TEX_FORMAT.BGR565);
   });
 
   test("defineHostTarget and defineHostConfig validate assets arrays", () => {

@@ -226,7 +226,9 @@ static bool prefer_pdma_for_blit(const pocket_hpm_gpu_cmd *cmd) {
   if (!g_gpu.pdma_ok || g_gpu.policy == POCKET_HPM_GPU_POLICY_VGLITE_ONLY)
     return false;
   const hpm_gpu_texture *tex = hpm_gpu_texture_by_id(cmd->texture);
-  if (tex == NULL || tex->format != POCKET_TEX_FORMAT_BGR565 || cmd->color != 0xFFFFFFFFu ||
+  if (tex == NULL ||
+      (tex->format != POCKET_TEX_FORMAT_BGR565 && tex->format != POCKET_TEX_FORMAT_RGB565) ||
+      cmd->color != 0xFFFFFFFFu ||
       (cmd->flags &
        (POCKET_HPM_GPU_MIRROR_X | POCKET_HPM_GPU_MIRROR_Y | POCKET_HPM_GPU_SUBTEXEL_UV)) != 0u ||
       cmd->src.w != cmd->dst.w || cmd->src.h != cmd->dst.h)
@@ -433,6 +435,7 @@ static int32_t ops_register_texture(void *context, const pocket_hpm_gpu_texture 
   bool has_alpha = false;
   switch (tex->format) {
   case POCKET_TEX_FORMAT_BGR565:
+  case POCKET_TEX_FORMAT_RGB565:
     bpp = 2u;
     break;
   case POCKET_TEX_FORMAT_ABGR4444:

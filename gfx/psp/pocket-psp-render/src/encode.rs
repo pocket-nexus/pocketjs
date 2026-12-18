@@ -130,14 +130,23 @@ impl Encoder {
             return Ok(Some(*binding));
         }
         let palette = view.palette.unwrap_or(&[]);
-        let (pixels, buffer_width, bytes) = ge_texture_storage(
-            &mut self.pool,
-            view.pixels,
-            view.w,
-            view.h,
-            pixel_bytes,
-            zero_copy,
-        );
+        let (pixels, buffer_width, bytes, format) = if view.format == spec::tex_format::RGB565 {
+            // PSP GE Psm5650 is BGR565 (R in bits 0..4), so RGB565 textures
+            // convert into FramePool storage and bind as BGR565.
+            let (pixels, buffer_width, bytes) =
+                ge_rgb565_to_bgr565_storage(&mut self.pool, view.pixels, view.w, view.h);
+            (pixels, buffer_width, bytes, spec::tex_format::BGR565)
+        } else {
+            let (pixels, buffer_width, bytes) = ge_texture_storage(
+                &mut self.pool,
+                view.pixels,
+                view.w,
+                view.h,
+                pixel_bytes,
+                zero_copy,
+            );
+            (pixels, buffer_width, bytes, view.format)
+        };
         let clut = if palette.is_empty() {
             core::ptr::null()
         } else {
@@ -151,7 +160,7 @@ impl Encoder {
             width: view.w,
             height: view.h,
             buffer_width,
-            format: view.format,
+            format,
             linear: view.linear,
         };
         // Keep the optimized immutable-RAM path: a stable handle/revision is
@@ -483,6 +492,38 @@ unsafe fn ge_texture_storage(
     }
     (pointer, 16 / pixel_bytes, size)
 }
+// Convert tightly-packed LE RGB565 texels into GE Psm5650 (LE BGR565) inside
+// the retained FramePool, padding rows shorter than 16 bytes for the GE pitch
+// rule.
+unsafe fn ge_rgb565_to_bgr565_storage(
+    pool: &mut FramePool,
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+) -> (*const u8, u32, usize) {
+    let row_bytes = (width * 2) as usize;
+    let stride = row_bytes.max(16);
+    let size = stride * height as usize;
+    let pointer = pool.alloc(size);
+    if stride > row_bytes {
+        core::ptr::write_bytes(pointer, 0, size);
+    }
+    for y in 0..height as usize {
+        let src_row = &bytes[y * row_bytes..(y + 1) * row_bytes];
+        let dst_row = core::slice::from_raw_parts_mut(pointer.add(y * stride), row_bytes);
+        for (dst, src) in dst_row
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(src_row.as_chunks::<2>().0)
+        {
+            let v = u16::from_le_bytes([src[0], src[1]]);
+            let swapped = (v << 11) | (v & 0x07e0) | (v >> 11);
+            *dst = swapped.to_le_bytes();
+        }
+    }
+    (pointer, (stride / 2) as u32, size)
+}
 fn xy(word: u32) -> (i16, i16) {
     let (x, y) = pocket_render::xy(word);
     (x as i16, y as i16)
@@ -513,7 +554,7 @@ fn validate_texture(view: TexView<'_>) -> Result<(), RenderError> {
         return Err(RenderError::Unsupported);
     }
     let bpp = match view.format {
-        spec::tex_format::BGR565 | spec::tex_format::ABGR4444 => 2,
+        spec::tex_format::BGR565 | spec::tex_format::RGB565 | spec::tex_format::ABGR4444 => 2,
         spec::tex_format::RGBA8 => 4,
         spec::tex_format::INDEXED8 => 1,
         _ => return Err(RenderError::Unsupported),

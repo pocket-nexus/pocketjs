@@ -170,13 +170,16 @@ impl Textures {
     /// Whether every texel of `handle` is opaque. A texture of another format
     /// than RGB565 is known to be from its registration on.
     pub fn opaque(&self, res: &dyn RenderResources, handle: i32) -> bool {
-        res.texture(handle)
-            .is_some_and(|view| view.format == spec::tex_format::BGR565)
-            || res.texture_revision(handle).is_some_and(|revision| {
-                self.cache
-                    .get(TextureKey { handle, revision })
-                    .is_some_and(|entry| entry.opaque)
-            })
+        res.texture(handle).is_some_and(|view| {
+            matches!(
+                view.format,
+                spec::tex_format::BGR565 | spec::tex_format::RGB565
+            )
+        }) || res.texture_revision(handle).is_some_and(|revision| {
+            self.cache
+                .get(TextureKey { handle, revision })
+                .is_some_and(|entry| entry.opaque)
+        })
     }
 
     /// True when every texel is white RGB or, under nearest sampling, fully
@@ -217,7 +220,10 @@ fn remember(memo: &mut Vec<TextureKey>, key: TextureKey) {
 
 fn portable_layout(view: &TexView<'_>) -> bool {
     match view.format {
-        spec::tex_format::BGR565 | spec::tex_format::ABGR4444 | spec::tex_format::RGBA8 => true,
+        spec::tex_format::BGR565
+        | spec::tex_format::RGB565
+        | spec::tex_format::ABGR4444
+        | spec::tex_format::RGBA8 => true,
         spec::tex_format::INDEXED8 => view.palette.is_some(),
         _ => false,
     }

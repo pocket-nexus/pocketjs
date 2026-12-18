@@ -94,6 +94,7 @@ impl RenderResources for Resources {
             1 => (&self.rgba, tex_format::RGBA8, true),
             2 => (&self.rgb565, tex_format::BGR565, false),
             3 => (&self.rgba4444, tex_format::ABGR4444, false),
+            4 => (&self.rgb565, tex_format::RGB565, false),
             _ => return None,
         };
         Some(TexView {
@@ -207,6 +208,7 @@ fn workloads() -> Vec<(&'static str, Vec<u32>)> {
         ("tex_quad 8888 1:1", 0, 0xffff_ffff),
         ("tex_quad 8888 1:1 modulated", 0, 0xc0ff_ffff),
         ("tex_quad 5650 1:1", 2, 0xffff_ffff),
+        ("tex_quad rgb565 1:1", 4, 0xffff_ffff),
         ("tex_quad 4444 1:1", 3, 0xffff_ffff),
     ] {
         let mut words = Vec::new();
@@ -227,6 +229,7 @@ fn workloads() -> Vec<(&'static str, Vec<u32>)> {
         ("tex_tri 8888 rotated", 0),
         ("tex_tri 8888 rotated linear", 1),
         ("tex_tri 5650 rotated", 2),
+        ("tex_tri rgb565 rotated", 4),
     ] {
         let mut words = Vec::new();
         background(&mut words);

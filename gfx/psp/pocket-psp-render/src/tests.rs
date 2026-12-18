@@ -538,6 +538,84 @@ fn narrow_texture_rows_use_retained_hardware_pitch_including_zero_copy() {
     }
 }
 #[test]
+fn rgb565_textures_convert_to_ge_bgr565_in_frame_pool() {
+    #[repr(align(16))]
+    struct AlignedTex {
+        pixels: [u8; 32],
+        width: u32,
+    }
+    impl RenderResources for AlignedTex {
+        fn viewport(&self) -> (f32, f32) {
+            (480.0, 272.0)
+        }
+        fn raster_revision(&self) -> u64 {
+            1
+        }
+        fn texture_revision(&self, _: i32) -> Option<u64> {
+            Some(1)
+        }
+        fn texture(&self, _: i32) -> Option<TexView<'_>> {
+            Some(TexView {
+                pixels: &self.pixels[..(self.width * 2 * 2) as usize],
+                w: self.width,
+                h: 2,
+                format: pocket_spec::tex_format::RGB565,
+                palette: None,
+                linear: false,
+            })
+        }
+        fn font_atlas(&self, _: u8) -> Option<FontView<'_>> {
+            None
+        }
+    }
+    // LE RGB565: red (0xf800) -> LE BGR565 0x001f; blue (0x001f) -> 0xf800; green (0x07e0) -> 0x07e0.
+    let src_words = [0xf800u16, 0x07e0, 0x001f, 0x1234, 0xf800, 0x07e0, 0x001f, 0xabcd];
+    let dst_words = [0x001fu16, 0x07e0, 0xf800, 0xa222, 0x001f, 0x07e0, 0xf800, 0x6bd5];
+    for width in [2u32, 8] {
+        for zero_copy in [false, true] {
+            let (mut renderer, state) = create();
+            let mut resources = AlignedTex {
+                pixels: [0; 32],
+                width,
+            };
+            let row_px = width as usize;
+            for i in 0..row_px * 2 {
+                let w = src_words[i % src_words.len()];
+                resources.pixels[i * 2..i * 2 + 2].copy_from_slice(&w.to_le_bytes());
+            }
+            let words = list(texture());
+            let mut frame = FrameInput::new(
+                &words,
+                &resources,
+                &[],
+                Target::DeviceOwned(renderer.target()),
+            );
+            let submission = if zero_copy {
+                unsafe { renderer.render_zero_copy(&mut frame) }.unwrap()
+            } else {
+                renderer.render(&mut frame).unwrap()
+            };
+            let binding = state.borrow().textures[0];
+            assert_eq!(binding.format, pocket_spec::tex_format::BGR565);
+            assert_ne!(binding.pixels, resources.pixels.as_ptr());
+            assert_eq!(binding.buffer_width, 8);
+            assert_eq!(binding.bytes, 32);
+            let out = unsafe { core::slice::from_raw_parts(binding.pixels, binding.bytes) };
+            for y in 0..2 {
+                for x in 0..row_px {
+                    let expected = dst_words[(y * row_px + x) % dst_words.len()].to_le_bytes();
+                    assert_eq!(&out[y * 16 + x * 2..y * 16 + x * 2 + 2], &expected);
+                }
+                if width < 8 {
+                    assert!(out[y * 16 + row_px * 2..(y + 1) * 16].iter().all(|&b| b == 0));
+                }
+            }
+            renderer.wait(&submission).unwrap();
+            renderer.retire(submission);
+        }
+    }
+}
+#[test]
 fn font_revisions_preserve_pinned_pages_and_cpu_fallback_handles_pressure() {
     let state = Rc::new(RefCell::new(State::default()));
     let mut device = Mock(state.clone());

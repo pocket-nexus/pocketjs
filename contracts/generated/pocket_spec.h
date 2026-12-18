@@ -46,6 +46,7 @@
 #define POCKET_TEX_FORMAT_BGR565 1U
 #define POCKET_TEX_FORMAT_ABGR4444 2U
 #define POCKET_TEX_FORMAT_INDEXED8 3U
+#define POCKET_TEX_FORMAT_RGB565 4U
 
 /* Portable operation numbers (contracts/spec/ui-ops.ts): what a program's
  * operation provider serves and pocket_runtime_op dispatches. */

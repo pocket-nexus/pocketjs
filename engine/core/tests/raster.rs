@@ -614,6 +614,33 @@ fn bgr565_textures_decode_into_native_rgb565() {
 }
 
 #[test]
+fn rgb565_textures_copy_and_update_into_native_rgb565() {
+    let mut ui = Ui::new();
+    ui.set_viewport(2.0, 1.0);
+    // RGB565 is R5:G6:B5: 0xf800 is red and 0x001f is blue.
+    let handle = ui.upload_texture(&[0x00, 0xf8, 0x1f, 0x00], 2, 1, spec::tex_format::RGB565);
+    assert!(handle >= 0);
+    let words = [
+        draw_op::TEX_QUAD,
+        handle as u32,
+        xy_word(0, 0),
+        wh_word(2, 1),
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+        1.0f32.to_bits(),
+        1.0f32.to_bits(),
+        0xffff_ffff,
+    ];
+    let mut fb = vec![0u16; 2];
+    render_scaled_rgb565(&ui, &words, &mut fb, 1);
+    assert_eq!(fb, [pack_rgb565(255, 0, 0), pack_rgb565(0, 0, 255)]);
+
+    assert!(ui.update_texture_rect(handle, 1, 0, 1, 1, &0x07e0u16.to_le_bytes()));
+    render_scaled_rgb565(&ui, &words, &mut fb, 1);
+    assert_eq!(fb, [pack_rgb565(255, 0, 0), pack_rgb565(0, 255, 0)]);
+}
+
+#[test]
 fn custom_viewport_controls_framebuffer_dimensions() {
     let mut ui = Ui::new();
     ui.set_viewport(7.0, 5.0);

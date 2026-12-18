@@ -92,6 +92,31 @@ impl TestResources {
         );
     }
 
+    fn insert_rgb565(&mut self, handle: i32, w: u32, h: u32) {
+        let mut pixels = Vec::with_capacity((w * h * 2) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let r5 = ((x * 5 + 3) & 31) as u16;
+                let g6 = ((y * 7 + 1) & 63) as u16;
+                let b5 = (((x + y) * 3) & 31) as u16;
+                // PocketJS RGB565: R in high 5, G in mid 6, B in low 5.
+                let word = (r5 << 11) | (g6 << 5) | b5;
+                pixels.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        self.textures.insert(
+            handle,
+            TestTexture {
+                format: tex_format::RGB565,
+                width: w,
+                height: h,
+                pixels,
+                palette: None,
+                linear: false,
+            },
+        );
+    }
+
     fn insert_coverage_disc(&mut self, handle: i32, dim: u32) {
         let mut pixels = Vec::with_capacity((dim * dim * 4) as usize);
         let center = dim as f32 * 0.5;
@@ -208,6 +233,18 @@ fn sample_stored(tex: &StoredTex, sx: u32, sy: u32) -> (u8, u8, u8, u8) {
             let r5 = (w & 0x1f) as u8;
             let g6 = ((w >> 5) & 0x3f) as u8;
             let b5 = ((w >> 11) & 0x1f) as u8;
+            (
+                (r5 << 3) | (r5 >> 2),
+                (g6 << 2) | (g6 >> 4),
+                (b5 << 3) | (b5 >> 2),
+                255,
+            )
+        }
+        tex_format::RGB565 => {
+            let w = u16::from_le_bytes([tex.pixels[idx * 2], tex.pixels[idx * 2 + 1]]);
+            let r5 = ((w >> 11) & 0x1f) as u8;
+            let g6 = ((w >> 5) & 0x3f) as u8;
+            let b5 = (w & 0x1f) as u8;
             (
                 (r5 << 3) | (r5 >> 2),
                 (g6 << 2) | (g6 >> 4),
@@ -561,6 +598,7 @@ fn parity_fills_gradients_glyphs_blits_and_deferred_ownership() {
     let mut res = TestResources::new(64, 48);
     res.insert_bgr565(1, 16, 16);
     res.insert_rgba8888(2, 16, 16, false);
+    res.insert_rgb565(3, 16, 16);
 
     // DrawList: opaque bg rect, clipped translucent linear gradient, alpha rect,
     // glyph run (unaligned width 13 -> tests 16-byte stride align), RGB565 & RGBA8888 blits.
@@ -591,10 +629,20 @@ fn parity_fills_gradients_glyphs_blits_and_deferred_ownership() {
         0xffff_cc44,
         pack_xy(2, 2),
         1,
-        // RGB565 blit
+        // BGR565 blit
         draw_op::TEX_QUAD,
         1,
         pack_xy(40, 4),
+        pack_wh(16, 16),
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+        1.0f32.to_bits(),
+        1.0f32.to_bits(),
+        0xffff_ffff,
+        // RGB565 blit
+        draw_op::TEX_QUAD,
+        3,
+        pack_xy(44, 24),
         pack_wh(16, 16),
         0.0f32.to_bits(),
         0.0f32.to_bits(),
@@ -639,7 +687,7 @@ fn parity_fills_gradients_glyphs_blits_and_deferred_ownership() {
     assert_eq!(stats.gpu_fills, 2);
     assert_eq!(stats.gpu_gradients, 1);
     assert_eq!(stats.gpu_blends, 1);
-    assert_eq!(stats.gpu_copies, 2);
+    assert_eq!(stats.gpu_copies, 3);
     assert_eq!(stats.software_ops, 0);
 
     let mut reference = vec![0u16; 64 * 48];

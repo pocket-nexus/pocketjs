@@ -56,6 +56,7 @@ pub struct PpaOpsV1 {
     pub blend: Option<PpaBlendFn>,
     pub srm: Option<PpaSrmFn>,
     pub buffer_alignment: Option<PpaAlignmentFn>,
+    pub srm_rgb565: Option<PpaSrmFn>,
 }
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -167,6 +168,46 @@ impl PpaOps for PpaOpsV1 {
             )
         })
     }
+    fn srm_rgb565_to_rgb565(
+        &mut self,
+        d: &mut [u16],
+        w: u32,
+        h: u32,
+        s: &[u8],
+        sw: u32,
+        sh: u32,
+        sr: Rect,
+        dr: Rect,
+        t: SrmTransform,
+    ) -> Result<(), PpaError> {
+        let Some(call) = self.srm_rgb565 else {
+            return Err(PpaError::Unsupported);
+        };
+        let rotation = match t.rotation {
+            QuarterTurn::None => 0,
+            QuarterTurn::Ccw90 => 1,
+            QuarterTurn::Ccw180 => 2,
+            QuarterTurn::Ccw270 => 3,
+        };
+        status(unsafe {
+            call(
+                self.context,
+                d.as_mut_ptr(),
+                d.len(),
+                w,
+                h,
+                s.as_ptr(),
+                s.len(),
+                sw,
+                sh,
+                rectangle(sr),
+                rectangle(dr),
+                rotation,
+                t.mirror_x,
+                t.mirror_y,
+            )
+        })
+    }
     fn buffer_alignment(&self) -> usize {
         self.buffer_alignment
             .map_or(1, |call| unsafe { call(self.context) })
@@ -223,12 +264,40 @@ unsafe fn full_prefix<T: Copy>(pointer: *const T) -> Option<T> {
     }
     Some(unsafe { pointer.read_unaligned() })
 }
+unsafe fn read_ops(pointer: *const PpaOpsV1) -> Option<PpaOpsV1> {
+    if pointer.is_null() {
+        return None;
+    }
+    let size = unsafe { pointer.cast::<usize>().read_unaligned() };
+    let base_size = core::mem::offset_of!(PpaOpsV1, srm_rgb565);
+    if size < base_size || size > isize::MAX as usize {
+        return None;
+    }
+    let mut ops = PpaOpsV1 {
+        struct_size: size,
+        context: ptr::null_mut(),
+        fill: None,
+        blend: None,
+        srm: None,
+        buffer_alignment: None,
+        srm_rgb565: None,
+    };
+    let copy_len = size.min(size_of::<PpaOpsV1>());
+    unsafe {
+        ptr::copy_nonoverlapping(
+            pointer.cast::<u8>(),
+            (&mut ops as *mut PpaOpsV1).cast::<u8>(),
+            copy_len,
+        );
+    }
+    Some(ops)
+}
 #[no_mangle]
 pub unsafe extern "C" fn pocket_render_esp_ppa_create(
     config: *const PpaConfig,
     ops: *const PpaOpsV1,
 ) -> *mut NativePpaRenderer {
-    let (Some(config), Some(ops)) = (unsafe { full_prefix(config) }, unsafe { full_prefix(ops) })
+    let (Some(config), Some(ops)) = (unsafe { full_prefix(config) }, unsafe { read_ops(ops) })
     else {
         return ptr::null_mut();
     };
@@ -452,6 +521,7 @@ mod tests {
                 blend: None,
                 srm: None,
                 buffer_alignment: None,
+                srm_rgb565: None,
             };
             let mut config = config();
             config.struct_size = size_of::<usize>();
@@ -459,6 +529,11 @@ mod tests {
             config.struct_size = size_of::<PpaConfig>();
             ops.struct_size = size_of::<usize>();
             assert!(pocket_render_esp_ppa_create(&config, &ops).is_null());
+            // Older hosts omit the trailing optional srm_rgb565 callback.
+            ops.struct_size = core::mem::offset_of!(PpaOpsV1, srm_rgb565);
+            let legacy = pocket_render_esp_ppa_create(&config, &ops);
+            assert!(!legacy.is_null());
+            pocket_render_esp_ppa_destroy(legacy);
             ops.struct_size = size_of::<PpaOpsV1>();
             let p = pocket_render_esp_ppa_create(&config, &ops);
             assert!(!p.is_null());
@@ -493,6 +568,7 @@ mod tests {
                 blend: None,
                 srm: None,
                 buffer_alignment: None,
+                srm_rgb565: None,
             };
             let p = pocket_render_esp_ppa_create(&config(), &ops);
             state.renderer = p;
@@ -568,6 +644,7 @@ mod tests {
                 blend: None,
                 srm: None,
                 buffer_alignment: None,
+                srm_rgb565: None,
             };
             let p = pocket_render_esp_ppa_create(&config(), &ops);
             let region = PocketRect {

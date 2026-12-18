@@ -184,6 +184,10 @@ static bool source_from_texture(const epic_texture *texture, vg_lite_buffer_t *s
       format = VG_LITE_RGB565;
       bytes_per_pixel = 2;
       break;
+    case POCKET_TEX_FORMAT_RGB565:
+      format = VG_LITE_BGR565;
+      bytes_per_pixel = 2;
+      break;
     case POCKET_TEX_FORMAT_ABGR4444:
       format = VG_LITE_RGBA4444;
       bytes_per_pixel = 2;

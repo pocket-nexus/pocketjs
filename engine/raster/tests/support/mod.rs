@@ -97,8 +97,8 @@ impl RenderResources for Fixture {
 }
 
 /// Handles `VALID_TEXTURES..` are degenerate views every routine skips.
-const VALID_TEXTURES: i32 = 20;
-const TEXTURES: i32 = 24;
+const VALID_TEXTURES: i32 = 24;
+const TEXTURES: i32 = 28;
 const FONTS: u32 = 3;
 
 pub fn fixture(seed: u64, width: i32, height: i32) -> Fixture {
@@ -166,6 +166,10 @@ pub fn fixture(seed: u64, width: i32, height: i32) -> Fixture {
     texture(&mut rng, 6, 7, tex_format::INDEXED8, true, true);
     texture(&mut rng, 10, 3, tex_format::BGR565, false, false);
     texture(&mut rng, 3, 10, tex_format::ABGR4444, false, false);
+    texture(&mut rng, 7, 4, tex_format::RGB565, false, false);
+    texture(&mut rng, 16, 16, tex_format::RGB565, true, false);
+    texture(&mut rng, 32, 32, tex_format::RGB565, false, false);
+    texture(&mut rng, 12, 5, tex_format::RGB565, true, false);
     assert_eq!(textures.len() as i32, VALID_TEXTURES);
     // Degenerate views: an unknown format and T8 without its palette. (A
     // view without texels panics in the nearest clamp, in the oracle too.)

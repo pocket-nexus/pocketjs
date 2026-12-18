@@ -10,12 +10,12 @@
 // IMG entry layout (PocketJS addition — the container itself is unchanged):
 //   off 0  u16  width   (texture dims; pow2, <= TEX_MAX_DIM)
 //   off 2  u16  height
-//   off 4  u8   format  (spec.ts TEX_FORMAT: 0 = RGBA8, 1 = BGR565, 2 = ABGR4444, 3 = INDEXED8)
+//   off 4  u8   format  (spec.ts TEX_FORMAT: 0 = RGBA8, 1 = BGR565, 2 = ABGR4444, 3 = INDEXED8, 4 = RGB565)
 //   off 5  u8   flags   (IMG_FLAG_*)
 //   off 6  u16  reserved (0)
 //   off 8  ...  raw pixel rows (RGBA8: RGBA bytes == ABGR u32 LE; BGR565: u16 LE
-//               B5:G6:R5; ABGR4444: u16 LE A4:B4:G4:R4; INDEXED8: 256 RGBA8 palette
-//               entries, then one index byte per pixel)
+//               B5:G6:R5; RGB565: u16 LE R5:G6:B5; ABGR4444: u16 LE A4:B4:G4:R4;
+//               INDEXED8: 256 RGBA8 palette entries, then one index byte per pixel)
 //
 // Also here: a minimal PNG decoder (8-bit RGB/RGBA/gray, non-interlaced —
 // zlib via node:zlib inflateSync) for baking demo images. Palette/16-bit/
@@ -177,12 +177,22 @@ export function encodeImageEntry(
   } else if (format === TEX_FORMAT.BGR565) {
     for (let i = 0, n = w * h; i < n; i++) {
       if (rgba[i * 4 + 3] !== 255) {
-        throw new Error("pak image: BGR565 (rgb565) requires fully opaque pixels");
+        throw new Error("pak image: BGR565 (bgr565) requires fully opaque pixels");
       }
       const r = rgba[i * 4] >> 3;
       const g = rgba[i * 4 + 1] >> 2;
       const b = rgba[i * 4 + 2] >> 3;
       dv.setUint16(8 + i * 2, (b << 11) | (g << 5) | r, true);
+    }
+  } else if (format === TEX_FORMAT.RGB565) {
+    for (let i = 0, n = w * h; i < n; i++) {
+      if (rgba[i * 4 + 3] !== 255) {
+        throw new Error("pak image: RGB565 (rgb565) requires fully opaque pixels");
+      }
+      const r = rgba[i * 4] >> 3;
+      const g = rgba[i * 4 + 1] >> 2;
+      const b = rgba[i * 4 + 2] >> 3;
+      dv.setUint16(8 + i * 2, (r << 11) | (g << 5) | b, true);
     }
   } else if (format === TEX_FORMAT.ABGR4444) {
     for (let i = 0, n = w * h; i < n; i++) {
@@ -236,8 +246,13 @@ export function encodeSpriteEntry(a: SpriteAtlas, format: number = TEX_FORMAT.RG
   if (!pow2(w) || !pow2(h) || w > TEX_MAX_DIM || h > TEX_MAX_DIM) {
     throw new Error(`pak sprite: atlas dims must be pow2 <= ${TEX_MAX_DIM}, got ${w}x${h}`);
   }
-  if (format !== TEX_FORMAT.RGBA8 && format !== TEX_FORMAT.ABGR4444 && format !== TEX_FORMAT.BGR565) {
-    throw new Error(`pak sprite: unsupported format ${format} (expected RGBA8, ABGR4444, or BGR565)`);
+  if (
+    format !== TEX_FORMAT.RGBA8 &&
+    format !== TEX_FORMAT.ABGR4444 &&
+    format !== TEX_FORMAT.BGR565 &&
+    format !== TEX_FORMAT.RGB565
+  ) {
+    throw new Error(`pak sprite: unsupported format ${format} (expected RGBA8, ABGR4444, BGR565, or RGB565)`);
   }
   if (rgba.length !== w * h * 4) throw new Error("pak sprite: rgba length mismatch");
   if (a.frameCount < 1 || a.cols < 1 || a.frameStep < 1) {
@@ -275,15 +290,25 @@ export function encodeSpriteEntry(a: SpriteAtlas, format: number = TEX_FORMAT.RG
       const av = rgba[i * 4 + 3] >> 4;
       dv.setUint16(16 + i * 2, (av << 12) | (b << 8) | (g << 4) | r, true);
     }
-  } else {
+  } else if (format === TEX_FORMAT.BGR565) {
     for (let i = 0, n = w * h; i < n; i++) {
       if (rgba[i * 4 + 3] !== 255) {
-        throw new Error("pak sprite: BGR565 (rgb565) requires fully opaque pixels");
+        throw new Error("pak sprite: BGR565 (bgr565) requires fully opaque pixels");
       }
       const r = rgba[i * 4] >> 3;
       const g = rgba[i * 4 + 1] >> 2;
       const b = rgba[i * 4 + 2] >> 3;
       dv.setUint16(16 + i * 2, (b << 11) | (g << 5) | r, true);
+    }
+  } else {
+    for (let i = 0, n = w * h; i < n; i++) {
+      if (rgba[i * 4 + 3] !== 255) {
+        throw new Error("pak sprite: RGB565 (rgb565) requires fully opaque pixels");
+      }
+      const r = rgba[i * 4] >> 3;
+      const g = rgba[i * 4 + 1] >> 2;
+      const b = rgba[i * 4 + 2] >> 3;
+      dv.setUint16(16 + i * 2, (r << 11) | (g << 5) | b, true);
     }
   }
   return out;

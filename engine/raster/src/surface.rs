@@ -427,7 +427,7 @@ impl<R: RenderResources + ?Sized> RenderResources for OperationResources<'_, R> 
 fn validate_texture(view: &TexView<'_>) -> Result<bool, RenderError> {
     let bpp = match view.format {
         tex_format::RGBA8 => 4,
-        tex_format::BGR565 | tex_format::ABGR4444 => 2,
+        tex_format::BGR565 | tex_format::RGB565 | tex_format::ABGR4444 => 2,
         tex_format::INDEXED8 => 1,
         // The legacy sampler skips unknown formats.
         _ => return Ok(false),

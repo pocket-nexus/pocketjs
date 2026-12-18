@@ -173,9 +173,11 @@ next guest turn.
 
 **Textures reach hardware through registrations.** If a program provides
 an `.epic` table, the first blit of a texture revision computes a source
-digest to find a native copy. Without a match, VG Lite can register portable
-bytes. On SF32LB57, `POCKETJS_EPIC_BGR565` converts a portable BGR565
-texture to a 64-byte aligned RGB565 copy in the PocketJS heap. Each live
+digest to find a native copy. Without a match, portable `RGB565` textures
+register as `EPIC_RGB565` without channel conversion when 64-byte aligned, and
+VG Lite can register all portable layouts. On SF32LB57, `POCKETJS_EPIC_BGR565`
+converts a portable `BGR565` texture (or copies an unaligned portable `RGB565`
+texture) to a 64-byte aligned RGB565 copy in the PocketJS heap. Each live
 copy uses two bytes per pixel. An unsupported layout or allocation failure
 leaves the texture on the CPU. The cache keys registrations by handle and
 revision and releases old revisions after their last submission completes.

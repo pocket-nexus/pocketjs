@@ -310,7 +310,7 @@ static int32_t caps(void *context, pocket_epic_caps *out) {
   *out = (pocket_epic_caps){
       .struct_size = sizeof(*out),
       .flags = POCKET_EPIC_FILL_OPAQUE | POCKET_EPIC_FILL_ALPHA | POCKET_EPIC_GRADIENT |
-               POCKET_EPIC_A8_BLEND | POCKET_EPIC_BLIT,
+               POCKET_EPIC_A8_BLEND | POCKET_EPIC_BLIT | POCKET_EPIC_PORTABLE_TEXTURES,
       .coordinate_limit = EPIC_COORD_MAX,
       .mask_bytes = MASK_BYTES,
       .tile_pixels = TILE_PIXELS,
@@ -563,7 +563,11 @@ static size_t bytes_per_pixel(uint32_t kind, uint32_t format, bool *palette) {
       return 0;
     }
   }
-  if (kind != POCKET_EPIC_TEXTURE_PORTABLE || !g_epic.vglite)
+  if (kind != POCKET_EPIC_TEXTURE_PORTABLE)
+    return 0;
+  if (format == POCKET_TEX_FORMAT_RGB565)
+    return 2;
+  if (!g_epic.vglite)
     return 0;
   switch (format) {
   case POCKET_TEX_FORMAT_BGR565:
@@ -610,16 +614,20 @@ static int32_t register_texture(void *context, const pocket_epic_texture *textur
       texture->height > UINT16_MAX)
     return POCKET_STATUS_INVALID;
   bytes = bytes_per_pixel(texture->kind, texture->format, &palette);
+  const bool portable_rgb565 = texture->kind == POCKET_EPIC_TEXTURE_PORTABLE &&
+                               texture->format == POCKET_TEX_FORMAT_RGB565;
   bool convert = false;
+  bool stage_copy = false;
 #ifdef POCKETJS_EPIC_BGR565
   convert = texture->kind == POCKET_EPIC_TEXTURE_PORTABLE &&
             texture->format == POCKET_TEX_FORMAT_BGR565 && !epic->vglite;
   if (convert)
     bytes = 2;
+  stage_copy = portable_rgb565 && !epic->vglite && ((uintptr_t)texture->pixels & 63u) != 0;
 #endif
   required = (uint64_t)texture->width * texture->height * bytes;
   /* The engines read memory, not the CPU cache, from 64-byte aligned rows. */
-  if (bytes == 0 || (!convert && ((uintptr_t)texture->pixels & 63u) != 0) ||
+  if (bytes == 0 || (!convert && !stage_copy && ((uintptr_t)texture->pixels & 63u) != 0) ||
       (palette && (texture->palette == NULL || ((uintptr_t)texture->palette & 3u) != 0)))
     return POCKET_STATUS_UNSUPPORTED;
   if (required > texture->pixel_bytes)
@@ -630,11 +638,14 @@ static int32_t register_texture(void *context, const pocket_epic_texture *textur
       continue;
     const uint8_t *pixels = texture->pixels;
 #ifdef POCKETJS_EPIC_BGR565
-    if (convert) {
+    if (convert || stage_copy) {
       uint16_t *copy = pocket_host_alloc((size_t)required, 64);
       if (!copy)
         return POCKET_STATUS_UNSUPPORTED;
-      convert_bgr565(copy, pixels, (size_t)required / 2);
+      if (convert)
+        convert_bgr565(copy, pixels, (size_t)required / 2);
+      else
+        memcpy(copy, pixels, (size_t)required);
       epic->copies[index] = copy;
       pixels = (const uint8_t *)copy;
     }
@@ -643,10 +654,11 @@ static int32_t register_texture(void *context, const pocket_epic_texture *textur
     mpu_dcache_clean((void *)pixels, (uint32_t)required);
     if (palette)
       mpu_dcache_clean((void *)texture->palette, EPIC_PALETTE_BYTES);
+    const bool native_rgb565 = convert || portable_rgb565;
     *slot = (epic_texture){
         .used = true,
-        .kind = convert ? POCKET_EPIC_TEXTURE_NATIVE : texture->kind,
-        .format = convert ? POCKET_EPIC_RGB565 : texture->format,
+        .kind = native_rgb565 ? POCKET_EPIC_TEXTURE_NATIVE : texture->kind,
+        .format = native_rgb565 ? POCKET_EPIC_RGB565 : texture->format,
         .pixels = pixels,
         .pixel_bytes = (size_t)required,
         .palette = palette ? texture->palette : NULL,

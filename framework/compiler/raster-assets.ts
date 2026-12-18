@@ -61,7 +61,7 @@ export interface RasterInputs {
   optional(path: string): void;
 }
 
-/** One `images.json` entry: `format` selects `"rgba8" | "rgba4" | "rgb565" | "indexed8"`
+/** One `images.json` entry: `format` selects `"rgba8" | "rgba4" | "rgb565" | "bgr565" | "indexed8"`
  *  (default `"rgba8"`), `linear` requests bilinear sampling (IMG_FLAG_LINEAR). */
 export interface ImageMeta {
   linear?: boolean;
@@ -75,7 +75,7 @@ export function readImageManifest(path: string, inputs: RasterInputs): Record<st
   const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, ImageMeta & Record<string, unknown>>;
   for (const [name, entry] of Object.entries(manifest)) {
     if (entry && Object.hasOwn(entry, "psm")) {
-      throw new Error(`images.json (${name}): "psm" has been replaced by "format" ("rgba8" | "rgba4" | "rgb565" | "indexed8")`);
+      throw new Error(`images.json (${name}): "psm" has been replaced by "format" ("rgba8" | "rgba4" | "rgb565" | "bgr565" | "indexed8")`);
     }
     resolveTexFormatName(entry?.format, `images.json (${name})`);
   }

@@ -475,7 +475,7 @@ interface SpriteMeta {
   rows: number;
   frames: number;
   step: number;
-  /** `"rgba8"` (default), `"rgba4"` (16-bit translucent), or `"rgb565"` (16-bit opaque). */
+  /** `"rgba8"` (default), `"rgba4"` (16-bit translucent), `"rgb565"`, or `"bgr565"` (16-bit opaque). */
   format?: Exclude<TexFormatName, "indexed8">;
 }
 const spriteManifestPath = join(appDir, "sprites.json");
@@ -485,7 +485,7 @@ const spriteMeta: Record<string, SpriteMeta> = existsSync(spriteManifestPath)
   : {};
 for (const [name, entry] of Object.entries(spriteMeta as Record<string, SpriteMeta & Record<string, unknown>>)) {
   if (entry && Object.hasOwn(entry, "psm")) {
-    throw new Error(`sprites.json (${name}): "psm" has been replaced by "format" ("rgba8" | "rgba4" | "rgb565")`);
+    throw new Error(`sprites.json (${name}): "psm" has been replaced by "format" ("rgba8" | "rgba4" | "rgb565" | "bgr565")`);
   }
   if ((entry?.format as string | undefined) === "indexed8") {
     throw new Error(`sprites.json (${name}): sprite atlases do not support "indexed8"`);
@@ -495,7 +495,7 @@ for (const [name, entry] of Object.entries(spriteMeta as Record<string, SpriteMe
 // Optional per-app static-image meta: <appDir>/images.json maps an asset
 // name to { linear?, format? }. `linear` bakes IMG_FLAG_LINEAR so the core
 // samples it bilinearly (rotated or scaled art); `format` selects `"rgba8"`,
-// `"rgba4"`, `"rgb565"`, or `"indexed8"`. Absent file or name = `"rgba8"`, nearest sampling.
+// `"rgba4"`, `"rgb565"`, `"bgr565"`, or `"indexed8"`. Absent file or name = `"rgba8"`, nearest sampling.
 const imageMeta = readImageManifest(join(appDir, "images.json"), buildInputs);
 const imageNames = classStrings.filter((s) => /^[\w./-]+\.(?:png|svg)$/i.test(s));
 for (const name of imageNames) {

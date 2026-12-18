@@ -372,6 +372,7 @@ pub mod tex_format {
     pub const BGR565: u32 = 1;
     pub const ABGR4444: u32 = 2;
     pub const INDEXED8: u32 = 3;
+    pub const RGB565: u32 = 4;
 }
 
 /// IMG entry flags (framework/compiler/pak.ts IMG entry byte 5; v1 wrote 0).
