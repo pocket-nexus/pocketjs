@@ -1,19 +1,26 @@
 //! Driver entrypoints for bounded, strided CPU surfaces.
 
-use pocket_render::{logical_rect, wh, word_len, DrawOps, Operation};
+use alloc::vec::Vec;
 use pocket_drivers::{
     DamageRect, FontView, FrameInput, PixelFormat, Rect, RenderError, RenderResources, Renderer,
     RendererDescriptor, Surface, Synchronization, Target, TargetOwnership, TexView,
 };
+use pocket_render::{word_len, Operation};
 use pocket_spec::{draw_op, tex_format};
 
+use super::scene::{band_range_mask, run_region, run_strip, SceneIndex, StripDraw, STRIP_ROWS};
 use super::{
-    aligned_words_mut, blend_rgb565_pixel, blend_rgba_pixel, channels, clear_black_rect,
-    fill_opaque_span, pack_rgb565, render_record, Clip, RenderTarget, RgbaTarget,
-    MAX_RENDER_SCALE,
+    aligned_words, aligned_words_mut, bgr565_to_rgb565, blend_coverage_rgba_span,
+    blend_coverage_rgb565_bytes, blend_coverage_rgb565_words, blend_rgb565_fill_words_le,
+    blend_rgb565_lut_bytes, blend_rgb565_lut_words, blend_rgb565_pixel, blend_rgb565_span_words_le,
+    blend_rgba_fill_span, blend_rgba_span_colors, blit_psm5650_to_rgba_span,
+    blit_psm8888_to_rgb565_bytes, blit_psm8888_to_rgb565_words, blit_psm8888_to_rgba_span,
+    blit_rgb565_to_rgba_span, channels, fill_opaque_rgb565_bytes, fill_opaque_span, pack_rgb565,
+    render_record, render_rect_batch, Clip, RenderTarget, Rgb565BlendLut, Rgb565Target,
+    RgbaTarget, MAX_RENDER_SCALE, RGB565_LUT_MIN_PIXELS,
 };
 #[cfg(test)]
-use super::render_scaled_clipped;
+use super::{clear_black_rect, render_scaled_clipped};
 
 const FORMATS: &[PixelFormat] = &[
     PixelFormat::Rgba8888,
@@ -22,13 +29,12 @@ const FORMATS: &[PixelFormat] = &[
 ];
 
 /// Synchronous software renderer with an explicit physical-pixels-per-logical
-/// pixel scale. It clears and replays the DrawList inside each frame damage
-/// rectangle that intersects the acquired region; an empty damage list
-/// redraws the whole region. A rectangle under an opaque RECT or GRAD_RECT
-/// is replayed from the last one that covers it, without the clear. No
-/// temporary framebuffer or per-frame allocation is needed.
+/// pixel scale. It compiles a compact 32-row Y-banded spatial index once per
+/// unique DrawList and reuses it across all strips and damage regions of the
+/// frame, culling operations and background clears occluded by opaque geometry.
 pub struct RasterRenderer {
     scale: u32,
+    scene: SceneIndex,
 }
 
 impl RasterRenderer {
@@ -36,11 +42,24 @@ impl RasterRenderer {
         if !(1..=MAX_RENDER_SCALE).contains(&scale) {
             return Err(RenderError::Unsupported);
         }
-        Ok(Self { scale })
+        Ok(Self {
+            scale,
+            scene: SceneIndex::new(),
+        })
     }
 
     pub fn scale(&self) -> u32 {
         self.scale
+    }
+
+    /// Release all cached spatial-index heap capacity when idle.
+    pub fn shrink_to_fit(&mut self) {
+        self.scene.shrink_to_fit();
+    }
+
+    /// Heap bytes currently retained by the cached spatial index.
+    pub fn index_heap_bytes(&self) -> usize {
+        self.scene.heap_bytes()
     }
 }
 
@@ -60,10 +79,15 @@ impl Renderer for RasterRenderer {
 
     fn render(&mut self, frame: &mut FrameInput<'_>) -> Result<(), RenderError> {
         match &mut frame.target {
-            Target::CpuVisible(surface) if frame.damage.is_empty() => {
-                render_surface(frame.resources, &frame.list.words, surface, self.scale)
-            }
-            Target::CpuVisible(surface) => render_surface_regions(
+            Target::CpuVisible(surface) if frame.damage.is_empty() => render_surface_with_index(
+                &mut self.scene,
+                frame.resources,
+                &frame.list.words,
+                surface,
+                self.scale,
+            ),
+            Target::CpuVisible(surface) => render_surface_regions_with_index(
+                &mut self.scene,
                 frame.resources,
                 &frame.list.words,
                 surface,
@@ -94,27 +118,61 @@ pub fn render_surface(
     scale: u32,
 ) -> Result<(), RenderError> {
     let geometry = Geometry::new(resources, surface, scale)?;
+    if !SceneIndex::can_index(geometry.width, geometry.height, words.len()) {
+        return render_surface_fallback(resources, words, surface, scale);
+    }
+    let band_mask = if geometry.region.y0 < geometry.region.y1 {
+        band_range_mask(
+            (geometry.region.y0 >> 5) as usize,
+            ((geometry.region.y1 - 1) >> 5) as usize,
+        )
+    } else {
+        0
+    };
+    let mut scene = SceneIndex::new();
+    scene.prepare_strict_bands(resources, words, geometry.viewport, scale, band_mask)?;
     let mut target = SurfaceTarget::new(surface, geometry);
-    let cover = last_covers(words, geometry, &[geometry.region], scale)?[0];
-    render_clipped(
+    render_indexed_roots(
         resources,
         words,
+        &scene,
         &mut target,
         geometry,
-        geometry.region,
+        &[geometry.region],
         scale,
-        cover,
+    )
+}
+
+fn render_surface_with_index(
+    scene: &mut SceneIndex,
+    resources: &(impl RenderResources + ?Sized),
+    words: &[u32],
+    surface: &mut Surface<'_>,
+    scale: u32,
+) -> Result<(), RenderError> {
+    let geometry = Geometry::new(resources, surface, scale)?;
+    if !SceneIndex::can_index(geometry.width, geometry.height, words.len()) {
+        return render_surface_fallback(resources, words, surface, scale);
+    }
+    scene.prepare_strict(resources, words, geometry.viewport, scale)?;
+    let mut target = SurfaceTarget::new(surface, geometry);
+    render_indexed_roots(
+        resources,
+        words,
+        scene,
+        &mut target,
+        geometry,
+        &[geometry.region],
+        scale,
     )
 }
 
 /// Clear and replay the DrawList inside each physical rectangle of `regions`
 /// intersected with the acquired region, in list order. Every rectangle
 /// replays the DrawList under that root clip, so painter order holds for
-/// translucent operations; a rectangle that an opaque RECT or GRAD_RECT
-/// covers is replayed from the last such operation, without the clear
-/// ([`last_covers`]). Pixels outside the rectangles keep their previous
-/// values; an empty list writes nothing. The [`render_surface`] rules for
-/// coordinates, padding, skipped records, and decode errors apply.
+/// translucent operations; occluded operations and covered background clears
+/// are skipped via per-scanline front-to-back culling. Pixels outside the
+/// rectangles keep their previous values; an empty list writes nothing.
 pub fn render_surface_regions(
     resources: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -122,94 +180,490 @@ pub fn render_surface_regions(
     scale: u32,
     regions: &[Rect],
 ) -> Result<(), RenderError> {
+    let mut scene = SceneIndex::new();
+    render_surface_regions_with_index(&mut scene, resources, words, surface, scale, regions)
+}
+
+fn render_surface_regions_with_index(
+    scene: &mut SceneIndex,
+    resources: &(impl RenderResources + ?Sized),
+    words: &[u32],
+    surface: &mut Surface<'_>,
+    scale: u32,
+    regions: &[Rect],
+) -> Result<(), RenderError> {
     let geometry = Geometry::new(resources, surface, scale)?;
-    let mut target = SurfaceTarget::new(surface, geometry);
-    for regions in regions.chunks(COVER_ROOTS) {
-        let mut roots = [geometry.region; COVER_ROOTS];
-        let mut count = 0;
+    if !SceneIndex::can_index(geometry.width, geometry.height, words.len()) {
+        return render_surface_regions_fallback(resources, words, surface, scale, regions);
+    }
+    let mut stack_roots = [geometry.region; 8];
+    if regions.len() <= stack_roots.len() {
+        let mut count = 0usize;
+        let mut band_mask = 0u64;
         for &region in regions {
             let root = physical(region).intersect(geometry.region);
             if root.x0 < root.x1 && root.y0 < root.y1 {
-                roots[count] = root;
+                band_mask |=
+                    band_range_mask((root.y0 >> 5) as usize, ((root.y1 - 1) >> 5) as usize);
+                stack_roots[count] = root;
                 count += 1;
             }
         }
-        let covers = last_covers(words, geometry, &roots[..count], scale)?;
-        for (&root, cover) in roots[..count].iter().zip(covers) {
-            render_clipped(resources, words, &mut target, geometry, root, scale, cover)?;
+        scene.prepare_strict_bands(resources, words, geometry.viewport, scale, band_mask)?;
+        if count == 0 {
+            return Ok(());
         }
+        let mut target = SurfaceTarget::new(surface, geometry);
+        render_indexed_roots(
+            resources,
+            words,
+            scene,
+            &mut target,
+            geometry,
+            &stack_roots[..count],
+            scale,
+        )
+    } else {
+        let mut roots = Vec::with_capacity(regions.len());
+        let mut band_mask = 0u64;
+        for &region in regions {
+            let root = physical(region).intersect(geometry.region);
+            if root.x0 < root.x1 && root.y0 < root.y1 {
+                band_mask |=
+                    band_range_mask((root.y0 >> 5) as usize, ((root.y1 - 1) >> 5) as usize);
+                roots.push(root);
+            }
+        }
+        scene.prepare_strict_bands(resources, words, geometry.viewport, scale, band_mask)?;
+        if roots.is_empty() {
+            return Ok(());
+        }
+        let mut target = SurfaceTarget::new(surface, geometry);
+        render_indexed_roots(resources, words, scene, &mut target, geometry, &roots, scale)
+    }
+}
+
+/// Contiguous whole-row strip adapter over aconcrete target `T`, eliminating
+/// per-span `match format`, `align_to_mut`, and `local_offset` checks when the
+/// acquired `Surface` holds tightly packed whole rows (100% of strip displays
+/// and full-frame buffers).
+struct OffsetTarget<T> {
+    inner: T,
+    base: usize,
+    total_len: usize,
+}
+
+impl<T: RenderTarget> RenderTarget for OffsetTarget<T> {
+    #[inline(always)]
+    fn pixel_len(&self) -> usize {
+        self.total_len
+    }
+    #[inline(always)]
+    fn rgb565_span(&mut self, start: usize, len: usize) -> Option<&mut [u16]> {
+        self.inner.rgb565_span(start - self.base, len)
+    }
+    #[inline(always)]
+    fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32) {
+        self.inner.blend(offset - self.base, r, g, b, a);
+    }
+    #[inline(always)]
+    fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32) {
+        self.inner.fill_opaque(start - self.base, len, r, g, b);
+    }
+    #[inline(always)]
+    fn clear_span(&mut self, start: usize, len: usize) {
+        self.inner.clear_span(start - self.base, len);
+    }
+    #[inline(always)]
+    fn fill_rect_translucent(&mut self, stride: i32, c: Clip, r: u32, g: u32, b: u32, a: u32) {
+        let row_y0 = self.base as i32 / stride;
+        let shifted = Clip {
+            x0: c.x0,
+            y0: c.y0 - row_y0,
+            x1: c.x1,
+            y1: c.y1 - row_y0,
+        };
+        self.inner.fill_rect_translucent(stride, shifted, r, g, b, a);
+    }
+    #[inline(always)]
+    fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
+        self.inner.blend_fill(start - self.base, len, r, g, b, a);
+    }
+    #[inline(always)]
+    fn blend_span(&mut self, start: usize, colors: &[u32]) {
+        self.inner.blend_span(start - self.base, colors);
+    }
+    #[inline(always)]
+    fn blend_coverage(&mut self, start: usize, coverages: &[u8], r: u32, g: u32, b: u32, a: u32) {
+        self.inner
+            .blend_coverage(start - self.base, coverages, r, g, b, a);
+    }
+    #[inline(always)]
+    fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        self.inner.blit_psm5650(start - self.base, src_bytes, count);
+    }
+    #[inline(always)]
+    fn blit_rgb565(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        self.inner.blit_rgb565(start - self.base, src_bytes, count);
+    }
+    #[inline(always)]
+    fn blit_psm8888(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        self.inner.blit_psm8888(start - self.base, src_bytes, count);
+    }
+    #[inline(always)]
+    fn copy_first_row(&mut self, stride: i32, c: Clip) -> bool {
+        let row_y0 = self.base as i32 / stride;
+        let shifted = Clip {
+            x0: c.x0,
+            y0: c.y0 - row_y0,
+            x1: c.x1,
+            y1: c.y1 - row_y0,
+        };
+        self.inner.copy_first_row(stride, shifted)
+    }
+
+    #[inline(always)]
+    fn rgb565_rect_ptr(
+        &mut self,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        stride: i32,
+    ) -> Option<(*mut u16, usize)> {
+        if stride <= 0 {
+            return None;
+        }
+        let row_y0 = (self.base / stride as usize) as i32;
+        self.inner
+            .rgb565_rect_ptr(min_x, max_x, min_y - row_y0, max_y - row_y0, stride)
+    }
+}
+
+fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
+    resources: &'a R,
+    words: &[u32],
+    scene: &SceneIndex,
+    target: &mut SurfaceTarget<'_>,
+    geometry: Geometry,
+    roots: &[Clip],
+    scale: u32,
+) -> Result<(), RenderError> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let total_len = geometry.width as usize * geometry.height as usize;
+    if let Some((first, end)) = target.rows {
+        let row_pixels = end - first;
+        match target.format {
+            #[cfg(target_endian = "little")]
+            PixelFormat::Rgb565 => {
+                let byte_len = row_pixels * 2;
+                if let Some(words16) = aligned_words_mut::<u16>(&mut target.pixels[..byte_len]) {
+                    let mut fast = OffsetTarget {
+                        inner: Rgb565Target { pixels: words16 },
+                        base: first,
+                        total_len,
+                    };
+                    return render_indexed_roots_typed(
+                        resources, words, scene, &mut fast, geometry, roots, scale,
+                    );
+                }
+            }
+            PixelFormat::Rgba8888 => {
+                let mut fast = OffsetTarget {
+                    inner: RgbaTarget::<false> {
+                        bytes: &mut target.pixels[..row_pixels * 4],
+                    },
+                    base: first,
+                    total_len,
+                };
+                return render_indexed_roots_typed(
+                    resources, words, scene, &mut fast, geometry, roots, scale,
+                );
+            }
+            PixelFormat::Argb8888 => {
+                let mut fast = OffsetTarget {
+                    inner: RgbaTarget::<true> {
+                        bytes: &mut target.pixels[..row_pixels * 4],
+                    },
+                    base: first,
+                    total_len,
+                };
+                return render_indexed_roots_typed(
+                    resources, words, scene, &mut fast, geometry, roots, scale,
+                );
+            }
+            _ => {}
+        }
+    }
+    render_indexed_roots_typed(resources, words, scene, target, geometry, roots, scale)
+}
+
+fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
+    resources: &'a R,
+    words: &[u32],
+    scene: &SceneIndex,
+    target: &mut T,
+    geometry: Geometry,
+    roots: &[Clip],
+    scale: u32,
+) -> Result<(), RenderError> {
+    let scale_i = scale as i32;
+    let stride = geometry.width;
+
+    if roots.len() == 1 {
+        let root = roots[0];
+        if root.x0 >= root.x1 || root.y0 >= root.y1 {
+            return Ok(());
+        }
+        if (root.y0 / STRIP_ROWS) == ((root.y1 - 1) / STRIP_ROWS) {
+            return run_strip(
+                scene,
+                target,
+                stride,
+                true,
+                root,
+                |target, draw| {
+                    draw_indexed_op_stack(
+                        resources,
+                        words,
+                        scene,
+                        draw,
+                        target,
+                        stride,
+                        scale,
+                        scale_i,
+                    )
+                },
+            );
+        }
+    }
+
+    const STACK_CACHE: usize = 32;
+    let mut stack_cache: [Option<(u16, OperationResources<'a, R>)>; STACK_CACHE] =
+        [const { None }; STACK_CACHE];
+    let mut stack_cache_len = 0usize;
+    let mut overflow_cache: Vec<(u16, OperationResources<'a, R>)> = Vec::new();
+    let multi_root = roots.len() > 1;
+
+    for &root in roots {
+        run_region(
+            scene,
+            target,
+            stride,
+            true,
+            root,
+            |target, draw| {
+                let op_idx = draw.op_index;
+                let indexed = scene.op(op_idx as usize);
+                let at = indexed.start();
+                let rect_count = indexed.rect_count();
+                let opcode = indexed.opcode();
+                if matches!(
+                    opcode,
+                    draw_op::TEX_QUAD | draw_op::TEX_TRI | draw_op::GLYPH_RUN
+                ) {
+                    let can_repeat =
+                        multi_root || (indexed.y0 >> 5) != (indexed.y1.saturating_sub(1) >> 5);
+                    if can_repeat {
+                        for slot_i in 0..stack_cache_len {
+                            let hit = match &stack_cache[slot_i] {
+                                Some((k, op_res)) if *k == op_idx => {
+                                    execute_strip_draw(
+                                        op_res, words, at, rect_count, draw, target, stride,
+                                        scale_i,
+                                    );
+                                    true
+                                }
+                                _ => false,
+                            };
+                            if hit {
+                                if !multi_root && draw.y1 >= indexed.y1 {
+                                    stack_cache_len -= 1;
+                                    stack_cache.swap(slot_i, stack_cache_len);
+                                    stack_cache[stack_cache_len] = None;
+                                }
+                                return Ok(());
+                            }
+                        }
+                        for (k, op_res) in &overflow_cache {
+                            if *k == op_idx {
+                                execute_strip_draw(
+                                    op_res, words, at, rect_count, draw, target, stride, scale_i,
+                                );
+                                return Ok(());
+                            }
+                        }
+                    }
+                    let len = word_len(words, at).map_err(|_| RenderError::InvalidFrame)?;
+                    let slice = &words[at..at + len];
+                    let op = Operation {
+                        opcode,
+                        words: slice,
+                        clip: geometry.viewport,
+                    };
+                    let op_res = OperationResources::new(resources, &op, scale)?;
+                    execute_strip_draw(
+                        &op_res, words, at, rect_count, draw, target, stride, scale_i,
+                    );
+                    if multi_root || (can_repeat && draw.y1 < indexed.y1) {
+                        if stack_cache_len < STACK_CACHE {
+                            stack_cache[stack_cache_len] = Some((op_idx, op_res));
+                            stack_cache_len += 1;
+                        } else {
+                            overflow_cache.push((op_idx, op_res));
+                        }
+                    }
+                } else {
+                    execute_strip_draw(
+                        resources, words, at, rect_count, draw, target, stride, scale_i,
+                    );
+                }
+                Ok(())
+            },
+        )?;
     }
     Ok(())
 }
 
-/// Rectangles whose replays share one scan of the DrawList for their covers.
-const COVER_ROOTS: usize = 8;
-
-/// For each of `roots` (at most [`COVER_ROOTS`], physical, not empty), the
-/// index of the last operation that sets every pixel of it whatever the
-/// pixel held: a RECT, or a GRAD_RECT, without transparency, whose rectangle
-/// under its scissors contains the root. Neither the clear nor an operation
-/// before that index changes what the root shows after the replay.
-fn last_covers(
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
+    resources: &R,
     words: &[u32],
-    geometry: Geometry,
-    roots: &[Clip],
+    scene: &SceneIndex,
+    draw: StripDraw,
+    target: &mut T,
+    stride: i32,
     scale: u32,
-) -> Result<[Option<usize>; COVER_ROOTS], RenderError> {
-    let mut covers = [None; COVER_ROOTS];
-    let scale = scale as i32;
-    // A cover is at least as wide and as high as the smallest root.
-    let width = roots.iter().map(|root| root.x1 - root.x0).min().unwrap_or(0);
-    let height = roots.iter().map(|root| root.y1 - root.y0).min().unwrap_or(0);
-    for (index, operation) in DrawOps::new(words, geometry.viewport).enumerate() {
-        let operation = operation.map_err(|_| RenderError::InvalidFrame)?;
-        let opaque = match operation.opcode {
-            draw_op::RECT => channels(operation.words[3]).3 == 255,
-            draw_op::GRAD_RECT => {
-                channels(operation.words[3]).3 == 255 && channels(operation.words[4]).3 == 255
-            }
-            _ => continue,
+    scale_i: i32,
+) -> Result<(), RenderError> {
+    let indexed = scene.op(draw.op_index as usize);
+    let at = indexed.start();
+    let rect_count = indexed.rect_count();
+    let opcode = indexed.opcode();
+    if matches!(
+        opcode,
+        draw_op::TEX_QUAD | draw_op::TEX_TRI | draw_op::GLYPH_RUN
+    ) {
+        let len = word_len(words, at).map_err(|_| RenderError::InvalidFrame)?;
+        let slice = &words[at..at + len];
+        let op = Operation {
+            opcode,
+            words: slice,
+            clip: DamageRect::new(0, 0, 1, 1),
         };
-        let (w, h) = wh(operation.words[2]);
-        if !opaque || w.saturating_mul(scale) < width || h.saturating_mul(scale) < height {
-            continue;
-        }
-        let painted = logical_rect(operation.words[1], operation.words[2])
-            .intersect(operation.clip)
-            .intersect(geometry.viewport);
-        for (cover, root) in covers.iter_mut().zip(roots) {
-            if painted.x0.saturating_mul(scale) <= root.x0
-                && painted.y0.saturating_mul(scale) <= root.y0
-                && painted.x1.saturating_mul(scale) >= root.x1
-                && painted.y1.saturating_mul(scale) >= root.y1
-            {
-                *cover = Some(index);
-            }
-        }
+        let op_res = OperationResources::new(resources, &op, scale)?;
+        execute_strip_draw(&op_res, words, at, rect_count, draw, target, stride, scale_i);
+    } else {
+        execute_strip_draw(
+            resources, words, at, rect_count, draw, target, stride, scale_i,
+        );
     }
-    Ok(covers)
+    Ok(())
 }
 
-/// Replay the DrawList under the clip `root`: from the operation `cover`
-/// ([`last_covers`]), or from the first one after clearing `root` to opaque
-/// black.
-fn render_clipped(
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn execute_strip_draw<T: RenderTarget>(
     resources: &(impl RenderResources + ?Sized),
     words: &[u32],
-    target: &mut SurfaceTarget<'_>,
-    geometry: Geometry,
-    root: Clip,
-    scale: u32,
-    cover: Option<usize>,
-) -> Result<(), RenderError> {
-    if cover.is_none() {
-        clear_black_rect(target, geometry.width, root);
+    at: usize,
+    rect_count: usize,
+    draw: StripDraw,
+    target: &mut T,
+    stride: i32,
+    scale_i: i32,
+) {
+    if rect_count > 1 {
+        if draw.has_hole() {
+            let (left, right) = draw.left_right_clips();
+            render_rect_batch(words, at, rect_count, target, stride, scale_i, left);
+            render_rect_batch(words, at, rect_count, target, stride, scale_i, right);
+        } else {
+            render_rect_batch(
+                words,
+                at,
+                rect_count,
+                target,
+                stride,
+                scale_i,
+                draw.full_clip(),
+            );
+        }
+        return;
     }
-    let first = cover.unwrap_or(0);
-    for (index, operation) in DrawOps::new(words, geometry.viewport).enumerate() {
+    if draw.has_hole() {
+        let (left, right) = draw.left_right_clips();
+        render_record(resources, words, at, target, stride, scale_i, left);
+        render_record(resources, words, at, target, stride, scale_i, right);
+    } else {
+        render_record(
+            resources,
+            words,
+            at,
+            target,
+            stride,
+            scale_i,
+            draw.full_clip(),
+        );
+    }
+}
+
+/// Fallback for synthetic viewports larger than 65535 physical pixels on an axis.
+fn render_surface_fallback(
+    resources: &(impl RenderResources + ?Sized),
+    words: &[u32],
+    surface: &mut Surface<'_>,
+    scale: u32,
+) -> Result<(), RenderError> {
+    let geometry = Geometry::new(resources, surface, scale)?;
+    let mut target = SurfaceTarget::new(surface, geometry);
+    for y in geometry.region.y0..geometry.region.y1 {
+        target.clear_span(
+            (y * geometry.width + geometry.region.x0) as usize,
+            (geometry.region.x1 - geometry.region.x0) as usize,
+        );
+    }
+    for operation in pocket_render::DrawOps::new(words, geometry.viewport) {
         let operation = operation.map_err(|_| RenderError::InvalidFrame)?;
-        if index >= first {
-            render_one(resources, &operation, target, geometry, root, scale)?;
+        render_one(
+            resources,
+            &operation,
+            &mut target,
+            geometry,
+            geometry.region,
+            scale,
+        )?;
+    }
+    Ok(())
+}
+
+fn render_surface_regions_fallback(
+    resources: &(impl RenderResources + ?Sized),
+    words: &[u32],
+    surface: &mut Surface<'_>,
+    scale: u32,
+    regions: &[Rect],
+) -> Result<(), RenderError> {
+    let geometry = Geometry::new(resources, surface, scale)?;
+    pocket_render::validate(words, geometry.viewport).map_err(|_| RenderError::InvalidFrame)?;
+    let mut target = SurfaceTarget::new(surface, geometry);
+    for &region in regions {
+        let root = physical(region).intersect(geometry.region);
+        if root.x0 >= root.x1 || root.y0 >= root.y1 {
+            continue;
+        }
+        for y in root.y0..root.y1 {
+            target.clear_span(
+                (y * geometry.width + root.x0) as usize,
+                (root.x1 - root.x0) as usize,
+            );
+        }
+        for operation in pocket_render::DrawOps::new(words, geometry.viewport) {
+            let operation = operation.map_err(|_| RenderError::InvalidFrame)?;
+            render_one(resources, &operation, &mut target, geometry, root, scale)?;
         }
     }
     Ok(())
@@ -260,8 +714,8 @@ fn physical(rect: Rect) -> Clip {
 /// must drain earlier GPU work and make caches visible before calling it.
 ///
 /// SCISSOR/SCISSOR_POP do no drawing because `Operation::clip` already holds
-/// the decoder's current clip. TEXT_RUN retains the software path's skip
-/// behavior. Records with mismatched opcode or length are rejected.
+/// the decoder's current clip. TEXT_RUN and TEXT_RUN_XF retain the software
+/// path's skip behavior. Records with mismatched opcode or length are rejected.
 pub fn render_operation(
     resources: &(impl RenderResources + ?Sized),
     operation: &Operation<'_>,
@@ -296,7 +750,7 @@ fn render_one(
 ) -> Result<(), RenderError> {
     if matches!(
         operation.opcode,
-        draw_op::SCISSOR | draw_op::SCISSOR_POP | draw_op::TEXT_RUN
+        draw_op::SCISSOR | draw_op::SCISSOR_POP | draw_op::TEXT_RUN | draw_op::TEXT_RUN_XF
     ) {
         return Ok(());
     }
@@ -315,8 +769,33 @@ fn render_one(
     if clip.x0 >= clip.x1 || clip.y0 >= clip.y1 {
         return Ok(());
     }
+    // Strip-level AABB early reject for triangles before texture lookup and UV
+    // validation: on strip displays (or ESP-PPA per-operation software fallback),
+    // ~80% of mesh triangles do not intersect the active strip.
+    if operation.opcode == draw_op::TEX_TRI && operation.words.len() == 12 {
+        let (x0, y0) = super::xy(operation.words[2], scale);
+        let (x1, y1) = super::xy(operation.words[5], scale);
+        let (x2, y2) = super::xy(operation.words[8], scale);
+        if x0.max(x1).max(x2) <= clip.x0
+            || x0.min(x1).min(x2) >= clip.x1
+            || y0.max(y1).max(y2) <= clip.y0
+            || y0.min(y1).min(y2) >= clip.y1
+        {
+            return Ok(());
+        }
+    } else if operation.opcode == draw_op::TRI && operation.words.len() == 7 {
+        let (x0, y0) = super::xy(operation.words[1], scale);
+        let (x1, y1) = super::xy(operation.words[2], scale);
+        let (x2, y2) = super::xy(operation.words[3], scale);
+        if x0.max(x1).max(x2) <= clip.x0
+            || x0.min(x1).min(x2) >= clip.x1
+            || y0.max(y1).max(y2) <= clip.y0
+            || y0.min(y1).min(y2) >= clip.y1
+        {
+            return Ok(());
+        }
+    }
     let resources = OperationResources::new(resources, operation, scale as u32)?;
-    // One validated drawing record: no scissor stack to set up.
     render_record(
         &resources,
         operation.words,
@@ -366,9 +845,6 @@ impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
                     for (index, &word) in coordinates.iter().enumerate() {
                         let uv = f32::from_bits(operation.words[word]);
                         let extent = if index % 2 == 0 { view.w } else { view.h };
-                        // The fixed-point linear sampler subtracts 128 from
-                        // a signed coordinate. Leave room for interpolation
-                        // intermediates, including clamped out-of-range UVs.
                         if !uv.is_finite()
                             || (view.linear
                                 && uv.abs() * extent as f32 * 256.0 > i32::MAX as f32 / 4.0)
@@ -381,8 +857,6 @@ impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
             }
             draw_op::GLYPH_RUN => {
                 if let Some(view) = source.font_atlas(operation.words[1] as u8) {
-                    // Missing glyphs have always been skipped. An empty run
-                    // or one containing only out-of-range ids needs no atlas.
                     if operation.words[3..]
                         .as_chunks::<2>()
                         .0
@@ -429,7 +903,6 @@ fn validate_texture(view: &TexView<'_>) -> Result<bool, RenderError> {
         tex_format::RGBA8 => 4,
         tex_format::BGR565 | tex_format::RGB565 | tex_format::ABGR4444 => 2,
         tex_format::INDEXED8 => 1,
-        // The legacy sampler skips unknown formats.
         _ => return Ok(false),
     };
     let pixels = view
@@ -443,7 +916,8 @@ fn validate_texture(view: &TexView<'_>) -> Result<bool, RenderError> {
         || view.h == 0
         || pixels > i32::MAX as u32
         || bytes > view.pixels.len()
-        || (view.format == tex_format::INDEXED8 && view.palette.is_none_or(|palette| palette.len() < 1024))
+        || (view.format == tex_format::INDEXED8
+            && view.palette.is_none_or(|palette| palette.len() < 1024))
     {
         return Err(RenderError::InvalidFrame);
     }
@@ -472,8 +946,6 @@ fn validate_font(view: &FontView<'_>, scale: u32) -> Result<(), RenderError> {
     }
     for logical in [view.cell_w, view.cell_h] {
         let physical = u64::from(logical) * u64::from(scale);
-        // Bound gx + cell and the integer center-sample expression
-        // (2 * destination + 1) * density used by coverage_index.
         if physical + (i16::MAX as u64) * u64::from(scale) > i32::MAX as u64
             || (2 * physical - 1) * u64::from(density) > i32::MAX as u64
         {
@@ -510,7 +982,6 @@ impl Geometry {
         {
             return Err(RenderError::InvalidFrame);
         }
-        // Match the legacy rasterizer's truncation of fractional viewports.
         let viewport = DamageRect::new(0, 0, viewport_w as i32, viewport_h as i32);
         let width = viewport
             .x1
@@ -520,8 +991,6 @@ impl Geometry {
             .y1
             .checked_mul(scale as i32)
             .ok_or(RenderError::InvalidFrame)?;
-        // Pixel interpreters use signed full-viewport offsets; exclude shapes
-        // for which their address arithmetic could overflow before mapping.
         width.checked_mul(height).ok_or(RenderError::InvalidFrame)?;
         let region = surface.region();
         let x1 = region
@@ -550,17 +1019,13 @@ impl Geometry {
 }
 
 /// Full-viewport pixel offsets map to the acquired region's strided bytes.
-/// RGB565 accesses use byte pairs so no pointer alignment is assumed.
+/// RGB565 accesses use byte pairs when unaligned so no pointer alignment is assumed.
 struct SurfaceTarget<'a> {
     pixels: &'a mut [u8],
     format: PixelFormat,
     stride: usize,
     bytes_per_pixel: usize,
     geometry: Geometry,
-    /// The full-viewport offsets of the region's first pixel and of the
-    /// pixel after its last one, when the region holds whole viewport rows
-    /// without row padding (a strip of a strip display). An offset then maps
-    /// to its byte by one subtraction; other layouts divide by the width.
     rows: Option<(usize, usize)>,
 }
 
@@ -583,8 +1048,6 @@ impl<'a> SurfaceTarget<'a> {
         }
     }
 
-    /// Byte offset of the pixel at `full_offset`. Panics unless `length`
-    /// pixels from it lie in one row of the acquired region.
     #[inline]
     fn local_offset(&self, full_offset: usize, length: usize) -> usize {
         if let Some((first, end)) = self.rows {
@@ -612,7 +1075,6 @@ impl<'a> SurfaceTarget<'a> {
     }
 }
 
-/// `blend_rgb565_pixel` on the two little-endian bytes of one pixel.
 #[inline]
 fn blend_rgb565_bytes(pixel: &mut [u8; 2], r: u32, g: u32, b: u32, a: u32) {
     if a >= 255 {
@@ -625,21 +1087,6 @@ fn blend_rgb565_bytes(pixel: &mut [u8; 2], r: u32, g: u32, b: u32, a: u32) {
     let mut value = u16::from_le_bytes(*pixel);
     blend_rgb565_pixel(&mut value, r, g, b, a);
     *pixel = value.to_le_bytes();
-}
-
-/// `blend_rgb565_pixel` on one pixel held as a native word of
-/// little-endian storage.
-#[inline]
-fn blend_rgb565_word(word: u16, r: u32, g: u32, b: u32, a: u32) -> u16 {
-    if a >= 255 {
-        return pack_rgb565(r, g, b).to_le();
-    }
-    if a == 0 {
-        return word;
-    }
-    let mut value = u16::from_le(word);
-    blend_rgb565_pixel(&mut value, r, g, b, a);
-    value.to_le()
 }
 
 impl RenderTarget for SurfaceTarget<'_> {
@@ -683,57 +1130,90 @@ impl RenderTarget for SurfaceTarget<'_> {
         let local = self.local_offset(start, len);
         let span = &mut self.pixels[local..local + len * self.bytes_per_pixel];
         match self.format {
-            PixelFormat::Rgb565 => {
-                let color = pack_rgb565(r, g, b);
-                let [low, high] = color.to_le_bytes();
-                if low == high {
-                    // Black, white and the greys between: one byte value.
-                    span.fill(low);
-                } else if let Some(words) = aligned_words_mut::<u16>(span) {
-                    words.fill(color.to_le());
-                } else {
-                    for pixel in span.as_chunks_mut::<2>().0.iter_mut() {
-                        *pixel = [low, high];
-                    }
-                }
-            }
+            PixelFormat::Rgb565 => fill_opaque_rgb565_bytes(span, pack_rgb565(r, g, b)),
             PixelFormat::Rgba8888 => fill_opaque_span::<false>(span, r, g, b),
             PixelFormat::Argb8888 => fill_opaque_span::<true>(span, r, g, b),
             _ => unreachable!("surface format validated before rendering"),
         }
     }
 
-    // The span methods resolve the row and the pixel format once; the loops
-    // below hold one format's blend each.
+    #[inline]
+    fn clear_span(&mut self, start: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let local = self.local_offset(start, len);
+        let span = &mut self.pixels[local..local + len * self.bytes_per_pixel];
+        match self.format {
+            PixelFormat::Rgb565 => span.fill(0),
+            PixelFormat::Rgba8888 => fill_opaque_span::<false>(span, 0, 0, 0),
+            PixelFormat::Argb8888 => fill_opaque_span::<true>(span, 0, 0, 0),
+            _ => unreachable!("surface format validated before rendering"),
+        }
+    }
+
+    fn fill_rect_translucent(
+        &mut self,
+        stride: i32,
+        c: Clip,
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        let row_pixels = (c.x1 - c.x0) as usize;
+        let rows = (c.y1 - c.y0) as usize;
+        if row_pixels == 0 || rows == 0 || a == 0 {
+            return;
+        }
+        if self.format == PixelFormat::Rgb565 && row_pixels * rows >= RGB565_LUT_MIN_PIXELS {
+            let lut = Rgb565BlendLut::new(r, g, b, a);
+            for y in c.y0..c.y1 {
+                let start = (y * stride + c.x0) as usize;
+                let local = self.local_offset(start, row_pixels);
+                let span = &mut self.pixels[local..local + row_pixels * 2];
+                if let Some(words) = aligned_words_mut::<u16>(span) {
+                    blend_rgb565_lut_words(words, &lut);
+                } else {
+                    blend_rgb565_lut_bytes(span, &lut);
+                }
+            }
+            return;
+        }
+        for y in c.y0..c.y1 {
+            self.blend_fill((y * stride + c.x0) as usize, row_pixels, r, g, b, a);
+        }
+    }
 
     fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
         if len == 0 || a == 0 {
+            return;
+        }
+        if a >= 255 {
+            self.fill_opaque(start, len, r, g, b);
             return;
         }
         let local = self.local_offset(start, len);
         let span = &mut self.pixels[local..local + len * self.bytes_per_pixel];
         match self.format {
             PixelFormat::Rgb565 => {
-                if let Some(words) = aligned_words_mut::<u16>(span) {
-                    for word in words {
-                        *word = blend_rgb565_word(*word, r, g, b, a);
+                if len >= RGB565_LUT_MIN_PIXELS {
+                    let lut = Rgb565BlendLut::new(r, g, b, a);
+                    if let Some(words) = aligned_words_mut::<u16>(span) {
+                        blend_rgb565_lut_words(words, &lut);
+                    } else {
+                        blend_rgb565_lut_bytes(span, &lut);
                     }
+                } else if let Some(words) = aligned_words_mut::<u16>(span) {
+                    blend_rgb565_fill_words_le(words, r, g, b, a);
                 } else {
                     for pixel in span.as_chunks_mut::<2>().0.iter_mut() {
                         blend_rgb565_bytes(pixel, r, g, b, a);
                     }
                 }
             }
-            PixelFormat::Rgba8888 => {
-                for pixel in span.as_chunks_mut::<4>().0.iter_mut() {
-                    blend_rgba_pixel::<false>(pixel, r, g, b, a);
-                }
-            }
-            PixelFormat::Argb8888 => {
-                for pixel in span.as_chunks_mut::<4>().0.iter_mut() {
-                    blend_rgba_pixel::<true>(pixel, r, g, b, a);
-                }
-            }
+            PixelFormat::Rgba8888 => blend_rgba_fill_span::<false>(span, r, g, b, a),
+            PixelFormat::Argb8888 => blend_rgba_fill_span::<true>(span, r, g, b, a),
             _ => unreachable!("surface format validated before rendering"),
         }
     }
@@ -747,30 +1227,185 @@ impl RenderTarget for SurfaceTarget<'_> {
         match self.format {
             PixelFormat::Rgb565 => {
                 if let Some(words) = aligned_words_mut::<u16>(span) {
-                    for (word, &color) in words.iter_mut().zip(colors) {
-                        let (r, g, b, a) = channels(color);
-                        *word = blend_rgb565_word(*word, r, g, b, a);
-                    }
+                    blend_rgb565_span_words_le(words, colors);
                 } else {
                     for (pixel, &color) in span.as_chunks_mut::<2>().0.iter_mut().zip(colors) {
-                        let (r, g, b, a) = channels(color);
-                        blend_rgb565_bytes(pixel, r, g, b, a);
+                        let a = color >> 24;
+                        if a != 0 {
+                            let (r, g, b, _) = channels(color);
+                            blend_rgb565_bytes(pixel, r, g, b, a);
+                        }
                     }
                 }
             }
-            PixelFormat::Rgba8888 => {
-                for (pixel, &color) in span.as_chunks_mut::<4>().0.iter_mut().zip(colors) {
-                    let (r, g, b, a) = channels(color);
-                    blend_rgba_pixel::<false>(pixel, r, g, b, a);
-                }
-            }
-            PixelFormat::Argb8888 => {
-                for (pixel, &color) in span.as_chunks_mut::<4>().0.iter_mut().zip(colors) {
-                    let (r, g, b, a) = channels(color);
-                    blend_rgba_pixel::<true>(pixel, r, g, b, a);
-                }
-            }
+            PixelFormat::Rgba8888 => blend_rgba_span_colors::<false>(span, colors),
+            PixelFormat::Argb8888 => blend_rgba_span_colors::<true>(span, colors),
             _ => unreachable!("surface format validated before rendering"),
         }
+    }
+
+    fn blend_coverage(
+        &mut self,
+        start: usize,
+        coverages: &[u8],
+        r: u32,
+        g: u32,
+        b: u32,
+        a: u32,
+    ) {
+        if coverages.is_empty() || a == 0 {
+            return;
+        }
+        let local = self.local_offset(start, coverages.len());
+        let span = &mut self.pixels[local..local + coverages.len() * self.bytes_per_pixel];
+        match self.format {
+            PixelFormat::Rgb565 => {
+                if let Some(words) = aligned_words_mut::<u16>(span) {
+                    blend_coverage_rgb565_words(words, coverages, r, g, b, a);
+                } else {
+                    blend_coverage_rgb565_bytes(span, coverages, r, g, b, a);
+                }
+            }
+            PixelFormat::Rgba8888 => blend_coverage_rgba_span::<false>(span, coverages, r, g, b, a),
+            PixelFormat::Argb8888 => blend_coverage_rgba_span::<true>(span, coverages, r, g, b, a),
+            _ => unreachable!("surface format validated before rendering"),
+        }
+    }
+
+    fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        if count == 0 {
+            return;
+        }
+        let local = self.local_offset(start, count);
+        let dst = &mut self.pixels[local..local + count * self.bytes_per_pixel];
+        let src = &src_bytes[..count * 2];
+        match self.format {
+            PixelFormat::Rgb565 => {
+                if let (Some(src16), Some(dst16)) =
+                    (aligned_words::<u16>(src), aligned_words_mut::<u16>(dst))
+                {
+                    let mut i = 0usize;
+                    if (((src16.as_ptr() as usize) | (dst16.as_ptr() as usize)) & 2) == 0 {
+                        let pairs = count / 2;
+                        let src32 = unsafe {
+                            core::slice::from_raw_parts(src16.as_ptr().cast::<u32>(), pairs)
+                        };
+                        let dst32 = unsafe {
+                            core::slice::from_raw_parts_mut(dst16.as_mut_ptr().cast::<u32>(), pairs)
+                        };
+                        for (d, &s) in dst32.iter_mut().zip(src32) {
+                            let w = u32::from_le(s);
+                            let swapped = ((w & 0x001f_001f) << 11)
+                                | (w & 0x07e0_07e0)
+                                | ((w >> 11) & 0x001f_001f);
+                            *d = swapped.to_le();
+                        }
+                        i = pairs * 2;
+                    }
+                    while i < count {
+                        dst16[i] = bgr565_to_rgb565(u16::from_le(src16[i])).to_le();
+                        i += 1;
+                    }
+                } else {
+                    for (d, s) in dst
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<2>().0)
+                    {
+                        *d = bgr565_to_rgb565(u16::from_le_bytes(*s)).to_le_bytes();
+                    }
+                }
+            }
+            PixelFormat::Rgba8888 => blit_psm5650_to_rgba_span::<false>(dst, src),
+            PixelFormat::Argb8888 => blit_psm5650_to_rgba_span::<true>(dst, src),
+            _ => unreachable!("surface format validated before rendering"),
+        }
+    }
+
+    fn blit_rgb565(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        if count == 0 {
+            return;
+        }
+        let local = self.local_offset(start, count);
+        let dst = &mut self.pixels[local..local + count * self.bytes_per_pixel];
+        let src = &src_bytes[..count * 2];
+        match self.format {
+            PixelFormat::Rgb565 => dst.copy_from_slice(src),
+            PixelFormat::Rgba8888 => blit_rgb565_to_rgba_span::<false>(dst, src),
+            PixelFormat::Argb8888 => blit_rgb565_to_rgba_span::<true>(dst, src),
+            _ => unreachable!("surface format validated before rendering"),
+        }
+    }
+
+    fn blit_psm8888(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        if count == 0 {
+            return;
+        }
+        let local = self.local_offset(start, count);
+        let dst = &mut self.pixels[local..local + count * self.bytes_per_pixel];
+        let src = &src_bytes[..count * 4];
+        match self.format {
+            PixelFormat::Rgb565 => {
+                if let Some(words) = aligned_words_mut::<u16>(dst) {
+                    blit_psm8888_to_rgb565_words(words, src);
+                } else {
+                    blit_psm8888_to_rgb565_bytes(dst, src);
+                }
+            }
+            PixelFormat::Rgba8888 => blit_psm8888_to_rgba_span::<false>(dst, src),
+            PixelFormat::Argb8888 => blit_psm8888_to_rgba_span::<true>(dst, src),
+            _ => unreachable!("surface format validated before rendering"),
+        }
+    }
+
+    fn copy_first_row(&mut self, stride: i32, c: Clip) -> bool {
+        let len = (c.x1 - c.x0) as usize;
+        if len == 0 || c.y1 - c.y0 <= 1 {
+            return true;
+        }
+        let row_bytes = len * self.bytes_per_pixel;
+        let src_local = self.local_offset((c.y0 * stride + c.x0) as usize, len);
+        for py in (c.y0 + 1)..c.y1 {
+            let dst_local = self.local_offset((py * stride + c.x0) as usize, len);
+            self.pixels
+                .copy_within(src_local..src_local + row_bytes, dst_local);
+        }
+        true
+    }
+
+    #[cfg(target_endian = "little")]
+    #[inline(always)]
+    fn rgb565_rect_ptr(
+        &mut self,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        _stride: i32,
+    ) -> Option<(*mut u16, usize)> {
+        if self.format != PixelFormat::Rgb565
+            || (self.stride & 1) != 0
+            || (self.pixels.as_ptr() as usize & 1) != 0
+            || min_x >= max_x
+            || min_y >= max_y
+        {
+            return None;
+        }
+        let region = self.geometry.region;
+        if min_x < region.x0 || max_x > region.x1 || min_y < region.y0 || max_y > region.y1 {
+            return None;
+        }
+        let row0 = ((min_y - region.y0) as usize)
+            .checked_mul(self.stride)?
+            .checked_add(((min_x - region.x0) as usize).checked_mul(2)?)?;
+        let last_end = ((max_y - 1 - region.y0) as usize)
+            .checked_mul(self.stride)?
+            .checked_add(((max_x - region.x0) as usize).checked_mul(2)?)?;
+        if last_end > self.pixels.len() {
+            return None;
+        }
+        let ptr = unsafe { self.pixels.as_mut_ptr().add(row0).cast::<u16>() };
+        Some((ptr, self.stride >> 1))
     }
 }
