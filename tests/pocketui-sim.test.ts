@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { SimNode } from "../programs/sim/sim.ts";
 import { bootSim, buildApp, GALLERY, type BuiltApp, type Sim } from "../tools/pocketui-sim.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -80,6 +81,35 @@ describe("the gallery", () => {
       await sim.run(20);
       expect(sim.world.failure).toBeNull();
       expect(status(sim)).toMatch(/^Inbox - (Classic 98|XP|Aqua)$/);
+    }
+  }, 60_000);
+
+  test("what the engine hides is hidden on the native tree, from its first paint", async () => {
+    // Found on a PSP: an element mounted hidden (the scroll strip of a theme
+    // whose scroll bars are overlays) drew its grip at its parent's origin
+    // until it had been shown once, because its first paint restored display.
+    const sim = await boot("psp");
+    type Live = { hidden: boolean; node: { id: number }; kids(): readonly Live[] };
+    const ui = (globalThis as { __pocketUI?: { root: { layers: Live[] } } }).__pocketUI!;
+    const shown = new Set<number>();
+    const walk = (node: SimNode, parentShown: boolean) => {
+      const visible = parentShown && !node.hidden;
+      if (visible) shown.add(node.id);
+      for (const child of node.children) walk(child, visible);
+    };
+    for (const id of ["pocket", "luna"]) {
+      (globalThis as { __pocketUISetTheme?: (id: string) => void }).__pocketUISetTheme!(id);
+      await sim.run(10);
+      shown.clear();
+      walk(sim.world.tree(sim.surface)!, true);
+      const hidden: number[] = [];
+      const visit = (instance: Live) => {
+        if (instance.hidden) hidden.push(instance.node.id);
+        else for (const kid of instance.kids()) visit(kid);
+      };
+      for (const layer of ui.root.layers) visit(layer);
+      expect(hidden.length).toBeGreaterThan(0);
+      expect(hidden.filter((node) => shown.has(node))).toEqual([]);
     }
   }, 60_000);
 });

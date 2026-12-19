@@ -464,7 +464,14 @@ export abstract class Instance {
 
   /** Set native style props, skipping the ones that hold that value already. */
   protected style(next: Style): void {
-    setProp(this.node, "style", next, this.paintStyle);
+    // A patch: what it leaves out stays as it was. The renderer reads a key
+    // that the previous style had and the next one lacks as removed (display
+    // back to the class's, hit-testing back on), so it is shown only the old
+    // values of the keys it changes. (Given the whole of paintStyle, the
+    // first paint of an instance mounted hidden showed it again.)
+    const before: Style = {};
+    for (const key in next) (before as Record<string, unknown>)[key] = (this.paintStyle as Record<string, unknown>)[key];
+    setProp(this.node, "style", next, before);
     this.paintStyle = { ...this.paintStyle, ...next };
   }
 
