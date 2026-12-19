@@ -255,13 +255,19 @@ export function Toggle(props: { label: string; on: boolean; onChange: (on: boole
   ) as UIElement;
 }
 
-/** One of a few choices, all in view. */
-export function Segmented<T extends string>(props: { options: readonly { id: T; label: string }[]; value: T; onChange: (id: T) => void; name?: string }): UIElement {
+/**
+ * One of a few choices, all in view: one control, its segments joined (a
+ * `joined` stack). `focusable={false}` shows the choice without taking the
+ * focus (a mode a button switches). Given a width or a share of the room, the
+ * segments share it.
+ */
+export function Segmented<T extends string>(props: { options: readonly { id: T; label: string }[]; value: T; onChange?: (id: T) => void; name?: string; focusable?: boolean } & Pick<BoxProps, "alignSelf" | "width" | "grow">): UIElement {
   return (
-    <HStack part="segments" alignSelf="start">
+    <HStack part="segments" joined alignSelf={props.alignSelf ?? "start"} width={props.width} grow={props.grow}>
       <For each={props.options}>
         {(option) => (
-          <HStack part="segment" selected={props.value === option.id} onPress={() => props.onChange(option.id)} justify="center" name={props.name ? `${props.name}.${option.id}` : undefined}>
+          <HStack part="segment" selected={props.value === option.id} focusable={props.focusable} onPress={() => props.onChange?.(option.id)} justify="center"
+            grow={props.width !== undefined || props.grow !== undefined ? 1 : undefined} name={props.name ? `${props.name}.${option.id}` : undefined}>
             <Text lines={1}>{option.label}</Text>
           </HStack>
         )}

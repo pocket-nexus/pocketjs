@@ -22,6 +22,7 @@
 // one native prop and no layout runs.
 import { children as resolveChildren, createMemo, createRenderEffect, createRoot, createSignal, getOwner, onCleanup, runWithOwner, untrack, type Accessor, type JSX, type Owner } from "solid-js";
 import { createElement, detachNode, getNextSibling, insertNode, setProp, type NodeMirror } from "../../renderer.ts";
+import { assignSeams, isTrack, joinLayers, NO_SEAM, opaque, sameSeam, type Seam } from "./join.ts";
 import { inkOf, type Ink, type Layer, type Paint, type Part, type TextRole, type Theme, type Tone } from "./theme.ts";
 
 // ---------------------------------------------------------------------------
@@ -240,6 +241,10 @@ export abstract class Instance {
   private readonly box: boolean;
   private nudgeX = 0;
   private nudgeY = 0;
+  /** its place in a joined group (ui/join.ts), which the group gives it */
+  private seam: Seam = NO_SEAM;
+  /** whether it was selected when it last painted, for its group's seams */
+  seamSelected = false;
 
   private dirty = true;
   private cacheA: [number, number, number, number] | null = null;
@@ -308,6 +313,13 @@ export abstract class Instance {
   /** Paint-only props onto the node: the theme's paint for the part, under the props that name a paint themselves. */
   protected paint(): void {
     const props = this.props;
+    const selected = props.selected === true;
+    if (selected !== this.seamSelected) {
+      // a joined group gives the hairline between two parts to the selected one
+      this.seamSelected = selected;
+      this.parent?.reseam(this);
+    }
+    const seamed = this.seam !== NO_SEAM;
     const look = this.look ? this.look() : NO_PAINT;
     const next: Style = {};
     let background = props.background ?? look.fill;
@@ -330,9 +342,11 @@ export abstract class Instance {
     const borderWidth = props.borderWidth ?? (borderColor !== undefined ? (look.borderWidth ?? 1) : 0);
     // A rounded box with an edge is two rounded boxes, the edge's colour and,
     // inside it by the edge's width, the body: the core's own rounded border
-    // thins to a hair along the arcs, and a capsule's rim came out uneven.
+    // thins to a hair along the arcs, and a capsule's rim came out uneven. A
+    // part in a joined group is drawn so too, square or round: it leaves out
+    // its edge on a side where its neighbour draws the hairline.
     let body: Layer | undefined;
-    if (this.box && radius > 0 && borderColor !== undefined && borderWidth > 0 && (gradient ? gradient.every(opaque) : background !== undefined && opaque(background))) {
+    if (this.box && (radius > 0 || seamed) && borderColor !== undefined && borderWidth > 0 && (gradient ? gradient.every(opaque) : background !== undefined && opaque(background))) {
       body = { l: borderWidth, t: borderWidth, r: borderWidth, b: borderWidth, radius: Math.max(0, radius - borderWidth), fill: gradient ? undefined : background, gradient, gradientDir: look.gradientDir, gradientMid: look.gradientMid };
       next.bgColor = borderColor;
       next.gradDir = NO_GRADIENT;
@@ -354,9 +368,14 @@ export abstract class Instance {
     next.translateX = (props.offset ? props.offset[0] : 0) + this.nudgeX;
     next.translateY = (props.offset ? props.offset[1] : 0) + this.nudgeY;
     this.style(next);
-    if (this.look || body) {
+    if (this.look || body || seamed) {
       const under = look.under ?? NO_LAYERS;
-      this.setLayers(body ? [body, ...under] : under);
+      // joined: square corners and one hairline where it meets a neighbour;
+      // a rounded edge it cannot leave out (over a fill that shows through) stays
+      if (seamed && this.box && (body !== undefined || borderColor === undefined)) {
+        const fill = body ? { fill: body.fill, gradient: body.gradient, gradientDir: body.gradientDir, gradientMid: body.gradientMid } : { fill: gradient ? undefined : background, gradient, gradientDir: look.gradientDir, gradientMid: look.gradientMid };
+        this.setLayers(joinLayers(this.seam, { radius, edge: body ? { color: borderColor!, width: borderWidth } : undefined, fill, under }));
+      } else this.setLayers(body ? [body, ...under] : under);
       const nudge = look.nudge;
       const dx = nudge ? nudge[0] : 0;
       const dy = nudge ? nudge[1] : 0;
@@ -371,6 +390,16 @@ export abstract class Instance {
     this.nudgeY = dy;
     untrack(() => this.paint());
   }
+
+  /** Its place in a joined group: the group gives it, and it paints again when that changes (not while it is painting). */
+  setSeam(seam: Seam, painting: boolean): void {
+    if (sameSeam(seam, this.seam)) return;
+    this.seam = seam;
+    if (!painting) untrack(() => this.paint());
+  }
+
+  /** A child's selection changed: a joined group gives its seams again. */
+  reseam(_from: Instance): void {}
 
   /** The rectangles the part paints under its content: one native node each, before the content's. */
   private setLayers(given: readonly Layer[]): void {
@@ -650,8 +679,6 @@ const CLEAR = "#00000000";
 /** PROP.gradDir (contracts/spec/spec.ts ENUMS.GradDir); any other value draws the flat fill */
 const GRAD_DIR = { up: 0, down: 1, left: 2, right: 3 } as const;
 const NO_GRADIENT = -1;
-/** A colour that hides what is under it: "#rrggbb", or "#rrggbbaa" with aa at its most. */
-const opaque = (color: string): boolean => color.length <= 7 || color.slice(7).toLowerCase() === "ff";
 
 /** A layer that is a filled rounded box with an edge, pinned on all four sides: the kind drawn as two boxes. */
 function rimmed(layer: Layer): boolean {
@@ -753,6 +780,15 @@ export abstract class Container extends Instance {
 export interface StackProps extends BoxProps {
   /** room between children */
   spacing?: number;
+  /**
+   * The children read as one control (a Segmented's segments, buttons that
+   * belong together): they touch, whatever `spacing` says, and in any theme
+   * the engine joins them where they meet: square corners, one hairline
+   * between two (the selected one's), lights inside that run up to the seam
+   * (ui/join.ts). A group that paints a ground of its own is a track: its
+   * children are thumbs on it and keep their own shape.
+   */
+  joined?: boolean;
   /** across the main axis: VStack defaults to "stretch", HStack to "center" */
   align?: Align;
   /** along the main axis when no child grows */
@@ -762,6 +798,9 @@ export interface StackProps extends BoxProps {
 
 class StackInstance extends Container {
   private spacing = 0;
+  private joined = false;
+  /** whether it gave its children seams last time: a group that turns into a track takes them back */
+  private seamed = false;
   private align: Align;
   private justify: NonNullable<StackProps["justify"]> = "start";
   private sizes: Size[] = [];
@@ -770,7 +809,8 @@ class StackInstance extends Container {
     super(props, parent, root);
     this.align = axis === "v" ? "stretch" : "center";
     createRenderEffect(() => {
-      this.spacing = props.spacing ?? 0;
+      this.joined = props.joined === true;
+      this.spacing = this.joined ? 0 : (props.spacing ?? 0);
       this.align = props.align ?? (axis === "v" ? "stretch" : "center");
       this.justify = props.justify ?? "start";
       this.invalidate();
@@ -832,7 +872,33 @@ class StackInstance extends Container {
     return v ? { w: across + pad.l + pad.r, h: main + pad.t + pad.b } : { w: main + pad.l + pad.r, h: across + pad.t + pad.b };
   }
 
+  protected override paint(): void {
+    super.paint();
+    // a theme that gives the group a ground of its own makes it a track
+    if (this.joined || this.seamed) this.giveSeams();
+  }
+
+  override reseam(from: Instance): void {
+    if (this.joined || this.seamed) this.giveSeams(from);
+  }
+
+  /** The children's places in the group: called on each layout (a child came, went or hid), a selection, a theme. */
+  private giveSeams(from?: Instance): void {
+    const list = this.list;
+    const join = this.joined && !this.paintsGround();
+    this.seamed = join;
+    const seams = join ? assignSeams(list.map((child) => ({ hidden: child.hidden, selected: child.seamSelected })), this.axis) : undefined;
+    for (let i = 0; i < list.length; i++) list[i]!.setSeam(seams ? seams[i]! : NO_SEAM, list[i] === from);
+  }
+
+  /** It paints a fill or an edge of its own: its children sit on it. */
+  private paintsGround(): boolean {
+    const props = this.props;
+    return untrack(() => props.background !== undefined || props.borderColor !== undefined || (this.look !== undefined && isTrack(this.look())));
+  }
+
   protected override arrange(w: number, h: number): void {
+    if (this.joined || this.seamed) this.giveSeams();
     const pad = this.pad;
     const innerW = Math.max(0, w - pad.l - pad.r);
     const innerH = Math.max(0, h - pad.t - pad.b);

@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { REST } from "../framework/src/pocketui/core/theme.ts";
+import { themeById } from "../framework/src/pocketui/themes/index.ts";
 import type { SimNode } from "../programs/sim/sim.ts";
 import { bootSim, buildApp, GALLERY, type BuiltApp, type Sim } from "../tools/pocketui-sim.ts";
 
@@ -44,6 +46,30 @@ function region(sim: Sim, x: number, y: number, w: number, h: number): Buffer {
 }
 
 const status = (sim: Sim) => sim.texts().find((text) => / - (Pocket|Classic 98|XP|Aqua)$/.test(text));
+
+/** The box of the view that holds the `Text` of `label` (a text node inside the Text's own view), as painted. */
+function boxOf(sim: Sim, label: string): [number, number, number, number] {
+  const find = (node: SimNode, chain: SimNode[]): SimNode | null => {
+    if (node.type === "text" && node.text === label && !node.hidden) return chain[chain.length - 2] ?? null;
+    for (const child of node.children) {
+      const found = find(child, [...chain, node]);
+      if (found) return found;
+    }
+    return null;
+  };
+  const view = find(sim.world.tree(sim.surface)!, []);
+  if (!view?.rect) throw new Error(`no painted "${label}"`);
+  return view.rect;
+}
+
+/** One logical pixel of the surface: its top-left physical pixel, as [r, g, b]. */
+function pixel(sim: Sim, x: number, y: number): [number, number, number] {
+  const pixels = sim.world.pixels(sim.surface);
+  const density = pixels.width / sim.world.viewport.width;
+  const at = (Math.floor(y * density) * pixels.width + Math.floor(x * density)) * 4;
+  return [pixels.rgba[at]!, pixels.rgba[at + 1]!, pixels.rgba[at + 2]!];
+}
+const near = (a: readonly number[], b: readonly number[], by = 8) => a.every((v, i) => Math.abs(v - b[i]!) <= by);
 
 describe("the gallery", () => {
   test("draws on the surface each host gives it", async () => {
@@ -110,6 +136,41 @@ describe("the gallery", () => {
       for (const layer of ui.root.layers) visit(layer);
       expect(hidden.length).toBeGreaterThan(0);
       expect(hidden.filter((node) => shown.has(node))).toEqual([]);
+    }
+  }, 60_000);
+
+  test("a Segmented is one control in every theme: joined where it has no track, thumbs where it has one", async () => {
+    const sim = await boot("psp");
+    const set = (globalThis as { __pocketUISetTheme?: (id: string) => void }).__pocketUISetTheme!;
+    const labels = ["Pocket", "Classic 98", "XP", "Aqua"];
+    for (const id of ["luna", "aqua", "classic", "pocket"]) {
+      set(id);
+      await sim.run(20);
+      const boxes = labels.map((label) => boxOf(sim, label));
+      // the segments touch, in one row
+      for (let i = 1; i < boxes.length; i++) {
+        const [x0, y0, w0, h0] = boxes[i - 1]!;
+        expect([boxes[i]![0], boxes[i]![1], boxes[i]![3]]).toEqual([x0 + w0, y0, h0]);
+      }
+      const [x, y, , h] = boxes[0]!;
+      if (id === "pocket") {
+        // a track: the selected thumb keeps its round corners, the track shows at them
+        const track = pixel(sim, x + 8, y - 1);
+        expect(near(pixel(sim, x, y), track)).toBe(true);
+        expect(near(pixel(sim, x + 8, y + h / 2), track)).toBe(false);
+        continue;
+      }
+      // joined: where two meet, the corners are square, and what is behind
+      // the control does not show at the seam (where a theme rounds its
+      // segments, each seam was a notch before the engine joined them)
+      if (!themeById(id).paint("segment", REST).radius) continue;
+      const behind = pixel(sim, x + 8, y - 3);
+      for (let i = 1; i < boxes.length; i++) {
+        const seam = boxes[i]![0];
+        for (const [px, py] of [[seam - 1, y], [seam, y], [seam - 1, y + h - 1], [seam, y + h - 1]] as const) {
+          expect({ id, seam: labels[i], at: [px - x, py - y], behind: near(pixel(sim, px, py), behind) }).toEqual({ id, seam: labels[i], at: [px - x, py - y], behind: false });
+        }
+      }
     }
   }, 60_000);
 });

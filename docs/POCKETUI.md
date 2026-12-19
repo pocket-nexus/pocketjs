@@ -122,7 +122,9 @@ An element says what it is with `part` and its state with `selected`, `variant`,
 
 **What a tradition arranges differently, the application does not draw.** It states what a dialog does (`actions`), not where its buttons go; what is chosen from what (`Picker`), not a row or a popup; the theme's metrics size every control. Nothing in an application or in the kit asks which theme is active. What holds state (a scroll view, a field, a pane) is made once and stays in the tree; stateless chrome is made again for a theme that arranges it differently.
 
-`defineTheme({ color, face, metric, traits, parts, glyphs })` writes a theme. `tests/pocketui/theme.test.ts` checks every shipped theme: every part in twenty states, colours the core parses, text that reads on its ground, marks inside their boxes, and gloss layers inside a rounded part's rim. The four themes are original drawings in PocketJS primitives and contain no artwork from an operating system.
+**A joined group is one control in every theme.** A stack marked `joined` (a `Segmented`'s segments, buttons that belong together) makes one outline of its children, and the engine joins them, not the theme or the component (`ui/join.ts`). The children touch. Where two meet, the corners are square and one hairline runs between them; it is the selected child's hairline when only one of the two is selected. A light inside a child runs up to the seam. A theme paints a segment as it would paint it alone. A group whose own part paints a ground (a fill, an edge, a bevel) is a track instead: its children are thumbs on it and keep their shape (Pocket's segments). Horizontal and vertical stacks join alike.
+
+`defineTheme({ color, face, metric, traits, parts, glyphs })` writes a theme. `tests/pocketui/theme.test.ts` checks every shipped theme: every part in twenty states, colours the core parses, text that reads on its ground, marks inside their boxes, gloss layers inside a rounded part's rim, and segments the engine can join: a joined part's edge is drawn as a ring under its body, so a body over an edge must be opaque. The four themes are original drawings in PocketJS primitives and contain no artwork from an operating system.
 
 ### The pixel face
 
@@ -168,14 +170,14 @@ On the PSP (the v0.17.0 `psp-runtime` in PPSSPPHeadless, frame intervals read fr
 | `framework/src/pocketui/core/` | No host imports: line breaking, the feed model, focus picking, Environment and idioms, commands, the editor model, Markdown, run-time faces, the theme contract |
 | `framework/src/pocketui/themes/` | `pocket` `classic` `luna` `aqua`, `THEMES`, `themeById` |
 | `framework/src/pocketui/ui/` | The engine (elements, instances, layout, hit testing), input, text views, scroll, feed, panes, editor, presentations, transfer, commands, the kit, mounting |
-| `tests/pocketui/` | Unit tests of `core` and the themes |
+| `tests/pocketui/` | Unit tests of `core`, the themes and joined groups |
 | `tests/pocketui-sim.test.ts` | The gallery on the simulation host: buttons on the PSP, the 3DS touch screen, a desktop pointer and wheel, a resize |
 | `tools/pocketui-sim.ts` | Builds an application for one host and drives it by steps; an application repository imports `buildApp`, `bootSim` and `runSteps` |
 
 ## Limits
 
 - **`dock` is resolved but not drawn.** A surface whose text comes from an on-screen keyboard the application must draw gets the idiom and no keyboard; `Osk` is not embedded yet.
-- **A theme cannot round one corner.** The core's radius is one number per box, so a title bar's top corners are square.
+- **A theme cannot round one corner.** The core's radius is one number per box, so a title bar's top corners are square. A joined group squares its corners by painting strips over the round ones; where a gradient runs along such a strip (a vertical gradient in a vertical group), the strip takes the gradient's end colour.
 - **No images.** Controls are text and shape; a theme's gel is a gradient under a gloss layer.
 - **Focus crosses a feed's mounted rows only.** Past the last mounted row the d-pad scrolls the feed.
 - **A Pocket3D overlay uses `themes/desktop`.** An overlay's pointer arrives over the `pocket.overlay` service (`overlay-host.ts`), which PocketUI's input does not read.
