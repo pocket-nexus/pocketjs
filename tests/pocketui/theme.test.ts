@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { bitmap, NO_GLYPH, stockGlyph } from "../../framework/src/pocketui/core/glyphs.ts";
 import { GLYPHS, inkOf, PARTS, REST, type Paint, type PartState, type Theme } from "../../framework/src/pocketui/core/theme.ts";
 import { THEMES, themeById } from "../../framework/src/pocketui/themes/index.ts";
+import { isTrack, joinable } from "../../framework/src/pocketui/ui/join.ts";
 
 const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 
@@ -190,6 +191,20 @@ describe("a rounded part's edge", () => {
       }
     }
     expect([...new Set(crossed)].slice(0, 6)).toEqual([]);
+  });
+});
+
+describe("a joined group", () => {
+  // A Segmented is one control: its segments make one outline in any theme.
+  // The engine joins them (ui/join.ts) where the group has no ground of its
+  // own: a square corner and one hairline where two meet. It leaves out a
+  // part's edge on one side by drawing the edge as a ring with the body over
+  // it, so a joined part's body must hide what is under it. A group with a
+  // ground is a track, and its segments are thumbs that keep their shape.
+  test.each(THEMES.map((theme) => [theme.id, theme] as const))("the %s theme's segments can be joined", (_id, theme: Theme) => {
+    if (isTrack(theme.paint("segments", REST))) return;
+    const unjoinable = STATES.filter((partial) => !joinable(theme.paint("segment", { ...REST, ...partial })));
+    expect(unjoinable).toEqual([]);
   });
 });
 

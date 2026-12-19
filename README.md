@@ -26,10 +26,10 @@ application, and a Rust core performs flexbox layout and draws every pixel **in
 one thread inside one process**. There is **no DOM, no CSS engine and no
 WebView**. PocketJS is a [Pocket Nexus](https://pocket.nexus) project.
 
-<img src="./assets/screenshots/pocketui-themes.webp" alt="The PocketUI gallery drawn four times from the same source: flat and dark in the Pocket theme; a navy title bar, a menu bar and bevelled buttons in Classic 98; a blue title bar and rounded buttons in XP; three lights, capsule buttons and a blue selection in Aqua. The text typed into its field is the same in all four." />
+<img src="./assets/screenshots/pocketui-themes.webp" alt="The PocketUI gallery drawn four times from the same source: flat and dark in the Pocket theme; a navy title bar, a menu bar and bevelled buttons in Classic 98; a blue title bar and rounded buttons in XP; three lights, capsule buttons and a blue selection in Aqua. Its field, its choices and its progress are the same in all four." />
 
 The PocketUI gallery ([`apps/pocketui`](./apps/pocketui/)) in its four themes,
-switched while it ran: the text in the field was typed once. On a PSP the
+switched while it ran: nothing remounts, and what is typed into the field stays. On a PSP the
 gallery is a **213 KB** bundle and draws a frame in 16.7 ms.
 
 ## In this repository
