@@ -11,7 +11,7 @@ original lives.
 | `settings.webp`, `gallery.webp` | this repository, `assets/screenshots/` (PSP) |
 | `pspman.webp` | `site/assets/showcase/pspman.png` before the redesign; PSPMAN by ObsoleteSony |
 | `octane-music-leaf-state.webp`, `octane-stats-mission-control.webp` | `site/assets/blog/` |
-| `ui-pocket.webp`, `ui-classic.webp`, `ui-xp.webp`, `ui-aqua.webp` | the four quadrants of pocket-nexus/pocketui `docs/themes.webp`, the gallery (`apps/pocketui`) at 640×360, density 2 |
+| `ui-pocket.webp`, `ui-classic.webp`, `ui-xp.webp`, `ui-aqua.webp` | the gallery (`apps/pocketui`) on the simulation host: `bun tools/pocketui-sim.ts --target ps3-runtime` at 640×360, drawn at 3× and resized to 1280×720; the four quadrants of `assets/screenshots/pocketui-themes.webp` |
 | `lody-pocket.webp` | the Pocket quadrant of pocket-nexus/pocket-lody `docs/pocket-lody-themes.webp` |
 | `omarchy-thor-tiles.webp` | pocket-nexus/omarchy-pocket `site/public/shots/thor/tile4-top.webp` (AYN Thor, upper screen) |
 | `omarchy-applets-169.webp` | the top 16:9 of pocket-nexus/omarchy-pocket `docs/media/applets.webp` |
