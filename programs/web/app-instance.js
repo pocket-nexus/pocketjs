@@ -57,12 +57,17 @@ export async function create(options) {
   globalThis.frame = undefined;
   globalThis.__simHz = options.simHz ?? 60;
   globalThis.__pocketApp = options.packageId;
+  // The DevTools transport the guest shim reads (framework/src/devtools.ts),
+  // from a parent that carries the lines (programs/web/preview/preview.js).
+  if (options.devtools) globalThis.__pocketDevtoolsTransport = options.devtools;
   if (options.text !== false) globalThis.offload = textWorker.ops;
   try {
     wasm.boot(source, {
       pak,
       sourceName: `${options.packageId}.js`,
       host: options.host, hostAbi: options.hostAbi,
+      // The rate the bundle was compiled for (plan.profile.tickHz); absent, 60.
+      ...(options.tickHz ? { tickHz: options.tickHz } : {}),
       providers: {
         svcOpen: name => companions.has(name),
         svcPoll: () => incoming.length ? `${incoming.splice(0).join("\n")}\n` : undefined,
@@ -86,10 +91,10 @@ export async function create(options) {
     // frame(buttons, analog, touches?, hits?, touchSurfaces?). A parent that
     // passes only buttons supplies an empty contact snapshot. Runtime
     // computes each DOWN hit and emits the canonical frame arrays.
-    // `ticks` is the sixtieths of a second the core advances after the guest's
-    // frame: a parent that turns the guest less often than the display
-    // refreshes passes the refreshes since the last turn, as the native
-    // runtime does through advance_with_core_ticks.
+    // `ticks` is the core ticks (1/tickHz of a second; tickHz defaults to 60)
+    // the core advances after the guest's frame: a parent that turns the guest
+    // less often than tickHz passes the ticks since the last turn, as the
+    // native runtime does through advance_with_core_ticks.
     step(buttons = 0, touches, hits, touchSurfaces, ticks = 1) {
       wasm.advance({buttons, contacts: contactFacts(touches, touchSurfaces)}, ticks);
     },

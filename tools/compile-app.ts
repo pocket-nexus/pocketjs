@@ -14,6 +14,7 @@ import { BuildInputs, depfile } from "../framework/compiler/build-inputs.ts";
 import type { ResolvedBuildPlan } from "../framework/compiler/plan.ts";
 import { runtimeVersionMismatch } from "../framework/compiler/runtime-packages.ts";
 import { makeBundle } from "./bundle.ts";
+import type { PocketProfile } from "../contracts/spec/profile.ts";
 import { loadHostConfig, profileRegistry, selectConfigHost } from "./profile-resolver.ts";
 
 const frameworkRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -39,6 +40,15 @@ export interface CompileApplicationOptions {
   readonly aotOut?: string;
   readonly depfile?: string;
   readonly compilerReceipt?: string;
+  /** Return the files the compile read as `dependencies`: the inputs a
+   *  depfile lists. A failure carries the inputs known before it as
+   *  `CompileError.dependencies`. */
+  readonly collectDependencies?: boolean;
+  /** Pipe the compiler process's output instead of inheriting it: a failure's
+   *  message carries its standard error, and the result carries both streams. */
+  readonly captureOutput?: boolean;
+  /** Receives the progress lines. Default: console.log. */
+  readonly log?: (line: string) => void;
   /** Another form of the config's application for repository tools (a demo
    *  under another framework, an end-to-end identity). Paths in the result
    *  stay relative to the config file. */
@@ -51,6 +61,21 @@ export interface CompiledApplication {
   /** The bundle file, unless `check` or `aotOut`. */
   readonly bundle?: string;
   readonly aotOut?: string;
+  /** The host contract the application was compiled for. */
+  readonly profile: PocketProfile;
+  /** With `collectDependencies`: the application's modules, declaration
+   *  files and resources, the host config modules, the host contracts, the
+   *  compiler's sources and the Bun executable. */
+  readonly dependencies?: readonly string[];
+  /** With `captureOutput`: what the compiler process wrote. */
+  readonly compilerOutput?: { readonly stdout: string; readonly stderr: string };
+}
+
+/** A failed compile and the inputs it had read when it failed. */
+export class CompileError extends Error {
+  constructor(message: string, readonly dependencies: readonly string[]) {
+    super(message);
+  }
 }
 
 export async function compileApplication(options: CompileApplicationOptions): Promise<CompiledApplication> {
@@ -60,6 +85,7 @@ export async function compileApplication(options: CompileApplicationOptions): Pr
   const projectRoot = resolve(options.projectRoot ?? configDirectory);
   const outdir = resolve(projectRoot, options.outdir ?? "dist");
   const planRoot = resolve(projectRoot, options.planRoot ?? ".pocket");
+  const log = options.log ?? console.log;
   const config = await loadHostConfig(configPath);
   const declared = config.value.app;
   if (!declared) throw new Error(`${configPath} has no app section; an application config names its entry, framework and viewport under app`);
@@ -67,16 +93,28 @@ export async function compileApplication(options: CompileApplicationOptions): Pr
   const selected = selectConfigHost(config, options.target);
   const aot = options.aotOut !== undefined;
   const resolution = resolveAppPlan(app, { target: selected.profile.id, executionClass: aot ? "aot" : "guest", configDirectory, projectRoot }, profileRegistry(selected.profile));
-  if (!resolution.ok) throw new Error(resolution.diagnostics.map(item => `${item.code} ${item.path || "/"}: ${item.message}`).join("\n"));
+  if (!resolution.ok) throw new CompileError(resolution.diagnostics.map(item => `${item.code} ${item.path || "/"}: ${item.message}`).join("\n"), selected.dependencies);
   const plan = resolution.plan;
+  /** A failure after host selection: the config's inputs and the files it looked for. */
+  const failure = (message: string, read: readonly string[]) => new CompileError(message, [...selected.dependencies, ...read]);
   const iconPath = app.icon === undefined ? undefined : resolve(configDirectory, app.icon);
-  const icon = iconPath === undefined ? undefined : readAppIcon(iconPath);
+  let icon: ReturnType<typeof readAppIcon> | undefined;
+  try {
+    icon = iconPath === undefined ? undefined : readAppIcon(iconPath);
+  } catch (error) {
+    throw failure(error instanceof Error ? error.message : String(error), [iconPath!]);
+  }
   const entry = resolve(projectRoot, plan.app.entry);
-  if (!existsSync(entry)) throw new Error(`app entry not found: ${entry}`);
+  if (!existsSync(entry)) throw failure(`app entry not found: ${entry}`, [entry]);
   const mismatch = runtimeVersionMismatch(plan.app.framework, projectRoot);
-  if (mismatch) throw new Error(`the application resolves ${mismatch.name} ${mismatch.application.version} (${mismatch.application.directory}) and the compiler bundles ${mismatch.name} ${mismatch.bundled.version} (${mismatch.bundled.directory}); declare "${mismatch.name}": "${mismatch.bundled.version}" in the application's package.json`);
+  if (mismatch) {
+    // `bun install` replaces the package directory under node_modules and
+    // rewrites the lock file: both are watched until a compile succeeds.
+    throw failure(`the application resolves ${mismatch.name} ${mismatch.application.version} (${mismatch.application.directory}) and the compiler bundles ${mismatch.name} ${mismatch.bundled.version} (${mismatch.bundled.directory}); declare "${mismatch.name}": "${mismatch.bundled.version}" in the application's package.json`,
+      [...packageInstallInputs(mismatch.name, projectRoot), resolve(mismatch.application.directory, "package.json"), resolve(projectRoot, "package.json")]);
+  }
   const entries: [string, "ui" | "worker"][] = [[entry, "ui"], ...(plan.domains?.worker ? [[resolve(projectRoot, plan.domains.worker.entry), "worker"] as [string, "worker"]] : [])];
-  for (const [source] of entries) if (!existsSync(source)) throw new Error(`app entry not found: ${source}`);
+  for (const [source] of entries) if (!existsSync(source)) throw failure(`app entry not found: ${source}`, [source]);
   const typeResults = entries.map(([entry, domain]) => checkAppTypes({
     entry,
     domain,
@@ -89,10 +127,13 @@ export async function compileApplication(options: CompileApplicationOptions): Pr
     ok: typeResults.every(result => result.ok),
     diagnostics: typeResults.flatMap(result => result.diagnostics),
     checkedFiles: [...new Set(typeResults.flatMap(result => result.checkedFiles))],
+    inputFiles: [...new Set(typeResults.flatMap(result => result.inputFiles ?? []))],
   };
-  if (!typeResult.ok) throw new Error(typeResult.diagnostics.filter(item => item.category === "error").map(item => `${item.file ?? "TypeScript"}${item.line ? `:${item.line}:${item.column}` : ""} TS${item.code}: ${item.message}`).join("\n"));
-  console.log(`✓ ${relative(process.cwd(), configPath) || configPath} app\n✓ ${plan.target.id} hosts the application\n✓ TypeScript (${typeResult.checkedFiles.length} app module(s))\n✓ ResolvedBuildPlan ${plan.planHash}`);
-  if (options.check) return { plan };
+  const checkedInputs = [...selected.dependencies, ...typeResult.checkedFiles, ...typeResult.inputFiles];
+  if (!typeResult.ok) throw new CompileError(typeResult.diagnostics.filter(item => item.category === "error").map(item => `${item.file ?? "TypeScript"}${item.line ? `:${item.line}:${item.column}` : ""} TS${item.code}: ${item.message}`).join("\n"), checkedInputs);
+  log(`✓ ${relative(process.cwd(), configPath) || configPath} app\n✓ ${plan.target.id} hosts the application\n✓ TypeScript (${typeResult.checkedFiles.length} app module(s))\n✓ ResolvedBuildPlan ${plan.planHash}`);
+  const profile = selected.profile;
+  if (options.check) return { plan, profile };
   // IDs are UTF-8 protocol strings, not filesystem paths.
   const directoryName = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(plan.target.id) ? plan.target.id : selected.profileHash.slice(7, 23);
   const planDirectory = resolve(planRoot, directoryName);
@@ -101,7 +142,7 @@ export async function compileApplication(options: CompileApplicationOptions): Pr
   mkdirSync(outdir, { recursive: true });
   await Bun.write(planPath, JSON.stringify(plan, null, 2) + "\n");
   const compilerReceipt = options.compilerReceipt && resolve(options.compilerReceipt);
-  const extraDependencies = [...selected.dependencies, ...(iconPath ? [iconPath] : []), ...typeResult.checkedFiles.filter(file => !file.endsWith("/styles.generated.ts")), ...(compilerReceipt ? [compilerReceipt] : [])];
+  const extraDependencies = [...selected.dependencies, ...(iconPath ? [iconPath] : []), ...typeResult.checkedFiles.filter(file => !file.endsWith("/styles.generated.ts")), ...typeResult.inputFiles, ...(compilerReceipt ? [compilerReceipt] : [])];
   if (options.depfile) {
     const tools = new BuildInputs();
     await tools.compiler([resolve(frameworkRoot, "tools/pocket.ts")], frameworkRoot);
@@ -111,13 +152,22 @@ export async function compileApplication(options: CompileApplicationOptions): Pr
     const { compileAot } = await import("./aot-compile.ts");
     const result = await compileAot({ plan, configPath, projectRoot, outdir: resolve(projectRoot, options.aotOut!), dependencyFiles: extraDependencies });
     if (options.depfile) await Bun.write(resolve(projectRoot, options.depfile), depfile(result.includeFile, result.dependencies));
-    console.log(`✓ AOT sources: ${result.outdir}`);
-    return { plan, planPath, aotOut: result.outdir };
+    log(`✓ AOT sources: ${result.outdir}`);
+    return { plan, profile, planPath, aotOut: result.outdir };
   }
   const inputsFile = resolve(outdir, `${plan.app.output}.inputs.json`);
-  const child = Bun.spawn([process.execPath, resolve(frameworkRoot, "tools/build.ts"), `--plan=${planPath}`, `--project-root=${projectRoot}`, `--outdir=${outdir}`, `--config=${configPath}`, ...(options.depfile ? [`--inputs-file=${inputsFile}`] : [])], { cwd: projectRoot, stdout: "inherit", stderr: "inherit" });
-  const status = await child.exited;
-  if (status !== 0 || child.signalCode) throw new Error(`PocketJS compiler failed: ${child.signalCode ?? status}`);
+  const collect = options.depfile !== undefined || options.collectDependencies === true;
+  const capture = options.captureOutput === true;
+  const child = Bun.spawn([process.execPath, resolve(frameworkRoot, "tools/build.ts"), `--plan=${planPath}`, `--project-root=${projectRoot}`, `--outdir=${outdir}`, `--config=${configPath}`, ...(collect ? [`--inputs-file=${inputsFile}`] : [])], { cwd: projectRoot, stdout: capture ? "pipe" : "inherit", stderr: capture ? "pipe" : "inherit" });
+  const [stdout, stderr, status] = await Promise.all([
+    capture ? new Response(child.stdout as ReadableStream).text() : "",
+    capture ? new Response(child.stderr as ReadableStream).text() : "",
+    child.exited,
+  ]);
+  if (status !== 0 || child.signalCode) {
+    const output = (stderr.trim() || stdout.trim().split("\n").slice(-20).join("\n")).trimEnd();
+    throw new CompileError(`PocketJS compiler failed: ${child.signalCode ?? status}${output ? `\n${output}` : ""}`, extraDependencies);
+  }
   const pakPath = resolve(outdir, `${plan.app.output}.pak`);
   let bundle = makeBundle({
     plan,
@@ -128,21 +178,33 @@ export async function compileApplication(options: CompileApplicationOptions): Pr
     ...(icon ? { icon } : {}),
   });
   const output = bundlePath(options.output ? resolve(projectRoot, options.output) : resolve(outdir, `${plan.app.output}${BUNDLE_EXTENSION}`));
-  if (options.depfile) {
-    const inputs = await Bun.file(inputsFile).json() as string[];
-    await Bun.write(resolve(projectRoot, options.depfile), depfile(output, [...inputs, ...extraDependencies]));
-  }
+  const inputs = collect ? await Bun.file(inputsFile).json() as string[] : [];
+  if (options.depfile) await Bun.write(resolve(projectRoot, options.depfile), depfile(output, [...inputs, ...extraDependencies]));
   if (selected.profile.bytecode) {
     // The host names the QuickJS build it embeds: its bundles ship as bytecode for it.
     const { withBytecode } = await import("./quickjs-bytecode.ts");
     const bytecode = selected.profile.bytecode;
     bundle = withBytecode(bundle, { ...bytecode, buildDirectory: resolve(outdir, "quickjs-bytecode") });
-    console.log(`✓ QuickJS bytecode for ${bytecode.engine}${bytecode.source === "drop" ? " (source dropped)" : ""}`);
+    log(`✓ QuickJS bytecode for ${bytecode.engine}${bytecode.source === "drop" ? " (source dropped)" : ""}`);
   }
   mkdirSync(dirname(output), { recursive: true });
   await Bun.write(output, encodeBundle(bundle));
-  console.log(`✓ Bundle: ${output}`);
-  return { plan, planPath, bundle: output };
+  log(`✓ Bundle: ${output}`);
+  return {
+    plan, profile, planPath, bundle: output,
+    ...(options.collectDependencies ? { dependencies: [...new Set([...inputs, ...extraDependencies].map(path => resolve(path)))].sort() } : {}),
+    ...(capture ? { compilerOutput: { stdout, stderr } } : {}),
+  };
+}
+
+/** The node_modules directory a package `name` resolves from, starting at
+ *  `from`: its entries change when a package manager installs the package. */
+function packageInstallInputs(name: string, from: string): string[] {
+  for (let directory = resolve(from); ; directory = dirname(directory)) {
+    const modules = resolve(directory, "node_modules");
+    if (existsSync(resolve(modules, name, "package.json"))) return [modules];
+    if (dirname(directory) === directory) return [];
+  }
 }
 
 /** A bundle path: any name but one in the `.pocket` container format of

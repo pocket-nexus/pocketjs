@@ -50,6 +50,10 @@ export interface AppCheckResult {
   diagnostics: AppCheckDiagnostic[];
   /** Non-declaration files reached from entry. Unrelated project files stay out. */
   checkedFiles: string[];
+  /** The other files the check read that a build depends on: declaration
+   *  files outside TypeScript's libraries and node_modules, and the tsconfig
+   *  files the inherited config extends. */
+  inputFiles?: string[];
   artifacts: AppCheckArtifacts;
 }
 
@@ -195,11 +199,23 @@ export function checkAppTypes(options: AppCheckOptions): AppCheckResult {
           .map((file) => resolve(file.fileName))
           .sort()
       : [];
+    const declarations = program
+      ? program
+          .getSourceFiles()
+          .filter((file) => file.isDeclarationFile && !program.isSourceFileDefaultLibrary(file) && !/[\\/]node_modules[\\/]/.test(file.fileName))
+          .map((file) => resolve(file.fileName))
+      : [];
+    // The generated config extends the application's tsconfig; its source
+    // file records every config in that chain.
+    const configSource = ts.readJsonConfigFile(generatedConfigPath, (path) => readFileSync(path, "utf8"));
+    ts.parseJsonSourceFileConfigFileContent(configSource, ts.sys, dirname(generatedConfigPath), undefined, generatedConfigPath);
+    const extended = (configSource.extendedSourceFiles ?? []).map((file) => resolve(file));
 
     return {
       ok: diagnostics.every((diagnostic) => diagnostic.category !== "error"),
       diagnostics,
       checkedFiles,
+      inputFiles: [...new Set([...declarations, ...extended])].filter((file) => !file.startsWith(directory)).sort(),
       artifacts: {
         tsconfig,
         ...(options.keepTemporaryFiles ? { directory } : {}),

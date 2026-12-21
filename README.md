@@ -357,6 +357,7 @@ pocket target add psp          # install the PSP toolchain the framework pins
 pocket create my-app           # a standalone project; `bun run check` and `bun run build` wrap the CLI
 cd my-app && bun install
 bun run build                  # pocket compile: the application's .pkb bundle
+bun run dev                    # pocket dev: browser preview, compiled again on each saved change
 ```
 
 **The native device program builds from a checkout:** `pocket build --target

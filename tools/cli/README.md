@@ -75,6 +75,20 @@ For an application with `app.aot: true`, `pocket compile --aot --out dist/aot`
 generates MicroTS Rust modules, fonts, images, an include file and dependency
 metadata. It runs no Cargo build and emits neither JavaScript nor a bundle.
 
+## Preview an application
+
+```sh
+pocket dev
+pocket dev --target vita --open
+```
+
+**`pocket dev` runs the application in a browser page at the selected host's
+viewport.** It compiles the `app` section as `pocket compile` does, serves the
+bundle from `127.0.0.1` (the first free port from 8130 to 8139, or `--port N`) and watches
+the files the compile read. A saved change compiles the application again and
+restarts it in a new iframe; a compile error or a guest exception shows in the
+page and in the terminal. The scaffold's `dev` package script runs it.
+
 ## Host contracts and program builds
 
 **`--target` means a host ID or the path of a `pocket.host.json` file.** A
@@ -293,7 +307,6 @@ These commands require a source checkout or `POCKETJS_FRAMEWORK_ROOT` and run
 from the resolved framework root:
 
 ```sh
-pocket dev hero-main
 pocket psp hero
 pocket vita hero
 pocket hw hero

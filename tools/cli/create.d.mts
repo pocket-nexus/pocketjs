@@ -23,6 +23,7 @@ export interface PocketCommands {
   readonly check: string;
   readonly compile: string;
   readonly build: string;
+  readonly dev: string;
 }
 
 export function pocketCommands(input: {
