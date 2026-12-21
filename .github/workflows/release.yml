@@ -7,6 +7,9 @@ name: Release
 # Publishing (OIDC), configured for this repo and workflow. npm attaches
 # provenance automatically. Publishing skips versions already on the registry
 # when retrying a release.
+# Full test suites and site builds run in test.yml and deploy.yml (on PRs and
+# main); this workflow builds the shipped artifacts (SDKs, generic runtimes,
+# pocketjs.wasm), verifies release metadata and receipts, and publishes.
 on:
   push:
     branches: [main]
@@ -89,11 +92,12 @@ jobs:
         run: npm install -g npm@latest
 
       # platforms/web/pocketjs.wasm is a gitignored build artifact shipped in the
-      # framework tarball, so build it from engine/core/wasm. Stable Rust suffices.
+      # framework tarball, so build it from programs/web/wasm. Stable Rust suffices
+      # for both the wasm build and cargo publish.
       - name: Install the workspace stable compiler
         run: |
           stable=$(bun -e 'console.log((await import("./tools/build/toolchains/rust.ts")).STABLE_RUST_TOOLCHAIN)')
-          rustup toolchain install "$stable" --profile minimal --target wasm32-unknown-unknown --component llvm-tools-preview
+          rustup toolchain install "$stable" --profile minimal --target wasm32-unknown-unknown
 
       - name: Cache cargo + wasm target
         uses: actions/cache@v6
@@ -101,9 +105,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-            .pocket-build/cache
-          key: ${{ runner.os }}-wasm-${{ hashFiles('programs/web/wasm/Cargo.toml', 'engine/core/Cargo.toml', 'programs/web/wasm/src/**', 'engine/core/src/**', 'engine/spec/Cargo.toml', 'engine/spec/src/**', 'engine/drivers/Cargo.toml', 'engine/drivers/src/**', 'engine/raster/Cargo.toml', 'engine/raster/src/**', 'engine/package/Cargo.toml', 'engine/package/src/**', 'engine/modules/media/Cargo.toml', 'engine/modules/media/src/**', 'engine/render/Cargo.toml', 'engine/render/src/**', 'engine/runtime/Cargo.toml', 'engine/runtime/src/**') }}
+            programs/web/wasm/target
+          key: ${{ runner.os }}-wasm-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'programs/web/wasm/Cargo.toml', 'engine/core/Cargo.toml', 'programs/web/wasm/src/**', 'engine/core/src/**', 'engine/spec/Cargo.toml', 'engine/spec/src/**', 'engine/drivers/Cargo.toml', 'engine/drivers/src/**', 'engine/raster/Cargo.toml', 'engine/raster/src/**', 'engine/package/Cargo.toml', 'engine/package/src/**', 'engine/modules/media/Cargo.toml', 'engine/modules/media/src/**', 'engine/render/Cargo.toml', 'engine/render/src/**', 'engine/runtime/Cargo.toml', 'engine/runtime/src/**') }}
           restore-keys: ${{ runner.os }}-wasm-
 
       - name: Install dependencies
@@ -111,37 +114,6 @@ jobs:
 
       - name: Build wasm (core + software rasterizer)
         run: bun tools/wasm.ts
-
-      # Linux audio fixtures use ALSA's null device.
-      - name: Install native test dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
-
-      - name: Test JavaScript and package contracts
-        run: bun run test
-
-      # The app build at the start of `bun run test` generates the local style
-      # module that TypeScript intentionally imports.
-      - name: Typecheck
-        run: bunx tsc --noEmit
-
-      - name: Test Rust core
-        run: cargo test --locked --manifest-path engine/core/Cargo.toml
-
-      - name: Install headless GPU test driver
-        run: sudo apt-get update && sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
-
-      - name: Test desktop 3D and widget workspace
-        run: cargo test --locked --manifest-path Cargo.toml
-
-      - name: Test native UI C ABI
-        run: cargo test --locked --manifest-path Cargo.toml -p pocket-archive -p pocket-native-program
-
-      - name: Test renderer goldens
-        run: bun tests/golden.ts
-
-      - name: Build documentation and public schema
-        run: |
-          bun run site:build
 
       - uses: actions/download-artifact@v4
         with:
