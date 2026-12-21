@@ -340,6 +340,37 @@ export default function App(){return <View class="w-full h-full layout-baked bg-
     } finally { rmSync(project, { recursive: true, force: true }); }
   }, 120_000);
 
+  test("app.fonts.slots: the classes, the atlases and the layout oracle use the application's slots", async () => {
+    const project = temporary();
+    try {
+      const profile = parsePocketProfile({ format: "pocket-host/2", id: "aot-font-slots", platform: "esp-idf", form: "takeover", cadences: [30],
+        display: { logicalViewports: [[240, 240]], presentations: ["native"], rasterDensity: 1, animation: "repaint" },
+        panel: { primary: [240, 240] }, capabilities: ["input.buttons", "text.glyphs.baked"] });
+      mkdirSync(join(project, "fonts"));
+      const face = join(project, "fonts/W95FA.otf");
+      writeFileSync(face, readFileSync(resolve(ROOT, "assets/fonts/W95FA.otf")));
+      const app = { id: "dev.test.aot-font-slots", title: "AOT font slots", version: "1.0.0", features: ["text.glyphs.baked"],
+        entry: "app.tsx", framework: "solid", aot: true, viewport: { logical: [240, 240], presentation: "native" },
+        fonts: { faces: { w95: "fonts/W95FA.otf" }, slots: [{ slot: 24, px: 64, face: "regular" }, { slot: 25, px: 30, face: "w95", lineHeight: 40 }] } } as const;
+      // Each line's box is the line height of the slot its classes select.
+      writeFileSync(join(project, "app.tsx"), `import {Text, View} from '@pocketjs/framework/solid/components';
+export default function App(){return <View class="w-full h-full layout-baked bg-slate-100"><View class="absolute left-[8] top-[8] flex-col"><Text class="text-[64px] text-slate-900">42</Text><Text class="text-[30px] font-w95 text-slate-900">12:34</Text></View></View>}`);
+      const resolved = resolveAppPlan(app, { target: profile.id }, profileRegistry(profile));
+      if (!resolved.ok) throw new Error(JSON.stringify(resolved.diagnostics));
+      const result = await compileAot({ plan: resolved.plan, projectRoot: project, outdir: join(project, "out") });
+      const atlas = (slot: number) => readFileSync(join(result.outdir, `font-${slot}.bin`));
+      // Header bytes 11 and 12: line height and slot (contracts/spec/spec.ts, FONT ATLAS).
+      expect(atlas(24)[12]).toBe(24);
+      expect([atlas(25)[11], atlas(25)[12]]).toEqual([40, 25]);
+      const manifest = JSON.parse(readFileSync(result.dependencyManifest, "utf8"));
+      expect(manifest.outputs.find((output: { file: string }) => output.file === "font-25.bin").sources).toContain(face);
+      // The oracle measures each line with its slot's atlas: root, column, the 64 px line, the 30 px line.
+      const heights = [...readFileSync(join(result.outdir, "app.rs"), "utf8").matchAll(/set_layout_static\(node\d+, ([^)]*)\)/g)]
+        .map(match => Number.parseFloat(match[1]!.split(",").at(-1)!));
+      expect(heights).toEqual([240, atlas(24)[11]! + 40, atlas(24)[11]!, 40]);
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  }, 120_000);
+
   test("include.rs in-place loaders share the atlases and register an image decoded at its first draw", async () => {
     const directory = temporary();
     try {
