@@ -3,6 +3,126 @@
 Engine and site milestones, newest first. Versions track the
 `@pocketjs/framework` npm package.
 
+## 0.18.0 — December 21, 2026
+
+**PocketUI, pocket dev with docked DevTools, external host targets, portable TEX_FORMAT codes, and a faster software rasterizer.**
+
+This release makes SolidJS the default framework, separates the guest compiler
+from MicroTS, and adds `pocket dev` with live browser preview, hot reload, and
+docked DevTools alongside external host target and runtime release support in
+the CLI. On the engine side, the software rasterizer adds a 32-row banded
+`SceneIndex`, row-span and SWAR `TEX_TRI` paths, `INDEXED8` masks, and native
+`RGB565` textures; new platform drivers and runtimes land for JavaScriptCore
+(macOS and Linux), PlayStation 3 (RSX), HPM6880 (VG-Lite), ArtInChip D125
+(GE2D), and SiFli SF32LB57x (EPIC). The Rust SDK crates are published at 0.18.0
+alongside `@pocketjs/framework` and `@pocketjs/cli`.
+
+### Breaking changes
+
+- Guest compilation is separated from MicroTS (#784). Guest builds compile
+  TypeScript as written with `framework/src/guest-tasks.ts`: they do not follow
+  generated Rust integer wrapping, `f32` rounding, value copies, or
+  out-of-range reads, do not check the AOT subset, and provide no model host
+  services. In a Solid build, `./app` beside `app.ts` and `app.tsx` resolves to
+  `app.ts`.
+- Portable `TEX_FORMAT` codes replace PSP-specific `PSM` constants (#808, #825).
+  `pocket_spec::tex_format` (`RGBA8 = 0`, `BGR565 = 1`, `ABGR4444 = 2`,
+  `INDEXED8 = 3`, `RGB565 = 4`) and `POCKET_TEX_FORMAT_*` replace
+  `pocket_spec::psm` and `.psm` fields across contracts, engine crates, and C
+  drivers. `images.json` and `sprites.json` use semantic format strings
+  (`"rgba8"`, `"rgba4"`, `"rgb565"`, `"indexed8"`).
+- Hardware graphics drivers under `devices/` move to `gfx/` (#796), and
+  Pocket3D returns to the MIT license (#809).
+- Pocket Pi blog posts and site references are removed (#740):
+  `/blog/pocket-pi-on-esp32-p4/`, `/blog/pocket-pi-agent-native-runtime/`, and
+  `/blog/agent-native-runtime-embedded-systems/` stop resolving.
+
+### Features
+
+- feat(core): draw arcs under rotation (#731) ([8759ed00](https://github.com/pocket-nexus/pocketjs/commit/8759ed00e2176e6805fb6fb97e874297eee74b93))
+- feat(input): pass hover, scroll and exact touch positions to the guest (#730) ([660a35bd](https://github.com/pocket-nexus/pocketjs/commit/660a35bddf72d768f04beec6111ae757dfd5484f))
+- feat(ui): PocketUI as @pocketjs/framework/ui (#739) ([2b18bfe4](https://github.com/pocket-nexus/pocketjs/commit/2b18bfe4a453541cfcaab92ef9c92eedbb19c4af))
+- feat(site): Modern UI. Minimal footprint. (#741) ([a128dda4](https://github.com/pocket-nexus/pocketjs/commit/a128dda49d34a929ecf626ab1f2ef50dedf33ca8))
+- feat(site): every page takes the new look; Applets in the nav (#753) ([417782b7](https://github.com/pocket-nexus/pocketjs/commit/417782b776fb1e0f26bbeabecc98b9ed0e5b3f4d))
+- feat(pocket3d): 3d.pocket.nexus takes the new PocketJS look (#754) ([de187c8b](https://github.com/pocket-nexus/pocketjs/commit/de187c8b9599e01dd524e0ec84bb7c077aff466d))
+- feat(microts): the site takes the new PocketJS look (#755) ([6614ea68](https://github.com/pocket-nexus/pocketjs/commit/6614ea689dfe5d160d04702c62b5a12facb0b265))
+- feat(core): draw glyphs under rotation (#750) ([5d5c020b](https://github.com/pocket-nexus/pocketjs/commit/5d5c020b783e7ce95891d62bcd3ab5b6daa923a0))
+- feat(microts): generate in-place font and image loaders in include.rs (#748) ([ed8b0c71](https://github.com/pocket-nexus/pocketjs/commit/ed8b0c718c72b020e13528d70ef5bb4152b6185b))
+- feat(microts): bind Text style and select Image src by literal ternary in AOT views (#751) ([d33b8867](https://github.com/pocket-nexus/pocketjs/commit/d33b8867c1b6cd0adcd49e98a1fa59dc9cb53f44))
+- feat(build): select the regular, bold and mono faces with app.fonts (#749) ([1b5bd030](https://github.com/pocket-nexus/pocketjs/commit/1b5bd030f9e36ffe199eff0b7a8429417bbad55c))
+- feat(microts): deliver ActionHandler release, hold and held mask to AOT views (#752) ([557ad61e](https://github.com/pocket-nexus/pocketjs/commit/557ad61e18feb7f7c64d031fb3aeef62d4737490))
+- feat(video-outro): the end card takes the new look (#763) ([55c35450](https://github.com/pocket-nexus/pocketjs/commit/55c3545029d3fb6ba1598e2f98915e1fe1eea26d))
+- feat(esp-idf): present esp_lcd frames behind the panel's scan (#764) ([98ead939](https://github.com/pocket-nexus/pocketjs/commit/98ead93907e326df1387e0611b75ac9008a24e3d))
+- feat(esp-idf): flush column windows in staged esp_lcd presentation (#765) ([37183c88](https://github.com/pocket-nexus/pocketjs/commit/37183c8832d34083f89b0301fabe7c22034e5008))
+- feat(esp-idf): turn the dpi picture 180 degrees for an upside-down panel (#769) ([618c1ba9](https://github.com/pocket-nexus/pocketjs/commit/618c1ba971d447944b19a48d308059c0aec5d7cf))
+- feat(runtime): advance a frame without presenting it through the c abi (#770) ([4f0dabf5](https://github.com/pocket-nexus/pocketjs/commit/4f0dabf57ec1b89e024c7524a910adc47928d6ef))
+- feat(esp-idf): flip the dpi picture between two framebuffers (#772) ([5ce7a892](https://github.com/pocket-nexus/pocketjs/commit/5ce7a892cad9c8929f634841ec05177fb093ed33))
+- feat(guest-jsc): JavaScriptCore guest and native text runs on wgpu (#773) ([064f60f9](https://github.com/pocket-nexus/pocketjs/commit/064f60f92e3281d4882b0c86021e2345ff1cb14f))
+- feat(input): hover, cursors, text wrapping, font slots, module aliases and browser input for desktop-class hosts (#774) ([80ce2613](https://github.com/pocket-nexus/pocketjs/commit/80ce26138f802232f5edf1f1850b811c23adb27a))
+- feat(guest-jsc): support Linux via WebKitGTK JavaScriptCore (#775) ([72b7d9a8](https://github.com/pocket-nexus/pocketjs/commit/72b7d9a8521b7e1aac55c9f1358853ded2076bce))
+- feat(framework): expose adapter and bench-sdk subpaths with Octane gesture parity (#776) ([b2382a91](https://github.com/pocket-nexus/pocketjs/commit/b2382a917e11b789af1154b6e7e4a4de380d5de8))
+- feat(ps3): add PlayStation 3 runtime, host contract, and closed-loop DevShell (#777) ([1b92280f](https://github.com/pocket-nexus/pocketjs/commit/1b92280f140bbaac6f75db3d8392a18d9570cc29))
+- feat(framework,site): default to SolidJS and update homepage narrative (#779) ([26e05b42](https://github.com/pocket-nexus/pocketjs/commit/26e05b42205db1bba679c1d5fdd93e932e2adab8))
+- feat(ps3): add RSX hardware GPU renderer and native 1080p 3x profile (#780) ([f5d6479b](https://github.com/pocket-nexus/pocketjs/commit/f5d6479bec1aee487c5dd7b285dad532493e8509))
+- feat(site): hide AX333 on pocketjs.dev homepage and add to pocket.nexus (#781) ([c638b743](https://github.com/pocket-nexus/pocketjs/commit/c638b7430c448fa8ed13bc0278b1e6f2bdae2609))
+- feat(site): homepage across every screen, a live PocketUI and the framework arena (#782) ([e227c5ef](https://github.com/pocket-nexus/pocketjs/commit/e227c5ef9f27021a0f385026ddddedf827e1eaab))
+- feat(sifli): support SF32LB57x with EPIC projected images and queued rendering (#787) ([495ad3ff](https://github.com/pocket-nexus/pocketjs/commit/495ad3ff9a9b40a232b70fd5e4b8d9919ed3af43))
+- feat(site): redraw the Proving Ground as a memory field and clock traces (#790) ([d5c01a0a](https://github.com/pocket-nexus/pocketjs/commit/d5c01a0a092de48fe39fe78f75b9005e15c05c81))
+- feat(build): pack images as 8-bit palette textures (#791) ([f432b099](https://github.com/pocket-nexus/pocketjs/commit/f432b099b018fe7a4b39ec003a7637e936438070))
+- feat(site): link AX333 from the top nav and footer (#797) ([bbe698f6](https://github.com/pocket-nexus/pocketjs/commit/bbe698f60199d70a8b1b238f945507a4f695029c))
+- feat(runtime): support configurable display buffer_count for double/triple buffering (#800) ([ed11c8a9](https://github.com/pocket-nexus/pocketjs/commit/ed11c8a9526b0e62d1e6f93d0d48664d34c9c460))
+- feat(hpm): add HPM6880 VG-Lite, PDMA, and Parallel RGB platform drivers (#795) ([2699585e](https://github.com/pocket-nexus/pocketjs/commit/2699585eb6fb8cabee4e6d7e7ef772937102cdf6))
+- feat(site): add adopter logo row and rename the AX333 nav entry to Bench (#813) ([931e0297](https://github.com/pocket-nexus/pocketjs/commit/931e02976bcb35ed9fd01a4b4618cab0b30b516d))
+- feat(cli): support external host targets and runtime releases (#816) ([046a8999](https://github.com/pocket-nexus/pocketjs/commit/046a899954af43b4e2f81e86e5edea4e037bca1f))
+- feat(platform): add generic pak asset bakers and dynamic BGR565 texture hooks (#818) ([f321c92c](https://github.com/pocket-nexus/pocketjs/commit/f321c92cffa99474804e98172e0046ed4668f780))
+- feat(raster): add native RGB565 texture format and fast paths (#825) ([a6081237](https://github.com/pocket-nexus/pocketjs/commit/a60812379434a16ac92669bdc0bfbc2f2755505d))
+- feat(aic): add ArtInChip D125 GE2D renderer and Luban-Lite platform drivers (#826) ([7843c9ca](https://github.com/pocket-nexus/pocketjs/commit/7843c9ca8f41f6a601e3998ad13f471a16c75b40))
+- feat(ui): joined stacks: a Segmented is one control in every theme (#827) ([eb76cfc2](https://github.com/pocket-nexus/pocketjs/commit/eb76cfc27b7ed660e9ddcafa67359782a0b515f5))
+- feat(cli): add pocket dev preview with hot reload and docked DevTools (#822) ([f3ce8f05](https://github.com/pocket-nexus/pocketjs/commit/f3ce8f054ae1d905dc230ced8322f5d0c8e2946f))
+
+### Fixes
+
+- fix(core): keep the rounded corners of rotated flat boxes (#322) ([21ac1ca3](https://github.com/pocket-nexus/pocketjs/commit/21ac1ca3561053579d263f207490da7ec08d947c))
+- fix(zephyr): write display pixels in Zephyr's byte order (#703) ([472b4a2a](https://github.com/pocket-nexus/pocketjs/commit/472b4a2a1822e02b56651c73613c767ed244bcd8))
+- fix(microts): negate a negative model constant without writing `--` (#732) ([45a65e0e](https://github.com/pocket-nexus/pocketjs/commit/45a65e0ed2b62cc809fd9e6b199db1712a7cb0f1))
+- fix(microts): give each read of a module constant its own temporaries (#733) ([478f0ba9](https://github.com/pocket-nexus/pocketjs/commit/478f0ba94646438f4c8f647dd82d1098d8470504))
+- fix(microts): bake AOT images from the same inputs and checks as the guest build (#734) ([7ad336fa](https://github.com/pocket-nexus/pocketjs/commit/7ad336fac201bf58390906d8cd2692bf23cb0565))
+- fix(microts): resolve an extensionless model import from every module of an AOT app (#735) ([8ce7be89](https://github.com/pocket-nexus/pocketjs/commit/8ce7be8958ffd0339c06be2bb0040a08fdf21d99))
+- fix(microts): generate Rust without unused-code warnings (#736) ([1a2cbafb](https://github.com/pocket-nexus/pocketjs/commit/1a2cbafb7a9ab533f95be60508d356ea7c63de29))
+- fix(microts): find the compiled model under the views' path spelling (#737) ([4eaf48b6](https://github.com/pocket-nexus/pocketjs/commit/4eaf48b6b9cfe767f93e7a0da9114578df3c7def))
+- fix(build): admit app.theme animations in the guest build of an AOT application (#738) ([2c9fcf30](https://github.com/pocket-nexus/pocketjs/commit/2c9fcf3096ada195e71bfe43da87fe29c38567e2))
+- fix(cli): name the command that builds a missing layout oracle (#747) ([4715bc88](https://github.com/pocket-nexus/pocketjs/commit/4715bc88843a4d06539aa00449fb3f82a96fd381))
+- fix(runtime): flush disjoint, row-ordered damage rectangles (#758) ([0c25f3bc](https://github.com/pocket-nexus/pocketjs/commit/0c25f3bcbf27f4091552721543dff926afafaf27))
+- fix(site): move the framework arena from the homepage to AX333 (#789) ([384dfc24](https://github.com/pocket-nexus/pocketjs/commit/384dfc245c512c15f52d1ab9d8f0b9e1aca2702d))
+- fix(microts): resolve model division typing, Rust lints, and AOT model resolution (#807) ([84652261](https://github.com/pocket-nexus/pocketjs/commit/8465226141961daf0d9764a45f2c445a7bc972a9))
+- fix(hpm): migrate HPM VG-Lite renderer to portable TEX_FORMAT codes (#810) ([20bfb505](https://github.com/pocket-nexus/pocketjs/commit/20bfb50563719974b40875dfd30f8d92a5666cb8))
+- fix(input): release hits and focus when overlays close (#815) ([80ab166f](https://github.com/pocket-nexus/pocketjs/commit/80ab166ff794b658015cf409613937c492c24b98))
+
+### Other changes
+
+- chore(site)!: remove Pocket Pi from the repository (#740) ([fe30ef58](https://github.com/pocket-nexus/pocketjs/commit/fe30ef5881e67fbf80dcb85aa8a8de6200e870a5))
+- perf(esp-idf): exchange rgb565 bytes per word, in flushed rows only (#759) ([4993a264](https://github.com/pocket-nexus/pocketjs/commit/4993a264d849fd290bec96623dfd47f6668406ed))
+- perf(render): keep the damage snapshot of an unchanged draw list (#760) ([c952c6a7](https://github.com/pocket-nexus/pocketjs/commit/c952c6a7af31eda1b24325e72eeda0f4add61784))
+- perf(raster): draw DrawList operations as row spans (#761) ([418e902b](https://github.com/pocket-nexus/pocketjs/commit/418e902b21d0926ed951a85b9aa232c64ff0b11b))
+- docs(esp-idf): add M5Stack firmware reference section (#762) ([a4819814](https://github.com/pocket-nexus/pocketjs/commit/a48198148531ea0361659e9cbac64cfdd687b4a8))
+- perf(raster): replay a covered damage rectangle from its last opaque cover (#766) ([8536bff8](https://github.com/pocket-nexus/pocketjs/commit/8536bff85f9e574e7f5404ca2e62f5b388c995aa))
+- perf(microts): keep keyed rows in place while their keys keep their sequence (#767) ([cb8f7e67](https://github.com/pocket-nexus/pocketjs/commit/cb8f7e676ddf8fd24bd572c17e1309aace16d0f9))
+- perf(core): draw recurring large corner radii from a baked disc (#768) ([484a3100](https://github.com/pocket-nexus/pocketjs/commit/484a310010dedb9e1daf211f0fda20cf4029a65a))
+- perf(esp-idf): copy unscaled rgb565 pictures two pixels to a word (#771) ([60feadb8](https://github.com/pocket-nexus/pocketjs/commit/60feadb82ce078cda4c60b048784645f005ec77e))
+- docs(readme): show the screens and the apps built on PocketJS, link pocketjs.dev (#783) ([e0bccccd](https://github.com/pocket-nexus/pocketjs/commit/e0bccccd52a91d2b80d5295fbd98bfff9b5aeec1))
+- docs(readme): name the site link pocketjs.dev (#785) ([8f6e3b84](https://github.com/pocket-nexus/pocketjs/commit/8f6e3b843bf42503b35d79b92c596529d81e3738))
+- refactor(compiler)!: separate the guest compiler from MicroTS (#784) ([2bfc92d4](https://github.com/pocket-nexus/pocketjs/commit/2bfc92d4e7ffcd1a2aaa60134fabe59e623f4f33))
+- perf(framework): keep less memory per node and frame in guests (#788) ([d3bc7566](https://github.com/pocket-nexus/pocketjs/commit/d3bc756658237a93784e0e65da80d86d72590b15))
+- perf(framework): keep 600 frames of motion without a debugger (#792) ([a8cf9350](https://github.com/pocket-nexus/pocketjs/commit/a8cf9350c47e489d1be7e5b64375f2d9432491a9))
+- perf(microts): generate each view block once (#793) ([11736f83](https://github.com/pocket-nexus/pocketjs/commit/11736f83e4842636a4e40dd7ab064f5e0851a2fa))
+- perf(microts): generate one block per fixed piece of a view (#794) ([96665842](https://github.com/pocket-nexus/pocketjs/commit/966658420c8977eb6457d992ae844af45ddea84f))
+- refactor(gfx): rename devices directory to gfx (#796) ([200083fd](https://github.com/pocket-nexus/pocketjs/commit/200083fd3e4ccf8c3fa864b61234dcf7b87816c4))
+- perf(linux-drm): enable partial refresh and persistent dumb-buffer mmap (#801) ([ad593a9b](https://github.com/pocket-nexus/pocketjs/commit/ad593a9b6f50302f91f06d392863c7d616cd4f2c))
+- docs(gfx): rewrite gfx README and return Pocket3D to MIT license (#809) ([b6f6cfde](https://github.com/pocket-nexus/pocketjs/commit/b6f6cfde1b611c4c29c21929eb1c73dbbc4682a2))
+- refactor(spec): replace PSP PSM texture codes with portable TEX_FORMAT (#808) ([be73f1ad](https://github.com/pocket-nexus/pocketjs/commit/be73f1ad8616421571715e0f96f5c4bc9be5d32d))
+- perf(framework): allocate less at boot and per frame in guests (#824) ([a85816d4](https://github.com/pocket-nexus/pocketjs/commit/a85816d48ab1f42ba9c80c2f4acda8293b826e90))
+- perf(raster): accelerate single-core software rasterizer and damage diff (#823) ([e321dfab](https://github.com/pocket-nexus/pocketjs/commit/e321dfabd769f3067f825665c78041a0461d32f5))
+
 ## 0.17.0 — November 20, 2026
 
 **PocketJS is UI infrastructure only: the app contract, the `.pocket` container, Pocket Link and app switching live in Pocket Shell.**
