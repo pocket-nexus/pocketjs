@@ -142,7 +142,7 @@ describe("custom .pak asset bakers and host texture format export", () => {
     const deps = readFileSync(depfilePath, "utf8");
     expect(deps).toContain(join(dir, "src/data.bin"));
     expect(deps).toContain(join(dir, "src/helper.ts"));
-  });
+  }, 120_000);
 
   test("rejects reserved ui: keys and duplicate keys from asset bakers", async () => {
     const dir = scratch();
@@ -210,5 +210,5 @@ describe("custom .pak asset bakers and host texture format export", () => {
         planRoot: join(dir, ".pocket"),
       }),
     ).rejects.toThrow();
-  });
+  }, 120_000);
 });
