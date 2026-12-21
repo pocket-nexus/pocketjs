@@ -6,10 +6,10 @@ Generated PocketJS UI bindings and guest lifecycle implemented with rquickjs.
 
 ```toml
 [dependencies]
-pocket-guest-rquickjs = "0.17.0"
-pocket-runtime = "0.17.0"
-pocket-drivers = "0.17.0"
-pocketjs-core = "0.17.0"
+pocket-guest-rquickjs = "0.18.0"
+pocket-runtime = "0.18.0"
+pocket-drivers = "0.18.0"
+pocketjs-core = "0.18.0"
 ```
 
 ## Example

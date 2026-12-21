@@ -6,8 +6,8 @@ Software rasterization of PocketJS DrawLists into CPU framebuffers.
 
 ```toml
 [dependencies]
-pocket-raster = "0.17.0"
-pocket-drivers = "0.17.0"
+pocket-raster = "0.18.0"
+pocket-drivers = "0.18.0"
 ```
 
 ## Example
