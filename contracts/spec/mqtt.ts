@@ -3,7 +3,8 @@
 // resource is one MQTT 3.1.1 or 5.0 client session with one broker; the host
 // keeps it connected and streams what the broker sends as resource facts.
 // framework/src/io/mqtt.ts encodes and decodes these layouts; a host parses
-// them with the same rules (pocket-m5 `pocket_mqtt_esp` on ESP-IDF).
+// them with the same rules (on ESP-IDF, `pocket_mqtt_esp` in
+// pocket-nexus/pocket-shell, `devices/m5stack/platforms/esp-idf`).
 //
 // Integers are little endian. A string is a u16 byte length followed by
 // UTF-8 bytes; binary data (a password, a payload, correlation data) has the

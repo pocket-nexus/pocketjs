@@ -19,12 +19,16 @@ owner task. ESP32-P4 can register PPA; S3, C3 and C6 use the software renderer.
 Only the runner creates a task. Only the PPA component includes accelerator
 headers. Package admission and UI state remain in runtime crates.
 
-**The M5Stack Tab5 firmware lives in pocket-nexus/pocket-m5**
-(`programs/m5stack-tab5`), which pins this repository as a submodule and
-composes these components. The DPI display turns a landscape picture 90
-degrees onto a portrait panel with the PPA and moves retained pixels for
-content that only scrolled (`POCKET_DISPLAY_RETAINED_MOVE`); two PPA
-renderers, one per core, split every strip (`pocketjs_esp32p4_ppa_lanes`).
+**The M5Stack board targets live in pocket-nexus/pocket-targets**
+(`@pocketjs/targets`). Its `pocket_app` component
+(`kits/esp-idf/components/pocket_app`) composes these components for the Tab5,
+CoreP4X, StopWatch, StickS3 and AtomS3, and builds against the source release
+of the installed `@pocketjs/framework` version or the checkout `POCKETJS_ROOT`
+names. On the Tab5 (`targets/m5stack-tab5/host/main.c`) the DPI display turns
+a landscape picture 90 degrees onto a portrait panel with the PPA and moves
+retained pixels for content that only scrolled
+(`POCKET_DISPLAY_RETAINED_MOVE`); two PPA renderers, one per core, split every
+strip (`pocketjs_esp32p4_ppa_lanes`).
 
 ## Native archive identity
 
