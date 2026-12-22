@@ -52,6 +52,9 @@ const cacheRoot = (env: NodeJS.ProcessEnv) => env.POCKET_NEXUS_CACHE?.trim() || 
 const cachedCheckout = (abi: QuickJsEngineAbi, env: NodeJS.ProcessEnv) =>
   join(cacheRoot(env), "sources", `${abi.descriptor.engine.family}-${abi.descriptor.engine.revision}`);
 
+const describeEngine = ({ descriptor: { engine } }: QuickJsEngineAbi) =>
+  `${engine.family} ${engine.version} with bytecode format ${engine.bytecodeVersion}`;
+
 /** The version quickjs.h declares, as `major.minor.patch`. */
 function headerVersion(directory: string): string | undefined {
   let header: string;
@@ -65,12 +68,20 @@ function headerVersion(directory: string): string | undefined {
   return major && minor && patch ? `${major}.${minor}.${patch}` : undefined;
 }
 
+/** The serialization format quickjs.c writes and reads. */
+function sourceBytecodeVersion(directory: string): number | undefined {
+  const version = readFileSync(join(directory, "quickjs.c"), "utf8").match(/^#define BC_VERSION (\d+)/m)?.[1];
+  return version === undefined ? undefined : Number(version);
+}
+
 /** `directory` holds the engine the ABI describes: this tool knows the
- *  QuickJS-NG layout, whose header states its version. */
+ *  QuickJS-NG layout, whose header states its version. Commits between two
+ *  releases share that version, so the bytecode format is compared as well. */
 function verifiedSource(abi: QuickJsEngineAbi, directory: string): QuickJsSource | undefined {
   if (abi.descriptor.engine.family !== "quickjs-ng") return undefined;
   if (!ENGINE_SOURCES.every((file) => existsSync(join(directory, file)))) return undefined;
   if (headerVersion(directory) !== abi.descriptor.engine.version) return undefined;
+  if (sourceBytecodeVersion(directory) !== abi.descriptor.engine.bytecodeVersion) return undefined;
   return { abi, directory };
 }
 
@@ -91,7 +102,7 @@ export function ensureQuickJsSource(abi: QuickJsEngineAbi, env: NodeJS.ProcessEn
   if (found) return found;
   const named = env.POCKETJS_QUICKJS_SOURCE?.trim();
   if (named) {
-    throw new Error(`quickjs bytecode: POCKETJS_QUICKJS_SOURCE=${named} does not hold ${abi.descriptor.engine.family} ${abi.descriptor.engine.version}`);
+    throw new Error(`quickjs bytecode: POCKETJS_QUICKJS_SOURCE=${named} does not hold ${describeEngine(abi)}`);
   }
   const root = cachedCheckout(abi, env);
   if (existsSync(root)) throw new Error(`quickjs bytecode: ${root} is not the pinned ${abi.descriptor.engine.family} checkout; remove it`);
@@ -99,7 +110,7 @@ export function ensureQuickJsSource(abi: QuickJsEngineAbi, env: NodeJS.ProcessEn
   mustRunCommand("quickjs bytecode", "git", ["clone", "--filter=blob:none", "--no-checkout", abi.descriptor.engine.repository, root], dirname(root), env);
   mustRunCommand("quickjs bytecode", "git", ["-C", root, "checkout", "--detach", abi.descriptor.engine.revision], root, env);
   const source = verifiedSource(abi, root);
-  if (!source) throw new Error(`quickjs bytecode: ${root} at ${abi.descriptor.engine.revision} is not ${abi.descriptor.engine.version}`);
+  if (!source) throw new Error(`quickjs bytecode: ${root} at ${abi.descriptor.engine.revision} is not ${describeEngine(abi)}`);
   return source;
 }
 

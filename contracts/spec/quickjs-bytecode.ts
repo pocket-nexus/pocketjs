@@ -129,7 +129,10 @@ export const ESP_IDF_QUICKJS_NG_0_14_0 = engineAbi("esp-idf-quickjs-ng-0.14.0", 
 
 /** The QuickJS-NG 0.16.2 build linked from Cargo's locked `rquickjs-sys`
  *  0.14.0 crate by 32-bit little-endian embedded platforms (AIC D125, HPM,
- *  SiFli): 32-bit, NaN-boxed, little-endian, function source stripped. */
+ *  SiFli): 32-bit, NaN-boxed, little-endian, function source stripped.
+ *  `engine.revision` is the commit the crate bundles, 26 commits after the
+ *  v0.16.2 tag: its header states 0.16.2 too, but the tag writes bytecode
+ *  format 27. */
 export const EMBEDDED_QUICKJS_NG_0_16_2 = engineAbi("embedded-quickjs-ng-0.16.2", {
   schema: "pocketjs.quickjs-engine-abi/v1",
   binding: {
@@ -141,7 +144,7 @@ export const EMBEDDED_QUICKJS_NG_0_16_2 = engineAbi("embedded-quickjs-ng-0.16.2"
   engine: {
     family: "quickjs-ng",
     repository: "https://github.com/quickjs-ng/quickjs.git",
-    revision: "1ab8676f4b6d6d669baeb5f21790fb9734636a20",
+    revision: "0fdea21ff1090084e91dad812b343d92e79ba9d9",
     version: "0.16.2",
     bytecodeVersion: 28,
   },

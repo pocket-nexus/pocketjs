@@ -192,7 +192,9 @@ header size, flags, the engine ABI's SHA-256 digest at byte 16) followed by
 built on the host from the engine source the target links
 (`POCKETJS_QUICKJS_SOURCE`, or a checkout of the ABI's pinned revision), and
 it reads every object back before writing it; identical bundles give
-identical bytes.
+identical bytes. The source must state the ABI's engine version and its
+bytecode format (`BC_VERSION` in `quickjs.c`): commits between two QuickJS-NG
+releases share a version and can differ in format.
 
 The source sections stay beside the bytecode unless the contract says
 `"source": "drop"`. A guest whose engine ABI is the envelope's evaluates the
