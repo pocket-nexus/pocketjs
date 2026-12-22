@@ -1,14 +1,10 @@
-import { STABLE_RUST_TOOLCHAIN } from "../tools/build/toolchains/rust.ts";
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { POCKET_BINDING_GENERATION } from "../contracts/spec/binding-generation.ts";
 import { encodeBundle } from "../contracts/spec/bundle.ts";
 import { resolveAppPlan } from "../framework/compiler/app-plan.ts";
-import type { RuntimeBuildContext } from "../framework/src/host-config.ts";
-import { prepareApplication } from "../tools/build/inputs.ts";
 import { applicationBundle, prepareCompiledApplication } from "../tools/build/programs/application.ts";
-import { buildPocketBook } from "../tools/build/programs/pocketbook-native.ts";
 import { buildRuntime } from "../tools/build/executor.ts";
 import { makeBundle } from "../tools/bundle.ts";
 import { profileRegistry, resolveProfile, type ResolvedProfile } from "../tools/profile-resolver.ts";
@@ -21,7 +17,7 @@ mkdirSync(base, { recursive: true });
 const temporary: string[] = [];
 afterEach(() => { for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function scratch() { const path = mkdtempSync(join(base, "run-")); temporary.push(path); return path; }
-const programs = ["pocketbook", "nokia-e7", "ios-simulator", "ipodtouch6", "ipodtouch4"];
+const programs = ["nokia-e7", "ios-simulator", "ipodtouch6", "ipodtouch4"];
 const generic = new Set(["ipodtouch4"]);
 function select(id: string) { return resolveProfile({ from: root, hostConfig: join(root, `programs/${id}/pocket.host.config.ts`), requireConfig: true }); }
 function packageFixture(selected: ResolvedProfile, directory: string) {
@@ -63,35 +59,6 @@ test("native program inputs consume the current package without source files or 
   expect(() => prepareCompiledApplication(selected.profile, [], directory)).toThrow("requires --bundle");
   expect(() => prepareCompiledApplication(selected.profile, ["--pocket", packagePath], directory)).toThrow("--pocket was removed");
   expect(() => applicationBundle(application, "other-profile")).toThrow();
-});
-
-test("PocketBook stages the selected package and launcher after the native Cargo step", async () => {
-  const directory = scratch();
-  const selected = await select("pocketbook");
-  const application = prepareApplication(selected, packageFixture(selected, directory), directory);
-  const bin = join(directory, "bin"); mkdirSync(bin);
-  for (const name of ["cargo-zigbuild", "zig"]) { const path = join(bin, name); writeFileSync(path, "#!/bin/sh\nexit 1\n"); chmodSync(path, 0o755); }
-  const previous = process.env.PATH;
-  process.env.PATH = `${bin}:${previous}`;
-  let calls = 0;
-  try {
-    const context: RuntimeBuildContext = { profile: selected.profile, profileHash: selected.profileHash, application,
-      configDirectory: directory, appConfigDirectory: directory, outdir: directory, output: application.plan.app.output, args: [], env: {}, toolchainPaths: {},
-      async run(command, options) {
-        calls++;
-        expect(command.slice(0, 3)).toEqual(["cargo", "+" + STABLE_RUST_TOOLCHAIN, "zigbuild"]);
-        expect(command).toContain("--locked");
-        expect(command).toContain("armv7-unknown-linux-gnueabi.2.23");
-        const artifact = join(options!.env!.CARGO_TARGET_DIR!, "armv7-unknown-linux-gnueabi/release");
-        mkdirSync(artifact, { recursive: true }); writeFileSync(join(artifact, "pocketbook-host"), "native fixture");
-      },
-    };
-    await buildPocketBook(context);
-    expect(calls).toBe(1);
-    expect(readFileSync(join(directory, "application/current-package/app.js"), "utf8")).toBe("globalThis.currentPackage = 73;");
-    expect([...readFileSync(join(directory, "application/current-package/app.pak"))]).toEqual([7, 3, 1]);
-    expect(readFileSync(join(directory, "application/current-package.app"), "utf8")).toContain('exec ./pocketbook-host');
-  } finally { if (previous === undefined) delete process.env.PATH; else process.env.PATH = previous; }
 });
 
 test("native process failures include signal termination even when Bun reports exit code zero", () => {

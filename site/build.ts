@@ -636,7 +636,6 @@ function renderHome(): string {
       "Sony PSP",
       "Sony PS Vita",
       "Nokia E7 (Symbian)",
-      "PocketBook",
       "ESP32",
       "Game Boy Advance",
       "Game Boy",

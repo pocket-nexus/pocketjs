@@ -61,7 +61,6 @@ pocketjs/
 │  ├─ ipodtouch4/ ipodtouch6/ music-player programs
 │  ├─ ios-simulator/        NativeScript shell and UIKit integration
 │  ├─ nokia-e7/             Symbian program
-│  ├─ pocketbook/           reader program and InkView integration
 │  ├─ linux-kms/            Linux program with its own host contract
 │  ├─ esp-idf/archive/      one Rust archive for the IDF composition
 │  ├─ sifli/archive/        one Rust archive for the SiFli composition

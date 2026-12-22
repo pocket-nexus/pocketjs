@@ -105,7 +105,6 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
   "hosts/3ds-runtime": { file: "hosts/3ds-runtime/pocket.host.json" },
   "hosts/psp": { file: "hosts/psp/pocket.host.json" },
   "hosts/vita": { file: "hosts/vita/pocket.host.json" },
-  "hosts/pocketbook": { file: "hosts/pocketbook/pocket.host.json" },
   "hosts/web-app": { file: "hosts/web-app/pocket.host.json" },
   "hosts/macos-widget": { file: "hosts/macos-widget/pocket.host.json" },
   "hosts/symbian-e7-dev": { file: "hosts/symbian-e7-dev/pocket.host.json" },

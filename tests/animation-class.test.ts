@@ -49,8 +49,9 @@ describe("profile animation classes", () => {
     expect(POCKET_TARGETS.psp.display.animation).toBe("composited");
     expect(POCKET_TARGETS.vita.display.animation).toBe("composited");
     expect(targetProfile(POCKET_PROFILES["3ds-runtime"]).display.animation).toBe("composited");
-    expect(POCKET_TARGETS.pocketbook.display.animation).toBe("still");
     expect(TAB5_CONTRACTS.targets["tab5-test"]!.display.animation).toBe("repaint");
+    const paper = parsePocketProfile({ ...tab5, id: "paper-test", display: { ...tab5.display, animation: "still" } });
+    expect(targetProfile(paper).display.animation).toBe("still");
   });
 
   test("a profile without a class or with an unknown one is refused", () => {

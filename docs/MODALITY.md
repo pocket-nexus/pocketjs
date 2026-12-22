@@ -52,8 +52,7 @@ PlayStation positions and the 3DS host maps A/B/X/Y onto those positions
 | text | `osk` | `osk` |
 | glyphs | `playstation` | `letters` |
 
-The Vita derives to the PSP's shape with `touch: primary`; the PocketBook
-to the PSP's shape with `touch: primary`, `pointer: none`, `analog: 0`.
+The Vita derives to the PSP's shape with `touch: primary`.
 `PORTABLE_MODALITY` is the PSP value, pinned by `tests/modality.test.ts`,
 and is what a bundle built without a plan reads.
 

@@ -144,7 +144,7 @@ impl Guest {
     /// A contact present in the array is down/move this frame; absent = released.
     /// Hosts without touch call [`Guest::frame`] / [`Guest::frame_with_analog`]
     /// instead; this is the 3-arg `globalThis.frame(buttons, analog, touches)`
-    /// path for touch targets (Vita, PocketBook).
+    /// path for touch targets (Vita).
     pub fn frame_with_touches(&self, buttons: u32, analog: u32, touches: &[u32]) -> Result<()> {
         self.frame_with_touch_facts(buttons, analog, touches, None)
     }

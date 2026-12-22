@@ -10,7 +10,6 @@ import profileMacosWidgetDocument from "./macos-widget/pocket.host.json" with { 
 import profileMacosEmbeddedDocument from "./macos-embedded/pocket.host.json" with { type: "json" };
 import profileGbaDocument from "./gba/pocket.host.json" with { type: "json" };
 import profileIpodnanoDocument from "./ipodnano/pocket.host.json" with { type: "json" };
-import profilePocketbookDocument from "./pocketbook/pocket.host.json" with { type: "json" };
 import profileSymbianE7DevDocument from "./symbian-e7-dev/pocket.host.json" with { type: "json" };
 import profileIosDevDocument from "./ios-dev/pocket.host.json" with { type: "json" };
 import profileIpodtouchDevDocument from "./ipodtouch-dev/pocket.host.json" with { type: "json" };
@@ -27,7 +26,6 @@ export const POCKET_PROFILES = {
   "macos-embedded": builtinProfile(profileMacosEmbeddedDocument),
   "gba": builtinProfile(profileGbaDocument),
   "ipodnano": builtinProfile(profileIpodnanoDocument),
-  "pocketbook": builtinProfile(profilePocketbookDocument),
   "symbian-e7-dev": builtinProfile(profileSymbianE7DevDocument),
   "ios-dev": builtinProfile(profileIosDevDocument),
   "ipodtouch-dev": builtinProfile(profileIpodtouchDevDocument),

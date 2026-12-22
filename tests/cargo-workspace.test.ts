@@ -47,7 +47,7 @@ describe("Cargo program and library graph", () => {
         }
       }
     }
-    // The UI embedding crates that widgets, Pocket3D examples and pocketbook use live in engine/.
+    // The UI embedding crates that widgets and Pocket3D examples use live in engine/.
     for (const name of ["pocket-ui-surface", "pocket-ui-wgpu"])
       expect(workspace.dependencies[name].path, name).toStartWith("engine/");
   });

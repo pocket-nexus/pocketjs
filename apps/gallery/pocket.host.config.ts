@@ -1,7 +1,7 @@
 import { defineHostConfig } from "@pocketjs/framework/host-config";
 
 export default defineHostConfig({
-  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-embedded", "pocketbook"],
+  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-embedded"],
   app: {
     id: "dev.pocket-nexus.gallery",
     title: "PocketJS: Gallery (L / R paging)",

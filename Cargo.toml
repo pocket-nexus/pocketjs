@@ -91,7 +91,6 @@ members = [
     "platforms/linux/worker",
     "programs/linux-kms",
     "programs/rg-ds-plus",
-    "programs/pocketbook",
 ]
 default-members = [
     "platforms/vita/input",
@@ -195,7 +194,6 @@ pocket-linux-hooks = { path = "platforms/linux/hooks", version = "0.18.0", defau
 pocket-linux-worker = { path = "platforms/linux/worker", version = "0.18.0", default-features = false }
 pocket-linux-kms = { path = "programs/linux-kms", version = "0.18.0", default-features = false }
 pocket-rg-ds-plus = { path = "programs/rg-ds-plus", version = "0.18.0", default-features = false }
-pocketbook-host = { path = "programs/pocketbook", version = "0.18.0", default-features = false }
 pocket-media = { path = "engine/modules/media", version = "0.18.0", default-features = false }
 pocket-mod = { path = "engine/mod", version = "0.18.0", default-features = false }
 pocket-package = { path = "engine/package", version = "0.18.0", default-features = false }

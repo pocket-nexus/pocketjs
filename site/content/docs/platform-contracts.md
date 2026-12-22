@@ -183,7 +183,7 @@ admission requires the bundle's class to equal the host's.
 | --- | --- | --- |
 | `composited` | A GPU composes every frame from retained geometry; a prop change on any subtree costs the same at the tick rate. | `psp`, `vita`, `3ds-runtime`, iOS, macOS widgets and web host contracts |
 | `repaint` | A CPU repaints the pixels a change touched, so a frame costs in proportion to that area; the host moves the pixels of a translated opaque region instead of repainting them. | `gba`, `ipodnano`, `symbian-e7-dev` |
-| `still` | The display shows one change per refresh. `animate()` and `spring()` set the end value and return no animation. | `pocketbook` |
+| `still` | The display shows one change per refresh. `animate()` and `spring()` set the end value and return no animation. | none; an electronic-paper host states it in its own contract |
 
 The plan records `animation`, `tools/build.ts` folds it into the bundle,
 and `animationClass` from `@pocketjs/framework/animation` reads it. An
@@ -347,7 +347,6 @@ generation, 12.**
 | -------------- | ----------------- | ---------------------------------------- | ------- | ------------ |
 | `psp`          | psp / takeover    | 480×272 (`native`, `integer-fit`)        | 1       | `input.analog.left`, `input.buttons`, `input.cursor`, `audio.pcm`, `data.fs`, `data.pack`, `text.glyphs.baked` |
 | `vita`         | vita / takeover   | 480×272 (`integer-fit`)                  | 2       | `input.analog.left`, `input.buttons`, `input.cursor`, `input.touch`, `text.glyphs.baked` |
-| `pocketbook`   | pocketbook / takeover | 480×272 (`integer-fit`)              | 2       | `input.buttons`, `input.touch`, `text.glyphs.baked` |
 | `macos-widget` | macos / widget    | 420×560 default, 240×180…4096×4096       | 2       | `input.buttons`, `input.ime`, `input.pointer`, `input.text`, `host.clipboard`, `display.viewport.live`, `text.glyphs.baked`, `text.glyphs.runtime` |
 | `web-app`      | web / window      | 800×600 default, 320×240…4096×4096, accepts fixed | 1 | `input.buttons`, `display.viewport.live`, `text.glyphs.baked`, `text.glyphs.runtime` |
 
@@ -358,7 +357,7 @@ A product writes its own host contract:
   "$schema": "https://pocketjs.dev/schema/pocket-host-2.json",
   "format": "pocket-host/2",
   "id": "reader-panel",
-  "platform": "pocketbook",
+  "platform": "linux",
   "form": "takeover",
   "cadences": [30],
   "display": {

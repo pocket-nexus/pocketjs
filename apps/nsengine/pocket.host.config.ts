@@ -1,7 +1,7 @@
 import { defineHostConfig } from "@pocketjs/framework/host-config";
 
 export default defineHostConfig({
-  hosts: ["vita", "pocketbook", "ios-dev"],
+  hosts: ["vita", "ios-dev"],
   app: {
     id: "dev.pocket-nexus.nsengine",
     title: "PocketJS NS Engine",

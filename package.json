@@ -105,7 +105,6 @@
     "./hosts/3ds-runtime": "./hosts/3ds-runtime/pocket.host.json",
     "./hosts/psp": "./hosts/psp/pocket.host.json",
     "./hosts/vita": "./hosts/vita/pocket.host.json",
-    "./hosts/pocketbook": "./hosts/pocketbook/pocket.host.json",
     "./hosts/web-app": "./hosts/web-app/pocket.host.json",
     "./hosts/macos-widget": "./hosts/macos-widget/pocket.host.json",
     "./hosts/symbian-e7-dev": "./hosts/symbian-e7-dev/pocket.host.json",
