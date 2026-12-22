@@ -1,7 +1,7 @@
 /** Reviewed feature surface; never derive expectations from Cargo metadata. */
 export const FEATURE_CONTRACTS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   "pocket-spec": {}, "pocket-drivers": {}, "pocket-package": {},
-  "pocket-runtime": {}, "pocket-present": {}, "pocket-raster": {}, "pocket-driver-kit": {},
+  "pocket-runtime": {}, "pocket-present": {}, "pocket-raster": { default: [], fast: [] }, "pocket-driver-kit": {},
   "pocket-profile-build": {},
   "pocket-render": {}, "pocket-draw-ops": {}, "pocket-glyph-pages": {}, "pocket-tex-cache": {},
   "pocket-media": {},
@@ -10,6 +10,7 @@ export const FEATURE_CONTRACTS: Readonly<Record<string, Readonly<Record<string, 
     default: ["std"], std: [], "external-runtime": [],
     physics: ["dep:pocket-physics"],
     "software-renderer": ["dep:pocket-raster"],
+    "fast-raster": ["software-renderer", "pocket-raster?/fast"],
   },
   "pocket-guest-rquickjs": { default: ["std"], std: ["rquickjs/std"], "rust-alloc": ["rquickjs/rust-alloc"], bindgen: ["rquickjs/bindgen"] }, "pocket-guest-jsc": {}, "pocket-apple": {},
   "pocket-embassy": { default: ["runner"], runner: ["dep:pocket-runtime", "dep:embassy-time"] },

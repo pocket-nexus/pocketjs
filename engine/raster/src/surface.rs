@@ -1,6 +1,7 @@
 //! Driver entrypoints for bounded, strided CPU surfaces.
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 use pocket_drivers::{
     DamageRect, FontView, FrameInput, PixelFormat, Rect, RenderError, RenderResources, Renderer,
     RendererDescriptor, Surface, Synchronization, Target, TargetOwnership, TexView,
@@ -8,16 +9,17 @@ use pocket_drivers::{
 use pocket_render::{word_len, Operation};
 use pocket_spec::{draw_op, tex_format};
 
+use super::rgb565::FillBlender;
 use super::scene::{band_range_mask, run_region, run_strip, SceneIndex, StripDraw, STRIP_ROWS};
 use super::{
-    aligned_words, aligned_words_mut, bgr565_to_rgb565, blend_coverage_rgba_span,
-    blend_coverage_rgb565_bytes, blend_coverage_rgb565_words, blend_rgb565_fill_words_le,
+    aligned_words, aligned_words_mut, bgr565_to_rgb565, blend_coverage_rgb565_bytes,
+    blend_coverage_rgb565_words, blend_coverage_rgba_span, blend_rgb565_fill_words_le,
     blend_rgb565_lut_bytes, blend_rgb565_lut_words, blend_rgb565_pixel, blend_rgb565_span_words_le,
     blend_rgba_fill_span, blend_rgba_span_colors, blit_psm5650_to_rgba_span,
     blit_psm8888_to_rgb565_bytes, blit_psm8888_to_rgb565_words, blit_psm8888_to_rgba_span,
-    blit_rgb565_to_rgba_span, channels, fill_opaque_rgb565_bytes, fill_opaque_span, pack_rgb565,
-    render_record, render_rect_batch, Clip, RenderTarget, Rgb565BlendLut, Rgb565Target,
-    RgbaTarget, MAX_RENDER_SCALE, RGB565_LUT_MIN_PIXELS,
+    blit_rgb565_to_rgba_span, channels, fast, fill_opaque_rgb565_bytes, fill_opaque_span,
+    is_white_alpha_clut, pack_rgb565, render_record, render_rect_batch, Clip, RenderTarget,
+    Rgb565BlendLut, Rgb565Target, RgbaTarget, Shading, MAX_RENDER_SCALE, RGB565_LUT_MIN_PIXELS,
 };
 #[cfg(test)]
 use super::{clear_black_rect, render_scaled_clipped};
@@ -28,13 +30,86 @@ const FORMATS: &[PixelFormat] = &[
     PixelFormat::Rgb565,
 ];
 
+/// How a [`RasterRenderer`] trades accuracy for speed. `Fast` exists with the
+/// `fast` feature of this crate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RasterQuality {
+    /// Every blend, bilinear sample and color ramp is rounded per channel.
+    /// Nearest textured triangles on Xtensa, RV32 and ARM have 33 alpha
+    /// levels in both modes.
+    #[default]
+    Exact,
+    /// On RGB565 surfaces of whole rows, translucent images and triangles
+    /// have 33 alpha levels, and so have translucent rectangles where the
+    /// background changes from one pixel pair to the next. Scaled and rotated
+    /// linear textures are sampled at half texels, and triangle color ramps
+    /// change every second pixel. Text, rounded corners, shadows, opaque
+    /// images without filtering and translucent rectangles over flat areas
+    /// stay exact. The rounding of a pixel can depend on the damage region
+    /// that redraws it. Other surfaces are drawn as [`Exact`](Self::Exact).
+    #[cfg(feature = "fast")]
+    Fast,
+}
+
 /// Synchronous software renderer with an explicit physical-pixels-per-logical
 /// pixel scale. It compiles a compact 32-row Y-banded spatial index once per
 /// unique DrawList and reuses it across all strips and damage regions of the
 /// frame, culling operations and background clears occluded by opaque geometry.
 pub struct RasterRenderer {
     scale: u32,
+    state: RenderState,
+}
+
+/// What a renderer keeps between calls. The entry points without a renderer
+/// use one for a single call.
+struct RenderState {
     scene: SceneIndex,
+    palettes: PaletteCache,
+    shading: Shading,
+    quality: RasterQuality,
+}
+
+impl RenderState {
+    const fn new() -> Self {
+        Self {
+            scene: SceneIndex::new(),
+            palettes: PaletteCache::new(),
+            shading: Shading::new(),
+            quality: RasterQuality::Exact,
+        }
+    }
+}
+
+/// Whether the palettes of recently drawn textures are white with alpha equal
+/// to the index: rounded corners and shadows. Reading a palette costs as much
+/// as drawing a small corner, and each strip a texture crosses asks again.
+struct PaletteCache {
+    /// Texture handle, content revision, and answer, by low handle bits.
+    entries: [Cell<Option<(i32, u64, bool)>>; 8],
+}
+
+impl PaletteCache {
+    const fn new() -> Self {
+        Self {
+            entries: [const { Cell::new(None) }; 8],
+        }
+    }
+
+    fn is_white_alpha(&self, handle: i32, revision: Option<u64>, palette: &[u8]) -> bool {
+        let Some(revision) = revision else {
+            return is_white_alpha_clut(palette);
+        };
+        let entry = &self.entries[handle as usize % self.entries.len()];
+        if let Some((known, at, answer)) = entry.get() {
+            if known == handle && at == revision {
+                return answer;
+            }
+        }
+        let answer = is_white_alpha_clut(palette);
+        entry.set(Some((handle, revision, answer)));
+        answer
+    }
 }
 
 impl RasterRenderer {
@@ -44,8 +119,14 @@ impl RasterRenderer {
         }
         Ok(Self {
             scale,
-            scene: SceneIndex::new(),
+            state: RenderState::new(),
         })
+    }
+
+    /// Render with `quality` from now on.
+    pub fn with_quality(mut self, quality: RasterQuality) -> Self {
+        self.state.quality = quality;
+        self
     }
 
     pub fn scale(&self) -> u32 {
@@ -54,12 +135,12 @@ impl RasterRenderer {
 
     /// Release all cached spatial-index heap capacity when idle.
     pub fn shrink_to_fit(&mut self) {
-        self.scene.shrink_to_fit();
+        self.state.scene.shrink_to_fit();
     }
 
     /// Heap bytes currently retained by the cached spatial index.
     pub fn index_heap_bytes(&self) -> usize {
-        self.scene.heap_bytes()
+        self.state.scene.heap_bytes()
     }
 }
 
@@ -80,19 +161,21 @@ impl Renderer for RasterRenderer {
     fn render(&mut self, frame: &mut FrameInput<'_>) -> Result<(), RenderError> {
         match &mut frame.target {
             Target::CpuVisible(surface) if frame.damage.is_empty() => render_surface_with_index(
-                &mut self.scene,
+                &mut self.state,
                 frame.resources,
                 &frame.list.words,
                 surface,
                 self.scale,
+                frame.frame,
             ),
             Target::CpuVisible(surface) => render_surface_regions_with_index(
-                &mut self.scene,
+                &mut self.state,
                 frame.resources,
                 &frame.list.words,
                 surface,
                 self.scale,
                 frame.damage,
+                frame.frame,
             ),
             _ => Err(RenderError::Unsupported),
         }
@@ -129,13 +212,15 @@ pub fn render_surface(
     } else {
         0
     };
-    let mut scene = SceneIndex::new();
-    scene.prepare_strict_bands(resources, words, geometry.viewport, scale, band_mask)?;
+    let mut state = RenderState::new();
+    state
+        .scene
+        .prepare_strict_bands(resources, words, geometry.viewport, scale, band_mask, 0)?;
     let mut target = SurfaceTarget::new(surface, geometry);
     render_indexed_roots(
         resources,
         words,
-        &scene,
+        &mut state,
         &mut target,
         geometry,
         &[geometry.region],
@@ -144,22 +229,25 @@ pub fn render_surface(
 }
 
 fn render_surface_with_index(
-    scene: &mut SceneIndex,
+    state: &mut RenderState,
     resources: &(impl RenderResources + ?Sized),
     words: &[u32],
     surface: &mut Surface<'_>,
     scale: u32,
+    frame: u64,
 ) -> Result<(), RenderError> {
     let geometry = Geometry::new(resources, surface, scale)?;
     if !SceneIndex::can_index(geometry.width, geometry.height, words.len()) {
         return render_surface_fallback(resources, words, surface, scale);
     }
-    scene.prepare_strict(resources, words, geometry.viewport, scale)?;
+    state
+        .scene
+        .prepare_strict(resources, words, geometry.viewport, scale, frame)?;
     let mut target = SurfaceTarget::new(surface, geometry);
     render_indexed_roots(
         resources,
         words,
-        scene,
+        state,
         &mut target,
         geometry,
         &[geometry.region],
@@ -180,17 +268,18 @@ pub fn render_surface_regions(
     scale: u32,
     regions: &[Rect],
 ) -> Result<(), RenderError> {
-    let mut scene = SceneIndex::new();
-    render_surface_regions_with_index(&mut scene, resources, words, surface, scale, regions)
+    let mut state = RenderState::new();
+    render_surface_regions_with_index(&mut state, resources, words, surface, scale, regions, 0)
 }
 
 fn render_surface_regions_with_index(
-    scene: &mut SceneIndex,
+    state: &mut RenderState,
     resources: &(impl RenderResources + ?Sized),
     words: &[u32],
     surface: &mut Surface<'_>,
     scale: u32,
     regions: &[Rect],
+    frame: u64,
 ) -> Result<(), RenderError> {
     let geometry = Geometry::new(resources, surface, scale)?;
     if !SceneIndex::can_index(geometry.width, geometry.height, words.len()) {
@@ -209,7 +298,14 @@ fn render_surface_regions_with_index(
                 count += 1;
             }
         }
-        scene.prepare_strict_bands(resources, words, geometry.viewport, scale, band_mask)?;
+        state.scene.prepare_strict_bands(
+            resources,
+            words,
+            geometry.viewport,
+            scale,
+            band_mask,
+            frame,
+        )?;
         if count == 0 {
             return Ok(());
         }
@@ -217,7 +313,7 @@ fn render_surface_regions_with_index(
         render_indexed_roots(
             resources,
             words,
-            scene,
+            state,
             &mut target,
             geometry,
             &stack_roots[..count],
@@ -234,12 +330,19 @@ fn render_surface_regions_with_index(
                 roots.push(root);
             }
         }
-        scene.prepare_strict_bands(resources, words, geometry.viewport, scale, band_mask)?;
+        state.scene.prepare_strict_bands(
+            resources,
+            words,
+            geometry.viewport,
+            scale,
+            band_mask,
+            frame,
+        )?;
         if roots.is_empty() {
             return Ok(());
         }
         let mut target = SurfaceTarget::new(surface, geometry);
-        render_indexed_roots(resources, words, scene, &mut target, geometry, &roots, scale)
+        render_indexed_roots(resources, words, state, &mut target, geometry, &roots, scale)
     }
 }
 
@@ -247,13 +350,26 @@ fn render_surface_regions_with_index(
 /// per-span `match format`, `align_to_mut`, and `local_offset` checks when the
 /// acquired `Surface` holds tightly packed whole rows (100% of strip displays
 /// and full-frame buffers).
-struct OffsetTarget<T> {
+struct OffsetTarget<'s, T> {
     inner: T,
     base: usize,
     total_len: usize,
+    shading: &'s mut Shading,
+    /// Draw with the [`fast`] kernels if `inner` has them.
+    fast: bool,
 }
 
-impl<T: RenderTarget> RenderTarget for OffsetTarget<T> {
+impl<T: RenderTarget> RenderTarget for OffsetTarget<'_, T> {
+    const FAST: bool = T::FAST;
+
+    #[inline(always)]
+    fn shading(&mut self) -> Option<&mut Shading> {
+        Some(self.shading)
+    }
+    #[inline(always)]
+    fn fast(&self) -> bool {
+        T::FAST && self.fast
+    }
     #[inline(always)]
     fn pixel_len(&self) -> usize {
         self.total_len
@@ -276,6 +392,22 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<T> {
     }
     #[inline(always)]
     fn fill_rect_translucent(&mut self, stride: i32, c: Clip, r: u32, g: u32, b: u32, a: u32) {
+        if self.fast() {
+            if let Some((at, stride)) = self.rgb565_rect_ptr(c.x0, c.x1, c.y0, c.y1, stride) {
+                let (width, height) = ((c.x1 - c.x0) as usize, (c.y1 - c.y0) as usize);
+                // SAFETY: `rgb565_rect_ptr` validated the rectangle.
+                unsafe {
+                    FillBlender::new([r, g, b, a]).rect_fast(
+                        at,
+                        stride,
+                        width,
+                        height,
+                        fast::Pair::flat([r, g, b, a]),
+                    );
+                }
+                return;
+            }
+        }
         let row_y0 = self.base as i32 / stride;
         let shifted = Clip {
             x0: c.x0,
@@ -287,10 +419,31 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<T> {
     }
     #[inline(always)]
     fn blend_fill(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32, a: u32) {
+        if self.fast() && (1..255).contains(&a) {
+            if let Some(pixels) = self.rgb565_span(start, len) {
+                // SAFETY: the rectangle is the one row of `pixels`.
+                unsafe {
+                    FillBlender::new([r, g, b, a]).rect_fast(
+                        pixels.as_mut_ptr(),
+                        len,
+                        len,
+                        1,
+                        fast::Pair::flat([r, g, b, a]),
+                    );
+                }
+            }
+            return;
+        }
         self.inner.blend_fill(start - self.base, len, r, g, b, a);
     }
     #[inline(always)]
     fn blend_span(&mut self, start: usize, colors: &[u32]) {
+        if self.fast() {
+            if let Some(pixels) = self.rgb565_span(start, colors.len()) {
+                fast::blit(pixels, colors);
+            }
+            return;
+        }
         self.inner.blend_span(start - self.base, colors);
     }
     #[inline(always)]
@@ -308,6 +461,11 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<T> {
     }
     #[inline(always)]
     fn blit_psm8888(&mut self, start: usize, src_bytes: &[u8], count: usize) {
+        if let (true, Some(texels)) = (self.fast(), aligned_words::<u32>(&src_bytes[..count * 4]))
+        {
+            self.blend_span(start, texels);
+            return;
+        }
         self.inner.blit_psm8888(start - self.base, src_bytes, count);
     }
     #[inline(always)]
@@ -343,7 +501,7 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<T> {
 fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
     resources: &'a R,
     words: &[u32],
-    scene: &SceneIndex,
+    state: &mut RenderState,
     target: &mut SurfaceTarget<'_>,
     geometry: Geometry,
     roots: &[Clip],
@@ -352,6 +510,13 @@ fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
     if roots.is_empty() {
         return Ok(());
     }
+    let RenderState {
+        scene,
+        palettes,
+        shading,
+        quality,
+    } = state;
+    let index = StripIndex { scene, palettes };
     let total_len = geometry.width as usize * geometry.height as usize;
     if let Some((first, end)) = target.rows {
         let row_pixels = end - first;
@@ -364,9 +529,11 @@ fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
                         inner: Rgb565Target { pixels: words16 },
                         base: first,
                         total_len,
+                        shading,
+                        fast: *quality != RasterQuality::Exact,
                     };
                     return render_indexed_roots_typed(
-                        resources, words, scene, &mut fast, geometry, roots, scale,
+                        resources, words, index, &mut fast, geometry, roots, scale,
                     );
                 }
             }
@@ -377,9 +544,11 @@ fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
                     },
                     base: first,
                     total_len,
+                    shading,
+                    fast: false,
                 };
                 return render_indexed_roots_typed(
-                    resources, words, scene, &mut fast, geometry, roots, scale,
+                    resources, words, index, &mut fast, geometry, roots, scale,
                 );
             }
             PixelFormat::Argb8888 => {
@@ -389,26 +558,36 @@ fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
                     },
                     base: first,
                     total_len,
+                    shading,
+                    fast: false,
                 };
                 return render_indexed_roots_typed(
-                    resources, words, scene, &mut fast, geometry, roots, scale,
+                    resources, words, index, &mut fast, geometry, roots, scale,
                 );
             }
             _ => {}
         }
     }
-    render_indexed_roots_typed(resources, words, scene, target, geometry, roots, scale)
+    render_indexed_roots_typed(resources, words, index, target, geometry, roots, scale)
+}
+
+/// The parts of [`RenderState`] that drawing reads.
+#[derive(Clone, Copy)]
+struct StripIndex<'a> {
+    scene: &'a SceneIndex,
+    palettes: &'a PaletteCache,
 }
 
 fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
     resources: &'a R,
     words: &[u32],
-    scene: &SceneIndex,
+    index: StripIndex<'_>,
     target: &mut T,
     geometry: Geometry,
     roots: &[Clip],
     scale: u32,
 ) -> Result<(), RenderError> {
+    let scene = index.scene;
     let scale_i = scale as i32;
     let stride = geometry.width;
 
@@ -428,7 +607,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                     draw_indexed_op_stack(
                         resources,
                         words,
-                        scene,
+                        index,
                         draw,
                         target,
                         stride,
@@ -471,8 +650,15 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                             let hit = match &stack_cache[slot_i] {
                                 Some((k, op_res)) if *k == op_idx => {
                                     execute_strip_draw(
-                                        op_res, words, at, rect_count, draw, target, stride,
+                                        op_res,
+                                        words,
+                                        at,
+                                        rect_count,
+                                        draw,
+                                        target,
+                                        stride,
                                         scale_i,
+                                        op_res.white_alpha,
                                     );
                                     true
                                 }
@@ -490,7 +676,15 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                         for (k, op_res) in &overflow_cache {
                             if *k == op_idx {
                                 execute_strip_draw(
-                                    op_res, words, at, rect_count, draw, target, stride, scale_i,
+                                    op_res,
+                                    words,
+                                    at,
+                                    rect_count,
+                                    draw,
+                                    target,
+                                    stride,
+                                    scale_i,
+                                    op_res.white_alpha,
                                 );
                                 return Ok(());
                             }
@@ -503,9 +697,18 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                         words: slice,
                         clip: geometry.viewport,
                     };
-                    let op_res = OperationResources::new(resources, &op, scale)?;
+                    let mut op_res = OperationResources::empty(resources);
+                    op_res.load(&op, scale, Some(index.palettes))?;
                     execute_strip_draw(
-                        &op_res, words, at, rect_count, draw, target, stride, scale_i,
+                        &op_res,
+                        words,
+                        at,
+                        rect_count,
+                        draw,
+                        target,
+                        stride,
+                        scale_i,
+                        op_res.white_alpha,
                     );
                     if multi_root || (can_repeat && draw.y1 < indexed.y1) {
                         if stack_cache_len < STACK_CACHE {
@@ -517,7 +720,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                     }
                 } else {
                     execute_strip_draw(
-                        resources, words, at, rect_count, draw, target, stride, scale_i,
+                        resources, words, at, rect_count, draw, target, stride, scale_i, None,
                     );
                 }
                 Ok(())
@@ -532,14 +735,14 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
 fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
     resources: &R,
     words: &[u32],
-    scene: &SceneIndex,
+    index: StripIndex<'_>,
     draw: StripDraw,
     target: &mut T,
     stride: i32,
     scale: u32,
     scale_i: i32,
 ) -> Result<(), RenderError> {
-    let indexed = scene.op(draw.op_index as usize);
+    let indexed = index.scene.op(draw.op_index as usize);
     let at = indexed.start();
     let rect_count = indexed.rect_count();
     let opcode = indexed.opcode();
@@ -554,11 +757,22 @@ fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
             words: slice,
             clip: DamageRect::new(0, 0, 1, 1),
         };
-        let op_res = OperationResources::new(resources, &op, scale)?;
-        execute_strip_draw(&op_res, words, at, rect_count, draw, target, stride, scale_i);
+        let mut op_res = OperationResources::empty(resources);
+        op_res.load(&op, scale, Some(index.palettes))?;
+        execute_strip_draw(
+            &op_res,
+            words,
+            at,
+            rect_count,
+            draw,
+            target,
+            stride,
+            scale_i,
+            op_res.white_alpha,
+        );
     } else {
         execute_strip_draw(
-            resources, words, at, rect_count, draw, target, stride, scale_i,
+            resources, words, at, rect_count, draw, target, stride, scale_i, None,
         );
     }
     Ok(())
@@ -575,6 +789,7 @@ fn execute_strip_draw<T: RenderTarget>(
     target: &mut T,
     stride: i32,
     scale_i: i32,
+    white_alpha: Option<bool>,
 ) {
     if rect_count > 1 {
         if draw.has_hole() {
@@ -596,8 +811,8 @@ fn execute_strip_draw<T: RenderTarget>(
     }
     if draw.has_hole() {
         let (left, right) = draw.left_right_clips();
-        render_record(resources, words, at, target, stride, scale_i, left);
-        render_record(resources, words, at, target, stride, scale_i, right);
+        render_record(resources, words, at, target, stride, scale_i, left, white_alpha);
+        render_record(resources, words, at, target, stride, scale_i, right, white_alpha);
     } else {
         render_record(
             resources,
@@ -607,6 +822,7 @@ fn execute_strip_draw<T: RenderTarget>(
             stride,
             scale_i,
             draw.full_clip(),
+            white_alpha,
         );
     }
 }
@@ -804,6 +1020,7 @@ fn render_one(
         geometry.width,
         scale,
         clip,
+        None,
     );
     Ok(())
 }
@@ -815,10 +1032,36 @@ pub struct OperationResources<'a, R: RenderResources + ?Sized> {
     source: &'a R,
     texture: Option<TexView<'a>>,
     font: Option<FontView<'a>>,
+    /// Whether an indexed texture's palette is white with alpha equal to the
+    /// index, when a renderer looked it up.
+    white_alpha: Option<bool>,
 }
 
 impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
     pub fn new(source: &'a R, operation: &Operation<'_>, scale: u32) -> Result<Self, RenderError> {
+        let mut result = Self::empty(source);
+        result.load(operation, scale, None)?;
+        Ok(result)
+    }
+
+    #[inline(always)]
+    fn empty(source: &'a R) -> Self {
+        Self {
+            source,
+            texture: None,
+            font: None,
+            white_alpha: None,
+        }
+    }
+
+    /// Fetch and validate what `operation` reads. `palettes` also classifies
+    /// an indexed texture's palette.
+    fn load(
+        &mut self,
+        operation: &Operation<'_>,
+        scale: u32,
+        palettes: Option<&PaletteCache>,
+    ) -> Result<(), RenderError> {
         if !(1..=MAX_RENDER_SCALE).contains(&scale)
             || operation.words.first().copied() != Some(operation.opcode)
             || word_len(operation.words, 0).map_err(|_| RenderError::InvalidFrame)?
@@ -826,16 +1069,12 @@ impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
         {
             return Err(RenderError::InvalidFrame);
         }
-        let mut result = Self {
-            source,
-            texture: None,
-            font: None,
-        };
         match operation.opcode {
             draw_op::TEX_QUAD | draw_op::TEX_TRI => {
-                if let Some(view) = source.texture(operation.words[1] as i32) {
+                let handle = operation.words[1] as i32;
+                if let Some(view) = self.source.texture(handle) {
                     if !validate_texture(&view)? {
-                        return Ok(result);
+                        return Ok(());
                     }
                     let coordinates: &[usize] = if operation.opcode == draw_op::TEX_QUAD {
                         &[4, 5, 6, 7]
@@ -852,11 +1091,18 @@ impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
                             return Err(RenderError::InvalidFrame);
                         }
                     }
-                    result.texture = Some(view);
+                    if let (Some(palettes), Some(palette)) = (palettes, view.palette) {
+                        self.white_alpha = Some(palettes.is_white_alpha(
+                            handle,
+                            self.source.texture_revision(handle),
+                            palette,
+                        ));
+                    }
+                    self.texture = Some(view);
                 }
             }
             draw_op::GLYPH_RUN => {
-                if let Some(view) = source.font_atlas(operation.words[1] as u8) {
+                if let Some(view) = self.source.font_atlas(operation.words[1] as u8) {
                     if operation.words[3..]
                         .as_chunks::<2>()
                         .0
@@ -864,13 +1110,13 @@ impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
                         .any(|pair| (pair[1] as u16) < view.glyph_count)
                     {
                         validate_font(&view, scale)?;
-                        result.font = Some(view);
+                        self.font = Some(view);
                     }
                 }
             }
             _ => {}
         }
-        Ok(result)
+        Ok(())
     }
 }
 

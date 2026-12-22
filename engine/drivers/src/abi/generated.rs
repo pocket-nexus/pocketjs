@@ -124,6 +124,8 @@ pub const POCKET_STATUS_FAILED: i32 = -3;
 pub const POCKET_PACKAGE_STORAGE_VERIFIED: u32 = 1;
 pub const POCKET_RENDERER_SOFTWARE: u32 = 0;
 pub const POCKET_RENDERER_INVALID: u32 = 4294967295;
+pub const POCKET_RASTER_EXACT: u32 = 0;
+pub const POCKET_RASTER_FAST: u32 = 1;
 pub const POCKET_ARG_INTEGER: u32 = 1;
 pub const POCKET_ARG_REAL: u32 = 2;
 pub const POCKET_ARG_BYTES: u32 = 3;
@@ -744,7 +746,7 @@ abi_record! {
 }
 
 abi_record! {
-    /// profile points at the exported facts; profile_hash is the SHA-256 identity of the same profile, computed by the exporter. Limits are bytes; tick_hz must equal the facts' tick_hz. No target or toolchain selection occurs here.
+    /// profile points at the exported facts; profile_hash is the SHA-256 identity of the same profile, computed by the exporter. Limits are bytes; tick_hz must equal the facts' tick_hz. raster_quality is how the software rasterizer rounds on RGB565 targets: POCKET_RASTER_EXACT per channel, POCKET_RASTER_FAST with fewer alpha levels, texture samples and ramp steps. pocket_runtime_create returns NULL for POCKET_RASTER_FAST in an archive built without the fast-raster feature. An archive without the rasterizer ignores the field. No target or toolchain selection occurs here.
     pub struct PocketRuntimeConfig {
         pub struct_size: usize,
         pub profile_hash: [u8; 32],
@@ -753,6 +755,7 @@ abi_record! {
         pub heap_limit: usize,
         pub frame_buffer_budget: usize,
         pub profile: *const PocketProfileFacts,
+        pub raster_quality: u32,
     }
 }
 

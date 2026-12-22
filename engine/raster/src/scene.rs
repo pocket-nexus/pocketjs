@@ -163,10 +163,32 @@ impl StripDraw {
     }
 }
 
+/// What tells two DrawLists apart: the presenter's word that they are one
+/// list, or a digest of the words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListIdentity {
+    Frame { frame: u64, words: usize },
+    Digest([u32; 4]),
+}
+
+impl ListIdentity {
+    #[inline]
+    fn new(words: &[u32], frame: u64) -> Self {
+        if frame == 0 {
+            Self::Digest(words_digest(words))
+        } else {
+            Self::Frame {
+                frame,
+                words: words.as_ptr() as usize,
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SceneKey {
     words_len: usize,
-    digest: [u32; 4],
+    identity: ListIdentity,
     viewport_w: i32,
     viewport_h: i32,
     scale: u32,
@@ -319,13 +341,17 @@ impl SceneIndex {
         words: &[u32],
         viewport: DamageRect,
         scale: u32,
+        frame: u64,
     ) -> Result<(), RenderError> {
-        self.prepare_strict_bands(resources, words, viewport, scale, u64::MAX)
+        self.prepare_strict_bands(resources, words, viewport, scale, u64::MAX, frame)
     }
 
     /// Build or reuse a strict index covering at least the 32-row Y-bands set
     /// in `band_mask` (bit `63` represents all bands `>= 63`), validating the
     /// complete DrawList stream before any target pixel is modified.
+    ///
+    /// A nonzero `frame` is [`FrameInput::frame`](pocket_drivers::FrameInput):
+    /// the caller draws the frame in parts, so the index covers every band.
     pub fn prepare_strict_bands(
         &mut self,
         resources: &(impl RenderResources + ?Sized),
@@ -333,10 +359,11 @@ impl SceneIndex {
         viewport: DamageRect,
         scale: u32,
         band_mask: u64,
+        frame: u64,
     ) -> Result<(), RenderError> {
-        let digest = words_digest(words);
+        let identity = ListIdentity::new(words, frame);
         let raster_revision = resources.raster_revision();
-        let mut target_bands = band_mask;
+        let mut target_bands = if frame == 0 { band_mask } else { u64::MAX };
         if let Some(prev) = self.key {
             if prev.strict
                 && prev.words_len == words.len()
@@ -344,7 +371,7 @@ impl SceneIndex {
                 && prev.viewport_h == viewport.y1
                 && prev.scale == scale
                 && prev.raster_revision == raster_revision
-                && prev.digest == digest
+                && prev.identity == identity
             {
                 if (prev.band_mask & band_mask) == band_mask {
                     return Ok(());
@@ -358,7 +385,7 @@ impl SceneIndex {
         }
         let key = SceneKey {
             words_len: words.len(),
-            digest,
+            identity,
             viewport_w: viewport.x1,
             viewport_h: viewport.y1,
             scale,
@@ -502,7 +529,7 @@ impl SceneIndex {
     ) {
         let key = SceneKey {
             words_len: words.len(),
-            digest: words_digest(words),
+            identity: ListIdentity::new(words, 0),
             viewport_w: viewport.x1,
             viewport_h: viewport.y1,
             scale,
@@ -1005,6 +1032,16 @@ impl SceneIndex {
             }};
         }
 
+        // Inline bands between the lowest and the highest asked for. Those the
+        // mask leaves out list some of their operations and are never read.
+        let first_band = band_mask.trailing_zeros() as usize;
+        let last_band = 63 - (band_mask | 1).leading_zeros() as usize;
+        let bands = |op: &IndexedOp| {
+            let from = ((op.y0 >> 5) as usize).max(first_band);
+            let to = ((op.y1.wrapping_sub(1) >> 5) as usize).min(last_band) + 1;
+            from.min(to)..to
+        };
+
         let mut sum = 0u32;
         if self.using_heap_bands {
             self.scratch_counts.clear();
@@ -1034,13 +1071,8 @@ impl SceneIndex {
         } else {
             self.inline_counts[..num_bands].fill(0);
             for op in inline_slice.iter().chain(heap_slice.iter()) {
-                let b0 = (op.y0 >> 5) as usize;
-                let b1 = ((op.y1 - 1) >> 5) as usize;
-                let mut m = band_range_mask(b0, b1) & band_mask;
-                while m != 0 {
-                    let b = m.trailing_zeros() as usize;
-                    m &= m - 1;
-                    self.inline_counts[b] += 1;
+                for count in &mut self.inline_counts[bands(op)] {
+                    *count += 1;
                 }
             }
             for b in 0..num_bands {
@@ -1068,15 +1100,9 @@ impl SceneIndex {
                 }
             } else {
                 for (op_idx, op) in inline_slice.iter().chain(heap_slice.iter()).enumerate() {
-                    let b0 = (op.y0 >> 5) as usize;
-                    let b1 = ((op.y1 - 1) >> 5) as usize;
-                    let mut m = band_range_mask(b0, b1) & band_mask;
-                    while m != 0 {
-                        let b = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        let dst = self.inline_counts[b] as usize;
-                        self.inline_band_ops[dst].write(op_idx as u16);
-                        self.inline_counts[b] += 1;
+                    for next in &mut self.inline_counts[bands(op)] {
+                        self.inline_band_ops[*next as usize].write(op_idx as u16);
+                        *next += 1;
                     }
                 }
             }
@@ -1106,17 +1132,11 @@ impl SceneIndex {
                 }
             } else {
                 for (op_idx, op) in inline_slice.iter().chain(heap_slice.iter()).enumerate() {
-                    let b0 = (op.y0 >> 5) as usize;
-                    let b1 = ((op.y1 - 1) >> 5) as usize;
-                    let mut m = band_range_mask(b0, b1) & band_mask;
-                    while m != 0 {
-                        let b = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        let dst = self.inline_counts[b] as usize;
+                    for next in &mut self.inline_counts[bands(op)] {
                         unsafe {
-                            dst_ptr.add(dst).write(op_idx as u16);
+                            dst_ptr.add(*next as usize).write(op_idx as u16);
                         }
-                        self.inline_counts[b] += 1;
+                        *next += 1;
                     }
                 }
             }
@@ -1284,12 +1304,19 @@ fn glyph_phys_bounds<'a, R: RenderResources + ?Sized>(
     }
 }
 
-/// Stack-allocated per-scanline uncovered X-interval tracker for one `<= 32`-row
-/// physical strip (`804` bytes on stack).
+/// Stack-allocated uncovered X-interval tracker for one `<= 32`-row physical
+/// strip.
+///
+/// Adjacent rows with the same uncovered spans form one group, stored at its
+/// first row: a strip starts as one group, and an opaque cover splits groups
+/// at its top and bottom edges. Tests and covers visit groups, not rows.
 pub(crate) struct RowOcclusion {
     spans: [[MaybeUninit<[u16; 2]>; MAX_SPANS_PER_ROW]; STRIP_ROWS as usize],
     counts: [u8; STRIP_ROWS as usize],
-    alive_mask: u32,
+    /// First row of the group after the one that starts at this row.
+    next: [u8; STRIP_ROWS as usize],
+    /// Rows with at least one uncovered span.
+    alive: usize,
     strip_y0: u16,
     rows: usize,
 }
@@ -1301,36 +1328,33 @@ impl RowOcclusion {
         debug_assert!((1..=STRIP_ROWS as usize).contains(&rows));
         let mut spans =
             [[const { MaybeUninit::uninit() }; MAX_SPANS_PER_ROW]; STRIP_ROWS as usize];
+        spans[0][0].write([strip.x0 as u16, strip.x1 as u16]);
         let mut counts = [0u8; STRIP_ROWS as usize];
-        let initial = [strip.x0 as u16, strip.x1 as u16];
-        for r in 0..rows {
-            spans[r][0].write(initial);
-            counts[r] = 1;
-        }
-        let alive_mask = if rows == 32 {
-            u32::MAX
-        } else {
-            (1u32 << rows) - 1
-        };
+        counts[0] = 1;
+        let mut next = [0u8; STRIP_ROWS as usize];
+        next[0] = rows as u8;
         Self {
             spans,
             counts,
-            alive_mask,
+            next,
+            alive: rows,
             strip_y0: strip.y0 as u16,
             rows,
         }
     }
 
+    /// Uncovered spans of the group that starts at row `group`.
     #[inline(always)]
-    fn row_spans(&self, r: usize) -> &[[u16; 2]] {
-        let cnt = self.counts[r] as usize;
-        // SAFETY: `0..cnt` on row `r` were initialized by `new` or `subtract_rows`.
-        unsafe { core::slice::from_raw_parts(self.spans[r].as_ptr().cast::<[u16; 2]>(), cnt) }
+    fn group_spans(&self, group: usize) -> &[[u16; 2]] {
+        let cnt = self.counts[group] as usize;
+        // SAFETY: `0..cnt` of a group's first row were initialized by `new`,
+        // `split`, or `subtract`.
+        unsafe { core::slice::from_raw_parts(self.spans[group].as_ptr().cast::<[u16; 2]>(), cnt) }
     }
 
     #[inline(always)]
     pub fn is_fully_occluded(&self) -> bool {
-        self.alive_mask == 0
+        self.alive == 0
     }
 
     /// Test `op` (intersected with `strip`) against remaining uncovered spans,
@@ -1351,16 +1375,6 @@ impl RowOcclusion {
         }
         let r0 = (oy0 - self.strip_y0) as usize;
         let r1 = (oy1 - self.strip_y0) as usize;
-        let span_rows = r1 - r0;
-        let op_mask = if span_rows == 32 {
-            u32::MAX
-        } else {
-            ((1u32 << span_rows) - 1) << r0
-        };
-        let active = self.alive_mask & op_mask;
-        if active == 0 {
-            return None;
-        }
 
         let mut vis_x0 = u16::MAX;
         let mut vis_x1 = 0u16;
@@ -1370,17 +1384,19 @@ impl RowOcclusion {
         let mut hole_x0 = 0u16;
         let mut hole_x1 = u16::MAX;
 
-        let mut bits = active;
-        while bits != 0 {
-            let r = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            let row_spans = self.row_spans(r);
+        let mut group = 0usize;
+        while group < r1 {
+            let end = self.next[group] as usize;
+            if end <= r0 {
+                group = end;
+                continue;
+            }
             let mut row_hit = false;
             let mut best_g0 = 0u16;
             let mut best_g1 = 0u16;
             let mut prev_end: Option<u16> = None;
 
-            for &[a, b] in row_spans {
+            for &[a, b] in self.group_spans(group) {
                 if b <= ox0 {
                     continue;
                 }
@@ -1402,8 +1418,8 @@ impl RowOcclusion {
             }
 
             if row_hit {
-                vis_r0 = vis_r0.min(r);
-                vis_r1 = vis_r1.max(r + 1);
+                vis_r0 = vis_r0.min(group.max(r0));
+                vis_r1 = end.min(r1);
                 if best_g1 > best_g0 {
                     if !hole_init {
                         hole_x0 = best_g0;
@@ -1419,6 +1435,7 @@ impl RowOcclusion {
                     hole_init = true;
                 }
             }
+            group = end;
         }
 
         if vis_x0 >= vis_x1 {
@@ -1426,7 +1443,7 @@ impl RowOcclusion {
         }
 
         if op.is_opaque_rect() {
-            self.subtract_rows(active, ox0, ox1);
+            self.subtract(r0, r1, ox0, ox1);
         }
 
         let (hx0, hx1) = if hole_init
@@ -1451,16 +1468,35 @@ impl RowOcclusion {
         })
     }
 
-    fn subtract_rows(&mut self, active: u32, ox0: u16, ox1: u16) {
-        let mut bits = active;
-        while bits != 0 {
-            let r = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            let cnt = self.counts[r] as usize;
+    /// Start a group at `row`, inside the group that starts at `group`.
+    #[inline]
+    fn split(&mut self, group: usize, row: usize) {
+        self.spans[row] = self.spans[group];
+        self.counts[row] = self.counts[group];
+        self.next[row] = self.next[group];
+        self.next[group] = row as u8;
+    }
+
+    fn subtract(&mut self, r0: usize, r1: usize, ox0: u16, ox1: u16) {
+        let mut group = 0usize;
+        while group < r1 {
+            let mut end = self.next[group] as usize;
+            if end <= r0 || self.counts[group] == 0 {
+                group = end;
+                continue;
+            }
+            if group < r0 {
+                self.split(group, r0);
+                group = r0;
+            }
+            if end > r1 {
+                self.split(group, r1);
+                end = r1;
+            }
+            let cnt = self.counts[group] as usize;
             let mut out = [[0u16; 2]; MAX_SPANS_PER_ROW];
             let mut n = 0usize;
-            for idx in 0..cnt {
-                let [a, b] = unsafe { self.spans[r][idx].assume_init() };
+            for &[a, b] in self.group_spans(group) {
                 if b <= ox0 || a >= ox1 {
                     out[n] = [a, b];
                     n += 1;
@@ -1483,30 +1519,29 @@ impl RowOcclusion {
                     n += 1;
                 }
             }
-            for (dst, &val) in self.spans[r][..n].iter_mut().zip(&out[..n]) {
+            for (dst, &val) in self.spans[group][..n].iter_mut().zip(&out[..n]) {
                 dst.write(val);
             }
-            self.counts[r] = n as u8;
+            self.counts[group] = n as u8;
             if n == 0 {
-                self.alive_mask &= !(1u32 << r);
+                self.alive -= end - group;
             }
+            group = end;
         }
     }
 
     /// Invoke `clear_span(y, x0, x1)` for every uncovered horizontal interval.
     #[inline]
     pub fn for_each_uncovered(&self, mut f: impl FnMut(i32, i32, i32)) {
-        let mut bits = self.alive_mask;
-        while bits != 0 {
-            let r = bits.trailing_zeros() as usize;
-            if r >= self.rows {
-                break;
+        let mut group = 0usize;
+        while group < self.rows {
+            let end = self.next[group] as usize;
+            for y in group..end {
+                for &[a, b] in self.group_spans(group) {
+                    f(self.strip_y0 as i32 + y as i32, a as i32, b as i32);
+                }
             }
-            bits &= bits - 1;
-            let y = self.strip_y0 as i32 + r as i32;
-            for &[a, b] in self.row_spans(r) {
-                f(y, a as i32, b as i32);
-            }
+            group = end;
         }
     }
 }

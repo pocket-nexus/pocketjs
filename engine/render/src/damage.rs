@@ -217,6 +217,18 @@ impl<const MAX_REGIONS: usize> DamagePlan<MAX_REGIONS> {
             return;
         }
 
+        // Regions never touch each other, so one that holds the rectangle is
+        // the only one it touches: it becomes the latest region.
+        if let Some(index) = self.regions().iter().position(|region| {
+            region.x0 <= merged.x0
+                && region.y0 <= merged.y0
+                && region.x1 >= merged.x1
+                && region.y1 >= merged.y1
+        }) {
+            self.rects.swap(index, self.len - 1);
+            return;
+        }
+
         let mut index = 0usize;
         while index < self.len {
             if merged.touches(self.rects[index]) {
@@ -335,6 +347,22 @@ fn words_digest(words: &[u32]) -> [u32; 4] {
     [a, b, c, d]
 }
 
+/// Make `kept` equal to `words`; the first `prefix` words already are.
+fn replace_from(kept: &mut Vec<u32>, words: &[u32], prefix: usize) {
+    if kept.len() != words.len() {
+        kept.truncate(prefix);
+        kept.extend_from_slice(&words[prefix..]);
+        return;
+    }
+    // Edits in place leave most words as they are.
+    let mut at = prefix;
+    while at < words.len() {
+        let end = (at + 32).min(words.len());
+        kept[at..end].copy_from_slice(&words[at..end]);
+        at = end + common_prefix_len(&kept[end..], &words[end..]);
+    }
+}
+
 #[inline]
 fn trim_excess<T>(vec: &mut Vec<T>, min_keep: usize) {
     let keep = vec.len().saturating_mul(4).max(min_keep);
@@ -450,7 +478,7 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
         let updated = self.updated_textures(ui, target);
         let full = updated.is_none();
         let updated = updated.unwrap_or_default();
-        if !full && updated.is_empty() && self.words == words {
+        if !full && updated.is_empty() && same_list(&self.words, words) {
             return Ok(DamagePlan::empty(screen));
         }
         decode_ops_into(ui, words, screen, &mut self.pending_ops)?;
@@ -495,11 +523,13 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
         // resources, and no texture changed since: its words, decoded
         // operations and texture revisions stay as they are. A frame that
         // draws what the previous one drew ends here.
+        let prefix = common_prefix_len(&self.words, words);
+        let same_words = prefix == words.len() && prefix == self.words.len();
         if self.valid
             && self.target == target
             && self.resource_revision == ui.resource_revision()
             && self.raster_revision == ui.raster_revision()
-            && self.words == words
+            && same_words
         {
             self.pending = false;
             return;
@@ -513,9 +543,7 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
             && self.pending_len == words.len()
             && self.pending_digest == words_digest(words)
         {
-            let prefix = common_prefix_len(&self.words, words);
-            self.words.truncate(prefix);
-            self.words.extend_from_slice(&words[prefix..]);
+            replace_from(&mut self.words, words, prefix);
             trim_excess(&mut self.words, 64);
             core::mem::swap(&mut self.ops, &mut self.pending_ops);
             self.pending_ops.clear();
@@ -528,20 +556,15 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
             trim_excess(&mut self.scratch.covers, 16);
             trim_excess(&mut self.scratch.obstacles, 32);
             self.ops_valid = true;
-        } else {
-            let prefix = common_prefix_len(&self.words, words);
-            if prefix != words.len()
-                || self.words.len() != words.len()
-                || self.target != target
-                || self.resource_revision != ui.resource_revision()
-            {
-                self.words.truncate(prefix);
-                self.words.extend_from_slice(&words[prefix..]);
-                trim_excess(&mut self.words, 64);
-                self.ops.clear();
-                self.pending_ops.clear();
-                self.ops_valid = false;
-            }
+        } else if !same_words
+            || self.target != target
+            || self.resource_revision != ui.resource_revision()
+        {
+            replace_from(&mut self.words, words, prefix);
+            trim_excess(&mut self.words, 64);
+            self.ops.clear();
+            self.pending_ops.clear();
+            self.ops_valid = false;
         }
         self.pending = false;
         self.target = target;
@@ -683,18 +706,23 @@ fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
     i
 }
 
+/// Whether two whole lists are equal. `same_words` is for one operation.
+#[inline]
+fn same_list(a: &[u32], b: &[u32]) -> bool {
+    a.len() == b.len() && common_prefix_len(a, b) == a.len()
+}
+
 fn draw_list_damage<const MAX_REGIONS: usize>(
     ui: &impl RenderResources,
     previous: &[u32],
     current: &[u32],
     screen: DamageRect,
 ) -> Result<DamagePlan<MAX_REGIONS>, DamageError> {
-    // Whole lists: one slice comparison. `same_words` is for one operation.
-    if previous == current {
+    let first_diff = common_prefix_len(previous, current);
+    if first_diff == previous.len() && first_diff == current.len() {
         return Ok(DamagePlan::empty(screen));
     }
 
-    let first_diff = common_prefix_len(previous, current);
     let mut new = crate::DrawOps::new(current, screen);
     new.advance_to(first_diff)
         .map_err(|_| DamageError::MalformedDrawList)?;
@@ -894,36 +922,70 @@ fn diff_rect_stream<const MAX_REGIONS: usize>(
         }
     };
 
+    // Both runs hold only RECTs, so the first word never differs.
+    let same_rect = |i: usize, j: usize| {
+        let (old, new) = (&old_r[i], &new_r[j]);
+        old[1] == new[1] && old[2] == new[2] && old[3] == new[3]
+    };
+    // An unchanged rectangle followed by another one, or ending both runs.
+    let anchor = |i: usize, j: usize| {
+        same_rect(i, j)
+            && if i + 1 < o_len && j + 1 < n_len {
+                same_rect(i + 1, j + 1)
+            } else {
+                i + 1 == o_len && j + 1 == n_len
+            }
+    };
     let mut i = 0usize;
     let mut j = 0usize;
+    // No pair ahead with both indices below these is an anchor.
+    let (mut old_seen, mut new_seen) = (0usize, 0usize);
     while i < o_len && j < n_len {
-        if old_r[i] == new_r[j] {
+        if same_rect(i, j) {
             i += 1;
             j += 1;
             continue;
         }
-        // 8-rect micro-lookahead (skips interleaved unchanged ring spans).
+        // 8-rect micro-lookahead (skips interleaved unchanged ring spans),
+        // nearest pair first. The window moved by one pair since a failed
+        // search, so only its new edge is compared.
         let max_di = (o_len - i).min(8);
         let max_dj = (n_len - j).min(8);
+        let di_seen = old_seen.saturating_sub(i);
+        let dj_seen = new_seen.saturating_sub(j);
         let mut found: Option<(usize, usize)> = None;
-        'search: for sum in 1usize..=(max_di - 1 + max_dj - 1) {
-            let di_min = sum.saturating_sub(max_dj - 1);
+        let new_edge = if di_seen == 7 && dj_seen == 7 && max_di == 8 && max_dj == 8 {
+            // Both windows gained one rectangle: neither matches without a
+            // rectangle at the same position in the other window.
+            let (old_xy, new_xy) = (old_r[i + 7][1], new_r[j + 7][1]);
+            new_r[j..j + 8].iter().any(|rect| rect[1] == old_xy)
+                || old_r[i..i + 8].iter().any(|rect| rect[1] == new_xy)
+        } else {
+            true
+        };
+        'search: for sum in di_seen.min(dj_seen).max(1)..=(max_di - 1 + max_dj - 1) {
+            if !new_edge {
+                break;
+            }
+            let mut di = sum.saturating_sub(max_dj - 1);
             let di_max = sum.min(max_di - 1);
-            for di in di_min..=di_max {
+            while di <= di_max {
                 let dj = sum - di;
-                if old_r[i + di] == new_r[j + dj] {
-                    let next_ok = if i + di + 1 < o_len && j + dj + 1 < n_len {
-                        old_r[i + di + 1] == new_r[j + dj + 1]
-                    } else {
-                        i + di + 1 == o_len && j + dj + 1 == n_len
-                    };
-                    if next_ok {
-                        found = Some((di, dj));
-                        break 'search;
-                    }
+                if di < di_seen && dj < dj_seen {
+                    di = di_seen;
+                    continue;
                 }
+                if anchor(i + di, j + dj) {
+                    found = Some((di, dj));
+                    break 'search;
+                }
+                di += 1;
             }
         }
+        (old_seen, new_seen) = match found {
+            Some(_) => (0, 0),
+            None => (i + max_di, j + max_dj),
+        };
         if let Some((di, dj)) = found {
             for r in &old_r[i..i + di] {
                 push_rect(logical_rect(r[1], r[2]));
@@ -1022,7 +1084,7 @@ fn try_resync_window<'a, const WIN: usize, const MAX_REGIONS: usize>(
     let mut new_eof = false;
 
     while old_n < WIN {
-        match old_cur.next() {
+        match old_cur.step() {
             Some(Ok(op)) => {
                 old_h1[old_n] = hash_op(&op);
                 old_n += 1;
@@ -1035,7 +1097,7 @@ fn try_resync_window<'a, const WIN: usize, const MAX_REGIONS: usize>(
         }
     }
     while new_n < WIN {
-        match new_cur.next() {
+        match new_cur.step() {
             Some(Ok(op)) => {
                 new_h1[new_n] = hash_op(&op);
                 new_n += 1;
@@ -1116,12 +1178,8 @@ fn try_resync_window<'a, const WIN: usize, const MAX_REGIONS: usize>(
 
             let mut cand_old = old_before.clone();
             let mut cand_new = new_before.clone();
-            for _ in 0..i {
-                let _ = cand_old.next();
-            }
-            for _ in 0..j {
-                let _ = cand_new.next();
-            }
+            cand_old.skip_ops(i);
+            cand_new.skip_ops(j);
             let (Some(Ok(oi)), Some(Ok(nj))) = (cand_old.next(), cand_new.next()) else {
                 continue;
             };
