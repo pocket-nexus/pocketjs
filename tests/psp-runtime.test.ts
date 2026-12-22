@@ -61,7 +61,7 @@ test("PSP --bundle captures admitted original bytes without requiring or compili
   expect(application.bundlePath).toStartWith(directory);
   expect(application.bundlePath).not.toBe(source);
   expect(readFileSync(application.bundlePath)).toEqual(Buffer.from(bytes));
-  const context = { profile, profileHash: hashPocketProfile(profile), configDirectory: directory, outdir: directory,
+  const context = { profile, profileHash: hashPocketProfile(profile), configDirectory: directory, appConfigDirectory: directory, outdir: directory,
     output: "original", args: [], env: {}, toolchainPaths: {}, application, async run() { throw new Error("compiler must not run"); } };
   expect(pspBundleInput(undefined, directory, context)).toBe(application);
   expect(() => pspBundleInput(source, directory, context)).toThrow("recipe owns --bundle");

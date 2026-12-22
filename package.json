@@ -43,6 +43,7 @@
     "!tools/**/Cargo.toml",
     "!tools/**/Cargo.lock",
     "!tools/**/target",
+    "tools/quickjs-bytecode-compiler.c",
     "!tools/ime",
     "!tools/packaging/esp-idf",
     "!tools/packaging/buildroot",

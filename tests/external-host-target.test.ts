@@ -137,6 +137,7 @@ export const boardA = defineHostTarget({
         writeFileSync(log, JSON.stringify({
           target: ctx.profile.id,
           configDirectory: ctx.configDirectory,
+          appConfigDirectory: ctx.appConfigDirectory,
           output: ctx.output,
           bundlePath: ctx.bundlePath,
           args: ctx.args,
@@ -176,7 +177,7 @@ export const boardB = defineHostTarget({
     },
     deploy(ctx) {
       const log = process.env.BOARD_B_DEPLOY_LOG;
-      if (log) writeFileSync(log, JSON.stringify({ target: ctx.profile.id, configDirectory: ctx.configDirectory, args: ctx.args }));
+      if (log) writeFileSync(log, JSON.stringify({ target: ctx.profile.id, configDirectory: ctx.configDirectory, appConfigDirectory: ctx.appConfigDirectory, args: ctx.args }));
     },
   },
 });
@@ -249,6 +250,7 @@ export default defineHostConfig({
     const observedDeployA = JSON.parse(readFileSync(deployALog, "utf8"));
     expect(observedDeployA.target).toBe("vendor-board-a");
     expect(observedDeployA.configDirectory).toBe(boardADir);
+    expect(observedDeployA.appConfigDirectory).toBe(appDir);
     expect(observedDeployA.output).toBe(packedOut);
     expect(observedDeployA.args).toEqual(["--app-only", "--port", "/dev/ttyTEST"]);
     expect(observedDeployA.hasFirmware).toBe(true);
@@ -259,11 +261,12 @@ export default defineHostConfig({
     expect(buildA.stderr.toString()).toContain("pocket pack");
 
     // 6. `pocket +vendor-board-b build --deploy -- --flash` resolves sourceInputs against Board B's root,
-    //    auto-compiles the app, writes into app's outdir, and runs Board B's deploy hook.
+    //    auto-compiles the app, writes into app's outdir, and runs Board B's deploy hook. Run from outside
+    //    the app with --config, the hook still receives the app's config directory.
     const deployBLog = join(dir, "deploy-b.json");
     const buildBOut = join(appDir, "dist/board-b-out");
-    const buildB = runPocket(appDir, [
-      "+vendor-board-b", "build", "--out", buildBOut, "--deploy", "--", "--flash",
+    const buildB = runPocket(dir, [
+      "+vendor-board-b", "build", "--config", "my-app/pocket.host.config.ts", "--out", buildBOut, "--deploy", "--", "--flash",
     ], { BOARD_B_DEPLOY_LOG: deployBLog });
     expect(buildB.exitCode, buildB.stderr.toString() + buildB.stdout.toString()).toBe(0);
     expect(readFileSync(join(buildBOut, "board-b.bin"), "utf8")).toContain("// board-b bsp");
@@ -274,6 +277,7 @@ export default defineHostConfig({
     expect(JSON.parse(readFileSync(deployBLog, "utf8"))).toEqual({
       target: "vendor-board-b",
       configDirectory: boardBDir,
+      appConfigDirectory: appDir,
       args: ["--flash"],
     });
 

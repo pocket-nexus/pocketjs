@@ -204,6 +204,7 @@ async function main() {
     }
     await buildRuntime(selected, outdir, {
       bundle: bundleInput, aotDirectory: aotInput, deploy, args, app: application?.value.app,
+      appConfigPath: application?.path,
     });
     return;
   }

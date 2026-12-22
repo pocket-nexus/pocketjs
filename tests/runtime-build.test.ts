@@ -6,7 +6,7 @@ import { POCKET_BINDING_GENERATION } from "../contracts/spec/binding-generation.
 import { BUNDLE_SECTION, decodeBundle, encodeBundle } from "../contracts/spec/bundle.ts";
 import { resolveAppPlan } from "../framework/compiler/app-plan.ts";
 import { PORTABLE_APP } from "./app-fixtures.ts";
-import { cargo, cmake, compilerOnly, defineHostConfig, make, type RuntimeBuild, type RuntimeSourceContext } from "../framework/src/host-config.ts";
+import { cargo, cmake, compilerOnly, defineHostConfig, make, type RuntimeBuild, type RuntimeBuildContext, type RuntimeSourceContext } from "../framework/src/host-config.ts";
 import { buildRuntime } from "../tools/build/executor.ts";
 import { prepareAot, prepareApplication } from "../tools/build/inputs.ts";
 import { packRuntime } from "../tools/build/pack.ts";
@@ -223,6 +223,18 @@ test("sourceInputs functions must return synchronous nonempty string paths and a
   const receipt = JSON.parse(readFileSync(result.receipt!, "utf8"));
   expect(receipt.success).toBe(true); expect(calls).toBe(1);
   expect(receipt.sourceInputs).toEqual([join(dir, "file")]);
+});
+
+test("a recipe declared apart from the application receives the application's config directory", async () => {
+  const dir = scratch(), appDir = join(dir, "app"), seen: string[][] = [];
+  const record = (ctx: RuntimeSourceContext | RuntimeBuildContext) => { seen.push([ctx.configDirectory, ctx.appConfigDirectory]); };
+  const selected = await program(dir, { steps: compilerOnly(), sourceInputs(ctx) { record(ctx); return []; }, run: record, deploy: record });
+  await buildRuntime(selected, join(dir, "app-out"), { deploy: true, appConfigPath: join(appDir, "pocket.host.config.ts") });
+  // sourceInputs runs before and after the build.
+  expect(seen).toEqual(Array(4).fill([dir, appDir]));
+  seen.length = 0;
+  await buildRuntime(selected, join(dir, "own-out"));
+  expect(seen).toEqual(Array(3).fill([dir, dir]));
 });
 
 test("a dynamic sourceInputs function that throws fails the build before its hook", async () => {

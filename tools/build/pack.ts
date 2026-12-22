@@ -115,6 +115,7 @@ export async function packRuntime(options: PackOptions, cwd = process.cwd()): Pr
         profile: selected.profile,
         profileHash: selected.profileHash,
         configDirectory: targetRoot,
+        appConfigDirectory: dirname((selected.application ?? selected.config!).path),
         output,
         bundlePath,
         runtime,
