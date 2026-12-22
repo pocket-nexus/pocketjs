@@ -2,7 +2,7 @@ import { defineHostConfig } from "@pocketjs/framework/host-config";
 import theme from "./theme.ts";
 
 export default defineHostConfig({
-  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-embedded", "pocketbook"],
+  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-embedded"],
   app: {
     id: "dev.pocket-nexus.motions",
     title: "PocketJS: Motion Lab (yui540 studies on baked keyframe timelines)",

@@ -8,7 +8,6 @@ export default defineHostConfig({
     "web-app",
     "macos-widget",
     "macos-embedded",
-    "pocketbook",
     "symbian-e7-dev",
   ],
   app: {

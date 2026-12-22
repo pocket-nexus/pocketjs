@@ -22,10 +22,7 @@ const apple = [
 ];
 
 /** Absolute paths also work when a program imports a shared recipe. */
-export function nativeSources(kind: "native" | "apple" | "pocketbook", ...paths: string[]): string[] {
-  const sources = kind === "native" ? native : kind === "apple" ? apple : [
-    ...runtime, ...crate("engine/guest-rquickjs"), ...crate("engine/mod"),
-    ...crate("engine/ui-surface"), ...crate("engine/physics"),
-  ];
+export function nativeSources(kind: "native" | "apple", ...paths: string[]): string[] {
+  const sources = kind === "native" ? native : apple;
   return [...new Set([...sources, ...paths])].map(path => resolve(root, path));
 }

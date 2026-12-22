@@ -71,7 +71,7 @@ purpose — a bundle that plays anywhere plays everywhere.
 | sim (`platforms/sim/audio.ts`) | virtual-clock sink, `audioFramesForTick` consumption, PCM FNV-1a + op/event log | deterministic tests (`tests/audio.test.ts`, `tests/audio-sim.test.ts`) |
 | psp (`platforms/psp/audio/src/streams.rs`, mounted by `programs/psp/src/service_bindings.rs` `register_audio`) | four rings at the source rate, one mixer thread at priority 16 on one normal 44.1 kHz hardware channel, integer upsample with linear interpolation, facts published as atomics and folded by `poll()` | capability advertised in `hosts/psp/pocket.host.json`; recorded through PPSSPP `DumpAudio`, no real-unit recording yet |
 | vita | not mounted — `engine/spec/src/lib.rs` `pub mod audio` carries the contract; the channel/ring/thread discipline to copy exists in `platforms/vita/audio/src/lib.rs` (built for the video plane) | seam documented, capability not advertised |
-| macos-widget / pocketbook | not mounted | capability not advertised |
+| macos-widget | not mounted | capability not advertised |
 
 Consoles adopt the module by implementing the namespace in their FFI table
 (`programs/psp/src/service_bindings.rs` registration pattern), reusing their existing audio

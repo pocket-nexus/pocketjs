@@ -14,7 +14,7 @@ one host contract into a build plan at `.pocket/<target>/plan.json`; see
 import { defineHostConfig } from "@pocketjs/framework/host-config";
 
 export default defineHostConfig({
-  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-widget", "macos-embedded", "pocketbook", "symbian-e7-dev"],
+  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-widget", "macos-embedded", "symbian-e7-dev"],
   app: {
     id: "dev.pocket-nexus.hero",
     title: "PocketJS: Hero",
@@ -59,7 +59,7 @@ other files.
 | `build` | A program's native recipe ([Platform contracts](/docs/platform-contracts/)). |
 
 The built-in host ids are `psp`, `psp-runtime`, `3ds-runtime`, `vita`,
-`web-app`, `macos-widget`, `macos-embedded`, `gba`, `ipodnano`, `pocketbook`,
+`web-app`, `macos-widget`, `macos-embedded`, `gba`, `ipodnano`,
 `symbian-e7-dev`, `ios-dev`, `ipodtouch-dev` and `ipodtouch4-dev`, so an
 application outside a PocketJS checkout writes `host: "psp"`. **An
 application is built for the hosts its config lists**: `pocket compile
@@ -273,7 +273,7 @@ import { defineHostConfig } from "@pocketjs/framework/host-config";
 import theme from "./theme.ts";
 
 export default defineHostConfig({
-  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-embedded", "pocketbook"],
+  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-embedded"],
   app: {
     entry: "main.tsx",
     output: "motions-main",

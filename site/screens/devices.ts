@@ -56,8 +56,6 @@ export const SCREENS: readonly Screen[] = [
     facts: [["CPU", "412 MHz ARM11"], ["Memory", "128 MB"], ["Year", "2007"]], source: "site/content/blog/pocketjs-on-the-first-iphone.md" },
   { id: "m8", name: "Meizu M8", full: "Meizu M8, Windows CE", px: [480, 720], inches: 3.4, logical: [240, 360], density: 2,
     facts: [["CPU", "667 MHz ARM11"], ["Memory", "256 MB"]], source: "site/content/blog/pocketjs-on-windows-ce.md; museum.pocketlab.build" },
-  { id: "pocketbook", name: "PocketBook", full: "PocketBook Verse", px: [758, 1024], inches: 6, logical: [379, 512], density: 2, ink: true,
-    facts: [["CPU", "1 GHz ×2"], ["Memory", "512 MB"]], source: "programs/pocketbook/README.md; museum.pocketlab.build" },
   { id: "tab5", name: "ESP32-P4", full: "ESP32-P4, M5Stack Tab5", px: [1280, 720], inches: 5, logical: [640, 360], density: 2,
     facts: [["CPU", "400 MHz RISC-V"], ["Memory", "32 MB"]], source: "pocket-nexus/m5stack-firmware README; museum.pocketlab.build" },
   { id: "sticks3", name: "StickS3", full: "M5Stack StickS3", px: [135, 240], inches: 1.14, logical: [135, 240], density: 1,
@@ -65,7 +63,7 @@ export const SCREENS: readonly Screen[] = [
 ];
 
 /** Left to right in the to-scale row: sizes and shapes alternate. */
-export const ROW = ["psp", "touch4", "kindle", "stopwatch", "vita", "bb", "nano", "3ds", "pocketbook", "sticks3", "tab5", "iphone2g", "e7", "m8", "uconsole"] as const;
+export const ROW = ["psp", "touch4", "kindle", "stopwatch", "vita", "bb", "nano", "3ds", "sticks3", "tab5", "iphone2g", "e7", "m8", "uconsole"] as const;
 
 export const screenById = (id: string): Screen => {
   const found = SCREENS.find((screen) => screen.id === id);

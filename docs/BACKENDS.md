@@ -11,7 +11,7 @@ in **which text providers they support**.
 
 The portable backend is the baked-text pipeline every fixed-function host
 shares: `pocket-ui-wgpu` for widgets and Pocket3D overlays, the core software
-rasterizer (`engine/raster/src/lib.rs`) behind the wasm, Apple, PocketBook and sim
+rasterizer (`engine/raster/src/lib.rs`) behind the wasm, Apple and sim
 hosts, the PSP GE walker, the ESP32-P4 PPA, the SiFli EPIC executor and
 Symbian GLES2 ports.
 

@@ -12,7 +12,6 @@ export interface ProgramEntry {
 /** The program recipes this repository ships, by CLI alias and host. A host
  * config with its own `build` needs no entry. */
 export const PROGRAMS: readonly ProgramEntry[] = [
-  { id: "pocketbook", profile: "pocketbook", directory: "pocketbook" },
   { id: "nokia-e7", profile: "symbian-e7-dev", directory: "nokia-e7" },
   { id: "ios-simulator", profile: "ios-dev", directory: "ios-simulator" },
   { id: "ipodtouch6", profile: "ipodtouch-dev", directory: "ipodtouch6" },

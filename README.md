@@ -262,14 +262,13 @@ contracts and build tools are maintained in this repository; see
 | BlackBerry 10 | QNX, native | [A Square Screen and a Dead Signing Server](https://pocketjs.dev/blog/blackberry-classic/) |
 | iPhone OS 3.1.3 | ARMv6, UIKit host in C | [No Shaders, No Objective-C](https://pocketjs.dev/blog/pocketjs-on-the-first-iphone/) |
 | Windows CE 6 | Win32, GDI | [From Message Pump to Multitouch](https://pocketjs.dev/blog/pocketjs-on-windows-ce/) |
-| PocketBook e-ink | inkview, partial refresh | [#172](https://github.com/pocket-nexus/pocketjs/pull/172) |
 | ESP-IDF 6.0/6.1 | P4 PPA or S3 software RGB565 | [ESP-IDF components](https://pocketjs.dev/docs/esp-idf/) |
 | The browser | WebAssembly core | [Playground](https://pocketjs.dev/playground/) |
 
 Devices it has booted on: **Sony PSP** (2004), **PS Vita** (2011),
 **iPhone** (2007), **iPod touch 4** (2010), **iPod touch 6** (2015),
 **Nokia E7** (2011), **Meizu M8** (2009), **BlackBerry Classic** (2014),
-**PocketBook reader** (e-ink), **ESP32-P4 devkit** (microcontroller) and
+**ESP32-P4 devkit** (microcontroller) and
 **Mac** (Apple silicon). The Nintendo 3DS runs several of the applications in
 the next section.
 
