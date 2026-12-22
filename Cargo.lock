@@ -2243,7 +2243,6 @@ dependencies = [
 name = "pocket-present"
 version = "0.18.0"
 dependencies = [
- "pocket-drivers",
  "pocket-raster",
  "pocket-render",
  "pocket-runtime",
