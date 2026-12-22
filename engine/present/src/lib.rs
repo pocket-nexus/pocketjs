@@ -2,13 +2,11 @@
 //!
 //! Every item keeps its `pocket_present` path and is the item itself:
 //! `damage` and `DamageTransaction` are in `pocket_render::damage`,
-//! `incremental` in `pocket_raster`, `coordinator` in
-//! `pocket_runtime::coordinator`, and `ink` in `pocket_drivers::ink`. New code
-//! depends on those crates.
+//! `incremental` in `pocket_raster`, and `coordinator` in
+//! `pocket_runtime::coordinator`. New code depends on those crates.
 
 #![no_std]
 
-pub use pocket_drivers::ink;
 pub use pocket_raster::incremental;
 pub use pocket_render::damage;
 pub use pocket_runtime::coordinator;

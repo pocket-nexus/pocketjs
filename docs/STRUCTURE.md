@@ -14,7 +14,7 @@ pocketjs/
 │  └─ schema/               host contract JSON schema
 ├─ engine/
 │  ├─ spec/                 generated no_std constants and ABI records
-│  ├─ drivers/              resource views, device-class contracts, C ABI adapters and e-ink refresh
+│  ├─ drivers/              resource views, device-class contracts and C ABI adapters
 │  ├─ driver-kit/           Rust and C driver conformance checks
 │  ├─ core/                 retained UI tree, layout, text and animation
 │  ├─ physics/              2D bodies, contacts, zones and emitters for ui.physics

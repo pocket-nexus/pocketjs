@@ -87,7 +87,7 @@ contents, then deprecated on crates.io.
 | `pocket-draw-ops` | Forwarding | `pocket-render` crate root and its `record`, `batch`, `build` modules |
 | `pocket-glyph-pages` | Forwarding | `pocket_render::glyph_pages` |
 | `pocket-tex-cache` | Forwarding | `pocket_render::tex_cache` |
-| `pocket-present` | Forwarding | `damage` and `transaction` in `pocket_render::damage`; `incremental` in `pocket-raster`; `coordinator` in `pocket_runtime::coordinator`; `ink` in `pocket_drivers::ink` |
+| `pocket-present` | Forwarding | `damage` and `transaction` in `pocket_render::damage`; `incremental` in `pocket-raster`; `coordinator` in `pocket_runtime::coordinator` |
 
 No crate in this repository depends on a forwarding crate.
 
@@ -120,6 +120,7 @@ release ships.
 | `pocket-spec` | Breaking: **`NodeType::Surface`, `op::SET_COMPOSITOR_SURFACE` and `draw_op::SURFACE_QUAD` are removed.** Node type 3, op 44 and DrawList opcode 10 are unassigned; every other number is unchanged, `BINDING_GENERATION` stays 12 and `DRAW_LIST_VERSION` stays 1. |
 | `pocketjs-core` | Breaking: the `compositor` module, `Ui::set_compositor_surface`, `Ui::compositor_surface_bindings`, `Ui::compositor_surface_frames` and `CompositorSurfaceFrame` are removed. `Ui::create_node` returns 0 for node type 3. |
 | `pocket-present` | Breaking: the `compositor` module is removed. |
+| `pocket-drivers`, `pocket-present` | Breaking: the `ink` module (`InkRefresh`, `InkTiming`, `InkUpdate`) is removed. Its one user, the PocketBook host, keeps the policy in [pocket-targets](https://github.com/pocket-nexus/pocket-targets) at `kits/pocketbook/host/src/ink.rs`. |
 | `pocket-runtime` | Breaking: `OpContext::set_compositor_enabled` is removed, and no context dispatches op 44. |
 | `pocket-guest-rquickjs` | Behavior change: a guest mounted with assets no longer receives `ui.__surfaces`. |
 | `pocket-runtime` | `Runtime::set_physics` installs a physics engine before boot. Behavior change: without an engine, package admission treats `ui.physics` as absent from the profile, `boot_aot_deferred` with `physics = true` returns `ProfileMismatch`, and `OpContext::set_physics_enabled(true)` returns `UnsupportedOperation`. |
