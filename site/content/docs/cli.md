@@ -663,7 +663,8 @@ pocket sdk verify --dir dist/sdk
 
 **`sdk export` downloads and verifies a release SDK for the requested Rust target.**
 The release defaults to the installed framework version; `--version` selects
-another version. `sdk verify` checks its file list and hashes. `sdk build`
+another version. `--fast-raster` selects the archive whose software rasterizer
+has the kernels of `POCKET_RASTER_FAST`. `sdk verify` checks its file list and hashes. `sdk build`
 compiles a candidate SDK from a source checkout with the selected Rust toolchain.
 `sdk export --cargo --out native-program` creates a program crate template with
 versioned dependencies. `pocket host export` supplies the product's host contract.

@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NATIVE_COMPONENTS, NATIVE_POLICY, RUST_TARGETS, nativeSourceDigest, sha256,
+import { NATIVE_COMPONENTS, NATIVE_POLICY, NATIVE_SETS, RUST_TARGETS, nativeSourceDigest, sha256,
   verifyNativeCompiler, verifyNativeReceipt, type IdfTarget, type NativeReceipt } from "./receipt.ts";
 
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -40,20 +40,21 @@ if (target === "esp32p4") {
   if (!version.success) throw new Error("use LLVM or GNU ar with --version support");
   archiveTool = { version: version.stdout.toString().trim(), executableSha256: sha256(readFileSync(archiver)) };
 }
-for (const spec of specs) {
+for (const spec of specs) for (const set of NATIVE_SETS) {
   const sourceSha256 = await nativeSourceDigest(ROOT, spec);
   const cargoTarget = join(ROOT, "dist/esp-idf-native/cargo", spec.crate, target);
   const native = join(ROOT, "programs/esp-idf/archive");
   mkdirSync(cargoTarget, { recursive: true });
   run([cargo, "build", ...(target === "esp32s3" ? ["-Zbuild-std=core,alloc"] : []),
-    "--release", "--locked", "--no-default-features", "--target", RUST_TARGETS[target],
+    "--release", "--locked", "--no-default-features", ...set.features.flatMap(name => ["--features", name]),
+    "--target", RUST_TARGETS[target],
     "--manifest-path", join(native, "Cargo.toml")], { ...process.env, RUSTC: rustc,
       RUSTFLAGS: "", CARGO_ENCODED_RUSTFLAGS: "", CARGO_TARGET_DIR: cargoTarget,
       CARGO_PROFILE_RELEASE_PANIC: "abort", CARGO_PROFILE_RELEASE_LTO: "false",
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16", CARGO_PROFILE_RELEASE_OPT_LEVEL: "3",
       RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "",
       PATH: dirname(cargo) + ":" + (process.env.PATH ?? "") });
-  const directory = join(outputRoot, spec.component, "lib", target);
+  const directory = join(outputRoot, spec.component, "lib", target, set.directory);
   mkdirSync(directory, { recursive: true });
   const archivePath = join(directory, spec.archive);
   await Bun.write(archivePath, readFileSync(join(cargoTarget, RUST_TARGETS[target], "release", spec.archive)));
@@ -62,10 +63,10 @@ for (const spec of specs) {
     join(ROOT, "platforms/esp-idf/pocket_runtime/prepare_archive.cmake")]);
   if (sourceSha256 !== await nativeSourceDigest(ROOT, spec)) throw new Error("native sources changed while building");
   const archive = readFileSync(archivePath);
-  const receipt: NativeReceipt = { schemaVersion: 2, component: spec.component, target,
-    rustTarget: RUST_TARGETS[target], compiler, archiver: archiveTool,
+  const receipt: NativeReceipt = { schemaVersion: 3, component: spec.component, target,
+    rustTarget: RUST_TARGETS[target], features: set.features, compiler, archiver: archiveTool,
     sourceSha256, archiveSha256: sha256(archive), archiveBytes: archive.length, policy: NATIVE_POLICY };
   await Bun.write(join(directory, "build-receipt.json"), JSON.stringify(receipt, null, 2) + "\n");
-  await verifyNativeReceipt(ROOT, spec, target, directory);
-  console.log(spec.component + "/" + target + ": " + archive.length + " bytes, sha256 " + receipt.archiveSha256);
+  await verifyNativeReceipt(ROOT, spec, target, set, directory);
+  console.log(join(spec.component, target, set.directory) + ": " + archive.length + " bytes, sha256 " + receipt.archiveSha256);
 }

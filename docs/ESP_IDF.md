@@ -37,7 +37,15 @@ The runtime component owns:
 ```text
 pocket_runtime/lib/<target>/libpocket_idf_runtime.a
 pocket_runtime/lib/<target>/build-receipt.json
+pocket_runtime/lib/<target>/fast-raster/libpocket_idf_runtime.a
+pocket_runtime/lib/<target>/fast-raster/build-receipt.json
 ```
+
+**`POCKETJS_FAST_RASTER=ON` links the second archive of the target**, whose
+software rasterizer has the kernels of `POCKET_RASTER_FAST`. The firmware picks
+the quality with `pocket_runtime_config.raster_quality`. Without the option
+`pocket_runtime_create` writes the reason to the ESP log and returns `NULL` for
+`POCKET_RASTER_FAST`.
 
 `programs/esp-idf/archive` composes `pocket-archive` (`programs/sdk/archive`) and
 `pocket-render-esp-ppa` with its C factory feature. The generic SDK archive has
@@ -52,19 +60,23 @@ bun tools/packaging/esp-idf/native.ts --target esp32c6
 bun tools/packaging/esp-idf/stage.ts --output /path/to/staged-components
 ```
 
-The script uses the supplied toolchain. Compiler commits are pinned in
-`tools/build/toolchains/esp-idf/compiler-pins.json`. Receipts record compiler, target,
-build policy, source digest, archive digest, byte size and P4 archiver identity.
+The script uses the supplied toolchain and builds both archives of the target.
+Compiler commits are pinned in
+`tools/build/toolchains/esp-idf/compiler-pins.json`. Receipts record compiler,
+target, features, build policy, source digest, archive digest, byte size and P4
+archiver identity.
 Release staging verifies these fields before copying files. Vendoring discovers local path dependencies and expands workspace inheritance.
 `cargo vendor` includes registry dependencies; the staged workspace builds with
 network access disabled and an empty Cargo home. No crate allowlist controls
 the source closure. A component release advertises the targets whose verified
-archives it contains.
+archives it contains; staging fails for a target with one of its two archives.
 
 `POCKETJS_RUST_FROM_SOURCE=ON` enables development builds. RISC-V runs a locked
-`cargo build --no-default-features`; S3 adds `-Zbuild-std=core,alloc`.
+`cargo build --no-default-features`; S3 adds `-Zbuild-std=core,alloc`, and
+`POCKETJS_FAST_RASTER=ON` adds `--features fast-raster`.
 `POCKETJS_CARGO` selects Cargo and its adjacent rustc. `POCKET_RUNTIME_ARCHIVE`
-selects an existing prepared archive when source builds are disabled.
+selects an existing prepared archive when source builds are disabled;
+`POCKETJS_FAST_RASTER` has no effect on it.
 
 **P4 archive preparation removes Rust-bundled soft-float compiler-rt C members.**
 ESP-IDF supplies their symbols through ROM or libgcc under its `ilp32f` ABI.

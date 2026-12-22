@@ -4,6 +4,10 @@
 The component provides the six `pocket_host_*` hooks and a memory-backed
 `PackageSource`. It does not create a task or include QuickJS.
 
+The component has two archives of each target. `-DPOCKETJS_FAST_RASTER=ON`
+links the one whose software rasterizer has the kernels of
+`POCKET_RASTER_FAST`, a value of `pocket_runtime_config.raster_quality`.
+
 Include `pocket_runtime.h` and register all guest, input, display, package and
 renderer tables before `pocket_runtime_boot`. Destroy the runtime before its
 registered contexts. The runtime reads the bytes of a `pocket_memory_package`

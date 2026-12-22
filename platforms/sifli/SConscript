@@ -81,6 +81,8 @@ if GetDepend('POCKETJS'):
             command = ['cargo', 'build', '--release', '--locked', '--no-default-features',
                        '--target', RUST_TARGET, '--manifest-path',
                        os.path.join(root, 'programs', 'sifli', 'archive', 'Cargo.toml')]
+            if GetDepend('POCKETJS_FAST_RASTER'):
+                command += ['--features', 'fast-raster']
             cargo_env = dict(os.environ, CARGO_TARGET_DIR=target_dir,
                              CARGO_PROFILE_RELEASE_PANIC='abort')
             print('pocketjs: ' + ' '.join(command))

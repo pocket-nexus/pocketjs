@@ -297,6 +297,7 @@ toolchain manifest. The cache root is `POCKET_NEXUS_CACHE_DIR`,
 
 For an external C consumer, `pocket sdk export --triple <rust-target> --out
 dist/sdk` downloads and verifies a release archive, generated headers and CMake metadata.
+`--fast-raster` selects the archive with the software rasterizer's `POCKET_RASTER_FAST` kernels.
 `pocket sdk build` compiles a candidate from a source checkout; `pocket sdk export --cargo` creates a Cargo program template.
 `pocket sdk verify --dir dist/sdk` verifies the export. `pocket host export`
 supplies the program-specific identity alongside this SDK.

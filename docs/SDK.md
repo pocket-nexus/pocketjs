@@ -12,6 +12,15 @@ pocket sdk verify --dir vendor/pocket
 pocket sdk export --cargo --out native-program
 ```
 
+**A release has two archives of each target, without and with the `fast-raster`
+feature.** `--fast-raster` exports the second one, whose software rasterizer
+has the kernels of `POCKET_RASTER_FAST`: about 19 KB of code on RV32 and 27 KB
+on Cortex-M33. The program picks the quality of each runtime with
+`pocket_runtime_config.raster_quality`. In the first archive
+`pocket_runtime_create` writes the reason to `pocket_host_log` and returns
+`NULL` for `POCKET_RASTER_FAST`. `sdk build` and `sdk export --cargo` accept
+the same option.
+
 **`pocket sdk build` compiles a local candidate SDK.** Run it in a source checkout
 with Cargo and the target toolchain installed. SDK commands do not read an
 application config. `--out` must name a directory that does not exist.
@@ -23,7 +32,8 @@ bun tools/pocket.ts sdk build --triple aarch64-apple-darwin \
 
 The Cargo template depends on the `pocket-archive` crate
 (`programs/sdk/archive`) at the release's Git tag, with
-`default-features = false` and the SDK feature set, `software-renderer`. Add
+`default-features = false` and the SDK feature set: `physics`,
+`software-renderer` and, with `--fast-raster`, `fast-raster`. Add
 Rust driver dependencies to that program crate;
 it produces the program's single Rust static archive. The crate is not
 published to a Cargo registry. A prerelease consumer can select an exact Git
@@ -45,12 +55,13 @@ The export contains:
 | `LICENSE` | PocketJS license |
 
 **The archive uses `no_std`, `alloc`, and `panic=abort`; legacy features are
-disabled.** It is built with the `software-renderer` feature:
+disabled.** It is built with the `physics` and `software-renderer` features:
 `pocket_runtime_create` registers the software rasterizer as renderer 0
 (`POCKET_RENDERER_SOFTWARE`) and rebuilds it at the integer scale boot and
-each resize select, and `pocket_raster_draw_op` draws. `SDK_FEATURES` in
-`tools/release/receipt.ts` is the feature list; the export and release steps
-reject an archive built with another list. The program supplies the six
+each resize select, and `pocket_raster_draw_op` draws. `sdkFeatures` in
+`tools/release/receipt.ts` returns the feature list of each archive; the export
+and release steps reject an archive built with another list, and
+`sdk-manifest.json` records it as `build.features`. The program supplies the six
 `pocket_host_*` functions declared in the headers. The archive contains its panic personality support. The program
 links one PocketJS Rust archive and compiles its C drivers and guest glue with
 its own C compiler. QuickJS is a consumer dependency and is not in the export.
@@ -118,9 +129,10 @@ is `tests/fixtures/sdk/`.
 
 
 `tools/release/matrix.ts` defines targets and feature sets. `tools/release/archive.ts`
-builds each default archive; `receipt.ts` verifies its manifest. `publish.ts` takes
-an inputs JSON file with `version`, `revision`, SDK directories keyed by triple,
-and runtime directories keyed by host id. It requires clean matching source
+builds each archive; `receipt.ts` verifies its manifest. `publish.ts` takes
+an inputs JSON file with `version`, `revision`, SDK directories keyed by archive
+id, and runtime directories keyed by host id. The archive id is the triple, with
+`-fast-raster` appended for the second feature set. It requires clean matching source
 identities, writes deterministic archives and `pocket-release.json`, and leaves
 uploads to CI. `sourceRoot` adds a Git source archive for Buildroot. Release status
 records distribution; `abiFrozen` records the separate ABI acceptance decision.

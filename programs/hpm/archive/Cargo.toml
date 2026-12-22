@@ -18,3 +18,4 @@ pocket-render-hpm-gpu = { workspace = true, default-features = true, features = 
 [features]
 default = ["std"]
 std = ["pocket-archive/std"]
+fast-raster = ["pocket-archive/fast-raster"]

@@ -1,23 +1,26 @@
 import { resolve } from "node:path";
-import { exportSdk, parseSdkExport, SDK_FEATURES } from "./archive.ts";
+import { exportSdk, parseSdkExport } from "./archive.ts";
+import { FAST_RASTER, sdkFeatures, sdkId } from "./receipt.ts";
 import { ESP_TOOLCHAIN_NAME, verifyEspToolchain } from "../build/toolchains/esp.ts";
 import { BUILD_STD_NIGHTLY, STABLE_RUST_TOOLCHAIN } from "../build/toolchains/rust.ts";
 
-/** Each row is one target × feature set; the C SDK contains no Rust drivers. */
-export const SDK_MATRIX = [
+const TARGETS = [
   ...["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin",
     "thumbv6m-none-eabi", "thumbv7m-none-eabi", "thumbv7em-none-eabi", "thumbv7em-none-eabihf",
     "thumbv8m.main-none-eabi", "thumbv8m.main-none-eabihf", "riscv64gc-unknown-none-elf",
     "riscv32imc-unknown-none-elf", "riscv32imac-unknown-none-elf", "riscv32imafc-unknown-none-elf"]
-    .map(triple => ({ triple, toolchain: STABLE_RUST_TOOLCHAIN, features: [...SDK_FEATURES], cargoArgs: [] as string[] })),
+    .map(triple => ({ triple, toolchain: STABLE_RUST_TOOLCHAIN, cargoArgs: [] as string[] })),
   ...["armv6k-nintendo-3ds", "thumbv4t-none-eabi"].map(triple => ({ triple, toolchain: BUILD_STD_NIGHTLY,
-    features: [...SDK_FEATURES], cargoArgs: ["-Zbuild-std=core,alloc", "-Zbuild-std-features=compiler-builtins-mem"] })),
-  { triple: "xtensa-esp32s3-none-elf", toolchain: ESP_TOOLCHAIN_NAME, features: [...SDK_FEATURES],
+    cargoArgs: ["-Zbuild-std=core,alloc", "-Zbuild-std-features=compiler-builtins-mem"] })),
+  { triple: "xtensa-esp32s3-none-elf", toolchain: ESP_TOOLCHAIN_NAME,
     cargoArgs: ["-Zbuild-std=core,alloc", "-Zbuild-std-features=compiler-builtins-mem"] },
-] as const;
-export async function buildSdkMatrixRow(triple: string, output: string, extra: string[] = []): Promise<void> {
-  const row = SDK_MATRIX.find(row => row.triple === triple);
-  if (!row) throw new Error("target is absent from SDK release matrix: " + triple);
+];
+/** Each row is one target × feature set; the C SDK contains no Rust drivers. */
+export const SDK_MATRIX = TARGETS.flatMap(target => [false, true].map(fastRaster =>
+  ({ id: sdkId(target.triple, fastRaster), ...target, features: sdkFeatures(fastRaster) })));
+export async function buildSdkMatrixRow(id: string, output: string, extra: string[] = []): Promise<void> {
+  const row = SDK_MATRIX.find(row => row.id === id);
+  if (!row) throw new Error("archive is absent from SDK release matrix: " + id);
   if (row.toolchain === ESP_TOOLCHAIN_NAME) {
     const output = (command: string[]) => {
       const result = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe" });
@@ -26,15 +29,15 @@ export async function buildSdkMatrixRow(triple: string, output: string, extra: s
     };
     verifyEspToolchain(output(["espup", "--version"]), output(["rustc", "+" + ESP_TOOLCHAIN_NAME, "-Vv"]));
   }
-  const options = parseSdkExport(["--triple", triple, "--out", resolve(output), "--toolchain", row.toolchain,
-    ...row.cargoArgs.map(flag => "--cargo-arg=" + flag), ...extra]);
+  const options = parseSdkExport(["--triple", row.triple, "--out", resolve(output), "--toolchain", row.toolchain,
+    ...(row.features.includes(FAST_RASTER) ? ["--" + FAST_RASTER] : []), ...row.cargoArgs.map(flag => "--cargo-arg=" + flag), ...extra]);
   await exportSdk(options);
 }
 if (import.meta.main) {
-  const [triple, output, ...extra] = Bun.argv.slice(2);
-  if (triple === "--list") console.log(JSON.stringify(SDK_MATRIX));
+  const [id, output, ...extra] = Bun.argv.slice(2);
+  if (id === "--list") console.log(JSON.stringify(SDK_MATRIX));
   else {
-    if (!triple || !output) throw new Error("usage: matrix.ts <triple> <output-directory> [SDK build options]");
-    await buildSdkMatrixRow(triple, output, extra);
+    if (!id || !output) throw new Error("usage: matrix.ts <id> <output-directory> [SDK build options]");
+    await buildSdkMatrixRow(id, output, extra);
   }
 }

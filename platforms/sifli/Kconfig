@@ -32,6 +32,16 @@ config POCKETJS_RUST_FROM_SOURCE
       rust-toolchain.toml. Without it, POCKET_RUNTIME_ARCHIVE names a
       prebuilt libpocket_sifli_runtime.a.
 
+config POCKETJS_FAST_RASTER
+    bool "Build the software rasterizer's fast kernels"
+    default n
+    depends on POCKETJS_RUST_FROM_SOURCE
+    help
+      Links the kernels pocket_runtime_config.raster_quality =
+      POCKET_RASTER_FAST draws with: fewer alpha levels, texture samples and
+      color ramp steps on RGB565 targets. Without it
+      pocket_runtime_create returns NULL for that value.
+
 config POCKETJS_DISPLAY
     bool "Framebuffer ring over the RT-Thread LCD device"
     default y

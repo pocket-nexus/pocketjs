@@ -7,7 +7,7 @@ import { readRuntimeDirectory } from "../repack.ts";
 import { readRuntime } from "../repack/shared/runtime.ts";
 import { releaseVersion, validateReleaseManifest, validateRuntimeReleaseManifest, type ReleaseAsset, type ReleaseManifest, type RuntimeReleaseManifest } from "./manifest.ts";
 import { POCKET_PROFILE_FILE } from "../../contracts/spec/profile.ts";
-import { SDK_FEATURES, verifySdk } from "./receipt.ts";
+import { FAST_RASTER, sdkFeatures, sdkId, verifySdk } from "./receipt.ts";
 import { archiveDirectory } from "./tar.ts";
 
 export interface ReleaseInputs {
@@ -79,17 +79,17 @@ export async function prepareRelease(inputs: ReleaseInputs, output: string): Pro
       const bytes = archiveDirectory(directory); writeFileSync(join(staging, file), bytes);
       return { file, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), format: "tar.gz" };
     };
-    for (const [triple, directory] of Object.entries(inputs.sdks).sort()) {
-      if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(triple)) throw new Error("invalid SDK target");
-      const receipt = verifySdk(directory);
+    for (const [id, directory] of Object.entries(inputs.sdks).sort()) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id)) throw new Error("invalid SDK target");
+      const receipt = verifySdk(directory), fastRaster = receipt.build.features.includes(FAST_RASTER);
       if (receipt.source.revision !== inputs.revision || receipt.source.dirty !== false ||
-          receipt.hostAbi !== POCKET_BINDING_GENERATION || receipt.build.triple !== triple ||
-          receipt.build.defaultFeatures !== false || [...receipt.build.features].sort().join(",") !== [...SDK_FEATURES].sort().join(","))
-        throw new Error("SDK release requires a clean matching revision and default archive: " + triple);
+          receipt.hostAbi !== POCKET_BINDING_GENERATION || sdkId(receipt.build.triple, fastRaster) !== id ||
+          receipt.build.defaultFeatures !== false || [...receipt.build.features].sort().join(",") !== sdkFeatures(fastRaster).join(","))
+        throw new Error("SDK release requires a clean matching revision and a release feature set: " + id);
       const copy = join(staging, "sdk"); cpSync(directory, copy, { recursive: true });
       // Release status records distribution, not completion of ABI acceptance.
       writeFileSync(join(copy, "sdk-manifest.json"), JSON.stringify({ ...receipt, status: "release" }, null, 2) + "\n");
-      verifySdk(copy); sdks[triple] = archive(copy, "pocket-sdk-" + triple + ".tar.gz");
+      verifySdk(copy); sdks[id] = archive(copy, "pocket-sdk-" + id + ".tar.gz");
       rmSync(copy, { recursive: true });
     }
     for (const [target, directory] of Object.entries(inputs.runtimes).sort()) {

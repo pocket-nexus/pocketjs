@@ -9,8 +9,14 @@ export interface SdkManifest {
   preparation: null | { kind: "esp32p4"; version: 1; archiver: string; originalSha256: string; removedMembers: string[] };
   files: Record<string, { sha256: string; bytes: number }>;
 }
-/** The pocket-archive features of every SDK archive, after --no-default-features. */
+/** The pocket-archive features of every SDK archive, sorted, after --no-default-features. */
 export const SDK_FEATURES: readonly string[] = ["physics", "software-renderer"];
+/** A release ships two archives of each target. The second one adds this
+ *  feature, the kernels of POCKET_RASTER_FAST. */
+export const FAST_RASTER = "fast-raster";
+export const sdkFeatures = (fastRaster: boolean): string[] => fastRaster ? [FAST_RASTER, ...SDK_FEATURES] : [...SDK_FEATURES];
+/** The name of an archive in a release: its manifest key and pocket-sdk-<id>.tar.gz. */
+export const sdkId = (triple: string, fastRaster: boolean): string => fastRaster ? triple + "-" + FAST_RASTER : triple;
 const hash = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 export function filesUnder(path: string): string[] {
   if (!existsSync(path)) return [];
