@@ -31,7 +31,7 @@ const temporary: string[] = [];
 afterEach(() => { for (const directory of temporary.splice(0)) rmSync(directory, { recursive: true, force: true }); });
 function scratch() { const directory = mkdtempSync(resolve(base, "run-")); temporary.push(directory); return directory; }
 function context(profile: PocketProfile, outdir = scratch()): RuntimeBuildContext {
-  return { profile, profileHash: hashPocketProfile(profile), configDirectory: root, outdir, output: "example", args: [], env: {}, toolchainPaths: {},
+  return { profile, profileHash: hashPocketProfile(profile), configDirectory: root, appConfigDirectory: root, outdir, output: "example", args: [], env: {}, toolchainPaths: {},
     async run() { throw new Error("unexpected native command"); } };
 }
 

@@ -147,6 +147,10 @@ export const board = defineHostTarget({
 
 Relative paths in `host`, `build` and `genericRuntime.runtimeDirectory` resolve
 against `root` (or the importing config directory when `root` is absent).
+**Hooks receive both directories: `context.configDirectory` is that base, and
+`context.appConfigDirectory` is the directory of the application's
+`pocket.host.config.ts`**, for files the application supplies, such as a cover
+image. Neither depends on the working directory of the command.
 **`pocket pack` compiles `app` when `--bundle` is omitted, fetches and caches
 verified `pocket-runtime-release/1` runtimes by binding generation and
 `profileHash`, runs `repack`, and executes `genericRuntime.deploy` with
@@ -438,7 +442,9 @@ bundle's plan, identity section and header.
 `context.application` contains the extracted plan, JavaScript and resource
 pack; `context.aot` contains the source directory and include file;
 `context.app` is the `app` section when `pocket build` compiled the
-application from its config. Paths in steps can use `{outdir}`, `{output}`,
+application from its config. `context.appConfigDirectory` is the directory of
+the application's host config, or of the selected host config when there is no
+application config. Paths in steps can use `{outdir}`, `{output}`,
 `{config}`, `{application}` and `{aot}`.
 
 `sourceInputs` declares native files or directories that the recipe reads

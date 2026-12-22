@@ -76,7 +76,7 @@ test("PocketBook stages the selected package and launcher after the native Cargo
   let calls = 0;
   try {
     const context: RuntimeBuildContext = { profile: selected.profile, profileHash: selected.profileHash, application,
-      configDirectory: directory, outdir: directory, output: application.plan.app.output, args: [], env: {}, toolchainPaths: {},
+      configDirectory: directory, appConfigDirectory: directory, outdir: directory, output: application.plan.app.output, args: [], env: {}, toolchainPaths: {},
       async run(command, options) {
         calls++;
         expect(command.slice(0, 3)).toEqual(["cargo", "+" + STABLE_RUST_TOOLCHAIN, "zigbuild"]);

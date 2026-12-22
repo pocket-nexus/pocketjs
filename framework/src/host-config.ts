@@ -29,7 +29,12 @@ export interface RuntimeAotInput {
 export interface RuntimeBuildContext {
   readonly profile: PocketProfile;
   readonly profileHash: string;
+  /** Base of the recipe's relative paths: the host target's `root`, or the
+   *  directory of the host config that declares the recipe. */
   readonly configDirectory: string;
+  /** Directory of the application's host config, or of the selected host
+   *  config when the build has no application config. */
+  readonly appConfigDirectory: string;
   readonly outdir: string;
   readonly output: string;
   readonly args: readonly string[];
@@ -44,7 +49,7 @@ export interface RuntimeBuildContext {
 }
 /** Inputs available before any build command or toolchain is started. */
 export type RuntimeSourceContext = Readonly<Pick<RuntimeBuildContext,
-  "profile" | "profileHash" | "configDirectory" | "outdir" | "output" | "args" | "application" | "aot"
+  "profile" | "profileHash" | "configDirectory" | "appConfigDirectory" | "outdir" | "output" | "args" | "application" | "aot"
 >> & { readonly invocationDirectory: string };
 export type RuntimeSourceInputs = readonly string[] | ((context: RuntimeSourceContext) => readonly string[]);
 interface StepOptions {
@@ -88,7 +93,12 @@ export interface GenericRuntimeRelease {
 export interface PackDeployContext {
   readonly profile: PocketProfile;
   readonly profileHash: string;
+  /** Base of the adapter's relative paths: the host target's `root`, or the
+   *  directory of the host config that declares the adapter. */
   readonly configDirectory: string;
+  /** Directory of the application's host config, or of the selected host
+   *  config when the pack has no application config. */
+  readonly appConfigDirectory: string;
   readonly output: string;
   readonly bundlePath: string;
   readonly runtime: ReadonlyMap<string, Uint8Array>;
