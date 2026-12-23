@@ -6,7 +6,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { BTN, PocketHost } from "../playground/host.js";
+import { BTN, PocketHost } from "../live/host.js";
 
 // site/assets/handheld-stages.js imports BTN from this bundle.
 export { BTN, PocketHost };
@@ -178,9 +178,9 @@ function easeInOut(t) {
 /**
  * Mount the authored PSP model around a PocketHost framebuffer.
  *
- * The homepage stage creates its own host and boots the one prebuilt app
- * `options.bootApp` names, while the Playground supplies the host that already
- * owns the live-compiled app. Keeping both paths here means the GLB, screen
+ * The stage creates its own host and boots the one prebuilt app
+ * `options.bootApp` names, or takes the host of a page that boots the app
+ * itself (handheld-stages.js). Keeping both paths here means the GLB, screen
  * material, camera, and authored button hit regions stay identical.
  */
 export async function mountPocketStage(root, options = {}) {
@@ -462,7 +462,7 @@ export async function mountPocketStage(root, options = {}) {
     inViewport = visible;
     if (!visible || document.hidden) {
       releaseButton();
-      // A supplied host belongs to the Playground compiler lifecycle. The
+      // A supplied host belongs to the page that supplied it. The
       // shell may pause its own WebGL work, but it must not stop an app that
       // has just been reset or started outside this adapter.
       if (!suppliedHost) host?.stop();
@@ -551,9 +551,8 @@ export async function mountPocketStage(root, options = {}) {
       ]);
     } else {
       // Without a supplied host the stage boots one prebuilt app: the js and
-      // pak tools/site-build.ts builds for the PSP's 480x272 display. The
-      // Playground skips this branch because its supplied host already owns
-      // the live-compiled app.
+      // pak tools/site-build.ts builds for the PSP's 480x272 display. A
+      // supplied host skips this branch: its page boots the app.
       if (!options.bootApp) throw new Error("Pocket Stage needs a supplied host or options.bootApp");
       const appUrl = PSP_APP_ROOT + options.bootApp;
       const [loadedModel, js, pak] = await Promise.all([

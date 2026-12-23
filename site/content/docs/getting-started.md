@@ -15,9 +15,9 @@ targets carry a default size and resize the core live. Each target owns its
 native renderer, raster density, and HostOps ABI.
 
 If you only want to *try* PocketJS, skip the toolchain entirely and open the
-online [Playground](/playground/): it runs the Rust core as WebAssembly in your
-browser, so you can edit JSX and see it render with nothing installed. Everything
-below is the local workflow.
+online [Playground](https://workbench.pocketjs.dev/): eight boards on a 3D bench run the Rust core as
+WebAssembly in your browser, and the laptop beside them edits an app's JSX, builds it, and
+restarts the board with nothing installed. Everything below is the local workflow.
 
 ## Prerequisites
 

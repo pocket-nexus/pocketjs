@@ -53,7 +53,7 @@
 .foot .legal a{border-bottom:1px solid var(--line-2)}
 @media(max-width:640px){.foot .legal{margin-left:0}}
 
-/* the interactive 3D stage: one implementation for the playground and the homepage */
+/* the interactive 3D stage: the homepage's handhelds */
 .pocket-frame {
   width: 100%;
   max-width: 440px;

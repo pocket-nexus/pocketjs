@@ -1393,4 +1393,4 @@ reinterpreting the whole plan. See [Platform contracts](/docs/platform-contracts
 
 ---
 
-Try any of these live in the [playground](/playground/), or start from [Getting started](/docs/getting-started/).
+Try any of these live in the [Playground](https://workbench.pocketjs.dev/), or start from [Getting started](/docs/getting-started/).

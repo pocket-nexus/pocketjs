@@ -416,8 +416,7 @@ if (styles.records.length === 0) {
 const generatedStyles = generateStylesModule(styles);
 // Pass 2 receives this build's style table through jsxPlugin. The copy beside
 // the bundle is for inspection and for tools that bundle the framework with a
-// given table (the site's playground runtimes); nothing is written into the
-// framework directory.
+// given table; nothing is written into the framework directory.
 const generatedPath = `${DIST}${outName}.styles.ts`;
 await Bun.write(generatedPath, generatedStyles);
 console.log(

@@ -12,6 +12,8 @@ export const APPLETS_URL = "https://applets.pocket.nexus/";
 const MICROTS_URL = "https://microts.pocket.nexus/";
 // AX333, the UI framework agent-experience benchmark that runs on PocketJS.
 const AX333_URL = "https://ax333.pocketjs.dev/";
+/** pocket-nexus/pocket-workbench: boards on a 3D bench and a laptop that edits, builds and debugs their apps. */
+export const PLAYGROUND_URL = "https://workbench.pocketjs.dev/";
 // The canonical origin: PocketJS lives under the Pocket Nexus homepage.
 // pocketjs.dev serves the same build; its pages point here as canonical.
 export const SITE_URL = "https://pocketjs.pocket.nexus";
@@ -57,7 +59,7 @@ export const ICON_LINKS = [
 
 export interface PageOpts {
   title: string | null; // null uses the bare wordmark (homepage)
-  active: string; // "home" | "docs" | "playground" | "blog"
+  active: string; // "home" | "docs" | "blog"
   body: string;
   bodyClass?: string;
   head?: string;
@@ -115,7 +117,7 @@ export function siteFooter(): string {
   <div class="wrap">
     <a class="brand" href="/">${LOGO}<span>PocketJS</span></a>
     <nav aria-label="Footer">
-      <a href="/docs/overview/">Docs</a><a href="${APPLETS_URL}">Applets</a><a href="${AX333_URL}">Bench</a><a href="/blog/">Blog</a><a href="/changelog/">Changelog</a><a href="/playground/">Playground</a><a href="${MICROTS_URL}">MicroTS</a>
+      <a href="/docs/overview/">Docs</a><a href="${APPLETS_URL}">Applets</a><a href="${AX333_URL}">Bench</a><a href="/blog/">Blog</a><a href="/changelog/">Changelog</a><a href="${PLAYGROUND_URL}">Playground</a><a href="${MICROTS_URL}">MicroTS</a>
       <a href="${GH}" target="_blank" rel="noreferrer">GitHub</a><a href="${X_URL}" target="_blank" rel="noreferrer">X</a><a href="${DISCORD}" target="_blank" rel="noreferrer">Discord</a>
     </nav>
     <span class="legal">© ${YEAR} PocketJS · MIT · a <a href="${NEXUS_URL}">Pocket Nexus</a> project</span>

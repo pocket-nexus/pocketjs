@@ -11,7 +11,7 @@ components and themes with PocketUI.
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/cTce4eXzSK)
 
 [Website](https://pocketjs.dev) ·
-[Playground](https://pocketjs.dev/playground/) ·
+[Playground](https://workbench.pocketjs.dev/) ·
 [AX333 Benchmark](https://ax333.pocketjs.dev/) ·
 [Documentation](https://pocketjs.dev/docs/overview/) ·
 [Blog](https://pocketjs.dev/blog/) ·
@@ -263,7 +263,7 @@ contracts and build tools are maintained in this repository; see
 | iPhone OS 3.1.3 | ARMv6, UIKit host in C | [No Shaders, No Objective-C](https://pocketjs.dev/blog/pocketjs-on-the-first-iphone/) |
 | Windows CE 6 | Win32, GDI | [From Message Pump to Multitouch](https://pocketjs.dev/blog/pocketjs-on-windows-ce/) |
 | ESP-IDF 6.0/6.1 | P4 PPA or S3 software RGB565 | [ESP-IDF components](https://pocketjs.dev/docs/esp-idf/) |
-| The browser | WebAssembly core | [Playground](https://pocketjs.dev/playground/) |
+| The browser | WebAssembly core | [Playground](https://workbench.pocketjs.dev/) |
 
 Devices it has booted on: **Sony PSP** (2004), **PS Vita** (2011),
 **iPhone** (2007), **iPod touch 4** (2010), **iPod touch 6** (2015),
@@ -334,7 +334,7 @@ was built.
 ## Get started
 
 The zero-install path is the online
-[Playground](https://pocketjs.dev/playground/). Local browser
+[Playground](https://workbench.pocketjs.dev/). Local browser
 development requires [Bun](https://bun.sh/) and
 [Rust via rustup](https://rustup.rs/):
 
@@ -430,7 +430,7 @@ bun run test                  # contracts, compiler, packages, sims, and host su
 bun run golden                # deterministic WASM/web frame goldens
 bun run e2e                   # PPSSPP journey
 bun run e2e:vita              # Vita3K native-density journey
-bun run site:build            # docs, playground, Stage, and landing build
+bun run site:build            # docs, Stage, and landing build
 bun run site:preview          # build, then serve the site at http://127.0.0.1:4173/
 ```
 

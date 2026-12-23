@@ -14,9 +14,8 @@ import { createSignal, onCleanup } from "solid-js";
 const ROWS = ["REPLAY TAPE", "OPEN MEMORY STICK", "LAUNCH SHELL"] as const;
 
 export default function CursorDemo() {
-  // Keep the feature opt-in with the editable component so the Playground
-  // exercises the same cursor path as the packaged entry. Disposing the demo
-  // restores classic d-pad focus before another Playground app mounts.
+  // The component opts in, so every host that mounts it takes the same cursor
+  // path as the packaged entry. Disposing it restores classic d-pad focus.
   onCleanup(enableCursor({ dpadSpeed: 60 }));
   const [status, setStatus] = createSignal("hover a row, press CIRCLE");
   return (
