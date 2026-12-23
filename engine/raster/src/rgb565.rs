@@ -1,4 +1,4 @@
-//! RGB565 rectangle kernels for 32-bit cores without vector units.
+//! RGB565 rectangle kernels for 32-bit cores.
 //!
 //! A pixel is 16 bits and a store is 32, so the kernels work on pixel pairs
 //! where alignment allows. UI pixels repeat: most translucent fills and most
@@ -173,6 +173,14 @@ pub(crate) fn blend_texel(pixel: &mut u16, texel: u32) {
 
 /// Blend straight-alpha RGBA8888 texels over a span.
 pub(crate) fn blit_rgba8888(pixels: &mut [u16], texels: &[u32]) {
+    #[cfg(pocket_simd_blend)]
+    {
+        let done = crate::span::blend_565(pixels, crate::span::rgba_bytes(texels));
+        for (pixel, &texel) in pixels[done..].iter_mut().zip(&texels[done..]) {
+            blend_texel(pixel, texel);
+        }
+    }
+    #[cfg(not(pocket_simd_blend))]
     blit_rgba8888_with(pixels, texels, blend_texel);
 }
 
@@ -255,10 +263,18 @@ pub(crate) fn ramp(
 /// How one translucent color blends over two pixels at once.
 pub(crate) trait PairBlend {
     fn over(&self, pair: u32) -> u32;
+
+    #[cfg(pocket_simd_blend)]
+    #[inline(always)]
+    fn exact_rgba(&self) -> Option<[u8; 4]> {
+        None
+    }
 }
 
 /// `div255(color * alpha + pixel * (255 - alpha))` per channel.
 pub(crate) struct ExactPair {
+    #[cfg(pocket_simd_blend)]
+    rgba: [u8; 4],
     /// `color * alpha + 128` of each channel, once per pixel of the pair.
     red: u32,
     green: u32,
@@ -267,6 +283,12 @@ pub(crate) struct ExactPair {
 }
 
 impl PairBlend for ExactPair {
+    #[cfg(pocket_simd_blend)]
+    #[inline(always)]
+    fn exact_rgba(&self) -> Option<[u8; 4]> {
+        Some(self.rgba)
+    }
+
     /// One channel of both pixels per word.
     #[inline(always)]
     fn over(&self, pair: u32) -> u32 {
@@ -347,6 +369,16 @@ impl<B: PairBlend> FillBlender<B> {
         while word < last {
             unsafe {
                 word = self.repeats(word, last);
+                #[cfg(pocket_simd_blend)]
+                if let Some(color) = self.color.exact_rgba() {
+                    let len = last.offset_from(word) as usize * 2;
+                    // Let the pair loop cache flat runs. For changing backgrounds
+                    // each remaining word holds two contiguous, writable pixels.
+                    if crate::span::can_fill_565(len) && *word != *word.add(1) {
+                        let pixels = core::slice::from_raw_parts_mut(word.cast::<u16>(), len);
+                        word = word.add(crate::span::fill_565(pixels, color) / 2);
+                    }
+                }
                 while word < last && *word != self.seen {
                     *word = self.over(*word);
                     word = word.add(1);
@@ -413,6 +445,8 @@ impl FillBlender<ExactPair> {
     pub fn new([r, g, b, a]: [u32; 4]) -> Self {
         let lanes = |channel: u32| (channel * a + 128) * 0x0001_0001;
         Self::with(ExactPair {
+            #[cfg(pocket_simd_blend)]
+            rgba: [r as u8, g as u8, b as u8, a as u8],
             red: lanes(r),
             green: lanes(g),
             blue: lanes(b),
