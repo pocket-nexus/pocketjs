@@ -17,8 +17,8 @@ use super::{
     blend_rgb565_lut_bytes, blend_rgb565_lut_words, blend_rgb565_pixel, blend_rgb565_span_words_le,
     blend_rgba_fill_span, blend_rgba_span_colors, blit_psm5650_to_rgba_span,
     blit_psm8888_to_rgb565_bytes, blit_psm8888_to_rgb565_words, blit_psm8888_to_rgba_span,
-    blit_rgb565_to_rgba_span, channels, fast, fill_opaque_rgb565_bytes, fill_opaque_span,
-    is_white_alpha_clut, pack_rgb565, render_record, render_rect_batch, Clip, RenderTarget,
+    blit_rgb565_to_rgba_span, channels, execute_strip_draw, fast, fill_opaque_rgb565_bytes,
+    fill_opaque_span, is_white_alpha_clut, pack_rgb565, render_record, Clip, RenderTarget,
     Rgb565BlendLut, Rgb565Target, RgbaTarget, Shading, MAX_RENDER_SCALE, RGB565_LUT_MIN_PIXELS,
 };
 #[cfg(test)]
@@ -255,12 +255,10 @@ fn render_surface_with_index(
     )
 }
 
-/// Clear and replay the DrawList inside each physical rectangle of `regions`
-/// intersected with the acquired region, in list order. Every rectangle
-/// replays the DrawList under that root clip, so painter order holds for
-/// translucent operations; occluded operations and covered background clears
-/// are skipped via per-scanline front-to-back culling. Pixels outside the
-/// rectangles keep their previous values; an empty list writes nothing.
+/// Clear and replay the DrawList in painter order over the union of the physical
+/// rectangles intersected with the acquired region. Overlapping or adjoining
+/// rectangles may be combined. Pixels outside the union keep their previous
+/// values. An empty region list writes nothing.
 pub fn render_surface_regions(
     resources: &(impl RenderResources + ?Sized),
     words: &[u32],
@@ -270,6 +268,164 @@ pub fn render_surface_regions(
 ) -> Result<(), RenderError> {
     let mut state = RenderState::new();
     render_surface_regions_with_index(&mut state, resources, words, surface, scale, regions, 0)
+}
+
+const INLINE_ROOTS: usize = 8;
+
+// Consume until the inline buffer fills. Duplicate, contained and collinear
+// clips can keep merging even for long input lists. Never fill a gap.
+fn clipped_batch(
+    regions: &mut core::slice::Iter<'_, Rect>,
+    bounds: Clip,
+    roots: &mut [Clip; INLINE_ROOTS],
+) -> usize {
+    let mut count = 0;
+    let mut overlaps = false;
+    for &region in regions {
+        let mut r = physical(region).intersect(bounds);
+        if r.x0 >= r.x1 || r.y0 >= r.y1 {
+            continue;
+        }
+        let mut i = 0;
+        while i < count {
+            let a = roots[i];
+            if r.x1 < a.x0 || a.x1 < r.x0 || r.y1 < a.y0 || a.y1 < r.y0 {
+                i += 1;
+                continue;
+            }
+            let contains = |a: Clip, b: Clip| {
+                a.x0 <= b.x0 && a.y0 <= b.y0 && a.x1 >= b.x1 && a.y1 >= b.y1
+            };
+            if (r.x0 == a.x0 && r.x1 == a.x1)
+                || (r.y0 == a.y0 && r.y1 == a.y1)
+                || contains(a, r)
+                || contains(r, a)
+            {
+                r = Clip {
+                    x0: r.x0.min(a.x0),
+                    y0: r.y0.min(a.y0),
+                    x1: r.x1.max(a.x1),
+                    y1: r.y1.max(a.y1),
+                };
+                count -= 1;
+                roots[i] = roots[count];
+                i = 0; // The larger rectangle may now join an earlier one.
+            } else {
+                overlaps |= r.x0 < a.x1 && a.x0 < r.x1 && r.y0 < a.y1 && a.y0 < r.y1;
+                i += 1;
+            }
+        }
+        roots[count] = r;
+        count += 1;
+        if count == INLINE_ROOTS {
+            break;
+        }
+    }
+    if overlaps && count > 1 {
+        return split_overlaps(roots, count);
+    }
+    count
+}
+
+// Sweep only a bounded batch. Permit one extra rectangle for a corner
+// overlap, but keep the input if a grid would multiply replay work.
+fn split_overlaps(roots: &mut [Clip; INLINE_ROOTS], n: usize) -> usize {
+    let mut ys = [0; 2 * INLINE_ROOTS];
+    for (pair, root) in ys.chunks_exact_mut(2).zip(&roots[..n]) {
+        pair.copy_from_slice(&[root.y0, root.y1]);
+    }
+    let ys = &mut ys[..2 * n];
+    ys.sort_unstable();
+    roots[..n].sort_unstable_by_key(|root| root.x0);
+    let mut out = [roots[0]; INLINE_ROOTS];
+    let mut len = 0;
+    for band in ys.windows(2) {
+        let (y0, y1) = (band[0], band[1]);
+        if y0 == y1 {
+            continue;
+        }
+        let mut spans = roots[..n]
+            .iter()
+            .filter(|r| r.y0 <= y0 && r.y1 >= y1)
+            .peekable();
+        while let Some(r) = spans.next() {
+            let x0 = r.x0;
+            let mut x1 = r.x1;
+            while let Some(next) = spans.next_if(|s| s.x0 <= x1) {
+                x1 = x1.max(next.x1);
+            }
+            if let Some(prev) = out[..len]
+                .iter_mut()
+                .find(|p| p.y1 == y0 && p.x0 == x0 && p.x1 == x1)
+            {
+                prev.y1 = y1;
+            } else if len < INLINE_ROOTS && len <= n {
+                out[len] = Clip { x0, y0, x1, y1 };
+                len += 1;
+            } else {
+                return n;
+            }
+        }
+    }
+    roots[..len].copy_from_slice(&out[..len]);
+    len
+}
+
+#[test]
+fn damage_batches_keep_the_exact_union_and_limit_fragmentation() {
+    let bounds = physical(Rect::new(0, 0, 16, 16));
+    let check = |regions: &[Rect], disjoint: bool| {
+        let mut input = regions.iter();
+        let mut roots = [bounds; INLINE_ROOTS];
+        let mut hits = [0u8; 256];
+        let mut total = 0;
+        while input.len() != 0 {
+            let n = clipped_batch(&mut input, bounds, &mut roots);
+            total += n;
+            for r in &roots[..n] {
+                for y in r.y0..r.y1 {
+                    for x in r.x0..r.x1 {
+                        hits[(y * 16 + x) as usize] += 1;
+                    }
+                }
+            }
+        }
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let covered = regions
+                    .iter()
+                    .any(|r| x >= r.x && x - r.x < r.width && y >= r.y && y - r.y < r.height);
+                let count = hits[(y * 16 + x) as usize];
+                assert_eq!(count != 0, covered, "({x},{y})");
+                if disjoint {
+                    assert!(count <= 1, "repeated pixel ({x},{y})");
+                }
+            }
+        }
+        total
+    };
+    let r = Rect::new;
+    assert_eq!(check(&[r(1, 2, 8, 8); 32], true), 1);
+    assert_eq!(
+        check(&[r(0, 0, 3, 4), r(6, 0, 3, 4), r(3, 0, 3, 4)], true),
+        1
+    );
+    assert_eq!(check(&[r(1, 2, 8, 8), r(5, 5, 8, 8)], true), 3);
+    assert_eq!(
+        check(&[r(5, 4, u32::MAX, 2), r(5, 6, 12, 2), r(0, 0, 0, 1)], true),
+        1
+    );
+    let grid = [
+        r(1, 0, 1, 16),
+        r(4, 0, 1, 16),
+        r(7, 0, 1, 16),
+        r(10, 0, 1, 16),
+        r(0, 1, 16, 1),
+        r(0, 4, 16, 1),
+        r(0, 7, 16, 1),
+        r(0, 10, 16, 1),
+    ];
+    assert!(check(&grid, false) <= grid.len());
 }
 
 fn render_surface_regions_with_index(
@@ -285,65 +441,28 @@ fn render_surface_regions_with_index(
     if !SceneIndex::can_index(geometry.width, geometry.height, words.len()) {
         return render_surface_regions_fallback(resources, words, surface, scale, regions);
     }
-    let mut stack_roots = [geometry.region; 8];
-    if regions.len() <= stack_roots.len() {
-        let mut count = 0usize;
-        let mut band_mask = 0u64;
-        for &region in regions {
-            let root = physical(region).intersect(geometry.region);
-            if root.x0 < root.x1 && root.y0 < root.y1 {
-                band_mask |=
-                    band_range_mask((root.y0 >> 5) as usize, ((root.y1 - 1) >> 5) as usize);
-                stack_roots[count] = root;
-                count += 1;
-            }
-        }
-        state.scene.prepare_strict_bands(
-            resources,
-            words,
-            geometry.viewport,
-            scale,
-            band_mask,
-            frame,
-        )?;
-        if count == 0 {
-            return Ok(());
-        }
-        let mut target = SurfaceTarget::new(surface, geometry);
-        render_indexed_roots(
-            resources,
-            words,
-            state,
-            &mut target,
-            geometry,
-            &stack_roots[..count],
-            scale,
-        )
+    let mut stack = [geometry.region; INLINE_ROOTS];
+    let mut remaining = regions.iter();
+    let count = clipped_batch(&mut remaining, geometry.region, &mut stack);
+    let mut extra;
+    let roots = if remaining.len() == 0 {
+        &stack[..count]
     } else {
-        let mut roots = Vec::with_capacity(regions.len());
-        let mut band_mask = 0u64;
-        for &region in regions {
-            let root = physical(region).intersect(geometry.region);
-            if root.x0 < root.x1 && root.y0 < root.y1 {
-                band_mask |=
-                    band_range_mask((root.y0 >> 5) as usize, ((root.y1 - 1) >> 5) as usize);
-                roots.push(root);
-            }
+        extra = Vec::with_capacity(count + remaining.len());
+        extra.extend_from_slice(&stack[..count]);
+        while remaining.len() != 0 {
+            let n = clipped_batch(&mut remaining, geometry.region, &mut stack);
+            extra.extend_from_slice(&stack[..n]);
         }
-        state.scene.prepare_strict_bands(
-            resources,
-            words,
-            geometry.viewport,
-            scale,
-            band_mask,
-            frame,
-        )?;
-        if roots.is_empty() {
-            return Ok(());
-        }
-        let mut target = SurfaceTarget::new(surface, geometry);
-        render_indexed_roots(resources, words, state, &mut target, geometry, &roots, scale)
+        &extra[..]
+    };
+    let mut band_mask = 0;
+    for root in roots {
+        band_mask |= band_range_mask((root.y0 >> 5) as usize, ((root.y1 - 1) >> 5) as usize);
     }
+    state.scene.prepare_strict_bands(resources, words, geometry.viewport, scale, band_mask, frame)?;
+    let mut target = SurfaceTarget::new(surface, geometry);
+    render_indexed_roots(resources, words, state, &mut target, geometry, roots, scale)
 }
 
 /// Contiguous whole-row strip adapter over aconcrete target `T`, eliminating
@@ -637,7 +756,6 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                 let op_idx = draw.op_index;
                 let indexed = scene.op(op_idx as usize);
                 let at = indexed.start();
-                let rect_count = indexed.rect_count();
                 let opcode = indexed.opcode();
                 if matches!(
                     opcode,
@@ -650,14 +768,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                             let hit = match &stack_cache[slot_i] {
                                 Some((k, op_res)) if *k == op_idx => {
                                     execute_strip_draw(
-                                        op_res,
-                                        words,
-                                        at,
-                                        rect_count,
-                                        draw,
-                                        target,
-                                        stride,
-                                        scale_i,
+                                        op_res, words, indexed, draw, target, stride, scale_i,
                                         op_res.white_alpha,
                                     );
                                     true
@@ -676,14 +787,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                         for (k, op_res) in &overflow_cache {
                             if *k == op_idx {
                                 execute_strip_draw(
-                                    op_res,
-                                    words,
-                                    at,
-                                    rect_count,
-                                    draw,
-                                    target,
-                                    stride,
-                                    scale_i,
+                                    op_res, words, indexed, draw, target, stride, scale_i,
                                     op_res.white_alpha,
                                 );
                                 return Ok(());
@@ -700,15 +804,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                     let mut op_res = OperationResources::empty(resources);
                     op_res.load(&op, scale, Some(index.palettes))?;
                     execute_strip_draw(
-                        &op_res,
-                        words,
-                        at,
-                        rect_count,
-                        draw,
-                        target,
-                        stride,
-                        scale_i,
-                        op_res.white_alpha,
+                        &op_res, words, indexed, draw, target, stride, scale_i, op_res.white_alpha,
                     );
                     if multi_root || (can_repeat && draw.y1 < indexed.y1) {
                         if stack_cache_len < STACK_CACHE {
@@ -720,7 +816,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                     }
                 } else {
                     execute_strip_draw(
-                        resources, words, at, rect_count, draw, target, stride, scale_i, None,
+                        resources, words, indexed, draw, target, stride, scale_i, None,
                     );
                 }
                 Ok(())
@@ -744,7 +840,6 @@ fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
 ) -> Result<(), RenderError> {
     let indexed = index.scene.op(draw.op_index as usize);
     let at = indexed.start();
-    let rect_count = indexed.rect_count();
     let opcode = indexed.opcode();
     if matches!(
         opcode,
@@ -760,71 +855,12 @@ fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
         let mut op_res = OperationResources::empty(resources);
         op_res.load(&op, scale, Some(index.palettes))?;
         execute_strip_draw(
-            &op_res,
-            words,
-            at,
-            rect_count,
-            draw,
-            target,
-            stride,
-            scale_i,
-            op_res.white_alpha,
+            &op_res, words, indexed, draw, target, stride, scale_i, op_res.white_alpha,
         );
     } else {
-        execute_strip_draw(
-            resources, words, at, rect_count, draw, target, stride, scale_i, None,
-        );
+        execute_strip_draw(resources, words, indexed, draw, target, stride, scale_i, None);
     }
     Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn execute_strip_draw<T: RenderTarget>(
-    resources: &(impl RenderResources + ?Sized),
-    words: &[u32],
-    at: usize,
-    rect_count: usize,
-    draw: StripDraw,
-    target: &mut T,
-    stride: i32,
-    scale_i: i32,
-    white_alpha: Option<bool>,
-) {
-    if rect_count > 1 {
-        if draw.has_hole() {
-            let (left, right) = draw.left_right_clips();
-            render_rect_batch(words, at, rect_count, target, stride, scale_i, left);
-            render_rect_batch(words, at, rect_count, target, stride, scale_i, right);
-        } else {
-            render_rect_batch(
-                words,
-                at,
-                rect_count,
-                target,
-                stride,
-                scale_i,
-                draw.full_clip(),
-            );
-        }
-        return;
-    }
-    if draw.has_hole() {
-        let (left, right) = draw.left_right_clips();
-        render_record(resources, words, at, target, stride, scale_i, left, white_alpha);
-        render_record(resources, words, at, target, stride, scale_i, right, white_alpha);
-    } else {
-        render_record(
-            resources,
-            words,
-            at,
-            target,
-            stride,
-            scale_i,
-            draw.full_clip(),
-            white_alpha,
-        );
-    }
 }
 
 /// Fallback for synthetic viewports larger than 65535 physical pixels on an axis.
@@ -866,20 +902,21 @@ fn render_surface_regions_fallback(
     let geometry = Geometry::new(resources, surface, scale)?;
     pocket_render::validate(words, geometry.viewport).map_err(|_| RenderError::InvalidFrame)?;
     let mut target = SurfaceTarget::new(surface, geometry);
-    for &region in regions {
-        let root = physical(region).intersect(geometry.region);
-        if root.x0 >= root.x1 || root.y0 >= root.y1 {
-            continue;
-        }
-        for y in root.y0..root.y1 {
-            target.clear_span(
-                (y * geometry.width + root.x0) as usize,
-                (root.x1 - root.x0) as usize,
-            );
-        }
-        for operation in pocket_render::DrawOps::new(words, geometry.viewport) {
-            let operation = operation.map_err(|_| RenderError::InvalidFrame)?;
-            render_one(resources, &operation, &mut target, geometry, root, scale)?;
+    let mut stack = [geometry.region; INLINE_ROOTS];
+    let mut remaining = regions.iter();
+    while remaining.len() != 0 {
+        let count = clipped_batch(&mut remaining, geometry.region, &mut stack);
+        for &root in &stack[..count] {
+            for y in root.y0..root.y1 {
+                target.clear_span(
+                    (y * geometry.width + root.x0) as usize,
+                    (root.x1 - root.x0) as usize,
+                );
+            }
+            for operation in pocket_render::DrawOps::new(words, geometry.viewport) {
+                let operation = operation.map_err(|_| RenderError::InvalidFrame)?;
+                render_one(resources, &operation, &mut target, geometry, root, scale)?;
+            }
         }
     }
     Ok(())
@@ -975,13 +1012,13 @@ fn render_one(
         return Ok(());
     }
     let scale = scale as i32;
-    let clip = Clip {
+    let bounds = Clip {
         x0: logical.x0 * scale,
         y0: logical.y0 * scale,
         x1: logical.x1 * scale,
         y1: logical.y1 * scale,
-    }
-    .intersect(root);
+    };
+    let clip = bounds.intersect(root);
     if clip.x0 >= clip.x1 || clip.y0 >= clip.y1 {
         return Ok(());
     }
@@ -1020,7 +1057,8 @@ fn render_one(
         geometry.width,
         scale,
         clip,
-        None,
+        bounds,
+        resources.white_alpha,
     );
     Ok(())
 }
@@ -1346,6 +1384,15 @@ impl RenderTarget for SurfaceTarget<'_> {
         }
         let offset = self.local_offset(start, len);
         aligned_words_mut(&mut self.pixels[offset..offset + 2 * len])
+    }
+
+    #[cfg(any(target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+    fn rgb565_bytes(&mut self, start: usize, len: usize) -> Option<&mut [[u8; 2]]> {
+        if self.format != PixelFormat::Rgb565 {
+            return None;
+        }
+        let offset = self.local_offset(start, len);
+        Some(self.pixels[offset..offset + 2 * len].as_chunks_mut::<2>().0)
     }
 
     #[inline]

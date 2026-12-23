@@ -844,7 +844,9 @@ pub(crate) fn blit_rgb565_to_rgba_span<const ARGB: bool>(dst: &mut [u8], src: &[
 pub(crate) fn blit_psm8888_to_rgba_span<const ARGB: bool>(dst: &mut [u8], src: &[u8]) {
     let src_px = src.as_chunks::<4>().0;
     let len = src_px.len();
-    if !ARGB {
+    // A run needs two leading pixels before the first group of four.
+    if !ARGB && len >= 6 {
+        let dst_px = dst.as_chunks_mut::<4>().0;
         let mut i = 0usize;
         while i < len {
             let a = src_px[i][3];
@@ -855,34 +857,42 @@ pub(crate) fn blit_psm8888_to_rgba_span<const ARGB: bool>(dst: &mut [u8], src: &
             if a == 255 {
                 let run_start = i;
                 i += 1;
+                if i == len || src_px[i][3] != 255 {
+                    dst_px[run_start] = src_px[run_start];
+                    continue;
+                }
+                i += 1;
+                while i + 4 <= len {
+                    let a = src_px[i][3] & src_px[i + 1][3] & src_px[i + 2][3] & src_px[i + 3][3];
+                    if a != 255 {
+                        break;
+                    }
+                    i += 4;
+                }
                 while i < len && src_px[i][3] == 255 {
                     i += 1;
                 }
-                dst[run_start * 4..i * 4].copy_from_slice(&src[run_start * 4..i * 4]);
+                dst_px[run_start..i].copy_from_slice(&src_px[run_start..i]);
                 continue;
             }
             let p = src_px[i];
-            let chunk: &mut [u8; 4] = (&mut dst[i * 4..i * 4 + 4]).try_into().unwrap();
-            blend_rgba_pixel::<false>(chunk, p[0] as u32, p[1] as u32, p[2] as u32, a as u32);
+            blend_rgba_pixel::<false>(&mut dst_px[i], p[0] as u32, p[1] as u32, p[2] as u32, a as u32);
             i += 1;
         }
         return;
     }
     if let Some(dst32) = aligned_words_mut::<u32>(dst) {
         for (d, p) in dst32.iter_mut().zip(src_px) {
-            let a = p[3] as u32;
-            if a == 0 {
-                continue;
-            }
-            if a >= 255 {
-                *d = pixel_le_word::<true>(p[0] as u32, p[1] as u32, p[2] as u32);
-            } else {
-                *d = swar_blend_rgba_le::<true>(*d, p[0] as u32, p[1] as u32, p[2] as u32, a);
+            let (r, g, b, a) = channels(u32::from_le_bytes(*p));
+            if !ARGB && a == 255 {
+                *d = u32::from_ne_bytes(*p);
+            } else if a != 0 {
+                *d = swar_blend_rgba_le::<ARGB>(*d, r, g, b, a);
             }
         }
     } else {
         for (d, p) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src_px) {
-            blend_rgba_pixel::<true>(d, p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
+            blend_rgba_pixel::<ARGB>(d, p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
         }
     }
 }
@@ -992,6 +1002,14 @@ pub(crate) trait RenderTarget {
     #[inline]
     fn rgb565_span(&mut self, _start: usize, _len: usize) -> Option<&mut [u16]> {
         None
+    }
+
+    #[cfg(any(target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+    #[inline]
+    fn rgb565_bytes(&mut self, start: usize, len: usize) -> Option<&mut [[u8; 2]]> {
+        let words = self.rgb565_span(start, len)?;
+        // SAFETY: byte pairs accept every u16 bit pattern and require no alignment.
+        Some(unsafe { words.align_to_mut::<[u8; 2]>() }.1)
     }
 
     #[inline]
@@ -2233,7 +2251,30 @@ fn draw_lenient_strip_op<T: RenderTarget>(
     stride: i32,
     scale_i: i32,
 ) {
-    let indexed = scene.op(draw.op_index as usize);
+    execute_strip_draw(
+        ui,
+        words,
+        scene.op(draw.op_index as usize),
+        draw,
+        target,
+        stride,
+        scale_i,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn execute_strip_draw<T: RenderTarget>(
+    ui: &(impl RenderResources + ?Sized),
+    words: &[u32],
+    indexed: scene::IndexedOp,
+    draw: StripDraw,
+    target: &mut T,
+    stride: i32,
+    scale_i: i32,
+    white_alpha: Option<bool>,
+) {
     let at = indexed.start();
     let rect_count = indexed.rect_count();
     if rect_count > 1 {
@@ -2254,12 +2295,23 @@ fn draw_lenient_strip_op<T: RenderTarget>(
         }
         return;
     }
+    // Use the full operation bounds in this band for fixed-point sampling.
+    // Damage, partial acquisition and occlusion only restrict the writes.
+    let band_y = (draw.y0 as i32 / scene::STRIP_ROWS) * scene::STRIP_ROWS;
+    let bounds = Clip {
+        x0: indexed.x0 as i32,
+        y0: (indexed.y0 as i32).max(band_y),
+        x1: indexed.x1 as i32,
+        y1: (indexed.y1 as i32).min(band_y + scene::STRIP_ROWS),
+    };
     if draw.has_hole() {
         let (left, right) = draw.left_right_clips();
-        render_record(ui, words, at, target, stride, scale_i, left, None);
-        render_record(ui, words, at, target, stride, scale_i, right, None);
+        render_record(ui, words, at, target, stride, scale_i, left, bounds, white_alpha);
+        render_record(ui, words, at, target, stride, scale_i, right, bounds, white_alpha);
     } else {
-        render_record(ui, words, at, target, stride, scale_i, draw.full_clip(), None);
+        render_record(
+            ui, words, at, target, stride, scale_i, draw.full_clip(), bounds, white_alpha,
+        );
     }
 }
 
@@ -2481,7 +2533,14 @@ fn render_scaled_clipped_unindexed<T: RenderTarget>(
     scale: i32,
     screen: Clip,
 ) {
-    let mut stack: [Clip; 32] = [screen; 32];
+    let unclipped = Clip {
+        x0: 0,
+        y0: 0,
+        x1: width,
+        y1: i32::MAX,
+    };
+    let mut scissor = unclipped;
+    let mut stack = [scissor; 32];
     let mut depth: usize = 0;
     let mut clip = screen;
 
@@ -2492,28 +2551,30 @@ fn render_scaled_clipped_unindexed<T: RenderTarget>(
                 if i + 3 > words.len() || depth >= stack.len() {
                     return;
                 }
-                stack[depth] = clip;
+                stack[depth] = scissor;
                 depth += 1;
                 let (x, y) = xy(words[i + 1], scale);
                 let (w, h) = wh(words[i + 2], scale);
-                clip = screen.intersect(Clip {
+                scissor = unclipped.intersect(Clip {
                     x0: x,
                     y0: y,
                     x1: x + w,
                     y1: y + h,
                 });
+                clip = screen.intersect(scissor);
                 i += 3;
             }
             draw_op::SCISSOR_POP => {
                 if depth > 0 {
                     depth -= 1;
-                    clip = stack[depth];
+                    scissor = stack[depth];
                 } else {
-                    clip = screen;
+                    scissor = unclipped;
                 }
+                clip = screen.intersect(scissor);
                 i += 1;
             }
-            _ => match render_record(ui, words, i, target, width, scale, clip, None) {
+            _ => match render_record(ui, words, i, target, width, scale, clip, scissor, None) {
                 Some(next) => i = next,
                 None => return,
             },
@@ -2522,6 +2583,7 @@ fn render_scaled_clipped_unindexed<T: RenderTarget>(
 }
 
 /// Draw the record at `words[at..]`, which is not a scissor, under `clip`.
+/// `bounds` anchors fixed-point sampling before restricting writes to `clip`.
 /// `white_alpha` is what the caller knows of the record's texture; see
 /// [`Texels::new`].
 #[allow(clippy::too_many_arguments)]
@@ -2534,6 +2596,7 @@ pub(crate) fn render_record<T: RenderTarget>(
     width: i32,
     scale: i32,
     clip: Clip,
+    bounds: Clip,
     white_alpha: Option<bool>,
 ) -> Option<usize> {
     let i = at;
@@ -2615,7 +2678,7 @@ pub(crate) fn render_record<T: RenderTarget>(
             if i + 12 > words.len() {
                 return None;
             }
-            tex_tri(ui, target, width, scale, clip, &words[i + 1..i + 12], white_alpha);
+            tex_tri(ui, target, width, scale, clip, bounds, &words[i + 1..i + 12], white_alpha);
             Some(i + 12)
         }
         draw_op::TEXT_RUN | draw_op::TEXT_RUN_XF => {
@@ -3085,7 +3148,12 @@ impl TriangleRows32 {
                     return (0, 0);
                 }
                 let ndx = (-dx) as u32;
-                end = end.min(((w - b) as u32 / ndx) + 1);
+                let distance = (w - b) as u32;
+                // No division if the edge still covers the exclusive end.
+                // can_use bounds ndx * end by 4 * 16_000 * 16_000.
+                if distance < ndx * end {
+                    end = distance / ndx + 1;
+                }
             } else if w < b {
                 return (0, 0);
             }
@@ -4014,12 +4082,14 @@ macro_rules! with_rgba_fetch {
 
 // ---- TEX_TRI: monomorphized barycentric textured triangle --------------------
 
+#[allow(clippy::too_many_arguments)]
 fn tex_tri<T: RenderTarget>(
     ui: &(impl RenderResources + ?Sized),
     target: &mut T,
     stride: i32,
     scale: i32,
     clip: Clip,
+    bounds: Clip,
     p: &[u32],
     white_alpha: Option<bool>,
 ) {
@@ -4069,7 +4139,24 @@ fn tex_tri<T: RenderTarget>(
     let narrow = area <= i32::MAX as i64;
     if narrow {
         if let Some(texels) = Texels::new(&view, white_alpha) {
+            let bounds = if view.linear {
+                // The fast bilinear kernels use the clipped sampling origin.
+                Clip {
+                    x0: min_x,
+                    y0: min_y,
+                    x1: max_x,
+                    y1: max_y,
+                }
+            } else {
+                bounds.intersect(Clip {
+                    x0: x0.min(x1).min(x2),
+                    y0: y0.min(y1).min(y2),
+                    x1: x0.max(x1).max(x2),
+                    y1: y0.max(y1).max(y2),
+                })
+            };
             let fixed_input = FixedTriInput {
+                bounds,
                 x0,
                 y0,
                 x1,
@@ -4151,6 +4238,9 @@ fn tex_tri<T: RenderTarget>(
                         }
                     }
                     _ => {}
+                }
+                if tex_tri_nearest_rgb565_bytes(target, stride, &fixed_input, texels) {
+                    return;
                 }
             }
             let rows = if TriangleRows32::can_use(
@@ -4644,6 +4734,7 @@ fn tex_tri_nearest_565_rgb565<const SWAP_RB: bool>(
 }
 
 pub(crate) struct FixedTriInput {
+    pub bounds: Clip,
     pub x0: i32,
     pub y0: i32,
     pub x1: i32,
@@ -4686,8 +4777,8 @@ impl FixedTriSetup {
     #[inline]
     fn new(inp: &FixedTriInput) -> Option<Self> {
         if !TriangleRows32::can_use(
-            inp.x0, inp.y0, inp.x1, inp.y1, inp.x2, inp.y2, inp.min_x, inp.max_x, inp.min_y,
-            inp.max_y,
+            inp.x0, inp.y0, inp.x1, inp.y1, inp.x2, inp.y2,
+            inp.bounds.x0, inp.bounds.x1, inp.bounds.y0, inp.bounds.y1,
         ) {
             return None;
         }
@@ -4698,8 +4789,8 @@ impl FixedTriSetup {
             (2 * inp.x0, 2 * inp.y0),
             (2 * inp.x1, 2 * inp.y1),
             (2 * inp.x2, 2 * inp.y2),
-            inp.min_y,
-            inp.min_x,
+            inp.bounds.y0,
+            inp.bounds.x0,
             inp.max_x,
         );
         let u_scale = inp.width as f32 * 65536.0 * inp.inv_area;
@@ -4730,8 +4821,9 @@ impl FixedTriSetup {
             + v1 * rows.row_step[1] as f32
             + v2 * rows.row_step[2] as f32)
             * v_scale;
-        let span_w = (inp.max_x - inp.min_x).max(1) as f32;
-        let span_h = (inp.max_y - inp.min_y).max(1) as f32;
+        // Bound the whole walk from the anchor, including the clipped prefix.
+        let span_w = (inp.bounds.x1 - inp.bounds.x0) as f32;
+        let span_h = (inp.bounds.y1 - inp.bounds.y0) as f32;
         let max_fp = (i32::MAX / 4) as f32;
         if !(u_origin_f.abs() < max_fp
             && v_origin_f.abs() < max_fp
@@ -4742,7 +4834,7 @@ impl FixedTriSetup {
         {
             return None;
         }
-        Some(Self {
+        let mut setup = Self {
             rows,
             u_row: u_origin_f as i32,
             v_row: v_origin_f as i32,
@@ -4750,8 +4842,87 @@ impl FixedTriSetup {
             dv_dx: dv_dx_f as i32,
             du_dy: du_dy_f as i32,
             dv_dy: dv_dy_f as i32,
-        })
+        };
+        // A partial draw must advance the same quantized plane as a full pass.
+        let dx = inp.min_x - inp.bounds.x0;
+        let dy = inp.min_y - inp.bounds.y0;
+        if dx != 0 || dy != 0 {
+            for i in 0..3 {
+                setup.rows.weights[i] += dx * setup.rows.step[i];
+                setup.rows.weights[i] += dy * setup.rows.row_step[i];
+            }
+            setup.rows.min_x = inp.min_x;
+            setup.u_row += dx * setup.du_dx + dy * setup.du_dy;
+            setup.v_row += dx * setup.dv_dx + dy * setup.dv_dy;
+        }
+        Some(setup)
     }
+}
+
+/// Preserve the fixed-point sample and packed alpha when either the source
+/// texels or the destination rows cannot be borrowed as native words.
+#[cfg(any(target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+fn tex_tri_nearest_rgb565_bytes<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    inp: &FixedTriInput,
+    texels: Texels<'_>,
+) -> bool {
+    match texels {
+        Texels::Rgba4444(_) | Texels::Rgba8888(_) => {}
+        Texels::Bgr565(_) | Texels::Rgb565(_) if inp.mod_alpha == 255 => {}
+        _ => return false,
+    }
+    let Some(mut setup) = FixedTriSetup::new(inp) else {
+        return false;
+    };
+    for y in inp.min_y..inp.max_y {
+        let (first, end) = setup.rows.next_span();
+        let u_row = setup.u_row;
+        let v_row = setup.v_row;
+        setup.u_row += setup.du_dy;
+        setup.v_row += setup.dv_dy;
+        if first >= end {
+            continue;
+        }
+        let start = (y * stride + inp.min_x + first) as usize;
+        let Some(dst) = target.rgb565_bytes(start, (end - first) as usize) else {
+            return false;
+        };
+        let mut u = u_row + setup.du_dx * first;
+        let mut v = v_row + setup.dv_dx * first;
+        for pixel in dst {
+            let x = (u >> 16).clamp(0, inp.width as i32 - 1) as usize;
+            let y = (v >> 16).clamp(0, inp.height as i32 - 1) as usize;
+            let i = y * inp.width as usize + x;
+            u += setup.du_dx;
+            v += setup.dv_dx;
+            let color = match texels {
+                Texels::Rgba8888(p) => FetchRgba8888Bytes(p).fetch(i),
+                Texels::Rgba4444(p) => FetchRgba4444Bytes(p).fetch(i),
+                Texels::Bgr565(p) => FetchBgr565Bytes(p).fetch(i),
+                Texels::Rgb565(p) => FetchRgb565Bytes(p).fetch(i),
+                _ => unreachable!(),
+            };
+            let alpha = color >> 24;
+            if alpha == 0 {
+                continue;
+            }
+            let src = pack_rgb565_abgr(color);
+            if alpha == 255 && inp.mod_alpha == 255 {
+                *pixel = src.to_le_bytes();
+                continue;
+            }
+            let a5 = if matches!(texels, Texels::Rgba4444(_)) && inp.mod_alpha == 255 {
+                let a4 = alpha >> 4;
+                (a4 << 1) + (a4 >> 2)
+            } else {
+                (div255(alpha * inp.mod_alpha) + 4) >> 3
+            };
+            *pixel = blend_rgb565_packed(u16::from_le_bytes(*pixel), src, a5).to_le_bytes();
+        }
+    }
+    true
 }
 
 /// Fast 1-multiply 3-channel packed `RGB565` round-to-nearest alpha blend
@@ -5725,7 +5896,7 @@ fn tex_quad<T: RenderTarget>(
             return;
         }
         if let (Texels::Rgba8888(pixels), true) = (texels, identity) {
-            if tex_quad_8888_unit(target, stride, &quad, pixels, view.linear) {
+            if tex_quad_8888_rows(target, stride, &quad, pixels, view.linear) {
                 return;
             }
         }
@@ -6036,24 +6207,37 @@ fn tex_quad_nearest_565_identity<T: RenderTarget, const SWAP_RB: bool>(
     }
 }
 
-/// Draw RGBA8888 texels when the quad draws one texel per pixel.
-fn tex_quad_8888_unit<T: RenderTarget>(
+/// Blit whole RGBA8888 rows when the horizontal samples are contiguous.
+fn tex_quad_8888_rows<T: RenderTarget>(
     target: &mut T,
     stride: i32,
     quad: &TexQuad,
     pixels: &[u8],
     linear: bool,
 ) -> bool {
-    let Some((tx, ty)) = unit_texel(target, quad, linear) else {
-        return false;
-    };
     let c = quad.clip;
     let width = quad.width as usize;
     let count = (c.x1 - c.x0) as usize;
-    let mut from = (ty as usize * width + tx as usize) * 4;
+    let (tx, unit_y) = if let Some((tx, ty)) = unit_texel(target, quad, linear) {
+        (tx, Some(ty))
+    } else if !linear && count > SPAN {
+        // Nearest sampling may select whole rows even when Y is scaled.
+        let sample_x = |px| ((quad.u(px) * quad.width as f32) as i32).clamp(0, width as i32 - 1);
+        let tx = sample_x(c.x0);
+        if !(1..count).all(|i| sample_x(c.x0 + i as i32) == tx + i as i32) {
+            return false;
+        }
+        (tx, None)
+    } else {
+        return false;
+    };
     for py in c.y0..c.y1 {
+        let ty = match unit_y {
+            Some(ty) => ty + (py - c.y0),
+            None => ((quad.v(py) * quad.height as f32) as i32).clamp(0, quad.height as i32 - 1),
+        };
+        let from = (ty as usize * width + tx as usize) * 4;
         target.blit_psm8888((py * stride + c.x0) as usize, &pixels[from..from + count * 4], count);
-        from += width * 4;
     }
     true
 }

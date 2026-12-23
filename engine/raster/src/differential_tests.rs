@@ -15,6 +15,59 @@ use std::{format, string::String, vec, vec::Vec};
 mod support;
 use support::{fixture, random_list, Fixture, Rng};
 
+#[test]
+fn short_rgba_blits_match_the_pixel_oracle_across_alignment_and_run_threshold() {
+    fn check<const ARGB: bool>() {
+        let mut src = [0u8; 7 * 4 + 1];
+        for (i, pixel) in src[1..].chunks_exact_mut(4).enumerate() {
+            let alpha = [255, 0, 1, 128, 254, 255, 255][i];
+            pixel.copy_from_slice(&[0x11, 0x72, 0xeb, alpha]);
+        }
+        for width in 0..=7 {
+            let row = &src[1..1 + width * 4];
+            for offset in 0..4 {
+                let mut actual = [0x85; 7 * 4 + 4];
+                let mut expected = actual;
+                let range = offset..offset + row.len();
+                super::blit_psm8888_to_rgba_span::<ARGB>(&mut actual[range.clone()], row);
+                let mut oracle = reference::RgbaTarget::<ARGB> {
+                    bytes: &mut expected[range],
+                };
+                for (i, p) in row.chunks_exact(4).enumerate() {
+                    oracle.blend(i, p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
+                }
+                assert_eq!(actual, expected, "ARGB={ARGB} width={width} offset={offset}");
+            }
+        }
+    }
+    check::<false>();
+    check::<true>();
+}
+
+#[test]
+fn opaque_runs_stop_before_every_partial_or_transparent_pixel() {
+    let mut src = [0xff; 4 * 133 + 1];
+    for i in 0..133 {
+        src[1 + 4 * i..1 + 4 * i + 3].copy_from_slice(&[i as u8, 0x3c, 0x7f]);
+    }
+    for end in 0..133 {
+        for alpha in [0, 128] {
+            src[4 * end + 4] = alpha;
+            let mut actual = [0x85; 4 * 133 + 2];
+            let mut expected = actual;
+            super::blit_psm8888_to_rgba_span::<false>(&mut actual[1..][..133 * 4], &src[1..]);
+            let mut oracle = reference::RgbaTarget::<false> {
+                bytes: &mut expected[1..][..133 * 4],
+            };
+            for (i, p) in src[1..].chunks_exact(4).enumerate() {
+                oracle.blend(i, p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
+            }
+            assert_eq!(actual, expected, "end={end} alpha={alpha}");
+            src[4 * end + 4] = 255;
+        }
+    }
+}
+
 fn random_clip(rng: &mut Rng, bounds: Clip) -> Clip {
     if rng.chance(40) {
         return bounds;

@@ -354,6 +354,9 @@ fn triangle_rows32_next_span_matches_triangle_rows_exact() {
         ((0, 0), (64, 0), (32, 64), (0, 0, 64, 64)),
         ((5, 5), (5, 70), (70, 70), (0, 10, 80, 42)),
         ((200, 10), (410, 380), (30, 420), (0, 32, 466, 64)),
+        ((0, 0), (16_000, 0), (0, 16_000), (0, 0, 16_000, 4)),
+        ((0, 0), (16, 0), (0, 16), (7, 0, 8, 16)),
+        ((0, 0), (16, 0), (0, 16), (7, 0, 7, 16)),
     ];
     for (a, b, c, (cx0, cy0, cx1, cy1)) in cases {
         let (ax, ay) = (2 * a.0 as i64, 2 * a.1 as i64);
@@ -430,6 +433,78 @@ fn pack_rgba4444_and_packed_rgb565_blend_invariants_hold() {
 }
 
 #[test]
+fn fixed16_nearest_preserves_samples_across_clip_origins() {
+    // At (0, 1) and (1, 0) restarting the UV plane from floats used to change
+    // a fixed-point coordinate from 65535 to 65536, selecting the next texel.
+    let tex = [0xf800u16, 0x07e0, 0x001f, 0xffff].map(u16::to_le);
+    for size in [3, 33, 69] {
+        let stride = size + 2;
+        let mut whole = vec![0x1234; (stride * stride) as usize];
+        let mut tiled = whole.clone();
+        let draw = |fb: &mut [u16], x, y, right, bottom| {
+            let input = FixedTriInput {
+                bounds: super::Clip {
+                    x0: 0,
+                    y0: 0,
+                    x1: size,
+                    y1: size,
+                },
+                x0: 0,
+                y0: 0,
+                x1: size,
+                y1: 0,
+                x2: 0,
+                y2: size,
+                min_x: x,
+                min_y: y,
+                max_x: right,
+                max_y: bottom,
+                u: [0.0, 1.0, 0.0],
+                v: [0.0, 0.0, 1.0],
+                inv_area: 1.0 / (4 * size * size) as f32,
+                width: 2,
+                height: 2,
+                mod_alpha: 255,
+            };
+            assert!(tex_tri_nearest_565_rgb565_fixed16::<_, false>(
+                &mut Rgb565Target { pixels: fb },
+                stride,
+                &input,
+                &tex,
+            ));
+        };
+        draw(&mut whole, 0, 0, size, size);
+        for y in (0..size).step_by(3) {
+            for x in (0..size).step_by(5) {
+                draw(&mut tiled, x, y, (x + 5).min(size), (y + 3).min(size));
+            }
+        }
+        draw(&mut tiled, 1, 0, 2, 1);
+        draw(&mut tiled, 0, 1, 1, 2);
+        assert_eq!(whole[0], 0xf800);
+        assert_eq!(tiled, whole, "triangle size {size}");
+
+        let mut seed = 0xa68c_519fu32;
+        let mut next = |limit| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as i32 % limit
+        };
+        for _ in 0..64 {
+            let (x, y) = (next(size), next(size));
+            let right = x + 1 + next(size - x);
+            let bottom = y + 1 + next(size - y);
+            tiled.fill(0x1234);
+            draw(&mut tiled, x, y, right, bottom);
+            for (i, &actual) in tiled.iter().enumerate() {
+                let (px, py) = (i as i32 % stride, i as i32 / stride);
+                let inside = (x..right).contains(&px) && (y..bottom).contains(&py);
+                assert_eq!(actual, if inside { whole[i] } else { 0x1234 });
+            }
+        }
+    }
+}
+
+#[test]
 fn fixed16_rgba4444_rgba8888_and_psm5650_match_rgb565_reference() {
     let w = 64i32;
     let h = 64i32;
@@ -482,6 +557,7 @@ fn fixed16_rgba4444_rgba8888_and_psm5650_match_rgb565_reference() {
             let mut fb_ref8 = fb_fix4.clone();
 
             let inp = FixedTriInput {
+                bounds: super::Clip { x0: 0, y0: 0, x1: w, y1: h },
                 x0,
                 y0,
                 x1: bx,

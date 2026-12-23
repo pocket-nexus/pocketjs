@@ -284,6 +284,219 @@ fn damage_rectangles_redraw_only_their_pixels_in_every_format() {
     }
 }
 
+struct NearestImage<'a> {
+    viewport: (u32, u32),
+    image: TexView<'a>,
+}
+
+impl RenderResources for NearestImage<'_> {
+    fn viewport(&self) -> (f32, f32) {
+        (self.viewport.0 as f32, self.viewport.1 as f32)
+    }
+    fn raster_revision(&self) -> u64 {
+        0
+    }
+    fn texture(&self, _: i32) -> Option<TexView<'_>> {
+        Some(self.image)
+    }
+    fn font_atlas(&self, _: u8) -> Option<FontView<'_>> {
+        None
+    }
+}
+
+#[test]
+fn wide_nearest_rows_match_independent_narrow_clips() {
+    let mut data = [0u8; 1 + 133 * 4 * 4];
+    for (i, p) in data[1..].chunks_exact_mut(4).enumerate() {
+        let alpha = if i < 133 { 255 } else { [0, 128, 255][i % 3] };
+        p.copy_from_slice(&[i as u8, (i * 13) as u8, (i * 23) as u8, alpha]);
+    }
+    let res = NearestImage {
+        viewport: (133, 8),
+        image: TexView {
+            pixels: &data[1..],
+            w: 133,
+            h: 4,
+            format: tex_format::RGBA8,
+            palette: None,
+            linear: false,
+        },
+    };
+    for format in [
+        PixelFormat::Rgba8888,
+        PixelFormat::Argb8888,
+        PixelFormat::Rgb565,
+    ] {
+        let bpp = format.bits_per_pixel() / 8;
+        let stride = 130 * bpp + 3;
+        let region = Rect::new(3, 0, 130, 8);
+        for (u0, u1) in [(0.0f32, 1.0f32), (1.0, 0.0), (0.0, 0.5), (0.1, 1.1)] {
+            let words = [
+                draw_op::TEX_QUAD,
+                0,
+                0,
+                wh(133, 8),
+                u0.to_bits(),
+                0,
+                u1.to_bits(),
+                1.0f32.to_bits(),
+                u32::MAX,
+            ];
+            let mut wide = vec![0x7b; 1 + 7 * stride + 130 * bpp];
+            let mut narrow = wide.clone();
+            let draw = |bytes: &mut [u8], rects: &[Rect]| {
+                let mut surface = Surface::new(&mut bytes[1..], region, stride, format).unwrap();
+                render_surface_regions(&res, &words, &mut surface, 1, rects).unwrap();
+            };
+            let pieces = [
+                Rect::new(3, 0, 64, 8),
+                Rect::new(67, 0, 64, 8),
+                Rect::new(131, 0, 2, 8),
+            ];
+            draw(&mut wide, &pieces);
+            // Separate submissions keep the reference clips from being merged.
+            for piece in pieces {
+                draw(&mut narrow, &[piece]);
+            }
+            assert_eq!(wide, narrow, "{format:?} u={u0}..{u1}");
+        }
+    }
+}
+
+#[test]
+fn nearest_triangle_alignment_preserves_rgb565_samples_and_blending() {
+    #[repr(align(4))]
+    struct Aligned<const N: usize>([u8; N]);
+    let one = 1.0f32.to_bits();
+    for format in [
+        tex_format::RGBA8,
+        tex_format::ABGR4444,
+        tex_format::BGR565,
+        tex_format::RGB565,
+    ] {
+        for tint in [u32::MAX, 0x80ff_ffff] {
+            let words = [
+                draw_op::TEX_TRI,
+                0,
+                0,
+                0,
+                0,
+                xy(5, 0),
+                one,
+                0,
+                xy(0, 5),
+                0,
+                one,
+                tint,
+            ];
+            let draw = |src_offset: usize, dst_offset: usize, padding: usize| {
+                let mut data = Aligned([0; 17]);
+                data.0[src_offset..][..16].copy_from_slice(&[
+                    255, 0, 0, 255, 0, 255, 0, 192, 0, 0, 255, 128, 255, 255, 255, 64,
+                ]);
+                let res = NearestImage {
+                    viewport: (6, 6),
+                    image: TexView {
+                        pixels: &data.0[src_offset..][..16],
+                        w: 2,
+                        h: 2,
+                        format,
+                        palette: None,
+                        linear: false,
+                    },
+                };
+                let mut buffer = Aligned([0xa5; 80]);
+                let stride = 12 + padding;
+                let mut surface = Surface::new(
+                    &mut buffer.0[dst_offset..],
+                    Rect::new(0, 0, 6, 6),
+                    stride,
+                    PixelFormat::Rgb565,
+                )
+                .unwrap();
+                render_surface(&res, &words, &mut surface, 1).unwrap();
+                let mut result = [0; 72];
+                for (i, row) in result.chunks_exact_mut(12).enumerate() {
+                    row.copy_from_slice(&buffer.0[dst_offset + i * stride..][..12]);
+                }
+                result
+            };
+            let expected = draw(0, 0, 0);
+            for (src, dst, pad) in [(1, 0, 0), (0, 1, 0), (1, 1, 1)] {
+                assert_eq!(
+                    draw(src, dst, pad),
+                    expected,
+                    "format={format} tint={tint:x} src={src} dst={dst} pad={pad}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nearest_triangle_damage_keeps_full_frame_texels() {
+    #[repr(align(4))]
+    struct Aligned<const N: usize>([u8; N]);
+    let texels = Aligned([0, 248, 0, 248, 31, 0, 31, 0]);
+    let one = 1.0f32.to_bits();
+    let words = [
+        draw_op::TEX_TRI,
+        0,
+        0,
+        0,
+        0,
+        xy(3, 0),
+        one,
+        0,
+        xy(0, 3),
+        0,
+        one,
+        u32::MAX,
+    ];
+    let a = Rect::new(0, 0, 1, 3);
+    let b = Rect::new(0, 0, 2, 1);
+    for width in [4, 65536] {
+        let res = NearestImage {
+            viewport: (width, 4),
+            image: TexView {
+                pixels: &texels.0,
+                w: 2,
+                h: 2,
+                format: tex_format::RGB565,
+                palette: None,
+                linear: false,
+            },
+        };
+        let draw = |regions: &[Rect]| {
+            let mut buffer = Aligned([0x5a; 32]);
+            let mut surface =
+                Surface::new(&mut buffer.0, Rect::new(0, 0, 4, 4), 8, PixelFormat::Rgb565).unwrap();
+            if regions.is_empty() {
+                render_surface(&res, &words, &mut surface, 1).unwrap();
+            } else {
+                render_surface_regions(&res, &words, &mut surface, 1, regions).unwrap();
+            }
+            buffer.0
+        };
+        let full = draw(&[]);
+        for regions in [[a, b], [b, a], [b, Rect::new(0, 1, 1, 2)]] {
+            let actual = draw(&regions);
+            for i in 0..16 {
+                let expected = if matches!(i, 0 | 1 | 4 | 8) {
+                    &full[2 * i..2 * i + 2]
+                } else {
+                    &[0x5a; 2][..]
+                };
+                assert_eq!(
+                    &actual[2 * i..2 * i + 2],
+                    expected,
+                    "width={width} pixel={i}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn single_pixel_strips_reassemble_full_frame_without_a_staging_buffer() {
     let resources = Resources::fixture();
