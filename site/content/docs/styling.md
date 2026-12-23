@@ -446,4 +446,4 @@ why the id is separate from `text.glyphs.baked` — see `docs/BACKENDS.md`.
 - [/docs/animation/](/docs/animation/) — baked timelines and `animate()`
 - [/docs/build-pipeline/](/docs/build-pipeline/) — how `styles.bin` is built
 - [/docs/native-contract/](/docs/native-contract/) — `setStyle`, `setProp`, `setFocus`, `setActive`
-- Try classes live in the [playground](/playground/)
+- Try classes live in the [Playground](https://workbench.pocketjs.dev/)

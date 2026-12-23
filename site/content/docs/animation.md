@@ -420,4 +420,4 @@ visibility changes. `intervalMs` sets the duration of each phase. Call
 `dispose()` when the editor unmounts to cancel its deadline and hide the caret.
 It performs no file access, network requests or wall-clock reads.
 
-Try any of this live in the [playground](/playground/).
+Try any of this live in the [Playground](https://workbench.pocketjs.dev/).

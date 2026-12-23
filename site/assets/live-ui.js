@@ -1,6 +1,6 @@
 // The PocketUI gallery running live in a frame the reader resizes. The app
 // boots when the section comes near, in a hidden same-origin iframe (its own
-// Realm and wasm Ui, as site/playground/embed.js does), and runs at 60 Hz
+// Realm and wasm Ui, as site/live/embed.js does), and runs at 60 Hz
 // while it is on screen. Its four screenshots stand in until it draws, and
 // stay if it cannot start.
 

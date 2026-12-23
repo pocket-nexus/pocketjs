@@ -3,27 +3,20 @@
 //   bun site/build.ts            # -> site/dist/  (the deployable tree)
 //
 // Produces:
-//   /pg/runtime.js        the ONE PocketJS runtime bundle (import-map target)
-//   /pg/compiler.js       the in-browser build pipeline (babel+tailwind+bake)
-//   /pg/playground.bundle.js  CodeMirror editor + host loop + glue
+//   /pg/embed.js          the live docs demos (`:::demo <app>`)
 //   /pg/pocketjs.wasm     Rust core + software rasterizer
-//   /pg/fonts/*.ttf       Inter (the browser font baker fetches these)
-//   /demo-assets/*        demo images (the browser image baker fetches these)
-//   /pg/demos.json        editable single-file demos (name/title/source)
-//   /playground/          the live editor page
 //   /docs/*, /index.html  rendered from site/content (added below)
 
 import { stageWebAssets } from "../tools/build/web-assets.ts";
-import { loadHostConfig } from "../tools/profile-resolver.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { marked } from "marked";
 import { createHighlighter } from "shiki";
 import {
   FONT_LINKS,
   ICON_LINKS,
   OG_IMAGE_URL,
+  PLAYGROUND_URL,
   SITE_DESC,
   SITE_TITLE,
   SITE_URL,
@@ -44,7 +37,6 @@ import { emitSingleLodStagePackage } from "./stage-package.ts";
 const ROOT = new URL("..", import.meta.url).pathname; // repo root
 const SITE = ROOT + "site/";
 const OUT = SITE + "dist/";
-const SHIMS = SITE + "playground/babel-shims/";
 
 const write = (rel: string, data: string | Uint8Array) => {
   const p = OUT + rel;
@@ -57,60 +49,10 @@ const copy = (from: string, toRel: string) => {
   cpSync(from, p, { recursive: true });
 };
 
-// --- node-builtin shims: let @babel/core + preset-solid bundle for the browser
-const SHIM_MAP: Record<string, string> = { assert: "assert.js", "node:assert": "assert.js", path: "path.js", "node:path": "path.js" };
-const SHIM_EMPTY = new Set([
-  "fs", "node:fs", "fs/promises", "node:fs/promises", "os", "node:os", "module", "node:module",
-  "url", "node:url", "util", "node:util", "zlib", "node:zlib", "stream", "node:stream",
-  "tty", "node:tty", "crypto", "node:crypto", "v8", "node:v8", "process", "node:process",
-]);
-const shimPlugin: import("bun").BunPlugin = {
-  name: "node-shims",
-  setup(b) {
-    b.onResolve({ filter: /.*/ }, (a) => {
-      if (SHIM_MAP[a.path]) return { path: SHIMS + SHIM_MAP[a.path] };
-      if (SHIM_EMPTY.has(a.path)) return { path: SHIMS + "empty.js" };
-      return undefined;
-    });
-  },
-};
-
-// The playground runtime bundles the framework with the hero build's style
-// table (tools/site-build.ts builds hero before this script) as the default
-// table for applications that pass none.
-const HERO_STYLES = ROOT + "dist/hero.styles.ts";
-function heroStyles(): string {
-  if (!existsSync(HERO_STYLES)) {
-    throw new Error(`site build: ${HERO_STYLES} is missing; run \`bun tools/build.ts hero\` first`);
-  }
-  return readFileSync(HERO_STYLES, "utf8");
-}
-const heroStylesPlugin: import("bun").BunPlugin = {
-  name: "hero-styles",
-  setup(build) {
-    build.onResolve({ filter: /(?:^|\/)styles\.generated(?:\.ts)?$/ }, () => ({ path: HERO_STYLES }));
-  },
-};
-
-// A `process` shim, prepended before any bundled import runs (babel reads the
-// global process.* at module-eval time — a define/import shim is too late).
-const PROCESS_PRELUDE =
-  `globalThis.process||=({env:{NODE_ENV:"production"},platform:"browser",arch:"wasm32",` +
-  `versions:{node:"20.0.0"},version:"v20.0.0",argv:[],argv0:"",execPath:"",cwd:function(){return"/"},` +
-  `chdir:function(){},nextTick:function(f){var a=[].slice.call(arguments,1);` +
-  `Promise.resolve().then(function(){f.apply(null,a)})},on:function(){},once:function(){},off:function(){},` +
-  `removeListener:function(){},emit:function(){},emitWarning:function(){},exit:function(){},` +
-  `hrtime:function(){return[0,0]},browser:true});globalThis.global||=globalThis;\n`;
-
 async function bundle(
   entry: string,
   outfile: string,
-  opts: {
-    shims?: boolean;
-    prelude?: string;
-    external?: string[];
-    plugins?: import("bun").BunPlugin[];
-  } = {},
+  opts: { external?: string[] } = {},
 ) {
   const res = await Bun.build({
     entrypoints: [SITE + entry],
@@ -121,59 +63,10 @@ async function bundle(
     external: opts.external,
     minify: true,
     sourcemap: "none",
-    plugins: [...(opts.shims ? [shimPlugin] : []), ...(opts.plugins ?? [])],
   });
   if (!res.success) {
     for (const l of res.logs) console.error(String(l));
     throw new Error(`bundle failed: ${entry}`);
-  }
-  const code = (opts.prelude ?? "") + (await res.outputs[0].text());
-  write(outfile, code);
-  console.log(`  ${outfile}  (${(code.length / 1024).toFixed(0)} KiB)`);
-}
-
-async function bundleSolid(outfile: string) {
-  const packageJsonPath = Bun.resolveSync("solid-js/package.json", ROOT);
-  const packageDir = dirname(packageJsonPath);
-  const packageJson = await Bun.file(packageJsonPath).json() as {
-    exports?: { "."?: { browser?: { import?: string }; import?: string } };
-  };
-  const browserEntry = packageJson.exports?.["."]?.browser?.import ?? packageJson.exports?.["."]?.import;
-  if (!browserEntry) throw new Error("solid-js browser entry not found");
-  const entry = join(packageDir, browserEntry);
-  const res = await Bun.build({
-    entrypoints: [entry],
-    target: "browser",
-    format: "esm",
-    conditions: ["browser"],
-    define: { "process.env.NODE_ENV": '"production"' },
-    minify: true,
-    sourcemap: "none",
-  });
-  if (!res.success) {
-    for (const l of res.logs) console.error(String(l));
-    throw new Error("bundle failed: solid-js");
-  }
-  const code = await res.outputs[0].text();
-  write(outfile, code);
-  console.log(`  ${outfile}  (${(code.length / 1024).toFixed(0)} KiB)`);
-}
-
-async function bundleSolidUniversal(outfile: string) {
-  const entry = Bun.resolveSync("solid-js/universal", ROOT);
-  const res = await Bun.build({
-    entrypoints: [entry],
-    target: "browser",
-    format: "esm",
-    conditions: ["browser"],
-    define: { "process.env.NODE_ENV": '"production"' },
-    external: ["solid-js"],
-    minify: true,
-    sourcemap: "none",
-  });
-  if (!res.success) {
-    for (const l of res.logs) console.error(String(l));
-    throw new Error("bundle failed: solid-js/universal");
   }
   const code = await res.outputs[0].text();
   write(outfile, code);
@@ -201,187 +94,16 @@ const RETIRED_DOC_SLUGS: [from: string, to: string][] = [
   ["/docs/app-contract/", "/docs/app-config/"],
 ];
 
+// The editor page moved to its own site; its links keep working.
+const PLAYGROUND_PATHS = ["/playground", "/playground/*"];
+
 function writeStaticRedirects(): void {
-  const lines = RETIRED_DOC_SLUGS.map(([from, to]) => `${from} ${to} 301`);
+  const lines = [
+    ...RETIRED_DOC_SLUGS.map(([from, to]) => `${from} ${to} 301`),
+    ...PLAYGROUND_PATHS.map((from) => `${from} ${PLAYGROUND_URL} 301`),
+  ];
   write("_redirects", lines.join("\n") + "\n");
-  console.log(`  _redirects  (${lines.length} retired docs slugs)`);
-}
-
-// --- editable demos (mostly single-file; gallery inlines generated tile data)
-type SpriteMeta = Record<string, { cols: number; rows: number; frames: number; step: number; format?: "rgba8" | "rgba4" | "rgb565" | "bgr565" }>;
-type DemoVariant = { framework: "solid"; source: string; spriteMeta?: SpriteMeta };
-type DemoEntry = { name: string; title: string; variants: DemoVariant[] };
-
-function inlinePlaygroundImports(name: string, source: string): string | null {
-  if (!/from\s+["']\.\.?\//.test(source)) return source;
-  if (name === "gallery") {
-    const tilesPath = ROOT + "apps/gallery/tiles.ts";
-    const tiles = readFileSync(tilesPath, "utf8").replace(/^export\s+/gm, "");
-    return source.replace(
-      /import\s+\{\s*GALLERY_PAGES,\s*TILES_PER_PAGE,\s*TILE_SRCS\s*\}\s+from\s+["']\.\/tiles\.ts["'];\n?/,
-      tiles + "\n",
-    );
-  }
-  return null;
-}
-
-function demoSpriteMeta(name: string): SpriteMeta | undefined {
-  const path = ROOT + "apps/" + name + "/sprites.json";
-  if (!existsSync(path)) return undefined;
-  return JSON.parse(readFileSync(path, "utf8")) as SpriteMeta;
-}
-
-async function playgroundDemos() {
-  const dir = ROOT + "apps/";
-  const out: DemoEntry[] = [];
-  for (const name of readdirSync(dir).sort()) {
-    const app = dir + name + "/app.tsx";
-    const main = dir + name + "/main.tsx";
-    if (!existsSync(app)) continue;
-    // The playground (and every demo shelf on the site) shows only demos
-    // built for the PSP: a demo whose host config does not list psp
-    // (desktop-only features, a non-console viewport) stays off the site.
-    const configPath = dir + name + "/pocket.host.config.ts";
-    if (existsSync(configPath) && !(await loadHostConfig(configPath)).profiles.some((profile) => profile.id === "psp")) continue;
-    const source = inlinePlaygroundImports(name, readFileSync(app, "utf8"));
-    if (source === null) continue; // multi-file demo
-    let title = name[0].toUpperCase() + name.slice(1);
-    if (existsSync(main)) {
-      const mainSource = readFileSync(main, "utf8");
-      if (/@playground\s+false\b/.test(mainSource)) continue;
-      const m = mainSource.match(/@title\s+PocketJS:\s*(.+)/);
-      if (m) title = m[1].trim();
-    }
-    const spriteMeta = demoSpriteMeta(name);
-    const variants: DemoVariant[] = [{ framework: "solid", source, spriteMeta }];
-    out.push({ name, title, variants });
-  }
-  return out;
-}
-
-function copyDemoAssets(): void {
-  const demosDir = ROOT + "apps/";
-  for (const name of readdirSync(demosDir)) {
-    const dir = demosDir + name + "/";
-    if (!existsSync(dir)) continue;
-    for (const file of readdirSync(dir)) {
-      if (/\.(?:png|svg)$/i.test(file)) copy(dir + file, "demo-assets/" + file);
-    }
-  }
-}
-
-type BabelImport = {
-  type: "ImportDeclaration";
-  source: { value: string };
-  specifiers: Array<
-    | { type: "ImportDefaultSpecifier" }
-    | { type: "ImportNamespaceSpecifier" }
-    | { type: "ImportSpecifier"; imported: { type: string; name?: string; value?: string } }
-  >;
-};
-
-/**
- * Link every generated variant against the exact browser import map and the
- * actual emitted bundle exports. A site build used to stop after writing the
- * editable source into demos.json, so missing subpath mappings and curated
- * facade exports could ship while every build stayed green.
- */
-async function verifyPlaygroundModules(demos: DemoEntry[]): Promise<void> {
-  // Import the emitted browser artifact rather than its source entry. This is
-  // what catches bundler-only failures such as a retained call whose imported
-  // binding was tree-shaken out. Bust Bun's ESM cache for repeated builds in
-  // one process.
-  const compilerUrl = pathToFileURL(OUT + "pg/compiler.js");
-  compilerUrl.searchParams.set("build", String(Date.now()));
-  const [{ transformAppSource }, { transformAsync }] = await Promise.all([
-    import(compilerUrl.href) as Promise<typeof import("./playground/compiler-entry.ts")>,
-    import("@babel/core"),
-  ]);
-  const scanner = new Bun.Transpiler({ loader: "js" });
-  const exportCache = new Map<string, Set<string>>();
-  const failures: string[] = [];
-
-  const emittedPath = (specifier: string): string | null => {
-    const mapped = PLAYGROUND_IMPORTS[specifier];
-    if (mapped) return mapped;
-    if (specifier.startsWith("/pg/")) return specifier;
-    try {
-      const url = new URL(specifier);
-      if (url.origin === "https://pocketjs.dev" && url.pathname.startsWith("/pg/")) {
-        return url.pathname;
-      }
-    } catch {
-      // Bare specifier: the missing-map error below should name it directly.
-    }
-    return null;
-  };
-
-  const moduleExports = async (path: string): Promise<Set<string> | null> => {
-    const cached = exportCache.get(path);
-    if (cached) return cached;
-    const file = OUT + path.replace(/^\//, "");
-    if (!existsSync(file)) return null;
-    const exports = new Set(scanner.scan(readFileSync(file, "utf8")).exports);
-    exportCache.set(path, exports);
-    return exports;
-  };
-
-  for (const demo of demos) {
-    for (const variant of demo.variants) {
-      const label = `${demo.name}/${variant.framework}`;
-      try {
-        const { code } = await transformAppSource(
-          variant.source,
-          variant.framework,
-          "https://pocketjs.dev/",
-        );
-        if (!scanner.scan(code).exports.includes("default")) {
-          failures.push(`${label}: transformed module has no default export`);
-        }
-        const parsed = await transformAsync(code, {
-          filename: `${label}.js`,
-          ast: true,
-          code: false,
-          babelrc: false,
-          configFile: false,
-          sourceMaps: false,
-        });
-        const imports = (parsed?.ast?.program.body ?? []).filter(
-          (node) => node.type === "ImportDeclaration",
-        ) as unknown as BabelImport[];
-        for (const node of imports) {
-          const specifier = node.source.value;
-          const target = emittedPath(specifier);
-          if (!target) {
-            failures.push(`${label}: import map has no entry for ${specifier}`);
-            continue;
-          }
-          const exports = await moduleExports(target);
-          if (!exports) {
-            failures.push(`${label}: mapped module does not exist: ${specifier} -> ${target}`);
-            continue;
-          }
-          for (const imported of node.specifiers) {
-            if (imported.type === "ImportNamespaceSpecifier") continue;
-            const name = imported.type === "ImportDefaultSpecifier"
-              ? "default"
-              : imported.imported.name ?? imported.imported.value;
-            if (name && !exports.has(name)) {
-              failures.push(`${label}: ${specifier} does not export ${name}`);
-            }
-          }
-        }
-      } catch (error) {
-        failures.push(`${label}: transform failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  }
-
-  if (failures.length > 0) {
-    throw new Error(`playground module audit failed:\n  ${failures.join("\n  ")}`);
-  }
-  const variants = demos.reduce((count, demo) => count + demo.variants.length, 0);
-  console.log(`  playground modules linked  (${variants} variants)`);
+  console.log(`  _redirects  (${lines.length} rules)`);
 }
 
 async function main() {
@@ -392,21 +114,9 @@ async function main() {
   writeStaticRedirects();
 
   // 1. bundles
-  await bundleSolid("pg/solid.js");
-  await bundleSolidUniversal("pg/solid-universal.js");
-  heroStyles();
-  await bundle("playground/runtime-entry.ts", "pg/runtime.js", {
-    external: ["solid-js", "solid-js/universal"],
-    plugins: [heroStylesPlugin],
-  });
-  await bundle("playground/compiler-entry.ts", "pg/compiler.js", {
-    shims: true,
-    prelude: PROCESS_PRELUDE,
-  });
-  await bundle("playground/playground.js", "pg/playground.bundle.js");
   // Live docs demos (`:::demo <app>`). Bundled from source so it can import
   // the framework's own touch packing helpers instead of restating them.
-  await bundle("playground/embed.js", "pg/embed.js");
+  await bundle("live/embed.js", "pg/embed.js");
   await bundle("assets/pocket-stage-web.js", "assets/pocket-stage-web.js");
   await bundle("assets/handheld-stages.js", "assets/handheld-stages.js", {
     external: ["/assets/pocket-stage-web.js"],
@@ -423,10 +133,6 @@ async function main() {
     wasm: ROOT + "platforms/web/pocketjs.wasm",
     textWasm: ROOT + "platforms/web/pocket_text.wasm",
   });
-  copy(ROOT + "assets/fonts/Inter-Regular.ttf", "pg/fonts/Inter-Regular.ttf");
-  copy(ROOT + "assets/fonts/Inter-Bold.ttf", "pg/fonts/Inter-Bold.ttf");
-  for (const f of readdirSync(ROOT + "assets/images/")) copy(ROOT + "assets/images/" + f, "demo-assets/" + f);
-  copyDemoAssets();
 
   // Pocket Stage packages: one authored model per handheld and one prebuilt
   // app per model. tools/site-build.ts builds the apps first; a missing one
@@ -447,13 +153,7 @@ async function main() {
     }
   }
 
-  // 3. the playground's demo list
-  const demos = await playgroundDemos();
-  write("pg/demos.json", JSON.stringify(demos));
-  console.log(`  pg/demos.json  (${demos.length} demos: ${demos.map((d) => d.name).join(", ")})`);
-  await verifyPlaygroundModules(demos);
-
-  // 4. static assets + Tailwind CSS (compiled AFTER pages exist so the content
+  // 3. static assets + Tailwind CSS (compiled AFTER pages exist so the content
   //    scan sees every class; we render pages to a temp first, then compile).
   for (const asset of [
     // the icon family, rendered from favicon.svg by tools/icons.ts
@@ -503,19 +203,9 @@ async function main() {
     if (/\.(?:jpg|png|webp)$/.test(f)) copy(SITE + "assets/community/" + f, "assets/community/" + f);
   }
 
-  // 5. playground page
-  write("playground/index.html", renderPage({
-    title: "Playground",
-    active: "playground",
-    body: readFileSync(SITE + "playground/page.html", "utf8"),
-    bodyClass: "pg-page",
-    head: IMPORT_MAP,
-    scripts: ['<script type="module" src="/pg/playground.bundle.js"></script>'],
-    path: "/playground/",
-  }));
-  // 6. homepage — bespoke design with its own header, footer, landing.css and
+  // 4. homepage — bespoke design with its own header, footer, landing.css and
   //    landing.js (framework tabs, theme buttons, community wall). Not wrapped
-  //    in the shared header/footer (those stay for docs + playground).
+  //    in the shared header/footer (those stay for docs + blog).
   write("index.html", renderHome());
   // The homepage and the /for/ pages ship one stylesheet: the shared tokens and
   // shell, then the landing rules.
@@ -539,7 +229,7 @@ async function main() {
     copy(built, "pg/home/" + f);
   }
 
-  // 6b. /for/ use-case pages: the shared header and footer around each fragment.
+  // 4b. /for/ use-case pages: the shared header and footer around each fragment.
   for (const page of FOR_PAGES) {
     write(`for/${page.slug}/index.html`, renderForPage(page));
   }
@@ -750,33 +440,10 @@ async function compileCss() {
   console.log(`  assets/site.css  (${(bytes / 1024).toFixed(0)} KiB)`);
 }
 
-// Compiled apps resolve every supported public subpath to one singleton
-// runtime per framework. Keep the object available to the build-time link
-// audit below; JSON.stringify is the one source of truth for the page.
-const PLAYGROUND_IMPORTS: Record<string, string> = {
-  "solid-js": "/pg/solid.js",
-  "solid-js/universal": "/pg/solid-universal.js",
-  "@pocketjs/framework": "/pg/runtime.js",
-  "@pocketjs/framework/animation": "/pg/runtime.js",
-  "@pocketjs/framework/audio": "/pg/runtime.js",
-  "@pocketjs/framework/clock": "/pg/runtime.js",
-  "@pocketjs/framework/components": "/pg/runtime.js",
-  "@pocketjs/framework/game2d": "/pg/runtime.js",
-  "@pocketjs/framework/host": "/pg/runtime.js",
-  "@pocketjs/framework/input": "/pg/runtime.js",
-  "@pocketjs/framework/lifecycle": "/pg/runtime.js",
-  "@pocketjs/framework/renderer": "/pg/runtime.js",
-  "@pocketjs/framework/solid": "/pg/runtime.js",
-  "@pocketjs/framework/solid/components": "/pg/runtime.js",
-  "@pocketjs/framework/solid/lifecycle": "/pg/runtime.js",
-  "@pocketjs/framework/solid/renderer": "/pg/runtime.js",
-};
-const IMPORT_MAP = `<script type="importmap">${JSON.stringify({ imports: PLAYGROUND_IMPORTS })}</script>`;
-
 type Highlight = (text: string, rawLang: string) => string;
 
-// Syntax highlighting: Shiki (build-time, self-contained themed HTML) matched
-// to the playground editor's one-dark-pro. Installs marked's code renderer so
+// Syntax highlighting: Shiki's one-dark-pro (build-time, self-contained themed
+// HTML). Installs marked's code renderer so
 // every fenced block (docs + blog) becomes a highlighted <pre class="shiki">.
 async function setupMarkdown(): Promise<Highlight> {
   const highlighter = await createHighlighter({
@@ -819,7 +486,7 @@ async function setupMarkdown(): Promise<Highlight> {
 const DOC_DEMO_SCRIPT = '<script type="module" src="/pg/embed.js"></script>';
 
 // `:::demo <app>` -> a live PocketJS app on the page. The figure carries every
-// resolved fact site/playground/embed.js needs; the markdown carries only the
+// resolved fact site/live/embed.js needs; the markdown carries only the
 // app name and an optional caption.
 //
 // The .pg-stage chrome is deliberately NOT reused: site/assets/chrome.css hides
@@ -988,7 +655,6 @@ async function buildDocs(highlight: Highlight) {
   await buildTree({
     active: "docs",
     docsDir: SITE + "content/docs/",
-    head: IMPORT_MAP,
     nav: DOC_NAV,
     outPrefix: "docs",
     transformFrameworkCode: true,

@@ -36,6 +36,4 @@ await run("tools/build.ts", "motions-main", "--outdir=dist/handheld-apps/psp");
 // the build then writes the bundle where site/build.ts copies it from.
 await run("tools/pocket.ts", "compile", "--config", "apps/pocketui/pocket.host.config.ts", "--target", "macos-widget", "--output", `${ROOT}dist/home-apps/pocketui.pkb`);
 await run("tools/build.ts", "--plan=apps/pocketui/.pocket/macos-widget/plan.json", "--config=apps/pocketui/pocket.host.config.ts", "--project-root=apps/pocketui", "--outdir=dist/home-apps");
-// site/build.ts bundles the playground runtimes with dist/hero.styles.ts.
-await run("tools/build.ts", "hero");
 await run("site/build.ts");

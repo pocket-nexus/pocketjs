@@ -512,13 +512,13 @@ PocketJS build: done
 
 ## The same pipeline in the browser — the Playground
 
-The [Playground](/playground/) runs the same compiler stages **live in the
+The [Playground](https://workbench.pocketjs.dev/) runs the same compiler stages **live in the
 browser**: it transforms and collects, compiles the Tailwind subset, bakes
-atlases, packs a pak, and bundles — then loads the result into the WebAssembly
-core and renders to a canvas. It exercises the same logical UI and pak formats,
-but its density-1 browser development pair is not interchangeable with a PSP
-or Vita artifact built from a build plan, which carries target-specific
-density and ABI constants.
+atlases, packs a pak, and bundles — then starts the result in the board's worker,
+where the WebAssembly core renders it. Each board builds at its own viewport and
+density. **The output is JavaScript for the browser host**, not a firmware image:
+a board's artifact is built from a build plan, which carries target-specific ABI
+constants.
 
 ## Related
 

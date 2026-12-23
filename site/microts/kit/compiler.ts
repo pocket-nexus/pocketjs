@@ -3,7 +3,7 @@
 // site/microts/lib/kit.ts bundles it from site/microts/kit/ in this checkout,
 // so relative imports resolve from that directory (../../../framework/...).
 //
-// Same pipeline as site/playground/compiler-entry.ts and framework/compiler/vue-sfc-compile.ts:
+// Same pipeline as framework/compiler/vue-sfc-compile.ts:
 //   .vue  → class normalization → @vue/compiler-sfc (vapor, inlineTemplate) → Babel type strip
 //   .tsx  → babel-preset-solid (universal, @pocketjs/framework/solid/renderer) + Babel type strip
 //   .ts   → Babel type strip

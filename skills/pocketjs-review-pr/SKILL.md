@@ -76,7 +76,7 @@ derives `preserveComments` from it, so the two settings must agree).
 
 5. **Blast radius.** Answer these with `grep`, and say so in the review:
    - Other entry points to the changed behavior (`grep -rn "@vue/compiler-sfc"`
-     → one call site; `site/playground/compiler-entry.ts` mirrors the pass-1
+     → one call site; `site/microts/kit/compiler.ts` mirrors the pass-1
      collector *by design*, because the browser build can't use Bun APIs).
    - Golden/tape churn: grep app and test sources for the pattern the PR
      changes (no `.vue` in the tree had a template comment → no churn).

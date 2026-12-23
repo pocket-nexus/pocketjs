@@ -1,6 +1,5 @@
 // Canvas host using the shared Runtime for package admission, generated UI,
-// input, guest turns and presentation. runIIFE boots a script synchronously;
-// runModule retains the Runtime behind the browser import promise gate.
+// input, guest turns and presentation. runIIFE boots a prebuilt script.
 
 import { createWasmUiSync, FB_W, FB_H } from "../../platforms/web/wasm-ops.js";
 import { drawHud, wasmMemoryBytes } from "../../programs/web/dev/hud.js";
@@ -65,8 +64,7 @@ export class PocketHost {
     this.ctx.imageSmoothingEnabled = false;
     this.imageData = this.ctx.createImageData(FB_W, FB_H);
 
-    // Keyboard only while the visible surface is focused (an editor may share
-    // the page). Embedded stages can keep this 2D canvas hidden and nominate
+    // Keyboard only while the visible surface is focused. Embedded stages can keep this 2D canvas hidden and nominate
     // their WebGL canvas as the keyboard target.
     const keyboardTarget = opts.keyboardTarget ?? canvas;
     keyboardTarget.tabIndex = 0;
@@ -167,14 +165,6 @@ export class PocketHost {
     this.begin();
   }
 
-  /** Async module evaluation keeps the Runtime alive behind a promise gate.
-   * No input or pixels are exposed until imports and initial layout finish. */
-  async runModule(evaluate, pakBuffer) {
-    this.reset();
-    await this.wasm.bootAsync("", {pak:pakBuffer, evaluate});
-    this.begin();
-  }
-
   dispose() {
     this.stop();
     this.frameCb = null;
@@ -247,7 +237,7 @@ export class PocketHost {
       this.onFps(this._hudFps);
       this._statsFrames = 0;
       this._statsT = 0;
-      // Even a static playground should refresh its once-per-second HUD.
+      // A static app still refreshes the once-per-second HUD.
       changed = changed || this.showHud;
     }
     if (changed) this._blit();
@@ -257,7 +247,7 @@ export class PocketHost {
   };
 
   /** Resume fixed ticks for an interaction-sized burst. Infinite is the
-   * playground default; ambient embeds can settle to zero RAF work. */
+   * default; ambient embeds can settle to zero RAF work. */
   wake() {
     const now = performance.now();
     this.activeUntil = Number.isFinite(this.idleAfterMs) ? now + this.idleAfterMs : Infinity;

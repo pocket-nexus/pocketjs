@@ -243,7 +243,7 @@ Reading it top to bottom:
    the browser canvas and the byte-exact PNG goldens.
 
 Everything *above* the backend follows the same contract across targets. The
-layout you see in the browser [playground](/playground/) is the same layout,
+layout you see in the browser [Playground](https://workbench.pocketjs.dev/) is the same layout,
 computed by the same code, that runs on the handheld.
 
 ESP-IDF composes `pocket_runtime`, `pocket_guest_quickjs`,

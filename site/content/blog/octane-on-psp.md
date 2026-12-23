@@ -293,7 +293,7 @@ Two footnotes for the methodologically suspicious. The bench window and its inpu
 
 ## In the playground, too
 
-The [playground](/playground/) grew a third toggle. The real Octane universal compiler runs in the browser — it is pure JavaScript, so unlike some of our compilers it needed no WASM shim — and the docs' framework-switchable code blocks now carry all three variants, 29 blocks' worth. Same editor, same native-tree WASM host, third dialect.
+The [playground](https://workbench.pocketjs.dev/) grew a third toggle. The real Octane universal compiler runs in the browser — it is pure JavaScript, so unlike some of our compilers it needed no WASM shim — and the docs' framework-switchable code blocks now carry all three variants, 29 blocks' worth. Same editor, same native-tree WASM host, third dialect.
 
 <img class="w-full rounded-xl border border-line" src="/assets/blog/octane-music-leaf-state.png" alt="The music demo running through Octane on a PSP: a Now Playing screen for MIDNIGHT REPLAY by SYNC PULSE with a progress bar at one percent, a three-track playlist, a four-bar equalizer in the corner, and controller hints for focus, play and skip" />
 

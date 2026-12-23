@@ -1,9 +1,9 @@
-// site/playground/embed.js — live PocketJS demos embedded in a docs page.
+// site/live/embed.js — live PocketJS demos embedded in a docs page.
 //
 // A `:::demo <app>` directive (site/doc-demos.ts) emits a `[data-doc-demo]`
 // figure; this module boots one app per figure. A docs page may carry several.
 //
-// Why not site/playground/host.js: PocketHost is a page-level singleton. Its
+// Why not site/live/host.js: PocketHost is a page-level singleton. Its
 // reset() assigns globalThis.ui / globalThis.frame / globalThis.__pak,
 // framework/src/host.ts keeps `current` at module scope, and
 // framework/src/gesture-core.ts keeps its recognizer table there too. Two of

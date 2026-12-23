@@ -85,7 +85,7 @@ export async function resolveDocDemo(app: string): Promise<DocDemo> {
   const identity = appIdentity(application, output);
   const [width, height] = logical;
   if (width >= LEGACY_COORD_LIMIT || height >= LEGACY_COORD_LIMIT) {
-    // site/playground/embed.js packs contacts in the legacy 9-bit form.
+    // site/live/embed.js packs contacts in the legacy 9-bit form.
     throw new Error(
       `:::demo ${app} is ${width}x${height}; the embedded pointer driver packs the legacy 9-bit touch form (max 511 per axis)`,
     );
