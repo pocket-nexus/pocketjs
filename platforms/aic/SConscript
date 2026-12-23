@@ -116,6 +116,8 @@ if enabled:
             command = [cargo_bin, 'build', '--release', '--locked', '--no-default-features',
                        '--target', RUST_TARGET, '--manifest-path',
                        os.path.join(root, 'programs', 'aic', 'archive', 'Cargo.toml')]
+            if GetDepend('POCKETJS_FAST_RASTER'):
+                command += ['--features', 'fast-raster']
             cargo_env = dict(os.environ, CARGO_TARGET_DIR=target_dir,
                              CARGO_PROFILE_RELEASE_PANIC='abort')
             cargo_dir = os.path.dirname(cargo_bin)

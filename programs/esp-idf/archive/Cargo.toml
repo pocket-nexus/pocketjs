@@ -19,5 +19,6 @@ pocket-package = { workspace = true }
 [features]
 default = ["std"]
 std = ["pocket-archive/std"]
+fast-raster = ["pocket-archive/fast-raster"]
 [dev-dependencies]
 pocket-spec = { workspace = true }

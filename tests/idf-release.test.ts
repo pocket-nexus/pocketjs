@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NATIVE_COMPONENTS, NATIVE_POLICY, RUST_TARGETS, nativeSourceFiles, nativeSourceDigest, sha256, verifyNativeReceipt, type NativeReceipt } from "../tools/packaging/esp-idf/receipt.ts";
+import { NATIVE_COMPONENTS, NATIVE_POLICY, NATIVE_SETS, RUST_TARGETS, nativeSourceFiles, nativeSourceDigest, sha256, verifyNativeReceipt, type NativeReceipt } from "../tools/packaging/esp-idf/receipt.ts";
 import { verifyComponentVersions } from "../tools/packaging/esp-idf/component-versions.ts";
 import { stageEspIdfComponents } from "../tools/packaging/esp-idf/stage.ts";
 
@@ -24,7 +24,7 @@ async function fixture() {
   writeFileSync(join(archive, spec.archive), bytes);
   const pin = JSON.parse(readFileSync(join(directory, "tools/build/toolchains/esp-idf/compiler-pins.json"), "utf8")).esp32p4;
   const receipt: NativeReceipt = {
-    schemaVersion: 2, component: spec.component, target: "esp32p4", rustTarget: RUST_TARGETS.esp32p4,
+    schemaVersion: 3, component: spec.component, target: "esp32p4", rustTarget: RUST_TARGETS.esp32p4, features: [],
     compiler: `release: ${pin.release}\ncommit-hash: ${pin.commit}`,
     archiver: { version: "test archiver", executableSha256: "0".repeat(64) },
     sourceSha256: await nativeSourceDigest(directory, spec), archiveSha256: sha256(bytes),
@@ -32,7 +32,7 @@ async function fixture() {
   };
   const save = () => writeFileSync(join(archive, "build-receipt.json"), JSON.stringify(receipt));
   save();
-  return { directory, archive, receipt, save, verify: () => verifyNativeReceipt(directory, spec, "esp32p4", archive) };
+  return { directory, archive, receipt, save, verify: () => verifyNativeReceipt(directory, spec, "esp32p4", NATIVE_SETS[0], archive) };
 }
 
 describe("ESP-IDF release integrity", () => {
@@ -50,13 +50,13 @@ describe("ESP-IDF release integrity", () => {
         cpSync(join(root, path), join(directory, path));
       }
       const pins = JSON.parse(readFileSync(join(directory, "tools/build/toolchains/esp-idf/compiler-pins.json"), "utf8"));
-      for (const target of Object.keys(RUST_TARGETS) as (keyof typeof RUST_TARGETS)[]) {
-        const archive = join(components, native.component, "lib", target);
+      for (const target of Object.keys(RUST_TARGETS) as (keyof typeof RUST_TARGETS)[]) for (const set of NATIVE_SETS) {
+        const archive = join(components, native.component, "lib", target, set.directory);
         mkdirSync(archive, { recursive: true });
         const bytes = new Uint8Array([1, 2, 3, 4]);
         writeFileSync(join(archive, native.archive), bytes);
         const receipt: NativeReceipt = {
-          schemaVersion: 2, component: native.component, target, rustTarget: RUST_TARGETS[target],
+          schemaVersion: 3, component: native.component, target, rustTarget: RUST_TARGETS[target], features: set.features,
           compiler: `release: ${pins[target].release}\ncommit-hash: ${pins[target].commit}`,
           archiver: target === "esp32p4" ? { version: "test archiver", executableSha256: "0".repeat(64) } : null,
           sourceSha256: await nativeSourceDigest(directory, native), archiveSha256: sha256(bytes),

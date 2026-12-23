@@ -23,6 +23,9 @@ external-runtime = []
 # pocket_raster_draw_op draws; without it renderer 0 is empty and the
 # function returns POCKET_STATUS_UNSUPPORTED.
 software-renderer = ["dep:pocket-raster"]
+# The rasterizer's kernels for POCKET_RASTER_FAST. An archive without them
+# refuses that raster_quality: pocket_runtime_create returns NULL.
+fast-raster = ["software-renderer", "pocket-raster?/fast"]
 # pocket_runtime_create installs pocket-physics, so ui.physics plans are
 # admitted where the profile declares the capability. Archives that leave it
 # off do not link pocket-physics and report ops 52..56 unsupported.

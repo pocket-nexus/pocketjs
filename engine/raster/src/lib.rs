@@ -19,13 +19,16 @@
 
 extern crate alloc;
 
+use core::mem::MaybeUninit;
 use pocket_drivers::DamageRect;
 use pocket_drivers::RenderResources;
 use pocket_drivers::TexView;
 use pocket_spec::{self as spec, draw_op};
 
 pub mod abi;
+pub(crate) mod fast;
 pub mod incremental;
+pub(crate) mod rgb565;
 pub(crate) mod scene;
 mod surface;
 #[cfg(test)]
@@ -38,9 +41,11 @@ pub use incremental::{
     render_scaled_argb_incremental, render_scaled_incremental, render_scaled_rgb565_incremental,
 };
 pub use surface::{
-    render_operation, render_surface, render_surface_regions, OperationResources, RasterRenderer,
+    render_operation, render_surface, render_surface_regions, OperationResources, RasterQuality,
+    RasterRenderer,
 };
 
+use rgb565::{ExactPair, FillBlender};
 use scene::{run_region, SceneIndex, StripDraw};
 
 pub const MAX_RENDER_SCALE: u32 = 4;
@@ -884,6 +889,11 @@ pub(crate) fn blit_psm8888_to_rgba_span<const ARGB: bool>(dst: &mut [u8], src: &
 
 #[inline]
 fn blit_psm8888_to_rgb565_native(dst: &mut [u16], src: &[u8]) {
+    if cfg!(target_endian = "little") {
+        if let Some(texels) = aligned_words::<u32>(src) {
+            return rgb565::blit_rgba8888(dst, texels);
+        }
+    }
     for (d, p) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
         let a = p[3] as u32;
         if a == 0 {
@@ -899,6 +909,9 @@ fn blit_psm8888_to_rgb565_native(dst: &mut [u16], src: &[u8]) {
 
 #[inline]
 pub(crate) fn blit_psm8888_to_rgb565_words(words_le: &mut [u16], src: &[u8]) {
+    if cfg!(target_endian = "little") {
+        return blit_psm8888_to_rgb565_native(words_le, src);
+    }
     for (d, p) in words_le.iter_mut().zip(src.as_chunks::<4>().0) {
         let a = p[3] as u32;
         if a == 0 {
@@ -933,10 +946,44 @@ pub(crate) fn blit_psm8888_to_rgb565_bytes(dst: &mut [u8], src: &[u8]) {
 
 // ---- pixel targets --------------------------------------------------------------
 
+/// State a renderer keeps across operations and strips.
+pub(crate) struct Shading {
+    pub coverage: rgb565::CoverageBlender,
+    /// Axes asked for before: the corners, edges and images of a frame repeat
+    /// few sizes, once per strip.
+    unit_axes: [Option<(Axis, Option<i32>)>; 8],
+}
+
+impl Shading {
+    pub const fn new() -> Self {
+        Self {
+            coverage: rgb565::CoverageBlender::new(),
+            unit_axes: [None; 8],
+        }
+    }
+}
+
 /// Framebuffer target. Only `pixel_len`, `blend`, and `fill_opaque` are
 /// required (so `reference.rs` remains a pure per-pixel oracle); production
 /// targets override the vectorized span and blit methods.
 pub(crate) trait RenderTarget {
+    /// What the renderer lends its target, if a renderer owns the target.
+    #[inline(always)]
+    fn shading(&mut self) -> Option<&mut Shading> {
+        None
+    }
+
+    /// Whether [`fast`](Self::fast) can hold: targets where it cannot build
+    /// none of the kernels.
+    const FAST: bool = false;
+
+    /// Whether to draw with the [`fast`] kernels. Every span of such a target
+    /// is an [`rgb565_span`](Self::rgb565_span).
+    #[inline(always)]
+    fn fast(&self) -> bool {
+        false
+    }
+
     fn pixel_len(&self) -> usize;
     fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32);
     fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32);
@@ -1376,42 +1423,13 @@ pub fn blend_rgb565_pixel(pixel: &mut u16, r: u32, g: u32, b: u32, a: u32) {
 
 #[inline]
 pub(crate) fn blend_rgb565_span_native(pixels: &mut [u16], colors: &[u32]) {
-    if colors.is_empty() {
-        return;
-    }
-    let mut or_c = 0u32;
-    let mut and_c = u32::MAX;
-    for &c in colors {
-        or_c |= c;
-        and_c &= c;
-    }
-    if (or_c >> 24) == 0 {
-        return;
-    }
-    if (and_c >> 24) == 255 {
-        for (pixel, &color) in pixels.iter_mut().zip(colors) {
-            *pixel = pack_rgb565_abgr(color);
-        }
-        return;
-    }
-    for (pixel, &color) in pixels.iter_mut().zip(colors) {
-        let a = color >> 24;
-        if a == 0 {
-            continue;
-        }
-        if a >= 255 {
-            *pixel = pack_rgb565_abgr(color);
-        } else {
-            let (r, g, b, _) = channels(color);
-            *pixel = blend_rgb565_branchless(*pixel, r, g, b, a);
-        }
-    }
+    rgb565::blit_rgba8888(pixels, colors);
 }
 
 #[inline]
 pub(crate) fn blend_rgb565_span_words_le(words_le: &mut [u16], colors: &[u32]) {
-    if colors.is_empty() {
-        return;
+    if cfg!(target_endian = "little") {
+        return rgb565::blit_rgba8888(words_le, colors);
     }
     let mut or_c = 0u32;
     let mut and_c = u32::MAX;
@@ -1443,6 +1461,8 @@ pub(crate) fn blend_rgb565_span_words_le(words_le: &mut [u16], colors: &[u32]) {
 }
 
 impl RenderTarget for Rgb565Target<'_> {
+    const FAST: bool = cfg!(all(feature = "fast", target_endian = "little"));
+
     #[inline]
     fn pixel_len(&self) -> usize {
         self.pixels.len()
@@ -1461,12 +1481,12 @@ impl RenderTarget for Rgb565Target<'_> {
 
     #[inline]
     fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32) {
-        self.pixels[start..start + len].fill(pack_rgb565(r, g, b));
+        rgb565::fill(&mut self.pixels[start..start + len], pack_rgb565(r, g, b));
     }
 
     #[inline]
     fn clear_span(&mut self, start: usize, len: usize) {
-        self.pixels[start..start + len].fill(0);
+        rgb565::fill(&mut self.pixels[start..start + len], 0);
     }
 
     fn fill_rect_translucent(
@@ -1478,22 +1498,20 @@ impl RenderTarget for Rgb565Target<'_> {
         b: u32,
         a: u32,
     ) {
-        let row_pixels = (c.x1 - c.x0) as usize;
-        let rows = (c.y1 - c.y0) as usize;
-        if row_pixels == 0 || rows == 0 || a == 0 {
+        if c.x0 >= c.x1 || c.y0 >= c.y1 || a == 0 {
             return;
         }
-        if row_pixels * rows >= RGB565_LUT_MIN_PIXELS {
-            let lut = Rgb565BlendLut::new(r, g, b, a);
-            for y in c.y0..c.y1 {
-                let start = (y * stride + c.x0) as usize;
-                blend_rgb565_lut_native(&mut self.pixels[start..start + row_pixels], &lut);
-            }
-            return;
-        }
-        for y in c.y0..c.y1 {
-            let start = (y * stride + c.x0) as usize;
-            blend_rgb565_fill_native(&mut self.pixels[start..start + row_pixels], r, g, b, a);
+        let Some((at, row_pixels)) = self.rgb565_rect_ptr(c.x0, c.x1, c.y0, c.y1, stride) else {
+            panic!("raster fill escaped the RGB565 framebuffer");
+        };
+        // SAFETY: `rgb565_rect_ptr` validated the rectangle.
+        unsafe {
+            FillBlender::new([r, g, b, a]).rect(
+                at,
+                row_pixels,
+                (c.x1 - c.x0) as usize,
+                (c.y1 - c.y0) as usize,
+            );
         }
     }
 
@@ -1506,11 +1524,10 @@ impl RenderTarget for Rgb565Target<'_> {
             self.fill_opaque(start, len, r, g, b);
             return;
         }
-        if len >= RGB565_LUT_MIN_PIXELS {
-            let lut = Rgb565BlendLut::new(r, g, b, a);
-            blend_rgb565_lut_native(&mut self.pixels[start..start + len], &lut);
-        } else {
-            blend_rgb565_fill_native(&mut self.pixels[start..start + len], r, g, b, a);
+        let span = &mut self.pixels[start..start + len];
+        // SAFETY: the rectangle is the one row of `span`.
+        unsafe {
+            FillBlender::new([r, g, b, a]).rect(span.as_mut_ptr(), len, len, 1);
         }
     }
 
@@ -1838,6 +1855,19 @@ fn fill_rect<T: RenderTarget>(target: &mut T, stride: i32, c: Clip, color: u32) 
     }
     if a >= 255 {
         let row_pixels = (c.x1 - c.x0) as usize;
+        if let Some((at, row_stride)) = target.rgb565_rect_ptr(c.x0, c.x1, c.y0, c.y1, stride) {
+            // SAFETY: `rgb565_rect_ptr` validated the rectangle.
+            unsafe {
+                rgb565::fill_rect(
+                    at,
+                    row_stride,
+                    row_pixels,
+                    (c.y1 - c.y0) as usize,
+                    pack_rgb565(r, g, b),
+                );
+            }
+            return;
+        }
         for y in c.y0..c.y1 {
             let start = (y * stride + c.x0) as usize;
             target.fill_opaque(start, row_pixels, r, g, b);
@@ -1845,6 +1875,131 @@ fn fill_rect<T: RenderTarget>(target: &mut T, stride: i32, c: Clip, color: u32) 
         return;
     }
     target.fill_rect_translucent(stride, c, r, g, b, a);
+}
+
+/// Blends one translucent color over the spans of a shape, which mostly share
+/// a background.
+enum SpanBlender {
+    Exact(FillBlender<ExactPair>),
+    Fast(FillBlender<fast::Pair>),
+}
+
+impl SpanBlender {
+    #[inline]
+    fn new(color: [u32; 4], fast: bool) -> Self {
+        if fast {
+            Self::Fast(FillBlender::with(fast::Pair::flat(color)))
+        } else {
+            Self::Exact(FillBlender::new(color))
+        }
+    }
+
+    /// Blend a span; false when `target` has no RGB565 span.
+    #[inline(always)]
+    fn blend<T: RenderTarget>(&mut self, target: &mut T, start: usize, len: usize) -> bool {
+        let Some(pixels) = target.rgb565_span(start, len) else {
+            return false;
+        };
+        let at = pixels.as_mut_ptr();
+        // SAFETY: the rectangle is the one row of `pixels`.
+        unsafe {
+            match self {
+                Self::Exact(blender) => blender.rect(at, len, len, 1),
+                Self::Fast(blender) => blender.rect(at, len, len, 1),
+            }
+        }
+        true
+    }
+}
+
+/// Where the coverage of one color goes: the RGB565 kernel over a validated
+/// rectangle, or the target's own rows.
+struct CoverageSink<'t, T> {
+    target: &'t mut T,
+    stride: i32,
+    clip: Clip,
+    color: [u32; 4],
+    direct: Option<(*mut u16, usize)>,
+    /// Used when the target has no [`Shading`].
+    blender: Option<rgb565::CoverageBlender>,
+}
+
+impl<'t, T: RenderTarget> CoverageSink<'t, T> {
+    /// Every rectangle passed to [`rect`](Self::rect) lies inside `clip`.
+    #[inline]
+    fn new(target: &'t mut T, stride: i32, clip: Clip, color: [u32; 4]) -> Self {
+        let direct = if cfg!(target_endian = "little") {
+            target.rgb565_rect_ptr(clip.x0, clip.x1, clip.y0, clip.y1, stride)
+        } else {
+            None
+        };
+        Self {
+            target,
+            stride,
+            clip,
+            color,
+            direct,
+            blender: None,
+        }
+    }
+
+    /// Blend `height` rows of `width` coverages at `(x, y)`. Row `n` starts
+    /// at `coverages[n * coverage_stride]`.
+    #[inline]
+    fn rect(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: usize,
+        height: usize,
+        coverages: &[u8],
+        coverage_stride: usize,
+    ) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        if let Some((at, row_stride)) = self.direct {
+            assert!(
+                x >= self.clip.x0
+                    && y >= self.clip.y0
+                    && width <= (self.clip.x1 - x) as usize
+                    && height <= (self.clip.y1 - y) as usize
+                    && (height - 1) * coverage_stride + width <= coverages.len()
+            );
+            let blender = match self.target.shading() {
+                Some(shading) => &mut shading.coverage,
+                None => self.blender.get_or_insert_with(rgb565::CoverageBlender::new),
+            };
+            blender.set_color(self.color);
+            // SAFETY: the rectangle is inside the validated clip and the
+            // coverage rows are inside `coverages`.
+            unsafe {
+                blender.rect(
+                    at.add(
+                        (y - self.clip.y0) as usize * row_stride + (x - self.clip.x0) as usize,
+                    ),
+                    row_stride,
+                    coverages.as_ptr(),
+                    coverage_stride,
+                    width,
+                    height,
+                );
+            }
+            return;
+        }
+        let [r, g, b, a] = self.color;
+        for row in 0..height {
+            let from = row * coverage_stride;
+            self.target.blend_coverage(
+                ((y + row as i32) * self.stride + x) as usize,
+                &coverages[from..from + width],
+                r,
+                g,
+                b,
+                a,
+            );
+        }
+    }
 }
 
 /// Integer lerp of two packed ABGR colors at f in `[0,1]` (round-to-nearest;
@@ -2101,10 +2256,10 @@ fn draw_lenient_strip_op<T: RenderTarget>(
     }
     if draw.has_hole() {
         let (left, right) = draw.left_right_clips();
-        render_record(ui, words, at, target, stride, scale_i, left);
-        render_record(ui, words, at, target, stride, scale_i, right);
+        render_record(ui, words, at, target, stride, scale_i, left, None);
+        render_record(ui, words, at, target, stride, scale_i, right, None);
     } else {
-        render_record(ui, words, at, target, stride, scale_i, draw.full_clip());
+        render_record(ui, words, at, target, stride, scale_i, draw.full_clip(), None);
     }
 }
 
@@ -2358,7 +2513,7 @@ fn render_scaled_clipped_unindexed<T: RenderTarget>(
                 }
                 i += 1;
             }
-            _ => match render_record(ui, words, i, target, width, scale, clip) {
+            _ => match render_record(ui, words, i, target, width, scale, clip, None) {
                 Some(next) => i = next,
                 None => return,
             },
@@ -2367,6 +2522,9 @@ fn render_scaled_clipped_unindexed<T: RenderTarget>(
 }
 
 /// Draw the record at `words[at..]`, which is not a scissor, under `clip`.
+/// `white_alpha` is what the caller knows of the record's texture; see
+/// [`Texels::new`].
+#[allow(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn render_record<T: RenderTarget>(
     ui: &(impl RenderResources + ?Sized),
@@ -2376,6 +2534,7 @@ pub(crate) fn render_record<T: RenderTarget>(
     width: i32,
     scale: i32,
     clip: Clip,
+    white_alpha: Option<bool>,
 ) -> Option<usize> {
     let i = at;
     match words[i] {
@@ -2442,7 +2601,7 @@ pub(crate) fn render_record<T: RenderTarget>(
             if i + 9 > words.len() {
                 return None;
             }
-            tex_quad(ui, target, width, scale, clip, &words[i + 1..i + 9]);
+            tex_quad(ui, target, width, scale, clip, &words[i + 1..i + 9], white_alpha);
             Some(i + 9)
         }
         draw_op::TRI => {
@@ -2456,7 +2615,7 @@ pub(crate) fn render_record<T: RenderTarget>(
             if i + 12 > words.len() {
                 return None;
             }
-            tex_tri(ui, target, width, scale, clip, &words[i + 1..i + 12]);
+            tex_tri(ui, target, width, scale, clip, &words[i + 1..i + 12], white_alpha);
             Some(i + 12)
         }
         draw_op::TEXT_RUN | draw_op::TEXT_RUN_XF => {
@@ -2475,6 +2634,37 @@ pub(crate) fn render_record<T: RenderTarget>(
 // ---- GRAD_RECT: per-axis gouraud lerp ---------------------------------------------
 
 const SPAN: usize = 64;
+
+/// Room for one span of `T`, written before it is read.
+struct Scratch<T>([MaybeUninit<T>; SPAN]);
+
+impl<T: Copy> Scratch<T> {
+    #[inline(always)]
+    const fn new() -> Self {
+        Self([const { MaybeUninit::uninit() }; SPAN])
+    }
+
+    /// Store `value(i)` for every `i < count` and return those values.
+    #[inline(always)]
+    fn fill(&mut self, count: usize, mut value: impl FnMut(usize) -> T) -> &mut [T] {
+        let slots = &mut self.0[..count];
+        for (index, slot) in slots.iter_mut().enumerate() {
+            slot.write(value(index));
+        }
+        // SAFETY: the loop wrote every element of `slots`.
+        unsafe { core::slice::from_raw_parts_mut(slots.as_mut_ptr().cast::<T>(), count) }
+    }
+
+    /// The first `count` values.
+    ///
+    /// # Safety
+    ///
+    /// The last [`fill`](Self::fill) stored at least `count` values.
+    #[inline(always)]
+    unsafe fn filled(&self, count: usize) -> &[T] {
+        unsafe { core::slice::from_raw_parts(self.0[..count].as_ptr().cast::<T>(), count) }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn grad_rect<T: RenderTarget>(
@@ -2872,7 +3062,6 @@ impl TriangleRows32 {
     /// Covered `[first, end)` offset relative to `self.min_x` for the current
     /// row, advancing `self.weights` to the next row without computing per-row
     /// barycentric start weights (used by affine fixed-point UV steppers).
-    #[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
     #[inline(always)]
     fn next_span(&mut self) -> (i32, i32) {
         let weights = self.weights;
@@ -2932,6 +3121,16 @@ impl ExactDivArea {
             }
         } else {
             Self::Fallback(area)
+        }
+    }
+
+    /// `(magic, shift)` with `n / area == ((n * magic) >> 32) >> shift`.
+    #[inline]
+    fn reciprocal(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Shift(k) => Some((1 << 31, k.checked_sub(1)?)),
+            Self::Magic { magic, shift } => Some((magic, shift)),
+            Self::Fallback(_) => None,
         }
     }
 
@@ -3012,17 +3211,15 @@ fn tri<T: RenderTarget>(target: &mut T, stride: i32, scale: i32, clip: Clip, p: 
                     }
                 }
             } else {
+                let mut blender = SpanBlender::new([r0, g0, b0, a0], target.fast());
                 for py in min_y..max_y {
                     let row = rows.next_row();
                     if row.x < row.end {
-                        target.blend_fill(
-                            (py * stride + row.x) as usize,
-                            (row.end - row.x) as usize,
-                            r0,
-                            g0,
-                            b0,
-                            a0,
-                        );
+                        let start = (py * stride + row.x) as usize;
+                        let len = (row.end - row.x) as usize;
+                        if !blender.blend(target, start, len) {
+                            target.blend_fill(start, len, r0, g0, b0, a0);
+                        }
                     }
                 }
             }
@@ -3070,90 +3267,80 @@ fn tri<T: RenderTarget>(target: &mut T, stride: i32, scale: i32, clip: Clip, p: 
                     + v1 as i64 * step[1] as i64
                     + v2 as i64 * step[2] as i64) as u32
             });
+            let opaque = a0 & a1 & a2 == 255;
             let mut colors = [0u32; SPAN];
-            match divider {
-                ExactDivArea::Magic { magic, shift } => {
-                    let m64 = magic as u64;
-                    for py in min_y..max_y {
-                        let row = rows.next_row();
-                        if row.x >= row.end {
+            if let Some((magic, shift)) = divider.reciprocal() {
+                let divide = |n: u32| ((u64::from(n) * u64::from(magic)) >> 32) as u32 >> shift;
+                // The same quotients with 16 fraction bits.
+                let fixed_step = numerator_step.map(|step| {
+                    ((i64::from(step as i32) * i64::from(magic)) >> (16 + shift)) as u32
+                });
+                for py in min_y..max_y {
+                    let row = rows.next_row();
+                    if row.x >= row.end {
+                        continue;
+                    }
+                    let [w0, w1, w2] = row.weights.map(|w| w as u32);
+                    let mut num = channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
+                    let start = (py * stride + row.x) as usize;
+                    let len = (row.end - row.x) as usize;
+                    if target.fast() {
+                        if let Some(pixels) = target.rgb565_span(start, len) {
+                            let at = num.map(|n| {
+                                ((u64::from(n) * u64::from(magic)) >> (16 + shift)) as u32
+                            });
+                            fast::ramp(pixels, at, fixed_step, opaque);
                             continue;
                         }
-                        let [w0, w1, w2] = row.weights.map(|w| w as u32);
-                        let mut num =
-                            channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
-                        let mut px = row.x;
-                        while px < row.end {
-                            let count = ((row.end - px) as usize).min(SPAN);
-                            for color in &mut colors[..count] {
-                                let q0 = (((num[0] as u64 * m64) >> 32) as u32) >> shift;
-                                let q1 = (((num[1] as u64 * m64) >> 32) as u32) >> shift;
-                                let q2 = (((num[2] as u64 * m64) >> 32) as u32) >> shift;
-                                let q3 = (((num[3] as u64 * m64) >> 32) as u32) >> shift;
-                                *color = q0 | (q1 << 8) | (q2 << 16) | (q3 << 24);
-                                num[0] = num[0].wrapping_add(numerator_step[0]);
-                                num[1] = num[1].wrapping_add(numerator_step[1]);
-                                num[2] = num[2].wrapping_add(numerator_step[2]);
-                                num[3] = num[3].wrapping_add(numerator_step[3]);
-                            }
-                            target.blend_span((py * stride + px) as usize, &colors[..count]);
-                            px += count as i32;
+                    }
+                    if opaque {
+                        if let Some(pixels) = target.rgb565_span(start, len) {
+                            let ([r, g, b, _], [dr, dg, db, _]) = (num, numerator_step);
+                            rgb565::ramp(pixels, [r, g, b], [dr, dg, db], magic, shift);
+                            continue;
                         }
+                    }
+                    let mut px = row.x;
+                    while px < row.end {
+                        let count = ((row.end - px) as usize).min(SPAN);
+                        for color in &mut colors[..count] {
+                            *color = divide(num[0])
+                                | (divide(num[1]) << 8)
+                                | (divide(num[2]) << 16)
+                                | (divide(num[3]) << 24);
+                            for (n, &s) in num.iter_mut().zip(&numerator_step) {
+                                *n = n.wrapping_add(s);
+                            }
+                        }
+                        target.blend_span((py * stride + px) as usize, &colors[..count]);
+                        px += count as i32;
                     }
                 }
-                ExactDivArea::Shift(k) => {
-                    for py in min_y..max_y {
-                        let row = rows.next_row();
-                        if row.x >= row.end {
-                            continue;
-                        }
-                        let [w0, w1, w2] = row.weights.map(|w| w as u32);
-                        let mut num =
-                            channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
-                        let mut px = row.x;
-                        while px < row.end {
-                            let count = ((row.end - px) as usize).min(SPAN);
-                            for color in &mut colors[..count] {
-                                *color = (num[0] >> k)
-                                    | ((num[1] >> k) << 8)
-                                    | ((num[2] >> k) << 16)
-                                    | ((num[3] >> k) << 24);
-                                num[0] = num[0].wrapping_add(numerator_step[0]);
-                                num[1] = num[1].wrapping_add(numerator_step[1]);
-                                num[2] = num[2].wrapping_add(numerator_step[2]);
-                                num[3] = num[3].wrapping_add(numerator_step[3]);
-                            }
-                            target.blend_span((py * stride + px) as usize, &colors[..count]);
-                            px += count as i32;
-                        }
-                    }
+                return;
+            }
+            for py in min_y..max_y {
+                let row = rows.next_row();
+                if row.x >= row.end {
+                    continue;
                 }
-                ExactDivArea::Fallback(d) => {
-                    for py in min_y..max_y {
-                        let row = rows.next_row();
-                        if row.x >= row.end {
-                            continue;
-                        }
-                        let [w0, w1, w2] = row.weights.map(|w| w as u32);
-                        let mut num =
-                            channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
-                        let mut px = row.x;
-                        while px < row.end {
-                            let count = ((row.end - px) as usize).min(SPAN);
-                            for color in &mut colors[..count] {
-                                *color = (num[0] / d)
-                                    | ((num[1] / d) << 8)
-                                    | ((num[2] / d) << 16)
-                                    | ((num[3] / d) << 24);
-                                num[0] = num[0].wrapping_add(numerator_step[0]);
-                                num[1] = num[1].wrapping_add(numerator_step[1]);
-                                num[2] = num[2].wrapping_add(numerator_step[2]);
-                                num[3] = num[3].wrapping_add(numerator_step[3]);
-                            }
-                            target.blend_span((py * stride + px) as usize, &colors[..count]);
-                            px += count as i32;
-                        }
+                let [w0, w1, w2] = row.weights.map(|w| w as u32);
+                let mut num =
+                    channel.map(|(v0, v1, v2)| v0 * w0 + v1 * w1 + v2 * w2 + half_u);
+                let mut px = row.x;
+                while px < row.end {
+                    let count = ((row.end - px) as usize).min(SPAN);
+                    for color in &mut colors[..count] {
+                        *color = divider.div(num[0])
+                            | (divider.div(num[1]) << 8)
+                            | (divider.div(num[2]) << 16)
+                            | (divider.div(num[3]) << 24);
+                        num[0] = num[0].wrapping_add(numerator_step[0]);
+                        num[1] = num[1].wrapping_add(numerator_step[1]);
+                        num[2] = num[2].wrapping_add(numerator_step[2]);
+                        num[3] = num[3].wrapping_add(numerator_step[3]);
                     }
+                    target.blend_span((py * stride + px) as usize, &colors[..count]);
+                    px += count as i32;
                 }
             }
             return;
@@ -3247,6 +3434,7 @@ fn glyph_run<T: RenderTarget>(
     let bpr = atlas.bytes_per_row();
     let direct_1to1 = output_scale == atlas_density;
 
+    let mut sink = CoverageSink::new(target, stride, clip, [r, g, b, a]);
     if direct_1to1 {
         for pair in glyphs.as_chunks::<2>().0.iter() {
             let (gx, gy) = xy(pair[0], output_scale);
@@ -3261,15 +3449,15 @@ fn glyph_run<T: RenderTarget>(
             if x0 >= x1 || y0 >= y1 {
                 continue;
             }
-            let rows = atlas.glyph_rows(gid);
-            let cx0 = (x0 - gx) as usize;
-            let cx1 = (x1 - gx) as usize;
-            for py in y0..y1 {
-                let sy = (py - gy) as usize;
-                let row_off = sy * bpr;
-                let cov_slice = &rows[row_off + cx0..row_off + cx1];
-                target.blend_coverage((py * stride + x0) as usize, cov_slice, r, g, b, a);
-            }
+            let first = (y0 - gy) as usize * bpr + (x0 - gx) as usize;
+            sink.rect(
+                x0,
+                y0,
+                (x1 - x0) as usize,
+                (y1 - y0) as usize,
+                &atlas.glyph_rows(gid)[first..],
+                bpr,
+            );
         }
         return;
     }
@@ -3303,7 +3491,7 @@ fn glyph_run<T: RenderTarget>(
                 for (dst_cov, &cx) in cov_buf[..count].iter_mut().zip(&columns[..count]) {
                     *dst_cov = row[cx];
                 }
-                target.blend_coverage((py * stride + band) as usize, &cov_buf[..count], r, g, b, a);
+                sink.rect(band, py, count, 1, &cov_buf[..count], count);
             }
             band += count as i32;
         }
@@ -3436,7 +3624,7 @@ fn sample_linear(view: &TexView, u: f32, v: f32) -> Option<(u32, u32, u32, u32)>
 }
 
 #[inline]
-fn is_white_alpha_clut(palette: &[u8]) -> bool {
+pub(crate) fn is_white_alpha_clut(palette: &[u8]) -> bool {
     if palette.len() < 1024 {
         return false;
     }
@@ -3470,7 +3658,9 @@ enum Texels<'a> {
 }
 
 impl<'a> Texels<'a> {
-    fn new(view: &TexView<'a>) -> Option<Self> {
+    /// `white_alpha` states whether an indexed texture's palette is white
+    /// with alpha equal to the index; `None` reads the palette.
+    fn new(view: &TexView<'a>, white_alpha: Option<bool>) -> Option<Self> {
         let texels = (view.w as usize).checked_mul(view.h as usize)?;
         if texels == 0 || texels > i32::MAX as usize {
             return None;
@@ -3487,7 +3677,7 @@ impl<'a> Texels<'a> {
             spec::tex_format::INDEXED8 => {
                 let pixels = slice_for(1)?;
                 let palette = view.palette.and_then(|pal| pal.get(..1024))?;
-                if is_white_alpha_clut(palette) {
+                if white_alpha.unwrap_or_else(|| is_white_alpha_clut(palette)) {
                     Some(Self::WhiteAlpha(pixels))
                 } else {
                     Some(Self::Indexed(pixels, palette))
@@ -3657,6 +3847,13 @@ fn modulate_color(color: u32, [mr, mg, mb, ma]: [u32; 4]) -> u32 {
 
 #[inline]
 fn modulate_span(colors: &mut [u32], m: [u32; 4]) {
+    if m[0] & m[1] & m[2] == 255 {
+        // A fading image: white leaves the color as it is.
+        for color in colors {
+            *color = (*color & 0x00ff_ffff) | (div255((*color >> 24) * m[3]) << 24);
+        }
+        return;
+    }
     for color in colors {
         *color = modulate_color(*color, m);
     }
@@ -3824,6 +4021,7 @@ fn tex_tri<T: RenderTarget>(
     scale: i32,
     clip: Clip,
     p: &[u32],
+    white_alpha: Option<bool>,
 ) {
     let handle = p[0] as i32;
     let (x0, y0) = xy(p[1], scale);
@@ -3870,27 +4068,39 @@ fn tex_tri<T: RenderTarget>(
     let inv_area = 1.0f32 / area as f32;
     let narrow = area <= i32::MAX as i64;
     if narrow {
-        if let Some(texels) = Texels::new(&view) {
+        if let Some(texels) = Texels::new(&view, white_alpha) {
+            let fixed_input = FixedTriInput {
+                x0,
+                y0,
+                x1,
+                y1,
+                x2,
+                y2,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                u: [u0, u1, u2],
+                v: [v0, v1, v2],
+                inv_area,
+                width: view.w,
+                height: view.h,
+                mod_alpha: ma,
+            };
+            if target.fast() && view.linear {
+                let drawn = match (texels, fast::fade(modulate)) {
+                    (Texels::WhiteAlpha(mask), _) => {
+                        fast::mask_tri(target, stride, &fixed_input, mask, [mr, mg, mb, ma])
+                    }
+                    (_, Some(alpha)) => fast::tex_tri(target, stride, &fixed_input, texels, alpha),
+                    _ => false,
+                };
+                if drawn {
+                    return;
+                }
+            }
             #[cfg(any(target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
             if !view.linear && alpha_only_mod {
-                let fixed_input = FixedTriInput {
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    min_x,
-                    max_x,
-                    min_y,
-                    max_y,
-                    u: [u0, u1, u2],
-                    v: [v0, v1, v2],
-                    inv_area,
-                    width: view.w,
-                    height: view.h,
-                    mod_alpha: ma,
-                };
                 match texels {
                     Texels::Rgba4444(pixels) => {
                         if let Some(words) = aligned_words::<u16>(pixels) {
@@ -4172,22 +4382,7 @@ impl TexTriangle {
                             w[0] = w[0].wrapping_add(step[0]);
                             w[1] = w[1].wrapping_add(step[1]);
                             w[2] = w[2].wrapping_add(step[2]);
-                            let c = modulate_color(sample(u, v), m);
-                            let a = c >> 24;
-                            if a == 0 {
-                                continue;
-                            }
-                            if a >= 255 {
-                                *pixel = pack_rgb565_abgr(c);
-                            } else {
-                                *pixel = blend_rgb565_branchless(
-                                    *pixel,
-                                    c & 0xff,
-                                    (c >> 8) & 0xff,
-                                    (c >> 16) & 0xff,
-                                    a,
-                                );
-                            }
+                            rgb565::blend_texel(pixel, modulate_color(sample(u, v), m));
                         }
                     } else {
                         for pixel in dst {
@@ -4195,22 +4390,7 @@ impl TexTriangle {
                             w[0] = w[0].wrapping_add(step[0]);
                             w[1] = w[1].wrapping_add(step[1]);
                             w[2] = w[2].wrapping_add(step[2]);
-                            let c = sample(u, v);
-                            let a = c >> 24;
-                            if a == 0 {
-                                continue;
-                            }
-                            if a >= 255 {
-                                *pixel = pack_rgb565_abgr(c);
-                            } else {
-                                *pixel = blend_rgb565_branchless(
-                                    *pixel,
-                                    c & 0xff,
-                                    (c >> 8) & 0xff,
-                                    (c >> 16) & 0xff,
-                                    a,
-                                );
-                            }
+                            rgb565::blend_texel(pixel, sample(u, v));
                         }
                     }
                 }
@@ -4463,7 +4643,6 @@ fn tex_tri_nearest_565_rgb565<const SWAP_RB: bool>(
     }
 }
 
-#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
 pub(crate) struct FixedTriInput {
     pub x0: i32,
     pub y0: i32,
@@ -4480,10 +4659,19 @@ pub(crate) struct FixedTriInput {
     pub inv_area: f32,
     pub width: u32,
     pub height: u32,
+    /// Read by the nearest kernels, which only 32-bit targets build.
+    #[cfg_attr(
+        not(any(
+            test,
+            target_arch = "xtensa",
+            target_arch = "riscv32",
+            target_arch = "arm"
+        )),
+        allow(dead_code)
+    )]
     pub mod_alpha: u32,
 }
 
-#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
 struct FixedTriSetup {
     rows: TriangleRows32,
     u_row: i32,
@@ -4494,7 +4682,6 @@ struct FixedTriSetup {
     dv_dy: i32,
 }
 
-#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
 impl FixedTriSetup {
     #[inline]
     fn new(inp: &FixedTriInput) -> Option<Self> {
@@ -5477,6 +5664,7 @@ fn tex_quad<T: RenderTarget>(
     scale: i32,
     clip: Clip,
     p: &[u32],
+    white_alpha: Option<bool>,
 ) {
     let handle = p[0] as i32;
     let (x, y) = xy(p[1], scale);
@@ -5511,7 +5699,7 @@ fn tex_quad<T: RenderTarget>(
     let inv_w = 1.0f32 / w as f32;
     let inv_h = 1.0f32 / h as f32;
 
-    if let Some(texels) = Texels::new(&view) {
+    if let Some(texels) = Texels::new(&view, white_alpha) {
         let quad = TexQuad {
             clip: c,
             x,
@@ -5535,6 +5723,23 @@ fn tex_quad<T: RenderTarget>(
                 tex_quad_white_alpha_nearest(target, stride, &quad, alphas, [mr, mg, mb, ma]);
             }
             return;
+        }
+        if let (Texels::Rgba8888(pixels), true) = (texels, identity) {
+            if tex_quad_8888_unit(target, stride, &quad, pixels, view.linear) {
+                return;
+            }
+        }
+        if target.fast() {
+            // The exact kernels below are the fastest for untinted nearest
+            // texels that need no table.
+            let copied = identity
+                && !view.linear
+                && !matches!(texels, Texels::Rgba4444(_) | Texels::Indexed(..));
+            if let (Some(alpha), false) = (fast::fade(modulate), copied) {
+                if fast::tex_quad(target, stride, &quad, texels, view.linear, alpha) {
+                    return;
+                }
+            }
         }
         if view.linear {
             with_rgba_fetch!(texels, mod_opt, fetch, post_mod => {
@@ -5621,6 +5826,87 @@ impl TexQuad {
     fn v(&self, py: i32) -> f32 {
         self.v0 + (self.v1 - self.v0) * ((py - self.y) as f32 + 0.5) * self.inv_h
     }
+}
+
+/// One axis of a textured quad.
+#[derive(Clone, Copy, PartialEq)]
+struct Axis {
+    from: f32,
+    to: f32,
+    size: i32,
+    inverse: f32,
+    extent: u32,
+    linear: bool,
+}
+
+impl Axis {
+    /// Texel of the first pixel when every one of the `size` pixels samples
+    /// one whole texel and neighbours sample neighbours; `None` for any other
+    /// mapping. `linear` tests bilinear sample positions.
+    ///
+    /// The positions are the ones the samplers compute: rounding can move a
+    /// nominally whole position off its texel.
+    fn unit_texel(self) -> Option<i32> {
+        let extent_f = self.extent as f32;
+        let step = (self.to - self.from) * extent_f - self.size as f32;
+        if !(-0.5..=0.5).contains(&step) {
+            return None;
+        }
+        let last = self.extent as i32 - 1;
+        let texel = |pixel: i32| -> Option<i32> {
+            let at = self.from + (self.to - self.from) * (pixel as f32 + 0.5) * self.inverse;
+            if self.linear {
+                let at = (at * extent_f * 256.0) as i32 - 128;
+                let texel = (at >> 8).clamp(0, last);
+                (at & 255 == 0 || texel == last).then_some(texel)
+            } else {
+                Some(((at * extent_f) as i32).clamp(0, last))
+            }
+        };
+        let first = texel(0)?;
+        (1..self.size)
+            .all(|pixel| texel(pixel) == Some(first + pixel))
+            .then_some(first)
+    }
+}
+
+/// The texel at the first pixel of `quad.clip` when the quad draws one texel
+/// per pixel.
+fn unit_texel<T: RenderTarget>(target: &mut T, quad: &TexQuad, linear: bool) -> Option<(i32, i32)> {
+    let axes = [
+        Axis {
+            from: quad.u0,
+            to: quad.u1,
+            size: quad.w,
+            inverse: quad.inv_w,
+            extent: quad.width,
+            linear,
+        },
+        Axis {
+            from: quad.v0,
+            to: quad.v1,
+            size: quad.h,
+            inverse: quad.inv_h,
+            extent: quad.height,
+            linear,
+        },
+    ];
+    let mut shading = target.shading();
+    let [x, y] = axes.map(|axis| {
+        let Some(shading) = shading.as_deref_mut() else {
+            return axis.unit_texel();
+        };
+        let slot = (axis.size as u32 ^ (axis.from.to_bits() >> 20)) as usize % shading.unit_axes.len();
+        match shading.unit_axes[slot] {
+            Some((known, texel)) if known == axis => texel,
+            _ => {
+                let texel = axis.unit_texel();
+                shading.unit_axes[slot] = Some((axis, texel));
+                texel
+            }
+        }
+    });
+    Some((x? + quad.clip.x0 - quad.x, y? + quad.clip.y0 - quad.y))
 }
 
 #[inline]
@@ -5748,6 +6034,28 @@ fn tex_quad_nearest_565_identity<T: RenderTarget, const SWAP_RB: bool>(
         }
         band += count as i32;
     }
+}
+
+/// Draw RGBA8888 texels when the quad draws one texel per pixel.
+fn tex_quad_8888_unit<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    quad: &TexQuad,
+    pixels: &[u8],
+    linear: bool,
+) -> bool {
+    let Some((tx, ty)) = unit_texel(target, quad, linear) else {
+        return false;
+    };
+    let c = quad.clip;
+    let width = quad.width as usize;
+    let count = (c.x1 - c.x0) as usize;
+    let mut from = (ty as usize * width + tx as usize) * 4;
+    for py in c.y0..c.y1 {
+        target.blit_psm8888((py * stride + c.x0) as usize, &pixels[from..from + count * 4], count);
+        from += width * 4;
+    }
+    true
 }
 
 fn tex_quad_nearest_8888_identity<T: RenderTarget>(
@@ -5946,6 +6254,21 @@ fn tex_quad_nearest<T: RenderTarget, F: Fetch>(
     }
 }
 
+/// `c0` and `c1` mixed per channel, `f / 256` of the way, rounded down.
+#[inline(always)]
+fn lerp_texels(c0: u32, c1: u32, f: u32) -> u32 {
+    const LANES: u32 = 0x00ff_00ff;
+    if c0 == c1 {
+        return c0;
+    }
+    let inverse = 256 - f;
+    let rb = (((c0 & LANES) * inverse + (c1 & LANES) * f) >> 8) & LANES;
+    let ga = (((c0 >> 8) & LANES) * inverse + ((c1 >> 8) & LANES) * f) & !LANES;
+    rb | ga
+}
+
+/// Bilinear texels, mixed along the row first. A magnified texel row serves
+/// several pixel rows, so the last two mixed rows are kept.
 fn tex_quad_linear<T: RenderTarget, F: Fetch>(
     target: &mut T,
     stride: i32,
@@ -5958,63 +6281,92 @@ fn tex_quad_linear<T: RenderTarget, F: Fetch>(
     let width = quad.width as usize;
     let twf = quad.width as f32;
     let thf = quad.height as f32;
-    let mut columns = [(0u16, 0u16, 0u16); SPAN];
-    let mut colors = [0u32; SPAN];
+    let mut columns = Scratch::new();
+    let mut colors = Scratch::new();
+    // The mixed rows by the low bit of the texel row, and which rows they are.
+    let mut mixed = [const { Scratch::<u32>::new() }; 2];
     let mut band = c.x0;
     while band < c.x1 {
         let count = ((c.x1 - band) as usize).min(SPAN);
-        let mut all_fx_zero = true;
-        for (index, column) in columns[..count].iter_mut().enumerate() {
+        let columns = columns.fill(count, |index| {
             let u = quad.u(band + index as i32);
             let uf = (u * twf * 256.0) as i32 - 128;
             let x0 = (uf >> 8).clamp(0, tw_max);
-            let fx = (uf & 255) as u16;
-            all_fx_zero &= fx == 0;
-            *column = (x0 as u16, (x0 + 1).min(tw_max) as u16, fx);
-        }
+            (x0 as u16, (x0 + 1).min(tw_max) as u16, (uf & 255) as u16)
+        });
+        let mut held = [-1i32; 2];
         for py in c.y0..c.y1 {
             let v = quad.v(py);
             let vf = (v * thf * 256.0) as i32 - 128;
             let y0 = (vf >> 8).clamp(0, th_max);
             let y1 = (y0 + 1).min(th_max);
-            let fy = (vf & 255) as u32;
-            let row0 = y0 as usize * width;
-            if fy == 0 || y0 == y1 {
-                if all_fx_zero {
-                    for (color, &(x0, _, _)) in colors[..count].iter_mut().zip(&columns[..count]) {
-                        *color = fetch.fetch(row0 + x0 as usize);
-                    }
-                } else {
-                    for (color, &(x0, x1, fx)) in colors[..count].iter_mut().zip(&columns[..count])
-                    {
-                        *color = lerp_horiz(
-                            fetch.fetch(row0 + x0 as usize),
-                            fetch.fetch(row0 + x1 as usize),
-                            fx as u32,
-                        );
-                    }
+            let fy = if y0 == y1 { 0 } else { (vf & 255) as u32 };
+            for y in y0..=if fy == 0 { y0 } else { y1 } {
+                let slot = (y & 1) as usize;
+                if held[slot] != y {
+                    held[slot] = y;
+                    let row = y as usize * width;
+                    mixed[slot].fill(count, |index| {
+                        let (x0, x1, fx) = columns[index];
+                        lerp_texels(
+                            fetch.fetch(row + x0 as usize),
+                            fetch.fetch(row + x1 as usize),
+                            u32::from(fx),
+                        )
+                    });
                 }
+            }
+            let start = (py * stride + band) as usize;
+            // SAFETY: `held` names the rows filled with `count` texels.
+            let top = unsafe { mixed[(y0 & 1) as usize].filled(count) };
+            if fy == 0 && post_mod.is_none() {
+                target.blend_span(start, top);
+                continue;
+            }
+            let colors = if fy == 0 {
+                colors.fill(count, |index| top[index])
             } else {
-                let row1 = y1 as usize * width;
-                for (color, &(x0, x1, fx)) in colors[..count].iter_mut().zip(&columns[..count]) {
-                    let (x0, x1) = (x0 as usize, x1 as usize);
-                    *color = lerp_neighbours(
-                        fetch.fetch(row0 + x0),
-                        fetch.fetch(row0 + x1),
-                        fetch.fetch(row1 + x0),
-                        fetch.fetch(row1 + x1),
-                        fx as u32,
-                        fy,
-                    );
+                // SAFETY: as above; `y1` is `y0 + 1` in the other slot.
+                let bottom = unsafe { mixed[(y1 & 1) as usize].filled(count) };
+                if post_mod.is_none() {
+                    if let Some(pixels) = target.rgb565_span(start, count) {
+                        rgb565::blit_between(pixels, top, bottom, fy);
+                        continue;
+                    }
                 }
-            }
+                colors.fill(count, |index| lerp_texels(top[index], bottom[index], fy))
+            };
             if let Some(modulate) = post_mod {
-                modulate_span(&mut colors[..count], modulate);
+                modulate_span(colors, modulate);
             }
-            target.blend_span((py * stride + band) as usize, &colors[..count]);
+            target.blend_span(start, colors);
         }
         band += count as i32;
     }
+}
+
+/// Blend `alphas` as coverage when the quad draws one texel per pixel.
+fn tex_quad_white_alpha_unit<T: RenderTarget>(
+    sink: &mut CoverageSink<'_, T>,
+    quad: &TexQuad,
+    alphas: &[u8],
+    linear: bool,
+) -> bool {
+    let Some((tx, ty)) = unit_texel(sink.target, quad, linear) else {
+        return false;
+    };
+    let c = quad.clip;
+    let width = quad.width as usize;
+    let first = ty as usize * width + tx as usize;
+    sink.rect(
+        c.x0,
+        c.y0,
+        (c.x1 - c.x0) as usize,
+        (c.y1 - c.y0) as usize,
+        &alphas[first..],
+        width,
+    );
+    true
 }
 
 fn tex_quad_white_alpha_nearest<T: RenderTarget>(
@@ -6022,43 +6374,29 @@ fn tex_quad_white_alpha_nearest<T: RenderTarget>(
     stride: i32,
     quad: &TexQuad,
     alphas: &[u8],
-    [mr, mg, mb, ma]: [u32; 4],
+    color: [u32; 4],
 ) {
     let c = quad.clip;
+    let mut sink = CoverageSink::new(target, stride, c, color);
+    if tex_quad_white_alpha_unit(&mut sink, quad, alphas, false) {
+        return;
+    }
     let (twf, thf) = (quad.width as f32, quad.height as f32);
     let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
     let width = quad.width as usize;
-    let mut columns = [0i32; SPAN];
-    let mut covs = [0u8; SPAN];
+    let mut columns = Scratch::<i32>::new();
+    let mut covs = Scratch::<u8>::new();
     let mut band = c.x0;
     while band < c.x1 {
         let count = ((c.x1 - band) as usize).min(SPAN);
-        for (index, tx) in columns[..count].iter_mut().enumerate() {
-            *tx = ((quad.u(band + index as i32) * twf) as i32).clamp(0, tw_max);
-        }
-        if is_unit_step_i32(&columns[..count]) {
-            let tx0 = columns[0] as usize;
-            for py in c.y0..c.y1 {
-                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
-                let off = ty * width + tx0;
-                target.blend_coverage(
-                    (py * stride + band) as usize,
-                    &alphas[off..off + count],
-                    mr,
-                    mg,
-                    mb,
-                    ma,
-                );
-            }
-        } else {
-            for py in c.y0..c.y1 {
-                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
-                let row = ty * width;
-                for (cov, &tx) in covs[..count].iter_mut().zip(&columns[..count]) {
-                    *cov = alphas[row + tx as usize];
-                }
-                target.blend_coverage((py * stride + band) as usize, &covs[..count], mr, mg, mb, ma);
-            }
+        let columns = columns.fill(count, |index| {
+            ((quad.u(band + index as i32) * twf) as i32).clamp(0, tw_max)
+        });
+        for py in c.y0..c.y1 {
+            let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+            let row = &alphas[ty * width..(ty + 1) * width];
+            let covs = covs.fill(count, |index| row[columns[index] as usize]);
+            sink.rect(band, py, count, 1, covs, count);
         }
         band += count as i32;
     }
@@ -6069,86 +6407,62 @@ fn tex_quad_white_alpha_linear<T: RenderTarget>(
     stride: i32,
     quad: &TexQuad,
     alphas: &[u8],
-    [mr, mg, mb, ma]: [u32; 4],
+    color: [u32; 4],
 ) {
     let c = quad.clip;
+    let mut sink = CoverageSink::new(target, stride, c, color);
+    if tex_quad_white_alpha_unit(&mut sink, quad, alphas, true) {
+        return;
+    }
     let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
     let width = quad.width as usize;
     let twf = quad.width as f32;
     let thf = quad.height as f32;
-    let mut columns = [(0u16, 0u16, 0u16); SPAN];
-    let mut covs = [0u8; SPAN];
+    let mut columns = Scratch::<(u16, u16, u16)>::new();
+    let mut covs = Scratch::<u8>::new();
     let mut band = c.x0;
     while band < c.x1 {
         let count = ((c.x1 - band) as usize).min(SPAN);
-        let mut all_fx_zero = true;
-        let mut unit_x = true;
-        let mut prev_x0 = 0u16;
-        for (index, column) in columns[..count].iter_mut().enumerate() {
+        let columns = columns.fill(count, |index| {
             let u = quad.u(band + index as i32);
             let uf = (u * twf * 256.0) as i32 - 128;
             let x0 = (uf >> 8).clamp(0, tw_max);
-            let fx = (uf & 255) as u16;
-            all_fx_zero &= fx == 0;
-            let x0_u = x0 as u16;
-            if index > 0 && x0_u != prev_x0.wrapping_add(1) {
-                unit_x = false;
-            }
-            prev_x0 = x0_u;
-            *column = (x0_u, (x0 + 1).min(tw_max) as u16, fx);
-        }
+            (x0 as u16, (x0 + 1).min(tw_max) as u16, (uf & 255) as u16)
+        });
         for py in c.y0..c.y1 {
             let v = quad.v(py);
             let vf = (v * thf * 256.0) as i32 - 128;
             let y0 = (vf >> 8).clamp(0, th_max);
             let y1 = (y0 + 1).min(th_max);
             let fy = (vf & 255) as u32;
-            let row0 = y0 as usize * width;
-            if (fy == 0 || y0 == y1) && all_fx_zero && unit_x {
-                // Zero-copy 1:1 white-alpha linear fast path (every density-1
-                // rounded-corner disc and border mask!).
-                let off = row0 + columns[0].0 as usize;
-                target.blend_coverage(
-                    (py * stride + band) as usize,
-                    &alphas[off..off + count],
-                    mr,
-                    mg,
-                    mb,
-                    ma,
-                );
-                continue;
-            }
-            if fy == 0 || y0 == y1 {
-                for (cov, &(x0, x1, fx)) in covs[..count].iter_mut().zip(&columns[..count]) {
-                    let a0 = alphas[row0 + x0 as usize];
-                    let a1 = alphas[row0 + x1 as usize];
-                    *cov = if (a0 | a1) == 0 {
-                        0
-                    } else if a0 == a1 {
+            let row0 = &alphas[y0 as usize * width..][..width];
+            let covs = if fy == 0 || y0 == y1 {
+                covs.fill(count, |index| {
+                    let (x0, x1, fx) = columns[index];
+                    let a0 = row0[x0 as usize];
+                    let a1 = row0[x1 as usize];
+                    if a0 == a1 {
                         a0
                     } else {
                         let fx = fx as u32;
                         (((a0 as u32) * (256 - fx) + (a1 as u32) * fx) >> 8) as u8
-                    };
-                }
+                    }
+                })
             } else {
-                let row1 = y1 as usize * width;
-                for (cov, &(x0, x1, fx)) in covs[..count].iter_mut().zip(&columns[..count]) {
+                let row1 = &alphas[y1 as usize * width..][..width];
+                covs.fill(count, |index| {
+                    let (x0, x1, fx) = columns[index];
                     let (x0, x1) = (x0 as usize, x1 as usize);
-                    let a00 = alphas[row0 + x0];
-                    let a01 = alphas[row0 + x1];
-                    let a10 = alphas[row1 + x0];
-                    let a11 = alphas[row1 + x1];
-                    *cov = if (a00 | a01 | a10 | a11) == 0 {
-                        0
-                    } else if a00 == a01 && a00 == a10 && a00 == a11 {
+                    let (a00, a01) = (row0[x0], row0[x1]);
+                    let (a10, a11) = (row1[x0], row1[x1]);
+                    if a00 == a01 && a00 == a10 && a00 == a11 {
                         a00
                     } else {
                         lerp_alpha_neighbours(a00, a01, a10, a11, fx as u32, fy)
-                    };
-                }
-            }
-            target.blend_coverage((py * stride + band) as usize, &covs[..count], mr, mg, mb, ma);
+                    }
+                })
+            };
+            sink.rect(band, py, count, 1, covs, count);
         }
         band += count as i32;
     }

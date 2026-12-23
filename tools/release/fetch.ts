@@ -7,7 +7,7 @@ import { componentDigest, type ArchiveComponent } from "../targets/toolchain.ts"
 import { currentHost, HOST_IDS } from "../targets/types.ts";
 import { storeLayout, storeLock, storeMissing, storeTree, targetLock } from "../targets/store.ts";
 import { withSharedLock } from "../targets/lock.ts";
-import { verifySdk, type SdkManifest } from "./receipt.ts";
+import { FAST_RASTER, sdkId, verifySdk, type SdkManifest } from "./receipt.ts";
 import { readRuntimeDirectory } from "../repack.ts";
 import { readRuntime } from "../repack/shared/runtime.ts";
 import { readRelease, readRuntimeRelease, releaseVersion, type AnyRuntimeReleaseManifest, type ReleaseAsset } from "./manifest.ts";
@@ -55,12 +55,13 @@ async function withReleaseRuntime<T>(id: string, options: ReleaseFetchOptions,
   if (!asset) throw new Error("release " + manifest.version + " has no runtimes artifact for " + id);
   return withCachedReleaseAsset("runtimes", id, manifest.version, url, asset, options, directory => use(directory, manifest, asset));
 }
-export async function exportReleasedSdk(triple: string, out: string, options: ReleaseFetchOptions = {}): Promise<SdkManifest> {
+export async function exportReleasedSdk(triple: string, out: string, options: ReleaseFetchOptions & { fastRaster?: boolean } = {}): Promise<SdkManifest> {
+  const fastRaster = !!options.fastRaster;
   out = resolve(out);
   if (existsSync(out)) throw new Error("SDK output already exists: " + out);
-  return withReleaseSdk(triple, options, async (directory, revision) => {
+  return withReleaseSdk(sdkId(triple, fastRaster), options, async (directory, revision) => {
     const manifest = verifySdk(directory);
-    if (manifest.build.triple !== triple || manifest.source.revision !== revision || manifest.source.dirty !== false ||
+    if (manifest.build.triple !== triple || manifest.build.features.includes(FAST_RASTER) !== fastRaster || manifest.source.revision !== revision || manifest.source.dirty !== false ||
         manifest.status !== "release" || manifest.hostAbi !== POCKET_BINDING_GENERATION) throw new Error("SDK does not match its release identity");
     mkdirSync(dirname(out), { recursive: true });
     const staging = join(dirname(out), "." + basename(out) + "-" + randomUUID() + ".tmp");

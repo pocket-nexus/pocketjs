@@ -6,6 +6,8 @@
 # Options:
 #   POCKETJS_RUST_FROM_SOURCE (default ON): build programs/hpm/archive via Cargo
 #   POCKETJS_RUST_ARCHIVE: prebuilt libpocket_hpm_runtime.a path (when OFF)
+#   POCKETJS_FAST_RASTER (default OFF): build the archive with the software
+#     rasterizer's POCKET_RASTER_FAST kernels
 #   POCKETJS_QUICKJS_SOURCE: path to QuickJS-NG source dir (auto-resolved from
 #     Cargo's locked rquickjs-sys crate when unset)
 #   POCKETJS_HPM_HEAP_KB (default 16384): shared Rust + QuickJS TLSF heap in SDRAM
@@ -17,6 +19,7 @@ get_filename_component(POCKETJS_REPO_ROOT "${POCKETJS_HPM_DIR}/../.." ABSOLUTE)
 option(POCKETJS_RUST_FROM_SOURCE "Build libpocket_hpm_runtime.a from source via Cargo" ON)
 set(POCKETJS_RUST_TARGET "riscv32imafc-unknown-none-elf" CACHE STRING "Rust target triple for HPM6880")
 set(POCKETJS_RUST_ARCHIVE "" CACHE FILEPATH "Prebuilt libpocket_hpm_runtime.a (when POCKETJS_RUST_FROM_SOURCE=OFF)")
+option(POCKETJS_FAST_RASTER "Build the archive with the POCKET_RASTER_FAST kernels" OFF)
 set(POCKETJS_QUICKJS_SOURCE "" CACHE PATH "Path to QuickJS-NG source directory")
 set(POCKETJS_HPM_HEAP_KB "16384" CACHE STRING "PocketJS shared TLSF heap in KB")
 set(POCKETJS_HPM_GPU_TEX_POOL_KB "6144" CACHE STRING "Non-cacheable GPU texture staging pool in KB")
@@ -49,10 +52,14 @@ if(POCKETJS_RUST_FROM_SOURCE)
     set(POCKETJS_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/pocketjs/cargo-target")
     set(POCKETJS_RAW_ARCHIVE
         "${POCKETJS_CARGO_TARGET_DIR}/${POCKETJS_RUST_TARGET}/release/libpocket_hpm_runtime.a")
+    set(POCKETJS_CARGO_FEATURES)
+    if(POCKETJS_FAST_RASTER)
+        list(APPEND POCKETJS_CARGO_FEATURES --features fast-raster)
+    endif()
 
     add_custom_target(pocketjs_hpm_rust_archive ALL
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/pocketjs"
-        COMMAND "${CARGO_EXECUTABLE}" build --release --locked --no-default-features
+        COMMAND "${CARGO_EXECUTABLE}" build --release --locked --no-default-features ${POCKETJS_CARGO_FEATURES}
             --target "${POCKETJS_RUST_TARGET}"
             --target-dir "${POCKETJS_CARGO_TARGET_DIR}"
             --manifest-path "${POCKETJS_CARGO_MANIFEST}"

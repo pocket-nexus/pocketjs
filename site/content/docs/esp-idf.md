@@ -37,14 +37,21 @@ bun tools/packaging/esp-idf/native.ts --target esp32c6
 ```
 
 The P4 command uses the pinned RISC-V compiler. S3 requires the supplied Xtensa
-compiler. The output is `libpocket_idf_runtime.a` under
-`platforms/esp-idf/pocket_runtime/lib/<target>/`, beside its receipt.
-The archive contains the runtime, software rasterizer and PPA factory. PPA's
+compiler. Each command writes `libpocket_idf_runtime.a` and its receipt to
+`platforms/esp-idf/pocket_runtime/lib/<target>/`, and a second archive to
+`fast-raster/` in that directory.
+Both contain the runtime, software rasterizer and PPA factory. PPA's
 IDF hardware callbacks belong to `pocket_render_esp_ppa`.
 
-`POCKETJS_RUST_FROM_SOURCE=ON` enables source builds during IDF configuration.
+**`POCKETJS_FAST_RASTER=ON` links the second archive.** Its software rasterizer
+has the kernels of `POCKET_RASTER_FAST`, which the firmware selects with
+`pocket_runtime_config.raster_quality`; see
+[Native contract](/docs/native-contract/).
+
+`POCKETJS_RUST_FROM_SOURCE=ON` enables source builds during IDF configuration;
+`POCKETJS_FAST_RASTER` applies to them as well.
 With source builds disabled, `POCKET_RUNTIME_ARCHIVE` selects a prepared
-archive. The receipt identifies compiler, target, source inputs and archive
+archive. The receipt identifies compiler, target, features, source inputs and archive
 hash; release staging checks those fields.
 
 For the generic archive without the PPA factory, `pocket sdk export` obtains

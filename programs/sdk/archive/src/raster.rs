@@ -98,12 +98,29 @@ pub unsafe extern "C" fn pocket_raster_draw_op(
 }
 
 /// Register the software rasterizer as renderer 0 of a new instance, with
-/// the rescale callback boot and the resize entry points call.
+/// the rescale callback boot and the resize entry points call. `quality` is
+/// a `POCKET_RASTER_*` value; `POCKET_RASTER_FAST` needs the `fast-raster`
+/// feature.
 #[cfg(feature = "software-renderer")]
 pub(crate) fn install_software_renderer(
     runtime: &mut pocket_runtime::Runtime,
+    quality: u32,
 ) -> Result<(), pocket_runtime::RuntimeError> {
-    let renderer = pocket_raster::RasterRenderer::new(1)
-        .map_err(|_| pocket_runtime::RuntimeError::InvalidConfiguration)?;
-    runtime.set_software_renderer(renderer, pocket_raster::RasterRenderer::new)
+    use pocket_raster::{RasterQuality, RasterRenderer};
+    use pocket_runtime::RuntimeError::InvalidConfiguration;
+    let quality = match quality {
+        POCKET_RASTER_EXACT => RasterQuality::Exact,
+        #[cfg(feature = "fast-raster")]
+        POCKET_RASTER_FAST => RasterQuality::Fast,
+        #[cfg(not(feature = "fast-raster"))]
+        POCKET_RASTER_FAST => {
+            crate::runtime::log_error("POCKET_RASTER_FAST needs an archive with fast-raster");
+            return Err(InvalidConfiguration);
+        }
+        _ => return Err(InvalidConfiguration),
+    };
+    let create =
+        move |scale| RasterRenderer::new(scale).map(|renderer| renderer.with_quality(quality));
+    let renderer = create(1).map_err(|_| InvalidConfiguration)?;
+    runtime.set_software_renderer(renderer, create)
 }

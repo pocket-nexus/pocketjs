@@ -98,6 +98,26 @@ archive and the program archives do not enable it: no renderer has id 0,
 take ids from 1 in every archive. Rust programs register the rasterizer with
 `Runtime::set_software_renderer` before a display binds renderer 0.
 
+**`pocket_runtime_config.raster_quality` selects how that rasterizer rounds.**
+`POCKET_RASTER_EXACT`, the zero default, rounds every blend, bilinear sample
+and color ramp per channel. `POCKET_RASTER_FAST` changes RGB565 targets of
+whole rows: translucent images and triangles have 33 alpha levels, as have
+translucent rectangles where the background changes from one pixel pair to the
+next; a linear texture is sampled at half texels, and a triangle's color ramp
+changes every second pixel. Text, rounded corners, shadows, opaque images
+without filtering and translucent rectangles over flat areas keep the exact
+pixels. On other targets both values draw the same pixels, and on Xtensa, RV32
+and 32-bit ARM both draw nearest textured triangles with 33 alpha levels.
+`pocket_runtime_create` returns `NULL` for any other value.
+
+**`POCKET_RASTER_FAST` needs an archive built with the `pocket-archive` feature
+`fast-raster`**, which links its kernels. Other archives write the reason to
+`pocket_host_log`, and `pocket_runtime_create` returns `NULL`. A C SDK release
+and the ESP-IDF component have both archives of each target: `pocket sdk export
+--fast-raster` and `POCKETJS_FAST_RASTER=ON` select the second one. Rust
+programs enable the `fast` feature of `pocket-raster` and call
+`RasterRenderer::with_quality`.
+
 `DisplayOutput` owns acquired targets and display transfers. `Renderer`
 consumes the core's DrawList and borrowed resource views. The Rust render
 method takes `&mut FrameInput` because a CPU surface grants exclusive write

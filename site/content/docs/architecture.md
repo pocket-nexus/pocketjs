@@ -174,7 +174,10 @@ honors its byte stride**, including RGB565 slices without word alignment.
 damage rectangle; an empty damage list redraws the whole region.** A
 rectangle that a RECT or GRAD_RECT without transparency covers is replayed
 from the last such operation, without the clear: nothing before it shows. Its scale
-is a constructor parameter. `render_operation` draws one operation
+is a constructor parameter. In builds with the crate's `fast` feature,
+`with_quality(RasterQuality::Fast)` draws translucent colors, filtered images
+and color ramps on RGB565 targets with fewer levels and samples.
+`render_operation` draws one operation
 over the existing pixels, after the caller has completed earlier accelerator
 work and made the target cache visible. Native text and surface composition
 remain separate host responsibilities.

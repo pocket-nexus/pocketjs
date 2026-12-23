@@ -41,6 +41,7 @@ pocketjs_hpm_embed(NAME pocketjs_app FILE "${POCKET_BUNDLE}")
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `POCKETJS_RUST_FROM_SOURCE` | `ON` | Builds `programs/hpm/archive` via `cargo build --release --locked --no-default-features` for `riscv32imafc-unknown-none-elf`. |
+| `POCKETJS_FAST_RASTER` | `OFF` | Adds `--features fast-raster` to that build: the software rasterizer's kernels for `pocket_runtime_config.raster_quality = POCKET_RASTER_FAST`. |
 | `POCKETJS_RUST_ARCHIVE` | empty | Prebuilt `libpocket_hpm_runtime.a` path when `POCKETJS_RUST_FROM_SOURCE=OFF`. |
 | `POCKETJS_QUICKJS_SOURCE` | auto | Path to QuickJS-NG sources; resolved from Cargo's locked `rquickjs-sys` crate when omitted. |
 | `POCKETJS_HPM_HEAP_KB` | `16384` | Shared TLSF heap size in KB. |

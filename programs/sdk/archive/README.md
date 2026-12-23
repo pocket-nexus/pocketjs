@@ -8,8 +8,9 @@ glyph-pages and raster crates. The ABI records, pointer checks and vtable
 adapters are `pocket_drivers::abi`. **Driver registration selects the
 backend.** Profile IDs, targets and devices are not Cargo features.
 
-The SDK builds this crate with **default features disabled** and the
-`software-renderer` feature, and contains no GLES driver. A C program supplies
+The SDK builds this crate with **default features disabled** and two feature
+sets, `physics` with `software-renderer`, and the same with `fast-raster`. It
+contains no GLES driver. A C program supplies
 the six `pocket_host_*` functions; the no_std build defines the global
 allocator over them, the panic handler and `rust_eh_personality`. The `std` feature defines the six hooks over the
 standard library instead; it is the Rust crate's default. `external-runtime`
@@ -21,10 +22,17 @@ them, and keeps the symbols.
 `pocket_raster::RasterRenderer` and the callback that rebuilds it at the
 integer scale boot and the resize entry points select, before the C caller
 registers drivers; `pocket_raster_draw_op` forwards to `pocket_raster::abi`.
-Without the feature the crate does not depend on `pocket-raster`, renderer 0
+`pocket_runtime_config.raster_quality` picks the renderer's `RasterQuality`:
+`POCKET_RASTER_EXACT` (0) or `POCKET_RASTER_FAST`.
+Without the `software-renderer` feature the crate does not depend on `pocket-raster`, renderer 0
 stays empty, and `pocket_raster_draw_op` returns `POCKET_STATUS_UNSUPPORTED`
 without writing the surface. The SDK export, the host contract runners, and
 the ESP-IDF and SiFli archives enable it; the native program does not.
+
+**`fast-raster` links the kernels that draw `POCKET_RASTER_FAST`.** Without it
+`pocket_runtime_create` writes the reason to `pocket_host_log` and returns
+`NULL` for that quality. The platform archives forward the feature under the
+same name.
 
 **The `physics` feature installs `pocket-physics` in every runtime
 `pocket_runtime_create` returns.** A package that requests `ui.physics` is

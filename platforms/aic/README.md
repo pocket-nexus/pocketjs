@@ -40,4 +40,6 @@ POCKETJS_QUICKJS_SOURCE="$QJS_SRC" bun tools/pocket.ts compile --config pocket.h
 POCKETJS_ENABLE=1 POCKET_PROFILE_EXPORT_DIR=$PWD/build/profile POCKET_BUNDLE=$PWD/build/app.pkb scons -j16
 ```
 
+`CONFIG_POCKETJS_FAST_RASTER=y` builds the archive with `--features fast-raster`, the software rasterizer's kernels for `pocket_runtime_config.raster_quality = POCKET_RASTER_FAST`.
+
 `tools/prepare_archive.py` strips soft-float `compiler-rt` C objects from `libpocket_aic_runtime.a` so the archive links against ArtInChip's `e907f` (`rv32imafc` / `ilp32f`) Xuantie GCC toolchain without floating-point ABI conflicts. `SConscript` compiles QuickJS-NG 0.16.2 with `-O2 -DNDEBUG -fno-strict-aliasing -funsigned-char` and exports `PocketjsEmbed(name, path)` to link a `.pkb` file into `.rodata` at 64-byte alignment as `pocketjs_<name>_data` and `pocketjs_<name>_size`.

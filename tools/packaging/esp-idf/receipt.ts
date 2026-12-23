@@ -9,6 +9,14 @@ export const NATIVE_COMPONENTS = [
   { component: "pocket_runtime", crate: "runtime", archive: "libpocket_idf_runtime.a" },
 ] as const;
 export type NativeComponent = typeof NATIVE_COMPONENTS[number];
+/** The archives of one target: the directory below lib/<target> and the
+ *  program's features. POCKETJS_FAST_RASTER links the second one, which has
+ *  the kernels of POCKET_RASTER_FAST. */
+export const NATIVE_SETS = [
+  { directory: "", features: [] },
+  { directory: "fast-raster", features: ["fast-raster"] },
+] as const;
+export type NativeSet = typeof NATIVE_SETS[number];
 export const RUST_TARGETS = { esp32p4: "riscv32imafc-unknown-none-elf", esp32s3: "xtensa-esp32s3-none-elf", esp32c3: "riscv32imc-unknown-none-elf", esp32c6: "riscv32imac-unknown-none-elf" } as const;
 export type IdfTarget = keyof typeof RUST_TARGETS;
 export const NATIVE_POLICY = { profile: "release", defaultFeatures: false, locked: true,
@@ -17,10 +25,11 @@ codegenUnits: 16, lto: false, optLevel: 3, panic: "abort", preparationVersion: 1
 export const sha256 = (bytes: Uint8Array | string): string => createHash("sha256").update(bytes).digest("hex");
 
 export interface NativeReceipt {
-  schemaVersion: 2;
+  schemaVersion: 3;
   component: string;
   target: IdfTarget;
   rustTarget: string;
+  features: readonly string[];
   compiler: string;
   archiver: { version: string; executableSha256: string } | null;
   sourceSha256: string;
@@ -76,12 +85,13 @@ export function verifyNativeCompiler(root: string, target: IdfTarget, compiler: 
   }
 }
 
-export async function verifyNativeReceipt(root: string, spec: NativeComponent, target: IdfTarget,
-                                         directory = join(root, "platforms/esp-idf", spec.component, "lib", target)): Promise<NativeReceipt> {
+export async function verifyNativeReceipt(root: string, spec: NativeComponent, target: IdfTarget, set: NativeSet,
+                                         directory = join(root, "platforms/esp-idf", spec.component, "lib", target, set.directory)): Promise<NativeReceipt> {
   const receipt = JSON.parse(readFileSync(join(directory, "build-receipt.json"), "utf8")) as NativeReceipt;
-  if (receipt.schemaVersion !== 2 || receipt.component !== spec.component || receipt.target !== target ||
-      receipt.rustTarget !== RUST_TARGETS[target] || JSON.stringify(receipt.policy) !== JSON.stringify(NATIVE_POLICY)) {
-    throw new Error(`native receipt target/component/build policy mismatch: ${spec.component}/${target}`);
+  if (receipt.schemaVersion !== 3 || receipt.component !== spec.component || receipt.target !== target ||
+      receipt.rustTarget !== RUST_TARGETS[target] || JSON.stringify(receipt.features) !== JSON.stringify(set.features) ||
+      JSON.stringify(receipt.policy) !== JSON.stringify(NATIVE_POLICY)) {
+    throw new Error(`native receipt target/component/feature/build policy mismatch: ${spec.component}/${target}`);
   }
   verifyNativeCompiler(root, target, receipt.compiler);
   if (target === "esp32p4" && (!receipt.archiver || typeof receipt.archiver.version !== "string" ||
@@ -101,8 +111,8 @@ export async function verifyNativeReceipt(root: string, spec: NativeComponent, t
 
 if (import.meta.main) {
   const root = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
-  for (const spec of NATIVE_COMPONENTS) for (const target of Object.keys(RUST_TARGETS) as IdfTarget[]) {
-    await verifyNativeReceipt(root, spec, target);
-    console.log(`verified ${spec.component}/${target}`);
+  for (const spec of NATIVE_COMPONENTS) for (const target of Object.keys(RUST_TARGETS) as IdfTarget[]) for (const set of NATIVE_SETS) {
+    await verifyNativeReceipt(root, spec, target, set);
+    console.log(`verified ${join(spec.component, target, set.directory)}`);
   }
 }

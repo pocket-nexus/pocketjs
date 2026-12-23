@@ -15,7 +15,7 @@ afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive
 const revision = "b".repeat(40);
 function fixture() {
   const directory = mkdtempSync(join(base, "artifacts-")); scratch.push(directory);
-  for (const { triple } of SDK_MATRIX) mkdirSync(join(directory, "sdks", "pocket-sdk-" + triple), { recursive: true });
+  for (const { id } of SDK_MATRIX) mkdirSync(join(directory, "sdks", "pocket-sdk-" + id), { recursive: true });
   for (const { profile } of RUNTIME_MATRIX) {
     const build = join(directory, "runtimes", "pocket-runtime-" + profile);
     mkdirSync(join(build, "runtime"), { recursive: true });
@@ -34,10 +34,10 @@ const collect = (directory: string) => collectReleaseInputs(directory, root, "0.
 
 test("release collection relocates all generic runtime artifacts and requires the complete SDK matrix", () => {
   const directory = fixture(), inputs = collect(directory);
-  expect(Object.keys(inputs.sdks)).toEqual(SDK_MATRIX.map(row => row.triple));
+  expect(Object.keys(inputs.sdks)).toEqual(SDK_MATRIX.map(row => row.id));
   expect(Object.keys(inputs.runtimes)).toEqual(RUNTIME_MATRIX.map(row => row.profile));
   for (const path of Object.values(inputs.runtimes)) expect(path.startsWith(directory + "/runtimes/")).toBe(true);
-  rmSync(inputs.sdks[SDK_MATRIX[0]!.triple]!, { recursive: true });
+  rmSync(inputs.sdks[SDK_MATRIX[0]!.id]!, { recursive: true });
   expect(() => collect(directory)).toThrow();
 });
 

@@ -1065,7 +1065,8 @@ impl FrameGuard<'_> {
             resources,
             display.acquired_damage.as_ref().unwrap(),
             target,
-        );
+        )
+        .in_frame(self.coordinator.frame);
         let deferred = renderer.descriptor.synchronization() == Synchronization::Deferred;
         // A Deferred submission outlives this call: it borrows texture storage
         // only when the caller keeps that storage until retirement.

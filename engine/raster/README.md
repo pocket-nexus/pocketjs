@@ -38,6 +38,12 @@ The `incremental` functions plan damage with a `pocket_render::damage::DamageTra
 rasterize only the planned regions, and commit the tracker; keep one tracker per
 persistent framebuffer.
 
+**The `fast` feature adds `RasterQuality::Fast`**, off by default. A renderer
+made with `RasterRenderer::new(scale)?.with_quality(RasterQuality::Fast)` draws
+translucent colors, filtered images and triangle color ramps on RGB565 surfaces
+with 33 alpha levels, half-texel samples and one ramp color per pixel pair.
+Without the feature the binary holds the exact kernels only.
+
 Use matching PocketJS crate releases and compiler contracts. Bundle
 format, binding generation, and DrawList version are checked at their respective
 boundaries; a Cargo version alone does not replace those checks.

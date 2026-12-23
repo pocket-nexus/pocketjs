@@ -64,7 +64,10 @@ depends on the Rust archive even though it is passed through `LINKFLAGS_POST`.
 With `POCKETJS_RUST_FROM_SOURCE=y` the SConscript runs `cargo build --release
 --locked --no-default-features --target thumbv8m.main-none-eabihf` on
 `programs/sifli/archive` from the checkout root, so rustup selects the
-toolchain in `rust-toolchain.toml`; the target must be installed. Without it,
+toolchain in `rust-toolchain.toml`; the target must be installed.
+`POCKETJS_FAST_RASTER=y` adds `--features fast-raster`, the software
+rasterizer's kernels for `pocket_runtime_config.raster_quality =
+POCKET_RASTER_FAST`. Without `POCKETJS_RUST_FROM_SOURCE`,
 `POCKET_RUNTIME_ARCHIVE` names a prebuilt `libpocket_sifli_runtime.a`. **Every
 SF32LB5x HCPU is a Cortex-M33 with FPU; one target serves 52x through 58x.**
 
