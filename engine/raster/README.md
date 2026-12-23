@@ -48,6 +48,35 @@ Use matching PocketJS crate releases and compiler contracts. Bundle
 format, binding generation, and DrawList version are checked at their respective
 boundaries; a Cargo version alone does not replace those checks.
 
+## ARMv7-A NEON
+
+The optional `armv7a-neon` feature accelerates pixel fills, blending,
+modulation, RGB565 conversion/blending, RGBA8 quad and linear triangle sampling,
+and exact-magic Gouraud spans on little-endian ARMv7-A targets. It requires no
+OS services, C library, or external assembler. The default build uses the
+portable loops.
+
+```toml
+[dependencies]
+pocket-raster = { workspace = true, features = ["armv7a-neon"] }
+```
+
+**The target must also enable NEON.** `thumbv7neon-*` targets include it. For
+other little-endian ARMv7-A targets, pass `-C target-feature=+neon` if rustc
+does not expose `neon` in its target configuration.
+
+```sh
+rustup target add armv7a-none-eabihf
+RUSTFLAGS='-C target-feature=+neon' cargo build --release -p pocket-raster \
+    --features armv7a-neon --target armv7a-none-eabihf
+```
+
+**CPU selection happens at build time.** Deploy a NEON build only to systems
+that enable NEON and preserve SIMD state across context switches.
+
+For QEMU verification, hardware threshold timing, and backend conventions, see
+[`docs/RASTER_SIMD.md`](https://github.com/pocket-nexus/pocketjs/blob/main/docs/RASTER_SIMD.md).
+
 ## Documentation and license
 
 - [API reference](https://docs.rs/pocket-raster)

@@ -1,7 +1,8 @@
 /** Reviewed feature surface; never derive expectations from Cargo metadata. */
 export const FEATURE_CONTRACTS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   "pocket-spec": {}, "pocket-drivers": {}, "pocket-package": {},
-  "pocket-runtime": {}, "pocket-present": {}, "pocket-raster": { default: [], fast: [] }, "pocket-driver-kit": {},
+  "pocket-runtime": {}, "pocket-present": {},
+  "pocket-raster": { default: [], fast: [], "armv7a-neon": [] }, "pocket-driver-kit": {},
   "pocket-profile-build": {},
   "pocket-render": {}, "pocket-draw-ops": {}, "pocket-glyph-pages": {}, "pocket-tex-cache": {},
   "pocket-media": {},

@@ -19,6 +19,9 @@ The declared parameters are:
 - `pocket-raster/fast` and `pocket-archive/fast-raster`: link the software
   rasterizer's `RasterQuality::Fast` kernels. The program selects the quality
   at run time.
+- `pocket-raster/armv7a-neon`: enable NEON acceleration on little-endian
+  ARMv7-A targets built with NEON support. Other targets keep the portable
+  rasterizer. This feature adds no dependencies.
 - `counters` and `model-trace`: diagnostic counters and model tracing.
 - `critical-section`: portable atomics use the embedding critical-section
   implementation on targets without the required atomics.
