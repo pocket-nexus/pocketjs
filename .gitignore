@@ -37,3 +37,6 @@ programs/ios-simulator/shell/platforms/
 programs/ios-simulator/shell/hooks/
 programs/ios-simulator/shell/src/assets/pocket/
 programs/ios-simulator/shell/package-lock.json
+
+# wrangler dev and deploy keep their local state here
+.wrangler/
