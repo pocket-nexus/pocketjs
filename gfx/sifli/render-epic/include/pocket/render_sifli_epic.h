@@ -34,16 +34,23 @@ extern "C" {
 #define POCKET_EPIC_BLIT_ROTATE (1u << 9)
 /* Four-point blits of solid colors; needs POCKET_EPIC_BLIT_QUAD. */
 #define POCKET_EPIC_BLIT_QUAD_SOLID (1u << 10)
+/* GRADIENT draws the part of dst inside `clip`, dst reaches past the target
+ * and coordinate_limit, and the alpha of the corners blends. */
+#define POCKET_EPIC_GRADIENT_CLIP (1u << 11)
+/* BLEND_IMAGE. */
+#define POCKET_EPIC_BLEND_IMAGE (1u << 12)
+/* BLIT's dst reaches past the target and coordinate_limit. */
+#define POCKET_EPIC_BLIT_OFFSCREEN (1u << 13)
 
 typedef struct {
   size_t struct_size;
   uint32_t flags;
   /* Largest extent per axis one transaction addresses. */
   uint32_t coordinate_limit;
-  /* Bytes of each of the two A8 planes; RGB565 pixels of each of the two
-   * fallback tiles. */
+  /* Bytes of each of the two scratch planes; RGB565 pixels of each of the
+   * two fallback tiles. */
   size_t mask_bytes, tile_pixels;
-  /* Physical pixels below which an operation stays on the CPU. */
+  /* Physical pixels below which an operation joins a CPU batch next to it. */
   uint32_t min_fill, min_gradient, min_blend, min_blit;
 } pocket_epic_caps;
 
@@ -57,10 +64,16 @@ typedef struct {
 #define POCKET_EPIC_OP_TILE_IN 8u
 #define POCKET_EPIC_OP_FENCE 9u
 #define POCKET_EPIC_OP_BLIT_ROTATE 10u
+#define POCKET_EPIC_OP_BLEND_IMAGE 11u
 
 #define POCKET_EPIC_MIRROR_X (1u << 0)
 #define POCKET_EPIC_MIRROR_Y (1u << 1)
 #define POCKET_EPIC_LINEAR (1u << 2)
+/* Every target pixel the command can write holds the RGB565 value in the
+ * upper half of `flags`, or a later command of the frame covers it. Blending
+ * over that color instead of the target gives the same finished frame. */
+#define POCKET_EPIC_UNDER (1u << 3)
+#define POCKET_EPIC_UNDER_SHIFT 16u
 
 #define POCKET_EPIC_SOURCE_TEXTURE 1u
 #define POCKET_EPIC_SOURCE_SOLID 2u
@@ -76,9 +89,12 @@ typedef struct {
 /* Colors are ABGR words as the DrawList stores them. FILL and FILL_ALPHA
  * write `color` over dst; BLEND_A8 blends `color` through the A8 window that
  * starts at byte `mask_offset` of plane `mask`, rows `mask_stride` bytes
- * apart, its alpha byte scaling every coverage byte; GRADIENT interpolates
- * `corners` (top left, top right, bottom left, bottom right) over dst. BLIT
- * scales src texels onto dst and writes only inside `clip`; BLIT_QUAD maps
+ * apart, its alpha byte scaling every coverage byte; BLEND_IMAGE blends B, G,
+ * R, A pixels with straight alpha from the same kind of window, offset and
+ * stride multiples of four; GRADIENT interpolates `corners` (top left, top
+ * right, bottom left, bottom right) over dst and writes only inside `clip`.
+ * BLIT scales src texels onto dst and writes only inside `clip`. The x and y
+ * of a dst that begins outside the target are two's complement. BLIT_QUAD maps
  * the edges of src onto `quad` (top left, bottom left, bottom right, top
  * right) inside `clip`; the alpha byte of `color` scales both, and its RGB
  * multiplies the texels when the capabilities include
@@ -102,11 +118,13 @@ typedef struct {
 #define POCKET_EPIC_TEXTURE_NATIVE 0u
 #define POCKET_EPIC_TEXTURE_PORTABLE 1u
 /* Native formats, EPIC channel order. L8 carries a 1024-byte BGRA palette.
- * RGB565 and RGB888 are opaque. */
+ * RGB565 and RGB888 are opaque. EZIP is a compressed stream whose header names
+ * its size and color type; BLIT draws it without POCKET_EPIC_MIRROR_Y. */
 #define POCKET_EPIC_RGB565 0u
 #define POCKET_EPIC_BGRA8888 1u
 #define POCKET_EPIC_L8 2u
 #define POCKET_EPIC_RGB888 3u
+#define POCKET_EPIC_EZIP 4u
 
 /* Portable textures keep the PocketJS `POCKET_TEX_FORMAT_*` code in `format`;
  * `POCKET_TEX_FORMAT_INDEXED8` carries a 1024-byte RGBA palette. Registration cleans the storage from the CPU
@@ -126,8 +144,8 @@ typedef struct {
  * binds the framebuffer a display named with its device handle and checks
  * its size. Submitted commands may stay in flight after submit returns;
  * fence, begin and end return after they completed, and end releases the
- * target. mask and tile return CPU-writable SRAM; the renderer
- * fences before rewriting storage a submitted command reads.
+ * target. mask and tile return CPU-writable SRAM; the renderer writes bytes of
+ * it that no command in flight reads.
  * register_texture returns UNSUPPORTED for a layout or alignment the engines
  * cannot read, and the renderer draws that texture on the CPU. */
 typedef struct {
@@ -145,6 +163,9 @@ typedef struct {
   /* Read-only preflight for BLIT_ROTATE. OK means this exact command can
    * run; UNSUPPORTED means the renderer must replay it on the CPU. */
   int32_t (*can_blit_rotate)(void *, const pocket_epic_cmd *);
+  /* Return when the first `commands` commands submitted since begin have
+   * completed. Later ones may stay in flight. NULL: the renderer fences. */
+  int32_t (*wait)(void *, uint32_t commands);
 } pocket_epic_ops;
 
 typedef struct {
@@ -156,13 +177,17 @@ typedef struct {
    * digest; the storage outlives the renderer. */
   const uint8_t *native_textures;
   size_t native_texture_bytes;
-  /* Textures registered with the executor at once. */
+  /* Textures the renderer keeps registered. The executor needs room for one
+   * more: a new texture is registered before the evicted one is released. */
   uint32_t max_textures;
 } pocket_epic_config;
 
 typedef struct pocket_render_sifli_epic pocket_render_sifli_epic;
 /* Config/ops are copied. The ops context must outlive this renderer. Call
- * destroy only after runtime destruction/unregistration. */
+ * destroy only after runtime destruction/unregistration. A renderer serves one
+ * runtime: its texture and glyph caches know images and fonts by that
+ * runtime's handles and revisions. Create another one, with the same ops, for
+ * a runtime that takes its place. */
 pocket_render_sifli_epic *pocket_render_sifli_epic_create(const pocket_epic_config *,
                                                           const pocket_epic_ops *);
 const pocket_renderer_v1 *pocket_render_sifli_epic_vtable(void);

@@ -1,16 +1,25 @@
 //! The `.epic` native texture table baked by `tools/build/sifli/epic.ts`.
 //!
-//! Little-endian. A 16-byte header (magic `EPIC`, version 1, entry count,
+//! Little-endian. A 16-byte header (magic `EPIC`, version 2, entry count,
 //! total length, reserved) precedes 32-byte entries sorted by source digest:
 //! u64 source, u32 payload offset (a multiple of 64), u32 payload length,
-//! u16 width, u16 height, u8 [`NativeFormat`], u8 IMG flags, 10 reserved
-//! bytes. An L8 payload starts with its 1024-byte BGRA palette.
+//! u16 width, u16 height, u8 [`NativeFormat`], u8 flags (1: every texel of
+//! the portable texture is opaque), u16 strips, 8 reserved bytes. An L8
+//! payload starts with its 1024-byte BGRA palette. An EZIP payload is one
+//! stream: its big-endian header repeats the length (u32 at 0) and the size
+//! (u16 at 8 and 10).
+//!
+//! The payload shows the texture cut into `strips` pieces of equal width that
+//! lie one below the other, the left one first. Width and height are those of
+//! the payload. EZIP decodes full rows, so a frame of a sprite atlas costs
+//! less in a narrow image.
 //!
 //! The source digest is FNV-1a 64 over the portable texture as the core
-//! holds it: width and height as u16, the `tex_format` code as u8, the `INDEXED8`
-//! palette, then the decoded pixels. Package textures carry no names on this
-//! side of the runtime, so the digest is what pairs a native copy with the
-//! texture it replaces.
+//! holds it, a little-endian u32 in place of each byte: width and height in
+//! one word, the `tex_format` code, the `INDEXED8` palette, then the decoded
+//! pixels, padded with zeros to a whole word. Package textures carry no names
+//! on this side of the runtime, so the digest is what pairs a native copy
+//! with the texture it replaces.
 
 use pocket_drivers::TexView;
 use pocket_spec as spec;
@@ -18,11 +27,14 @@ use pocket_spec as spec;
 use crate::executor::NativeFormat;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"EPIC");
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 const HEADER_BYTES: usize = 16;
 const ENTRY_BYTES: usize = 32;
 const PAYLOAD_ALIGN: usize = 64;
 const PALETTE_BYTES: usize = 1024;
+const FLAG_OPAQUE: u8 = 1;
+/// The fixed part of a stream's header and the offset of one block.
+const EZIP_HEADER_BYTES: usize = 24;
 
 /// One native copy from the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +42,10 @@ pub struct NativeTexture<'a> {
     pub format: NativeFormat,
     pub width: u32,
     pub height: u32,
-    pub flags: u8,
+    /// Pieces of the portable texture, one below the other in this copy.
+    pub strips: u32,
+    /// Every texel of the portable texture is opaque.
+    pub opaque: bool,
     pub pixels: &'a [u8],
     pub palette: Option<&'a [u8]>,
 }
@@ -105,40 +120,56 @@ impl<'a> NativeTable<'a> {
         let length = u32_at(self.bytes, at + 12) as usize;
         let width = u16_at(self.bytes, at + 16) as u32;
         let height = u16_at(self.bytes, at + 18) as u32;
+        let strips = u16_at(self.bytes, at + 22) as u32;
         let format = match self.bytes[at + 20] {
             0 => NativeFormat::Rgb565,
             1 => NativeFormat::Bgra8888,
             2 => NativeFormat::L8,
             3 => NativeFormat::Rgb888,
+            4 => NativeFormat::Ezip,
             _ => return None,
         };
         let payload = self.bytes.get(offset..offset.checked_add(length)?)?;
         let texels = (width as usize).checked_mul(height as usize)?;
-        if width == 0 || height == 0 || !offset.is_multiple_of(PAYLOAD_ALIGN) {
+        if width == 0
+            || height == 0
+            || strips == 0
+            || !height.is_multiple_of(strips)
+            || !offset.is_multiple_of(PAYLOAD_ALIGN)
+        {
             return None;
         }
         let (palette, pixels) = match format {
-            NativeFormat::Rgb565 => (None, payload),
-            NativeFormat::Bgra8888 | NativeFormat::Rgb888 => (None, payload),
             NativeFormat::L8 => {
                 let (palette, pixels) = payload.split_at_checked(PALETTE_BYTES)?;
                 (Some(palette), pixels)
             }
+            _ => (None, payload),
         };
         let bytes_per_texel = match format {
             NativeFormat::Rgb565 => 2,
             NativeFormat::Bgra8888 => 4,
             NativeFormat::Rgb888 => 3,
             NativeFormat::L8 => 1,
+            NativeFormat::Ezip => 0,
         };
-        if pixels.len() != texels.checked_mul(bytes_per_texel)? {
+        let complete = if format == NativeFormat::Ezip {
+            pixels.len() >= EZIP_HEADER_BYTES
+                && pixels[..4] == (length as u32).to_be_bytes()
+                && pixels[8..10] == (width as u16).to_be_bytes()
+                && pixels[10..12] == (height as u16).to_be_bytes()
+        } else {
+            pixels.len() == texels.checked_mul(bytes_per_texel)?
+        };
+        if !complete {
             return None;
         }
         Some(NativeTexture {
             format,
             width,
             height,
-            flags: self.bytes[at + 21],
+            strips,
+            opaque: self.bytes[at + 21] & FLAG_OPAQUE != 0,
             pixels,
             palette,
         })
@@ -158,9 +189,8 @@ pub fn source_digest(view: &TexView<'_>) -> Option<u64> {
         .checked_mul(view.h as usize)?
         .checked_mul(bytes_per_texel)?;
     let mut hash = Fnv::new();
-    hash.write(&(view.w as u16).to_le_bytes());
-    hash.write(&(view.h as u16).to_le_bytes());
-    hash.write(&[view.format as u8]);
+    hash.word(view.w | view.h << 16);
+    hash.word(view.format);
     if view.format == spec::tex_format::INDEXED8 {
         hash.write(view.palette?.get(..PALETTE_BYTES)?);
     }
@@ -174,9 +204,18 @@ impl Fnv {
     const fn new() -> Self {
         Self(0xcbf2_9ce4_8422_2325)
     }
+    fn word(&mut self, word: u32) {
+        self.0 = (self.0 ^ word as u64).wrapping_mul(0x0100_0000_01b3);
+    }
     fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.0 = (self.0 ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+        let (words, rest) = bytes.as_chunks::<4>();
+        for word in words {
+            self.word(u32::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            let mut last = [0; 4];
+            last[..rest.len()].copy_from_slice(rest);
+            self.word(u32::from_le_bytes(last));
         }
     }
     const fn finish(&self) -> u64 {

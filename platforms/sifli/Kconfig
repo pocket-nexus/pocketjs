@@ -42,6 +42,17 @@ config POCKETJS_FAST_RASTER
       color ramp steps on RGB565 targets. Without it
       pocket_runtime_create returns NULL for that value.
 
+config POCKETJS_SRAM_CODE
+    bool "Draw list code in SRAM"
+    depends on !SOC_SF32LB58X && !(SOC_SF32LB56X && PM_STANDBY_ENABLE)
+    default n
+    help
+      The functions of the core, the damage tracker and the runtime that run
+      for every node or operation of a frame, 55 KB, are copied from flash to
+      SRAM at startup. A gallery of 480x480 pixels on SF32LB57x takes 14 %
+      less time per frame than with this code in flash. The SRAM heap, which
+      also holds every thread's stack, shrinks by the same size.
+
 config POCKETJS_DISPLAY
     bool "Framebuffer ring over the RT-Thread LCD device"
     default y
@@ -93,34 +104,61 @@ menuconfig POCKETJS_EPIC
 if POCKETJS_EPIC
 
 config POCKETJS_EPIC_QUEUE
-    bool "Queue EPIC commands for a thread"
+    bool "Thread for callbacks behind EPIC drawings"
     default y if SOC_SF32LB57X
     default n
     help
-      A thread starts each command when the previous one completes, so the
-      guest and the renderer run while EPIC draws. Without it submit blocks
-      until the engine takes the command.
+      A thread runs the callbacks of pocket_sifli_epic_after when the
+      drawings submitted before them have completed. The display uses it to
+      start an LCD transfer behind the frame's rendering while the runtime
+      goes on. EPIC's interrupt starts the drawings with or without it, so
+      the guest and the renderer run while EPIC draws.
+
+config POCKETJS_EPIC_SRAM_CODE
+    bool "Renderer code in SRAM"
+    depends on !SOC_SF32LB58X && !(SOC_SF32LB56X && PM_STANDBY_ENABLE)
+    default y if SOC_SF32LB52X || SOC_SF32LB57X
+    default n
+    help
+      The functions of the renderer and the executor that run for every
+      operation of a frame, 79 KB, are copied from flash to SRAM at startup.
+      The CPU's share of a frame takes 32 % less time on SF32LB52x and 37 %
+      less on SF32LB57x than from flash.
 
 config POCKETJS_EPIC_MASK_TILE_KB
     int "A8 plane per slot (KB, two slots in SRAM)"
-    default 64
+    default 16
     range 4 512
 
 config POCKETJS_EPIC_CPU_TILE_KB
     int "RGB565 fallback tile per slot (KB, two slots in SRAM)"
-    default 64
+    default 16
     range 4 512
 
 config POCKETJS_EPIC_SRAM_TEXTURES
-    int "SRAM for textures of projected images (units of 64 KB)"
-    depends on SOC_SF32LB57X
-    default 2
-    range 1 8
+    int "SRAM for textures of turned and projected images (units of 64 KB)"
+    depends on SOC_SF32LB52X || SOC_SF32LB57X
+    default 2 if SOC_SF32LB57X
+    default 1
+    range 1 8 if SOC_SF32LB57X
+    range 0 8
     help
-      EPIC samples a projected image from SRAM two to ten times faster than
-      from PSRAM or flash, and draws a palette image only from a copy here.
-      A copy takes 16, 32 or 64 KB. When the projected images on screen need
-      more than this, every frame copies.
+      EPIC reads the texture of a turned or projected image 5 to 20 times
+      faster from SRAM than from PSRAM or flash. The engine copies such a
+      texture here once, up to 64 KB of it. Turned and projected images with a
+      palette on SF32LB57x, and those stored as EZIP on both chips, are drawn
+      from a copy only. A copy takes 16, 32 or 64 KB. When the turned images on
+      screen need more than this, every frame copies. 0 leaves out the copies
+      on SF32LB52x: turned EZIP images are then drawn by the CPU.
+
+config POCKETJS_EPIC_EZIP
+    bool "EZIP images"
+    default y
+    help
+      Draws the EZIP streams of the .epic table through the chip's decoder.
+      Owns the decoder and EZIP_IRQHandler: nothing else in the program may
+      start the SDK's EZIP HAL. Without it the CPU draws the images that the
+      table stores as streams.
 
 config POCKETJS_EPIC_BGR565
     bool "Stage BGR565 textures for EPIC blits"
@@ -137,7 +175,7 @@ config POCKETJS_EPIC_MAX_TEXTURES
     range 1 256
 
 config POCKETJS_EPIC_MIN_PIXELS
-    int "Smallest rectangle (physical pixels) worth a hardware transaction"
+    int "Physical pixels below which an operation joins a CPU batch next to it"
     default 64
     range 1 1048576
 

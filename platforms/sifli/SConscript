@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import rtconfig
 from building import *
 
 cwd = GetCurrentDir()
@@ -18,11 +19,88 @@ root = os.path.abspath(os.path.join(cwd, '..', '..'))
 env = GetCurrentEnv()
 RUST_TARGET = 'thumbv8m.main-none-eabihf'
 ARCHIVE = 'libpocket_sifli_runtime.a'
+# Rust code that two options place in SRAM. The renderer's modules take the library code
+# compiled for them along; the other paths name functions, or types with their functions.
+RENDERER_MODULES = ['pocket_render_sifli_epic::' + name for name in (
+    'ops', 'cabi', 'emit', 'geom', 'mask', 'plan', 'cover', 'image', 'ground', 'coverage',
+    'resources')]
+RENDERER_CODE = [
+    'pocket_drivers::abi::resources',
+    'pocket_render::DrawOps',
+    'pocket_render::tex_cache::TextureCache::retain',
+    'pocket_render_sifli_epic::quad::texture_source_rect',
+    'pocket_render_sifli_epic::renderer::EpicRenderer::render_parts',
+]
+DRAW_LIST_CODE = [
+    'pocket_render::damage::DamagePlan::add',
+    'pocket_render::damage::DamagePlan::with_policy',
+    'pocket_render::damage::DamageTracker::commit',
+    'pocket_render::damage::DamageTracker::prepare',
+    'pocket_render::damage::op_bounds',
+    'pocket_render::damage::replace_from',
+    'pocket_render::damage::same_words',
+    'pocket_render::word_len',
+    'pocket_runtime::Runtime::present',
+    'pocket_runtime::coordinator::Coordinator::present_inner',
+    'pocketjs_core::Ui::RenderResources',
+    'pocketjs_core::Ui::draw',
+    'pocketjs_core::anim::interp',
+    'pocketjs_core::draw::Walker::emit_box',
+    'pocketjs_core::draw::Walker::emit_corner_quad',
+    'pocketjs_core::draw::Walker::emit_tex_quad',
+    'pocketjs_core::draw::Walker::emit_text',
+    'pocketjs_core::draw::Walker::paint_node',
+    'pocketjs_core::draw::build_root',
+    'pocketjs_core::draw::collect_run_of',
+    'pocketjs_core::draw::local_affine',
+    'pocketjs_core::draw::wh_word',
+    'pocketjs_core::draw::world_aabb_of',
+    'pocketjs_core::style::Resolved::apply',
+    'pocketjs_core::style::last_entry',
+    'pocketjs_core::style::resolve_layers',
+]
+
+
+def _module(path):
+    """A pattern for the section names of all code that names the Rust module `path`."""
+    return re.compile(''.join('%d%s' % (len(name), name) for name in path.split('::')))
+
+
+def _function(path):
+    """A pattern for the section names of the function `path`. rustc writes each name of a
+    path behind its length. The function's own path begins at the first crate in the
+    symbol; the types and closures it was compiled for follow."""
+    names = r'(?:Cs[0-9A-Za-z]+_|(?!NC)\w)*?(?<!\d)'.join(
+        '%d%s' % (len(name), name) for name in path.split('::'))
+    return re.compile(r'^\.text\._R(?:(?!Cs)\w)*Cs[0-9A-Za-z]+_' + names)
 
 
 def _fail(message):
     print('pocketjs: ' + message)
     sys.exit(1)
+
+
+def _code_in_sram(archive, out, patterns):
+    """Copy `archive` to `out` with the functions that `patterns` name in sections that the
+    SDK's linker script collects in .retm_data, which the startup copies from flash to SRAM."""
+    listing = subprocess.check_output([rtconfig.OBJDUMP, '-h', archive],
+                                      universal_newlines=True)
+    sections = set(re.findall(r' (\.text\.\S+)', listing))
+    chosen = set()
+    for path, pattern in patterns:
+        found = [name for name in sections if pattern.search(name)]
+        if not found:
+            print('pocketjs: no function %s in the archive to place in SRAM' % path)
+        chosen.update(found)
+    if not chosen:
+        _fail('%s has no section per function' % archive)
+    if not os.path.isdir(os.path.dirname(out)):
+        os.makedirs(os.path.dirname(out))
+    arguments = out + '.args'
+    with open(arguments, 'w') as handle:
+        for name in sorted(chosen):
+            handle.write('--rename-section %s=.l1_ret_text_pocketjs\n' % name)
+    subprocess.check_call([rtconfig.OBJCPY, '-D', '@' + arguments, archive, out])
 
 
 def PocketjsEmbed(name, path):
@@ -98,6 +176,17 @@ if GetDepend('POCKETJS'):
     archive = os.path.abspath(archive)
     if not GetOption('clean') and not os.path.isfile(archive):
         _fail('missing Rust archive ' + archive)
+    in_sram = []
+    if GetDepend('POCKETJS_EPIC_SRAM_CODE'):
+        in_sram += [(path, _module(path)) for path in RENDERER_MODULES]
+        in_sram += [(path, _function(path)) for path in RENDERER_CODE]
+    if GetDepend('POCKETJS_SRAM_CODE'):
+        in_sram += [(path, _function(path)) for path in DRAW_LIST_CODE]
+    if in_sram:
+        placed = os.path.join(Dir('.').abspath, ARCHIVE)
+        if not GetOption('clean'):
+            _code_in_sram(archive, placed, in_sram)
+        archive = placed
     env.AppendUnique(LINKFLAGS_POST=[archive])
     # LINKFLAGS_POST is outside SCons' library scanner. Relink a program when
     # Cargo updates this archive even if none of its C/assembly inputs changed.

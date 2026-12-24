@@ -12,12 +12,14 @@ use pocket_drivers::RenderResources;
 use pocket_spec as spec;
 
 use crate::geom::{logical_rect, point_bounds, Clip, Point, Rect};
+use crate::image::{plan_rects, RECT_WORDS};
 use crate::mesh::{self, TEX_TRI_WORDS};
 use crate::ops::{Decoder, Op};
-use crate::quad::{
-    collect_solid_quad, collect_texture_quad, order_texture_quad, texture_quad_bounds,
-};
+use crate::quad::{collect_solid_quad, collect_texture_quad, order_texture_quad};
 use crate::textures::Textures;
+
+/// Words of one TEX_QUAD record.
+pub(crate) const TEX_QUAD_WORDS: usize = 9;
 
 /// One planned DrawList item. Rectangles are logical viewport coordinates,
 /// already intersected with the scissor in effect (`clip`).
@@ -25,6 +27,13 @@ use crate::textures::Textures;
 pub(crate) enum PlanItem {
     /// Solid rectangle.
     Rect { logical: Clip, color: u32 },
+    /// `count` adjacent RECTs of one clip that one image shows.
+    Rects {
+        at: usize,
+        count: usize,
+        bounds: Clip,
+        clip: Clip,
+    },
     /// Two-stop gradient; `original` is the unclipped rectangle.
     Gradient {
         at: usize,
@@ -33,7 +42,6 @@ pub(crate) enum PlanItem {
         from: u32,
         to: u32,
         direction: u32,
-        clip: Clip,
     },
     /// Baked glyph run with non-empty coverage bounds.
     Glyphs {
@@ -42,10 +50,9 @@ pub(crate) enum PlanItem {
         bounds: Clip,
         slot: u8,
         color: u32,
-        clip: Clip,
     },
-    /// `count` consecutive TEX_QUADs of one coverage-only texture with the
-    /// same modulate word, blended as one A8 plane.
+    /// `count` adjacent TEX_QUADs of one coverage-only texture with the same
+    /// modulate word and clip.
     AlphaQuads {
         at: usize,
         count: usize,
@@ -59,16 +66,14 @@ pub(crate) enum PlanItem {
         at: usize,
         handle: i32,
         logical: Clip,
-        clip: Clip,
     },
-    /// Two flat triangles forming one convex quad (TL, BL, BR, TR).
+    /// Two flat triangles forming one convex quad (TL, BL, BR, TR) that is
+    /// no upright rectangle.
     TriPair {
         at: usize,
         quad: [Point; 4],
         color: u32,
         bounds: Clip,
-        axis_aligned: bool,
-        clip: Clip,
     },
     /// `count` textured triangles forming one quad that samples
     /// `source_rect`.
@@ -80,19 +85,38 @@ pub(crate) enum PlanItem {
         source_rect: Rect,
         quad: [Point; 4],
         bounds: Clip,
-        clip: Clip,
     },
     /// One DrawList operation replayed by the core rasterizer.
     Cpu { at: usize, len: usize, clip: Clip },
 }
 
-/// Build the plan for `words` into `out` (cleared first). `None` means the
-/// DrawList is malformed.
+impl PlanItem {
+    /// The logical pixels the item may write.
+    pub fn bounds(&self) -> Clip {
+        match *self {
+            PlanItem::Rect { logical, .. }
+            | PlanItem::Gradient { logical, .. }
+            | PlanItem::TexQuad { logical, .. } => logical,
+            PlanItem::Rects { bounds, .. }
+            | PlanItem::Glyphs { bounds, .. }
+            | PlanItem::AlphaQuads { bounds, .. }
+            | PlanItem::TriPair { bounds, .. }
+            | PlanItem::TexMesh { bounds, .. } => bounds,
+            PlanItem::Cpu { clip, .. } => clip,
+        }
+    }
+}
+
+/// Build the plan for `words` into `out` (cleared first). `scale` physical
+/// pixels make a logical one, and `group` lets small rectangles share an
+/// image. `None` means the DrawList is malformed.
 pub(crate) fn build(
     res: &dyn RenderResources,
     textures: &mut Textures,
     words: &[u32],
     screen: Clip,
+    scale: u32,
+    group: bool,
     out: &mut Vec<PlanItem>,
 ) -> Option<()> {
     out.clear();
@@ -108,12 +132,20 @@ pub(crate) fn build(
         };
         match op.code {
             spec::draw_op::RECT => {
-                if !op.bounds.is_empty() {
-                    out.push(PlanItem::Rect {
-                        logical: op.bounds,
-                        color: op.words[3],
-                    });
+                let mut count = 1usize;
+                while let Some(next) = decoder.next(res).ok()? {
+                    if next.code == spec::draw_op::RECT
+                        && next.offset == op.offset + count * RECT_WORDS
+                        && next.clip == op.clip
+                    {
+                        count += 1;
+                    } else {
+                        pending = Some(next);
+                        break;
+                    }
                 }
+                let run = &words[op.offset..op.offset + count * RECT_WORDS];
+                plan_rects(run, op.offset, op.clip, scale, group, out);
             }
             spec::draw_op::GRAD_RECT => {
                 if !op.bounds.is_empty() {
@@ -124,7 +156,6 @@ pub(crate) fn build(
                         from: op.words[3],
                         to: op.words[4],
                         direction: op.words[5],
-                        clip: op.clip,
                     });
                 }
             }
@@ -136,7 +167,6 @@ pub(crate) fn build(
                         bounds: op.bounds,
                         slot: (op.words[1] & 0xff) as u8,
                         color: op.words[2],
-                        clip: op.clip,
                     });
                 }
             }
@@ -154,7 +184,6 @@ pub(crate) fn build(
                         at: op.offset,
                         handle,
                         logical: op.bounds,
-                        clip: op.clip,
                     });
                     continue;
                 }
@@ -163,6 +192,8 @@ pub(crate) fn build(
                 let mut bounds = op.bounds;
                 while let Some(next) = decoder.next(res).ok()? {
                     if next.code == spec::draw_op::TEX_QUAD
+                        && next.offset == op.offset + count * TEX_QUAD_WORDS
+                        && next.clip == op.clip
                         && next.words[1] as i32 == handle
                         && next.words[8] == modulate
                     {
@@ -271,7 +302,9 @@ impl Upright {
 }
 
 /// Take the columns that a later opaque image covers off the projected images
-/// below it. Images stacked side by side show a narrow strip each.
+/// below it. Images stacked side by side show a narrow strip each. A column
+/// is covered only when the later image reaches its top and its bottom: half
+/// a logical pixel is a physical row at a render scale of 2.
 pub(crate) fn cut_covered(
     res: &dyn RenderResources,
     textures: &Textures,
@@ -299,7 +332,6 @@ pub(crate) fn cut_covered(
                     at,
                     handle,
                     logical,
-                    clip,
                 } => (
                     handle,
                     words[at + 8],
@@ -310,7 +342,7 @@ pub(crate) fn cut_covered(
                         (logical.x1, logical.y0),
                     ]
                     .map(|(x, y)| Point { x, y }),
-                    logical.intersect(clip),
+                    logical,
                 ),
                 _ => continue,
             };
@@ -327,7 +359,7 @@ pub(crate) fn cut_covered(
                 && (x0 == left.x0 || x1 == left.x1)
                 && [x0, x1].into_iter().all(|x| {
                     let (over, under) = (above.column(x), below.column(x));
-                    over.0 <= under.0 + 0.5 && over.1 >= under.1 - 0.5
+                    over.0 <= under.0 && over.1 >= under.1
                 });
             if covered && textures.opaque(res, handle) {
                 if x0 == left.x0 {
@@ -373,13 +405,20 @@ fn tri_pair(first: &Op<'_>, second: &Op<'_>) -> Option<PlanItem> {
         (point.x == quad_bounds.x0 || point.x == quad_bounds.x1)
             && (point.y == quad_bounds.y0 || point.y == quad_bounds.y1)
     });
-    Some(PlanItem::TriPair {
-        at: first.offset,
-        quad,
-        color,
-        bounds: quad_bounds.intersect(first.clip),
-        axis_aligned,
-        clip: first.clip,
+    let bounds = quad_bounds.intersect(first.clip);
+    // Z-only 2.5D projection and scaleX keep a solid card face upright.
+    Some(if axis_aligned {
+        PlanItem::Rect {
+            logical: bounds,
+            color,
+        }
+    } else {
+        PlanItem::TriPair {
+            at: first.offset,
+            quad,
+            color,
+            bounds,
+        }
     })
 }
 
@@ -403,7 +442,6 @@ fn tex_tris(
         source_rect,
         quad,
         bounds: point_bounds(quad).intersect(first.clip),
-        clip: first.clip,
     };
     if count > 2 && !textures.coverage_only(res, handle) {
         if let Some((source_rect, quad)) = res
@@ -467,17 +505,17 @@ fn tex_tri_pair(res: &dyn RenderResources, first: &Op<'_>, second: &Op<'_>) -> P
     let Some((source_rect, quad)) = order_texture_quad(&view, unordered) else {
         return Pair::Software;
     };
+    let quad = quad.map(|vertex| Point {
+        x: vertex.x,
+        y: vertex.y,
+    });
     Pair::Item(PlanItem::TexMesh {
         at: first.offset,
         count: 2,
         handle: a[1] as i32,
         modulate: a[11],
         source_rect,
-        quad: quad.map(|vertex| Point {
-            x: vertex.x,
-            y: vertex.y,
-        }),
-        bounds: texture_quad_bounds(quad).intersect(first.clip),
-        clip: first.clip,
+        quad,
+        bounds: point_bounds(quad).intersect(first.clip),
     })
 }

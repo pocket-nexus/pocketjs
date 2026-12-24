@@ -4,8 +4,13 @@
 //! [`crate::Executor::begin`]. Texture sources are ids the executor returned
 //! from [`crate::Executor::register_texture`], so a command never borrows
 //! frame data.
+//!
+//! `under` is the RGB565 value every target pixel the command can write
+//! holds, unless a later command of the frame covers the pixel. The executor
+//! may blend over that color and leave the target unread; the finished frame
+//! is the same.
 
-use crate::geom::{Quad, Rect};
+use crate::geom::{Frame, Quad, Rect};
 
 /// Texture sampling filter requested by the DrawList.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,7 +39,7 @@ pub enum TexSrc {
     Solid { abgr: u32 },
 }
 
-/// One of the executor-owned A8 scratch planes.
+/// One of the executor-owned scratch planes for coverage and small images.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaskId(pub u8);
 
@@ -42,8 +47,9 @@ pub struct MaskId(pub u8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TileId(pub u8);
 
-/// A window into an A8 plane: byte `offset + y * stride + x` covers the
-/// target pixel at `(rect.x + x, rect.y + y)` of the command's rectangle.
+/// A window into a scratch plane: byte `offset + y * stride + x` covers the
+/// target pixel at `(rect.x + x, rect.y + y)` of the command's rectangle. For
+/// four-byte pixels `x` counts four bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaskRef {
     pub mask: MaskId,
@@ -78,19 +84,37 @@ pub enum Cmd {
         mask: MaskRef,
         color: [u8; 3],
         alpha: u8,
+        under: Option<u16>,
     },
-    /// Two-axis linear gradient between four corner colors over `dst`.
-    Gradient { dst: Rect, corners: Corners },
+    /// B, G, R, A pixels of a scratch plane blended over `dst` (src-over,
+    /// straight alpha). Offset and stride are multiples of four.
+    BlendImage {
+        dst: Rect,
+        image: MaskRef,
+        under: Option<u16>,
+    },
+    /// Two-axis linear gradient between four corner colors over `dst`, drawn
+    /// inside `clip` and blended by the corners' alpha. Without
+    /// [`crate::Capabilities::gradient_clip`] `clip` equals `dst` and every
+    /// corner is opaque.
+    Gradient {
+        dst: Frame,
+        clip: Rect,
+        corners: Corners,
+        under: Option<u16>,
+    },
     /// Axis-aligned texture blit: `src_rect` texels scaled to `dst`, writes
-    /// clipped to `clip` without changing the sampling phase.
+    /// clipped to `clip` without changing the sampling phase. Without
+    /// [`crate::Capabilities::blit_offscreen`] `dst` lies inside the target.
     Blit {
         src: TexSrc,
         src_rect: Rect,
-        dst: Rect,
+        dst: Frame,
         clip: Rect,
         mirror: Mirror,
         modulate: u32,
         filter: Filter,
+        under: Option<u16>,
     },
     /// Four-point texture blit: the edges of `src_rect` map to `quad`
     /// (TL, BL, BR, TR); writes clipped to `clip`.
@@ -101,6 +125,7 @@ pub enum Cmd {
         clip: Rect,
         modulate: u32,
         filter: Filter,
+        under: Option<u16>,
     },
     /// Native texture rotation/uniform scale, after executor preflight.
     /// Vertices retain the original mapping while `clip` restricts writes.
@@ -111,6 +136,7 @@ pub enum Cmd {
         clip: Rect,
         modulate: u32,
         filter: Filter,
+        under: Option<u16>,
     },
     /// Copy target pixels of `src` into a tightly packed tile.
     TileOut { tile: TileId, src: Rect },

@@ -1,10 +1,11 @@
 //! The executor contract: bind a device target, run commands in order.
 //!
 //! Commands may stay in flight after [`Executor::submit`] returns, until the
-//! next [`Executor::fence`], [`Executor::begin`] or [`Executor::end`]. The
-//! renderer fences before it rewrites a plane or tile a submitted command
-//! reads. `fence`, `end` and every error return only after the hardware
-//! completed or stopped all submitted work.
+//! next [`Executor::fence`], [`Executor::begin`] or [`Executor::end`].
+//! [`Executor::wait`] completes the first commands only; the renderer calls it
+//! before it rewrites the bytes of a plane or tile that a command reads.
+//! `fence`, `end` and every error return only after the hardware completed or
+//! stopped all submitted work.
 
 use crate::caps::Capabilities;
 use crate::cmd::{Cmd, MaskId, TileId};
@@ -29,6 +30,9 @@ pub enum NativeFormat {
     L8 = 2,
     /// B, G, R bytes. Opaque.
     Rgb888 = 3,
+    /// An EZIP stream, which holds its own size and color type. Axis-aligned
+    /// blits draw it without [`crate::Mirror::y`].
+    Ezip = 4,
 }
 
 /// Layout of a texture handed to [`Executor::register_texture`].
@@ -69,10 +73,19 @@ pub trait Executor {
     /// Complete every submitted command.
     fn fence(&mut self) -> Result<(), ExecError>;
 
+    /// Complete the first `commands` commands submitted since
+    /// [`Executor::begin`]; later ones may stay in flight.
+    fn wait(&mut self, commands: u32) -> Result<(), ExecError> {
+        let _ = commands;
+        self.fence()
+    }
+
     /// Complete everything and release the target.
     fn end(&mut self) -> Result<(), ExecError>;
 
-    /// The A8 plane `mask`, at least `Capabilities::mask_bytes` bytes.
+    /// The scratch plane `mask`, at least `Capabilities::mask_bytes` bytes at
+    /// a multiple of 4. Commands in flight may read bytes the renderer does
+    /// not write.
     fn mask_mut(&mut self, mask: MaskId) -> &mut [u8];
 
     /// The RGB565 tile `tile`, at least `Capabilities::tile_pixels` pixels.

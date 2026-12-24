@@ -28,7 +28,7 @@ typedef struct {
 const pocket_package_source_v1 *pocket_sifli_package_vtable(void);
 
 /* ---- EPIC and VG Lite executor (epic/) --------------------------------------
- * One instance owns the EPIC engine and, on SF32LB58 with
+ * One instance owns the EPIC engine, the EZIP decoder and, on SF32LB58 with
  * POCKETJS_EPIC_VGLITE, VG Lite. `framebuffers` are the RGB565
  * targets displays hand out: device handle N names framebuffers[N - 1].
  * They are `width` x `height` pixels, 64-byte aligned, in memory EPIC and
@@ -46,13 +46,19 @@ int32_t pocket_sifli_epic_create(const pocket_sifli_epic_config *config,
                                  pocket_sifli_epic **out);
 const pocket_epic_ops *pocket_sifli_epic_ops(pocket_sifli_epic *epic);
 /* Call `call` on the EPIC thread when the commands submitted so far have
- * completed, with their first failure. Needs POCKETJS_EPIC_QUEUE. */
+ * completed; `status` is POCKET_STATUS_FAILED when the engine dropped drawings.
+ * Submit from the thread that drives the executor. Commands submitted later
+ * run before, during or after the call: it must not program the engines, and
+ * whoever hands out a target that the call frees has to wait for the call.
+ * Needs POCKETJS_EPIC_QUEUE. */
 int32_t pocket_sifli_epic_after(pocket_sifli_epic *epic,
                                 void (*call)(void *argument, int32_t status), void *argument);
 typedef struct {
   size_t struct_size;
-  /* DWT cycles spent programming the engines and waiting for them. */
+  /* DWT cycles the submitting thread spent preparing drawings and waiting for
+   * the engines. */
   uint64_t submit_cycles, wait_cycles;
+  /* Drawings started, which may be none or several per command. */
   uint32_t transactions, rejected, engine_switches, vglite_commands;
   uint32_t textures;
 } pocket_sifli_epic_profile;
