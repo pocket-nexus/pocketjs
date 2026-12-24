@@ -1047,6 +1047,9 @@ pub(crate) struct Shading {
     /// Axes asked for before: the corners, edges and images of a frame repeat
     /// few sizes, once per strip.
     unit_axes: [Option<(Axis, Option<i32>)>; 8],
+    // Reuse up to three consecutive bands across strips and repeated images.
+    #[cfg(pocket_simd_blend)]
+    nearest: [Option<(NearestKey, span::Nearest)>; 3],
 }
 
 impl Shading {
@@ -1054,6 +1057,8 @@ impl Shading {
         Self {
             coverage: rgb565::CoverageBlender::new(),
             unit_axes: [None; 8],
+            #[cfg(pocket_simd_blend)]
+            nearest: [None; 3],
         }
     }
 }
@@ -1084,7 +1089,6 @@ pub(crate) trait RenderTarget {
     fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32);
 
     /// Straight-alpha pixels and whether their bytes are in BGRA order.
-    #[cfg(not(pocket_simd_blend))]
     #[inline]
     fn rgba8888_span(&mut self, _start: usize, _len: usize) -> Option<(&mut [[u8; 4]], bool)> {
         None
@@ -1250,7 +1254,6 @@ pub(crate) struct RgbaTarget<'a, const ARGB: bool> {
 }
 
 impl<const ARGB: bool> RenderTarget for RgbaTarget<'_, ARGB> {
-    #[cfg(not(pocket_simd_blend))]
     #[inline]
     fn rgba8888_span(&mut self, start: usize, len: usize) -> Option<(&mut [[u8; 4]], bool)> {
         let pixels = self.bytes.as_chunks_mut::<4>().0;
@@ -6351,6 +6354,73 @@ fn blend_nearest_rgba8<const ARGB: bool>(dst: &mut [[u8; 4]], row: &[[u8; 4]], c
     }
 }
 
+// All inputs to the horizontal sample positions. A plan holds no texel data
+// or pointers, so a different image with the same mapping can use it.
+#[cfg(pocket_simd_blend)]
+#[derive(Clone, Copy, PartialEq)]
+struct NearestKey {
+    width: u32,
+    size: i32,
+    from: u32,
+    to: u32,
+    offset: i32,
+    count: usize,
+}
+
+impl TexQuad {
+    #[inline(always)]
+    fn nearest_columns(&self, band: i32, columns: &mut [i32]) {
+        let width = self.width as f32;
+        let last = self.width as i32 - 1;
+        for (i, tx) in columns.iter_mut().enumerate() {
+            *tx = ((self.u(band + i as i32) * width) as i32).clamp(0, last);
+        }
+    }
+
+    /// On a hit only the scalar tail needs column indices. On a miss fill
+    /// every column so contiguous spans and unsupported mappings can use them.
+    #[cfg(pocket_simd_blend)]
+    fn nearest_plan(
+        &self,
+        shading: Option<&mut Shading>,
+        band: i32,
+        columns: &mut [i32],
+    ) -> Option<span::Nearest> {
+        if self.clip.y1 - self.clip.y0 < 4 || columns.len() < span::Nearest::MIN_PIXELS {
+            self.nearest_columns(band, columns);
+            return None;
+        }
+        let key = NearestKey {
+            width: self.width,
+            size: self.w,
+            from: self.u0.to_bits(),
+            to: self.u1.to_bits(),
+            offset: band - self.x,
+            count: columns.len(),
+        };
+        let entry = shading.map(|state| {
+            let slot = key.offset as usize / SPAN % state.nearest.len();
+            &mut state.nearest[slot]
+        });
+        if let Some(Some((known, plan))) = entry.as_deref() {
+            if *known == key {
+                let done = plan.blend_len();
+                self.nearest_columns(band + done as i32, &mut columns[done..]);
+                return Some(*plan);
+            }
+        }
+        self.nearest_columns(band, columns);
+        if is_unit_step_i32(columns) {
+            return None;
+        }
+        let plan = span::Nearest::new(self.width as usize, columns)?;
+        if let Some(entry) = entry {
+            *entry = Some((key, plan));
+        }
+        Some(plan)
+    }
+}
+
 fn tex_quad_nearest_8888_identity<T: RenderTarget>(
     target: &mut T,
     stride: i32,
@@ -6358,8 +6428,8 @@ fn tex_quad_nearest_8888_identity<T: RenderTarget>(
     pixels: &[u8],
 ) {
     let c = quad.clip;
-    let (twf, thf) = (quad.width as f32, quad.height as f32);
-    let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
+    let thf = quad.height as f32;
+    let th_max = quad.height as i32 - 1;
     let width = quad.width as usize;
     let mut columns = [0i32; SPAN];
     let mut colors = [0u32; SPAN];
@@ -6367,27 +6437,32 @@ fn tex_quad_nearest_8888_identity<T: RenderTarget>(
     let mut band = c.x0;
     while band < c.x1 {
         let count = ((c.x1 - band) as usize).min(SPAN);
-        for (index, tx) in columns[..count].iter_mut().enumerate() {
-            *tx = ((quad.u(band + index as i32) * twf) as i32).clamp(0, tw_max);
-        }
-        let contiguous = is_unit_step_i32(&columns[..count]);
+        #[cfg(not(pocket_simd_blend))]
+        quad.nearest_columns(band, &mut columns[..count]);
         #[cfg(pocket_simd_blend)]
-        if !contiguous && c.y1 - c.y0 >= 4 {
-            if let Some(plan) = span::Nearest::new(width, &columns[..count]) {
-                for py in c.y0..c.y1 {
-                    let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
-                    let row = &texels[ty * width..][..width];
-                    let done = plan.gather(row, &mut colors[..count]);
-                    for (color, &x) in colors[done..count].iter_mut().zip(&columns[done..count]) {
-                        *color = u32::from_le_bytes(row[x as usize]);
+        if let Some(plan) = quad.nearest_plan(target.shading(), band, &mut columns[..count]) {
+            for py in c.y0..c.y1 {
+                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                let row = &texels[ty * width..][..width];
+                let start = (py * stride + band) as usize;
+                let (done, blended) = match target.rgba8888_span(start, count) {
+                    Some((dst, argb)) => {
+                        let done = plan.blend(row, dst, argb);
+                        (done, done)
                     }
-                    target.blend_span((py * stride + band) as usize, &colors[..count]);
+                    None => (plan.gather(row, &mut colors[..count]), 0),
+                };
+                for (color, &x) in colors[done..count].iter_mut().zip(&columns[done..count]) {
+                    *color = u32::from_le_bytes(row[x as usize]);
                 }
-                band += count as i32;
-                continue;
+                if blended < count {
+                    target.blend_span(start + blended, &colors[blended..count]);
+                }
             }
+            band += count as i32;
+            continue;
         }
-        if contiguous {
+        if is_unit_step_i32(&columns[..count]) {
             let tx0 = columns[0] as usize;
             for py in c.y0..c.y1 {
                 let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
@@ -6431,8 +6506,8 @@ fn tex_quad_nearest<T: RenderTarget, F: Fetch>(
     post_mod: Option<[u32; 4]>,
 ) {
     let c = quad.clip;
-    let (twf, thf) = (quad.width as f32, quad.height as f32);
-    let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
+    let thf = quad.height as f32;
+    let th_max = quad.height as i32 - 1;
     let width = quad.width as i32;
     let packed = if post_mod.is_none() {
         fetch.packed_565()
@@ -6496,18 +6571,29 @@ fn tex_quad_nearest<T: RenderTarget, F: Fetch>(
     let mut band = c.x0;
     while band < c.x1 {
         let count = ((c.x1 - band) as usize).min(SPAN);
-        for (index, tx) in columns[..count].iter_mut().enumerate() {
-            let u = quad.u(band + index as i32);
-            *tx = ((u * twf) as i32).clamp(0, tw_max);
-        }
-        let unit_step = is_unit_step_i32(&columns[..count]);
-        let tx0 = columns[0] as usize;
         #[cfg(pocket_simd_modulate)]
         let (post_mod, batch_mod) = if count >= span::MIN_MODULATE {
             (None, post_mod)
         } else {
             (post_mod, None)
         };
+        #[cfg(all(pocket_simd_blend, pocket_simd_modulate))]
+        let gather = if let (Some(_), Some(pixels)) = (batch_mod, fetch.rgba8()) {
+            quad.nearest_plan(target.shading(), band, &mut columns[..count])
+                .map(|plan| (plan, pixels.as_chunks::<4>().0))
+        } else {
+            quad.nearest_columns(band, &mut columns[..count]);
+            None
+        };
+        // A cached plan only fills in the tail of `columns`.
+        #[cfg(all(pocket_simd_blend, pocket_simd_modulate))]
+        let unit_step = gather.is_none() && is_unit_step_i32(&columns[..count]);
+        #[cfg(not(all(pocket_simd_blend, pocket_simd_modulate)))]
+        let unit_step = {
+            quad.nearest_columns(band, &mut columns[..count]);
+            is_unit_step_i32(&columns[..count])
+        };
+        let tx0 = columns[0] as usize;
         // The span path scales only alpha for a white tint. Keep the fetch loop
         // free of per-channel modulation for these fades on portable targets too.
         #[cfg(not(pocket_simd_modulate))]
@@ -6578,7 +6664,14 @@ fn tex_quad_nearest<T: RenderTarget, F: Fetch>(
                     *color = modulate_color(fetch.fetch((row + tx) as usize), m);
                 }
             } else {
-                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
+                #[cfg(all(pocket_simd_blend, pocket_simd_modulate))]
+                let done = gather.as_ref().map_or(0, |(plan, texels)| {
+                    let src = &texels[row as usize..][..width as usize];
+                    plan.gather(src, &mut colors[..count])
+                });
+                #[cfg(not(all(pocket_simd_blend, pocket_simd_modulate)))]
+                let done = 0;
+                for (color, &tx) in colors[done..count].iter_mut().zip(&columns[done..count]) {
                     *color = fetch.fetch((row + tx) as usize);
                 }
             }

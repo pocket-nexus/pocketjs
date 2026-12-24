@@ -1116,6 +1116,92 @@ fn nearest_gather_reuses_windows_across_rows_and_preserves_tails() {
 }
 
 #[test]
+fn nearest_bands_follow_clips_and_texture_changes_across_strips() {
+    use pocket_drivers::{DrawList, FrameInput, PixelFormat, Rect, Renderer, Surface, Target};
+
+    let data = texture_bytes();
+    let mut renderer = crate::RasterRenderer::new(1).unwrap();
+    let mut list = DrawList::new();
+    // Reuse the mapping with new texels, then change one input at a time.
+    // The second band has a partial block, and both bands cross strip edges.
+    for (offset, w, x, width, u0, u1) in [
+        (0, 128, 0, 93, 0.0f32, 0.5f32),
+        (1, 128, 0, 93, 0.0, 0.5),
+        (1, 97, 0, 93, 0.0, 0.5),
+        (1, 97, -3, 93, 0.0, 0.5),
+        (1, 97, -3, 96, 0.0, 0.5),
+        (1, 97, -3, 96, 1.0, 0.5),
+        (1, 97, -3, 96, 1.0, -0.1),
+        (1, 8, -3, 96, 1.0, -0.1),
+        (1, 7, -3, 96, 1.0, -0.1),
+    ] {
+        let image = SizedImage {
+            pixels: &data.0[offset..offset + w as usize * 3 * 4],
+            w,
+            h: 3,
+            linear: false,
+        };
+        list.words.clear();
+        list.words.extend([
+            draw_op::TEX_QUAD,
+            0,
+            x as u16 as u32,
+            width | (96 << 16),
+            u0.to_bits(),
+            0,
+            u1.to_bits(),
+            1f32.to_bits(),
+            u32::MAX,
+        ]);
+        // A tinted draw can reuse the same windows but must modulate the
+        // newly sampled pixels, including the partial group at the right.
+        let mut tinted = [0; 9];
+        tinted.copy_from_slice(&list.words);
+        tinted[8] = 0x7f84_2105;
+        list.words.extend(tinted);
+        let mut expected = vec![[0, 0, 0, 255]; 96 * 96];
+        reference::render_scaled_clipped(
+            &image,
+            &list.words,
+            &mut reference::RgbaTarget::<true> {
+                bytes: expected.as_flattened_mut(),
+            },
+            96,
+            1,
+            Clip {
+                x0: 0,
+                y0: 0,
+                x1: 96,
+                y1: 96,
+            },
+        );
+        for (left, cols, pad) in [(0, 96, 0), (2, 89, 5)] {
+            let stride = cols * 4 + pad;
+            let mut actual = vec![0xa5; 1 + 96 * stride];
+            let surface = Surface::new(
+                &mut actual[1..],
+                Rect::new(left as u32, 0, cols as u32, 96),
+                stride,
+                PixelFormat::Argb8888,
+            )
+            .unwrap();
+            let mut frame = FrameInput::new(&list, &image, &[], Target::CpuVisible(surface));
+            renderer.render(&mut frame).unwrap();
+            assert_eq!(actual[0], 0xa5);
+            for (y, row) in actual[1..].chunks_exact(stride).enumerate() {
+                let src = y * 96 + left;
+                assert_eq!(
+                    &row[..cols * 4],
+                    expected[src..src + cols].as_flattened(),
+                    "w={w} x={x} width={width} u={u0}..{u1} y={y} left={left}"
+                );
+                assert!(row[cols * 4..].iter().all(|&b| b == 0xa5));
+            }
+        }
+    }
+}
+
+#[test]
 fn large_linear_triangles_cross_spans_and_clamp_edges() {
     let mut pixels = vec![0u8; 257 * 257 * 4 + 1];
     for (i, byte) in pixels.iter_mut().enumerate() {

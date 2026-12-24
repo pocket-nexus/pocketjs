@@ -1,6 +1,7 @@
 //! A clipped band reuses the same horizontal source columns across rows.
 //! Each four-pixel group looks up 16 bytes in one eight-texel window.
 
+use super::kernels;
 use core::arch::naked_asm;
 
 #[repr(C)]
@@ -10,6 +11,7 @@ struct Window {
     indices: [u32; 4],
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Nearest {
     windows: [Window; crate::SPAN / 4],
     width: usize,
@@ -17,8 +19,10 @@ pub(crate) struct Nearest {
 }
 
 impl Nearest {
+    pub(crate) const MIN_PIXELS: usize = 16;
+
     pub(crate) fn new(width: usize, columns: &[i32]) -> Option<Self> {
-        if width < 8 || columns.len() < 16 {
+        if width < 8 || columns.len() < Self::MIN_PIXELS {
             return None;
         }
         let groups = columns.len() / 4;
@@ -42,6 +46,34 @@ impl Nearest {
             }
         }
         Some(plan)
+    }
+
+    #[inline]
+    pub(crate) fn blend_len(&self) -> usize {
+        self.groups / 2 * 8
+    }
+
+    #[inline]
+    pub(crate) fn blend(&self, row: &[[u8; 4]], dst: &mut [[u8; 4]], argb: bool) -> usize {
+        let count = self.blend_len();
+        assert!(row.len() >= self.width && dst.len() >= count);
+        let kernel = if argb {
+            kernels::nearest_argb
+        } else {
+            kernels::nearest_rgba
+        };
+        // SAFETY: Each block uses two complete windows and eight disjoint
+        // destination pixels. The constructor bounds the 32-byte loads within
+        // the row and requires at least two blocks. Pixels need byte alignment.
+        unsafe {
+            kernel(
+                dst.as_mut_ptr().cast(),
+                row.as_ptr().cast(),
+                self.windows.as_ptr().cast(),
+                count / 8,
+            )
+        };
+        count
     }
 
     #[inline]

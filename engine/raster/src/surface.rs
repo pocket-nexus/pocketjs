@@ -376,7 +376,6 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<'_, T> {
     fn pixel_len(&self) -> usize {
         self.total_len
     }
-    #[cfg(not(pocket_simd_blend))]
     #[inline(always)]
     fn rgba8888_span(&mut self, start: usize, len: usize) -> Option<(&mut [[u8; 4]], bool)> {
         self.inner.rgba8888_span(start - self.base, len)
@@ -1395,7 +1394,6 @@ impl RenderTarget for SurfaceTarget<'_> {
         self.geometry.width as usize * self.geometry.height as usize
     }
 
-    #[cfg(not(pocket_simd_blend))]
     fn rgba8888_span(&mut self, start: usize, len: usize) -> Option<(&mut [[u8; 4]], bool)> {
         let argb = match self.format {
             PixelFormat::Rgba8888 => false,
