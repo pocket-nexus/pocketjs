@@ -11,6 +11,8 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(target_os = "linux")]
+mod pacing;
 #[allow(dead_code)] // The export defines every fact; the program reads some.
 mod profile {
     include!(concat!(env!("OUT_DIR"), "/pocket_profile.rs"));
@@ -35,6 +37,7 @@ struct Options {
     inputs: Vec<PathBuf>,
     frames: Option<u64>,
     headless: bool,
+    pipelined_flips: bool,
     check: bool,
     pcm_test: Option<String>,
 }
@@ -44,10 +47,11 @@ fn options() -> Result<Option<Options>, Box<dyn Error>> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" => {
-                println!("pocket-linux-kms [--package app.pkb] [--card /dev/dri/card0] [--fb /dev/fb0] [--input /dev/input/eventN] [--frames N] [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. DRM falls back to fbdev; --headless is an explicit diagnostic output. With --features alsa, --pcm-test DEVICE writes a silent PCM diagnostic.", profile::ID);
+                println!("pocket-linux-kms [--package app.pkb] [--card /dev/dri/card0] [--pipelined-flips] [--fb /dev/fb0] [--input /dev/input/eventN] [--frames N] [--check | --headless]\nHost contract {} is compiled in from the build's host export. Default bundle: /usr/share/pocketjs/app.pkb. DRM falls back to fbdev; --headless is an explicit diagnostic output. With --features alsa, --pcm-test DEVICE writes a silent PCM diagnostic.", profile::ID);
                 return Ok(None);
             }
             "--headless" => output.headless = true,
+            "--pipelined-flips" => output.pipelined_flips = true,
             "--check" => output.check = true,
             "--package" | "--card" | "--fb" | "--input" | "--frames" | "--pcm-test" => {
                 let value = args.next().ok_or_else(|| error("missing option value"))?;
@@ -162,6 +166,8 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let renderer = runtime
         .add_renderer(pocket_raster::RasterRenderer::new(profile.density).map_err(error)?)
         .map_err(error)?;
+    #[cfg(target_os = "linux")]
+    let mut pacer = None;
     if options.headless {
         let geometry = pocket_linux_fbdev::Geometry {
             width: size[0],
@@ -198,9 +204,21 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 options.card.unwrap_or_else(|| "/dev/dri/card0".into()),
                 size,
             ) {
-                Ok(display) => {
+                Ok(mut display) => {
+                    if options.pipelined_flips {
+                        pacer = display.enable_pipelined_flips()?.map(pacing::Pacer::new);
+                        if pacer.is_none() {
+                            eprintln!(
+                                "DRM lacks monotonic flip timestamps, using synchronous flips"
+                            );
+                        }
+                    }
                     register(&mut runtime, display, size, renderer)?;
-                    eprintln!("display: DRM/KMS");
+                    if pacer.is_some() {
+                        eprintln!("display: DRM/KMS (frame pacing)");
+                    } else {
+                        eprintln!("display: DRM/KMS");
+                    }
                 }
                 Err(drm) => {
                     eprintln!("DRM unavailable ({drm}); trying framebuffer");
@@ -247,6 +265,12 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         .set_guest(Box::new(RquickjsGuest::default()))
         .map_err(error)?;
     runtime.boot().map_err(error)?;
+    // Boot presents the initial tree outside the tick loop. Start the guest
+    // clock and sample input only after this frame reaches scanout.
+    #[cfg(target_os = "linux")]
+    if let Some(pacer) = &pacer {
+        pacer.drain()?;
+    }
     unsafe {
         libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
@@ -259,11 +283,25 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         .ok_or_else(|| error("the package did not boot"))?
         .cadence_hz;
     let mut schedule = TickSchedule::new(cadence_hz, clock.now(), 1).map_err(error)?;
+    #[cfg(target_os = "linux")]
+    let tick_us = 1_000_000 / cadence_hz;
     let mut frames = 0u64;
     while !STOP.load(Ordering::Relaxed) && options.frames.is_none_or(|limit| frames < limit) {
         schedule.wait_next(&mut clock).map_err(error)?;
-        runtime.tick().map_err(error)?;
+        let mut tick = || runtime.tick().map_err(error);
+        #[cfg(target_os = "linux")]
+        if let Some(pacer) = &mut pacer {
+            pacer.tick(tick_us, tick)?;
+        } else {
+            tick()?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        tick()?;
         frames += 1;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(pacer) = pacer {
+        pacer.drain()?;
     }
     runtime.shutdown().map_err(error)?;
     println!(
