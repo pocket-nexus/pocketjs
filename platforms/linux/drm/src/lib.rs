@@ -9,6 +9,8 @@ use std::io;
 /// Copies the source before returning. Implementations own all scanout storage;
 /// a page flip must not retain the borrowed CPU slice. `stop` is idempotent.
 pub trait Scanout {
+    /// Flip to `slot` even when `damage` is empty. In that case the slot
+    /// already holds the complete image and no pixels need copying.
     fn present(&mut self, slot: usize, pixels: &[u8], damage: &[Rect]) -> io::Result<()>;
     fn wait(&mut self) -> io::Result<()>;
     fn stop(&mut self);
@@ -76,6 +78,21 @@ impl<B: Scanout> Display<B> {
         self.role = role;
         self
     }
+    fn submit(&mut self, regions: &[Rect]) -> Result<u64, DisplayError> {
+        let sequence = self.sequence.checked_add(1).ok_or(DisplayError::Failed)?;
+        if self
+            .backend
+            .present(self.back, &self.buffers[self.back], regions)
+            .is_err()
+        {
+            self.fail();
+            return Err(DisplayError::Failed);
+        }
+        self.sequence = sequence;
+        self.pending = Some(sequence);
+        self.acquired = false;
+        Ok(sequence)
+    }
     fn fail(&mut self) {
         self.backend.stop();
         self.failed = true;
@@ -108,6 +125,12 @@ impl<B: Scanout> DisplayOutput for Display<B> {
             generation: 0,
         }))
     }
+    fn present_retained(&mut self) -> Result<Option<u64>, DisplayError> {
+        if self.failed || self.pending.is_some() || self.acquired {
+            return Err(DisplayError::InvalidTarget);
+        }
+        self.submit(&[]).map(Some)
+    }
     fn acquire(&mut self, region: Rect) -> Result<Target<'_>, DisplayError> {
         if self.failed || self.pending.is_some() || !valid(region, self.size) {
             return Err(DisplayError::InvalidTarget);
@@ -131,19 +154,7 @@ impl<B: Scanout> DisplayOutput for Display<B> {
         {
             return Err(DisplayError::InvalidTarget);
         }
-        let sequence = self.sequence.checked_add(1).ok_or(DisplayError::Failed)?;
-        if self
-            .backend
-            .present(self.back, &self.buffers[self.back], regions)
-            .is_err()
-        {
-            self.fail();
-            return Err(DisplayError::Failed);
-        }
-        self.sequence = sequence;
-        self.pending = Some(sequence);
-        self.acquired = false;
-        Ok(sequence)
+        self.submit(regions)
     }
     fn wait(&mut self, token: u64) -> Result<(), DisplayError> {
         if self.pending != Some(token) {
@@ -242,6 +253,29 @@ mod tests {
         };
         assert_eq!(s.pixels(), &[7; 16]);
     }
+    #[test]
+    fn retained_flip_uses_the_back_slot_without_copying_damage() {
+        let state = Rc::new(RefCell::new(State::default()));
+        let mut d = Display::new(Fake(state.clone()), [2, 2]).unwrap();
+        for byte in [7, 9] {
+            let token = fill(&mut d, byte);
+            d.wait(token).unwrap();
+        }
+        let back = d.frame_identity().unwrap();
+        let token = d.present_retained().unwrap().unwrap();
+        assert!(d.present_retained().is_err());
+        assert!(d.acquire(Rect::new(0, 0, 2, 2)).is_err());
+        assert!(d.wait(token - 1).is_err());
+        d.wait(token).unwrap();
+        assert!(d.wait(token).is_err());
+        assert_ne!(back, d.frame_identity().unwrap());
+        assert_eq!(state.borrow().slots[2], (1, vec![7; 16]));
+        assert!(state.borrow().damage[2].is_empty());
+        d.acquire(Rect::new(0, 0, 2, 2)).unwrap();
+        assert!(d.present_retained().is_err());
+        assert!(d.flush(&[]).is_err());
+    }
+
     #[test]
     fn partial_refresh_preserves_undamaged_pixels_and_reports_damage() {
         let state = Rc::new(RefCell::new(State::default()));

@@ -320,6 +320,14 @@ pub trait DisplayOutput {
     fn frame_identity(&mut self) -> Result<Option<BufferIdentity>, DisplayError> {
         Ok(None)
     }
+    /// Publish the complete image selected by `frame_identity` without an
+    /// acquire or render. Called when the retained pixels already match the
+    /// requested frame but the last published image differs. `Some(token)`
+    /// requires the same terminal `wait` as `flush`. `None` leaves the target
+    /// selected for ordinary rendering and flush. An error is terminal.
+    fn present_retained(&mut self) -> Result<Option<Self::Token>, DisplayError> {
+        Ok(None)
+    }
     fn acquire(&mut self, region: Rect) -> Result<Target<'_>, DisplayError>;
     /// Called after the renderer's wait, or after render and before that wait
     /// when the descriptor declares `queued_flush` and the renderer is
