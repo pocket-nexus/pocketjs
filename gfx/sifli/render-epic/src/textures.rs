@@ -15,17 +15,28 @@ use pocket_render::tex_cache::{CacheError, TextureCache, TextureKey};
 use pocket_spec as spec;
 
 use crate::executor::{ExecError, Executor, NativeFormat, TextureFormat, TextureSource};
+use crate::mask::pack_alpha;
 use crate::native::{source_digest, NativeTable};
 
 /// Textures without a hardware source, and coverage classes, remembered.
 const MEMO_ENTRIES: usize = 64;
+
+/// Texels per axis of the largest coverage texture with a packed copy, and
+/// the bytes all copies may take. The core keeps textures in PSRAM, four
+/// bytes to a coverage value.
+const PACKED_EXTENT: u32 = 64;
+const PACKED_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy)]
 struct Registered {
     id: u32,
     /// The core storage a portable registration reads.
     portable: Option<usize>,
+    /// Every texel of the core's texture is opaque, whatever the native copy
+    /// holds: the CPU may draw either.
     opaque: bool,
+    mirror_y: bool,
+    strip_width: u32,
 }
 
 /// A texture commands may reference.
@@ -33,13 +44,28 @@ struct Registered {
 pub(crate) struct Resolved {
     pub id: u32,
     pub portable: bool,
+    /// Blits may mirror it vertically.
+    pub mirror_y: bool,
+    /// The width of the registered copy, which holds the texture cut into
+    /// pieces this wide, one below the other.
+    pub strip_width: u32,
+}
+
+/// Whether a texture carries only coverage.
+struct CoverageClass {
+    key: TextureKey,
+    only: bool,
+    /// The alpha of every texel, empty without a copy.
+    packed: Vec<u8>,
+    /// The submission that last read the copy.
+    used: u64,
 }
 
 pub(crate) struct Textures {
     native: Option<NativeTable<'static>>,
     cache: TextureCache<Registered>,
     missing: Vec<TextureKey>,
-    coverage: Vec<(TextureKey, bool)>,
+    coverage: Vec<CoverageClass>,
     released: Vec<u32>,
 }
 
@@ -75,6 +101,8 @@ impl Textures {
                 return Ok(Some(Resolved {
                     id: entry.id,
                     portable: entry.portable.is_some(),
+                    mirror_y: entry.mirror_y,
+                    strip_width: entry.strip_width,
                 }));
             }
             self.cache.invalidate(key);
@@ -107,7 +135,8 @@ impl Textures {
             }
         };
         let portable = native.is_none().then_some(storage);
-        let opaque = native.is_some_and(|native| native.format == NativeFormat::Rgb888);
+        let mirror_y = native.is_none_or(|native| native.format != NativeFormat::Ezip);
+        let strip_width = source.width;
         let bytes = source.pixels.len() + source.palette.map_or(0, <[u8]>::len);
         let Self {
             cache, released, ..
@@ -124,7 +153,10 @@ impl Textures {
                     unsafe { executor.register_texture(&source) }.map(|id| Registered {
                         id,
                         portable,
-                        opaque,
+                        opaque: native
+                            .map_or_else(|| every_texel_opaque(view), |native| native.opaque),
+                        mirror_y,
+                        strip_width,
                     })
                 },
                 |entry: Registered| released.push(entry.id),
@@ -134,6 +166,8 @@ impl Textures {
             Ok(id) => Ok(Some(Resolved {
                 id,
                 portable: portable.is_some(),
+                mirror_y,
+                strip_width,
             })),
             Err(CacheError::Upload(ExecError::Unsupported)) => {
                 remember(&mut self.missing, key);
@@ -167,8 +201,8 @@ impl Textures {
         self.coverage.clear();
     }
 
-    /// Whether every texel of `handle` is opaque. A texture of another format
-    /// than RGB565 is known to be from its registration on.
+    /// Whether every texel of `handle` is opaque. A texture whose format has
+    /// alpha is known to be from its registration on.
     pub fn opaque(&self, res: &dyn RenderResources, handle: i32) -> bool {
         res.texture(handle).is_some_and(|view| {
             matches!(
@@ -193,15 +227,66 @@ impl Textures {
             return classify(&view);
         };
         let key = TextureKey { handle, revision };
-        if let Some(&(_, class)) = self.coverage.iter().find(|(cached, _)| *cached == key) {
-            return class;
+        if let Some(class) = self.coverage.iter().find(|class| class.key == key) {
+            return class.only;
         }
-        let class = classify(&view);
+        let only = classify(&view);
+        // A handle keeps one revision: an older one is gone from the core.
+        self.coverage.retain(|class| class.key.handle != handle);
         if self.coverage.len() == MEMO_ENTRIES {
             self.coverage.remove(0);
         }
-        self.coverage.push((key, class));
-        class
+        self.coverage.push(CoverageClass {
+            key,
+            only,
+            packed: Vec::new(),
+            used: 0,
+        });
+        only
+    }
+
+    /// Keep a packed copy of a coverage texture's alpha for
+    /// [`Self::packed`], valid until the next texture is classified. `None`
+    /// for a large texture and while the copies of this submission fill the
+    /// budget.
+    pub fn pack(
+        &mut self,
+        res: &dyn RenderResources,
+        handle: i32,
+        view: &TexView<'_>,
+        submission: u64,
+    ) -> Option<usize> {
+        if view.w > PACKED_EXTENT || view.h > PACKED_EXTENT {
+            return None;
+        }
+        let revision = res.texture_revision(handle)?;
+        let key = TextureKey { handle, revision };
+        let index = self.coverage.iter().position(|class| class.key == key)?;
+        if self.coverage[index].packed.is_empty() {
+            let bytes = (view.w * view.h) as usize;
+            let mut total: usize = self.coverage.iter().map(|class| class.packed.len()).sum();
+            for class in &mut self.coverage {
+                if total + bytes <= PACKED_BYTES {
+                    break;
+                }
+                if class.used != submission {
+                    total -= class.packed.len();
+                    class.packed = Vec::new();
+                }
+            }
+            let packed = &mut self.coverage[index].packed;
+            if total + bytes > PACKED_BYTES || packed.try_reserve_exact(bytes).is_err() {
+                return None;
+            }
+            pack_alpha(view, packed);
+        }
+        self.coverage[index].used = submission;
+        Some(index)
+    }
+
+    /// The alpha of every texel, one byte each.
+    pub fn packed(&self, copy: usize) -> &[u8] {
+        &self.coverage[copy].packed
     }
 
     fn release_pending<E: Executor>(&mut self, executor: &mut E) {
@@ -225,6 +310,24 @@ fn portable_layout(view: &TexView<'_>) -> bool {
         | spec::tex_format::ABGR4444
         | spec::tex_format::RGBA8 => true,
         spec::tex_format::INDEXED8 => view.palette.is_some(),
+        _ => false,
+    }
+}
+
+/// Whether the CPU draws every texel of `view` opaque.
+fn every_texel_opaque(view: &TexView<'_>) -> bool {
+    let count = view.w as usize * view.h as usize;
+    let opaque = |texels: &[u8]| texels.as_chunks::<4>().0.iter().all(|t| t[3] == 255);
+    match view.format {
+        spec::tex_format::BGR565 | spec::tex_format::RGB565 => true,
+        spec::tex_format::RGBA8 => view.pixels.get(..count * 4).is_some_and(opaque),
+        spec::tex_format::ABGR4444 => view
+            .pixels
+            .get(..count * 2)
+            .is_some_and(|pixels| pixels.as_chunks::<2>().0.iter().all(|t| t[1] >> 4 == 15)),
+        spec::tex_format::INDEXED8 => view
+            .palette
+            .is_some_and(|palette| palette.get(..1024).is_some_and(opaque)),
         _ => false,
     }
 }

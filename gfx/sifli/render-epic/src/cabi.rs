@@ -4,7 +4,7 @@
 use crate::caps::{Capabilities, Thresholds};
 use crate::cmd::{Cmd, Filter, MaskId, TexSrc, TileId};
 use crate::executor::{ExecError, Executor, TextureFormat, TextureSource};
-use crate::geom::{Point, Rect};
+use crate::geom::{Frame, Point, Rect};
 use crate::renderer::{EpicRenderer, RendererConfig, Submission};
 use alloc::{boxed::Box, vec::Vec};
 use core::{
@@ -27,6 +27,9 @@ pub const POCKET_EPIC_PORTABLE_TEXTURES: u32 = 1 << 7;
 pub const POCKET_EPIC_BLIT_MIRROR_Y: u32 = 1 << 8;
 pub const POCKET_EPIC_BLIT_ROTATE: u32 = 1 << 9;
 pub const POCKET_EPIC_BLIT_QUAD_SOLID: u32 = 1 << 10;
+pub const POCKET_EPIC_GRADIENT_CLIP: u32 = 1 << 11;
+pub const POCKET_EPIC_BLEND_IMAGE: u32 = 1 << 12;
+pub const POCKET_EPIC_BLIT_OFFSCREEN: u32 = 1 << 13;
 
 const OP_FILL: u32 = 1;
 const OP_FILL_ALPHA: u32 = 2;
@@ -38,9 +41,12 @@ const OP_TILE_OUT: u32 = 7;
 const OP_TILE_IN: u32 = 8;
 const OP_FENCE: u32 = 9;
 const OP_BLIT_ROTATE: u32 = 10;
+const OP_BLEND_IMAGE: u32 = 11;
 const MIRROR_X: u32 = 1 << 0;
 const MIRROR_Y: u32 = 1 << 1;
 const LINEAR: u32 = 1 << 2;
+const UNDER: u32 = 1 << 3;
+const UNDER_SHIFT: u32 = 16;
 const SOURCE_TEXTURE: u32 = 1;
 const SOURCE_SOLID: u32 = 2;
 const TEXTURE_NATIVE: u32 = 0;
@@ -116,6 +122,8 @@ pub type EpicMaskFn = unsafe extern "C" fn(*mut c_void, u32, *mut usize) -> *mut
 pub type EpicTileFn = unsafe extern "C" fn(*mut c_void, u32, *mut usize) -> *mut u16;
 pub type EpicRegisterFn = unsafe extern "C" fn(*mut c_void, *const EpicTexture, *mut u32) -> i32;
 pub type EpicReleaseFn = unsafe extern "C" fn(*mut c_void, u32);
+pub type EpicCanBlitRotateFn = unsafe extern "C" fn(*mut c_void, *const EpicCmd) -> i32;
+pub type EpicWaitFn = unsafe extern "C" fn(*mut c_void, u32) -> i32;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -131,7 +139,8 @@ pub struct EpicOpsV1 {
     pub tile: Option<EpicTileFn>,
     pub register_texture: Option<EpicRegisterFn>,
     pub release_texture: Option<EpicReleaseFn>,
-    pub can_blit_rotate: Option<unsafe extern "C" fn(*mut c_void, *const EpicCmd) -> i32>,
+    pub can_blit_rotate: Option<EpicCanBlitRotateFn>,
+    pub wait: Option<EpicWaitFn>,
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +170,17 @@ fn epic_rect(r: Rect) -> EpicRect {
     }
 }
 
+/// Coordinates before the target's origin wrap; the executor reads them as
+/// two's complement.
+fn epic_frame(f: Frame) -> EpicRect {
+    EpicRect {
+        x: f.x as u32,
+        y: f.y as u32,
+        w: f.w,
+        h: f.h,
+    }
+}
+
 fn epic_point(p: Point) -> EpicPoint {
     EpicPoint { x: p.x, y: p.y }
 }
@@ -182,6 +202,10 @@ fn rgb(color: [u8; 3], alpha: u8) -> u32 {
     color[0] as u32 | (color[1] as u32) << 8 | (color[2] as u32) << 16 | (alpha as u32) << 24
 }
 
+fn flag_under(under: Option<u16>) -> u32 {
+    under.map_or(0, |color| UNDER | (color as u32) << UNDER_SHIFT)
+}
+
 fn encode(cmd: &Cmd) -> EpicCmd {
     let mut out = EpicCmd::default();
     match *cmd {
@@ -200,17 +224,35 @@ fn encode(cmd: &Cmd) -> EpicCmd {
             mask,
             color,
             alpha,
+            under,
         } => {
             out.op = OP_BLEND_A8;
+            out.flags = flag_under(under);
             out.dst = epic_rect(dst);
             out.color = rgb(color, alpha);
             out.mask = mask.mask.0 as u32;
             out.mask_offset = mask.offset;
             out.mask_stride = mask.stride;
         }
-        Cmd::Gradient { dst, corners } => {
-            out.op = OP_GRADIENT;
+        Cmd::BlendImage { dst, image, under } => {
+            out.op = OP_BLEND_IMAGE;
+            out.flags = flag_under(under);
             out.dst = epic_rect(dst);
+            out.color = u32::MAX;
+            out.mask = image.mask.0 as u32;
+            out.mask_offset = image.offset;
+            out.mask_stride = image.stride;
+        }
+        Cmd::Gradient {
+            dst,
+            clip,
+            corners,
+            under,
+        } => {
+            out.op = OP_GRADIENT;
+            out.flags = flag_under(under);
+            out.dst = epic_frame(dst);
+            out.clip = epic_rect(clip);
             out.corners = [
                 corners.top_left,
                 corners.top_right,
@@ -226,15 +268,17 @@ fn encode(cmd: &Cmd) -> EpicCmd {
             mirror,
             modulate,
             filter,
+            under,
         } => {
             out.op = OP_BLIT;
-            out.dst = epic_rect(dst);
+            out.dst = epic_frame(dst);
             out.clip = epic_rect(clip);
             out.src = epic_rect(src_rect);
             out.color = modulate;
             out.flags = (mirror.x as u32 * MIRROR_X)
                 | (mirror.y as u32 * MIRROR_Y)
-                | ((filter == Filter::Linear) as u32 * LINEAR);
+                | ((filter == Filter::Linear) as u32 * LINEAR)
+                | flag_under(under);
             source(&mut out, src);
         }
         Cmd::BlitQuad {
@@ -244,6 +288,7 @@ fn encode(cmd: &Cmd) -> EpicCmd {
             clip,
             modulate,
             filter,
+            under,
         }
         | Cmd::BlitRotate {
             src,
@@ -252,6 +297,7 @@ fn encode(cmd: &Cmd) -> EpicCmd {
             clip,
             modulate,
             filter,
+            under,
         } => {
             out.op = if matches!(cmd, Cmd::BlitRotate { .. }) {
                 OP_BLIT_ROTATE
@@ -262,7 +308,7 @@ fn encode(cmd: &Cmd) -> EpicCmd {
             out.src = epic_rect(src_rect);
             out.quad = quad.map(epic_point);
             out.color = modulate;
-            out.flags = (filter == Filter::Linear) as u32 * LINEAR;
+            out.flags = ((filter == Filter::Linear) as u32 * LINEAR) | flag_under(under);
             source(&mut out, src);
         }
         Cmd::TileOut { tile, src } => {
@@ -310,7 +356,10 @@ impl COps {
             fill_alpha: flag(POCKET_EPIC_FILL_ALPHA),
             a8_blend: flag(POCKET_EPIC_A8_BLEND),
             gradient: flag(POCKET_EPIC_GRADIENT),
+            gradient_clip: flag(POCKET_EPIC_GRADIENT_CLIP),
+            blend_image: flag(POCKET_EPIC_BLEND_IMAGE),
             blit: registers && flag(POCKET_EPIC_BLIT),
+            blit_offscreen: flag(POCKET_EPIC_BLIT_OFFSCREEN),
             blit_mirror_y: flag(POCKET_EPIC_BLIT_MIRROR_Y),
             blit_quad: registers && flag(POCKET_EPIC_BLIT_QUAD),
             blit_quad_solid: flag(POCKET_EPIC_BLIT_QUAD_SOLID),
@@ -368,6 +417,13 @@ impl Executor for COps {
 
     fn fence(&mut self) -> Result<(), ExecError> {
         status(unsafe { self.ops.fence.unwrap()(self.ops.context) })
+    }
+
+    fn wait(&mut self, commands: u32) -> Result<(), ExecError> {
+        match self.ops.wait {
+            Some(wait) => status(unsafe { wait(self.ops.context, commands) }),
+            None => self.fence(),
+        }
     }
 
     fn end(&mut self) -> Result<(), ExecError> {
@@ -458,13 +514,16 @@ unsafe fn ops_prefix(pointer: *const EpicOpsV1) -> Option<EpicOpsV1> {
         return None;
     }
     // All fields are integers, raw pointers or nullable function pointers.
-    // Older executors omit the tail callback and retain CPU rotation.
+    // Older executors omit callbacks at the end: rotation stays on the CPU
+    // and a wait completes every command.
     let mut ops = MaybeUninit::<EpicOpsV1>::zeroed();
-    let bytes = if size >= size_of::<EpicOpsV1>() {
-        size_of::<EpicOpsV1>()
-    } else {
-        legacy_size
-    };
+    let bytes = [
+        size_of::<EpicOpsV1>(),
+        offset_of!(EpicOpsV1, wait),
+        legacy_size,
+    ]
+    .into_iter()
+    .find(|&end| size >= end)?;
     unsafe {
         ptr::copy_nonoverlapping(pointer.cast::<u8>(), ops.as_mut_ptr().cast::<u8>(), bytes);
         Some(ops.assume_init())

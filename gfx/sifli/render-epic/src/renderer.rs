@@ -16,11 +16,16 @@ use pocket_drivers::{
 use pocket_raster::MAX_RENDER_SCALE;
 use pocket_spec as spec;
 
+use crate::arena::stride;
+use crate::cover::{self, Cover};
+use crate::coverage::Scratch;
 use crate::emit::Context;
 use crate::executor::{ExecError, Executor};
 use crate::geom::{covering_clip, Clip, Rect};
+use crate::ground::Ground;
 use crate::native::NativeTable;
 use crate::plan::{self, PlanItem};
+use crate::resources::Resources;
 use crate::textures::Textures;
 
 /// Renderer configuration. Executor capabilities come from the executor.
@@ -28,7 +33,8 @@ use crate::textures::Textures;
 pub struct RendererConfig {
     /// Physical pixels per logical pixel, 1 through 4.
     pub scale: u32,
-    /// Textures registered with the executor at once.
+    /// Textures the renderer keeps registered. The executor needs room for one
+    /// more: a new texture is registered before the evicted one is released.
     pub max_textures: usize,
 }
 
@@ -47,19 +53,19 @@ pub struct RenderStats {
     /// Opaque and translucent solid fills submitted to hardware.
     pub epic_fills: u32,
     pub epic_gradients: u32,
-    /// A8 coverage blends.
+    /// Blends of coverage and small images from the scratch planes.
     pub epic_blends: u32,
     /// Texture blits and four-point quads.
     pub epic_copies: u32,
     /// DrawList operations rendered by the CPU.
     pub software_ops: u32,
     pub software_words: u32,
-    /// Fences issued before CPU work or plane reuse.
+    /// Waits for the hardware before CPU work or plane reuse.
     pub fences: u32,
     /// CPU fallback tile round-trips and the physical pixels they copied.
     pub cpu_tiles: u32,
     pub cpu_tile_pixels: u32,
-    /// Bands of A8 runs split across more than one plane.
+    /// Scratch windows of the A8 blends that need more than one.
     pub mask_bands: u32,
     /// Damage rectangles of the frame and their physical area.
     pub damage_regions: u32,
@@ -87,9 +93,13 @@ pub struct EpicRenderer<E: Executor> {
     config: RendererConfig,
     textures: Textures,
     plan: Vec<PlanItem>,
+    /// The logical pixels of every plan item.
+    bounds: Vec<Clip>,
+    covers: Vec<Cover>,
     fallback: Vec<u32>,
     regions: Vec<Clip>,
-    mask_index: u8,
+    scratch: Scratch,
+    ground: Ground,
     next: u64,
     in_flight: Option<u64>,
     pending: Vec<Pending>,
@@ -98,8 +108,8 @@ pub struct EpicRenderer<E: Executor> {
 
 impl<E: Executor> EpicRenderer<E> {
     /// `native` is the `.epic` table, 64-byte aligned. Fails for a scale
-    /// outside 1 through 4, an executor whose tiles or planes cannot hold
-    /// one logical pixel, or a malformed table.
+    /// outside 1 through 4, an executor whose tiles cannot hold one logical
+    /// pixel or whose planes cannot hold a row of it, or a malformed table.
     pub fn new(
         config: RendererConfig,
         native: Option<&'static [u8]>,
@@ -109,7 +119,7 @@ impl<E: Executor> EpicRenderer<E> {
         let pixel = config.scale * config.scale;
         if !(1..=MAX_RENDER_SCALE).contains(&config.scale)
             || caps.tile_pixels < pixel
-            || (caps.a8_blend && caps.mask_bytes < pixel)
+            || ((caps.a8_blend || caps.blend_image) && caps.mask_bytes < stride(config.scale))
             || caps.coordinate_limit < config.scale
         {
             return Err(RenderError::Unsupported);
@@ -124,9 +134,12 @@ impl<E: Executor> EpicRenderer<E> {
             config,
             textures: Textures::new(native, config.max_textures),
             plan: Vec::new(),
+            bounds: Vec::new(),
+            covers: Vec::new(),
             fallback: Vec::new(),
             regions: Vec::new(),
-            mask_index: 0,
+            scratch: Scratch::default(),
+            ground: Ground::default(),
             next: 1,
             in_flight: None,
             pending: Vec::new(),
@@ -210,9 +223,21 @@ impl<E: Executor> EpicRenderer<E> {
         if self.regions.is_empty() {
             return Ok(false);
         }
-        plan::build(res, &mut self.textures, words, surface, &mut self.plan)
-            .ok_or(RenderError::InvalidFrame)?;
+        let res = &Resources::new(res);
+        plan::build(
+            res,
+            &mut self.textures,
+            words,
+            surface,
+            scale,
+            self.executor.caps().blend_image,
+            &mut self.plan,
+        )
+        .ok_or(RenderError::InvalidFrame)?;
         plan::cut_covered(res, &self.textures, words, &mut self.plan);
+        self.bounds.clear();
+        self.bounds.extend(self.plan.iter().map(PlanItem::bounds));
+        cover::collect(&self.plan, &self.bounds, &mut self.covers);
         self.executor
             .begin(target.handle, width, height)
             .map_err(|error| match error {
@@ -228,11 +253,13 @@ impl<E: Executor> EpicRenderer<E> {
             id,
             &mut self.stats,
             &mut self.fallback,
-            &mut self.mask_index,
+            &mut self.scratch,
+            &mut self.ground,
+            &self.covers,
         );
         for &region in &self.regions {
             context
-                .emit_region(words, &self.plan, region)
+                .emit_region(words, &self.plan, &self.bounds, region)
                 .ok_or(RenderError::Failed)?;
         }
         Ok(context.portable_used)

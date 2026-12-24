@@ -102,23 +102,8 @@ pub fn order_texture_quad(
     ))
 }
 
-/// Logical bounding box of four texture vertices.
-pub fn texture_quad_bounds(vertices: [TextureVertex; 4]) -> Clip {
-    let mut x0 = vertices[0].x;
-    let mut y0 = vertices[0].y;
-    let mut x1 = vertices[0].x;
-    let mut y1 = vertices[0].y;
-    for vertex in &vertices[1..] {
-        x0 = x0.min(vertex.x);
-        y0 = y0.min(vertex.y);
-        x1 = x1.max(vertex.x);
-        y1 = y1.max(vertex.y);
-    }
-    Clip { x0, y0, x1, y1 }
-}
-
 /// The upright rectangle a TL/BL/BR/TR quad covers, if it is one.
-pub fn axis_aligned_texture_rect(quad: [Point; 4]) -> Option<Rect> {
+pub fn axis_aligned_rect(quad: [Point; 4]) -> Option<Clip> {
     let [top_left, bottom_left, bottom_right, top_right] = quad;
     if top_left.x != bottom_left.x
         || top_right.x != bottom_right.x
@@ -129,12 +114,12 @@ pub fn axis_aligned_texture_rect(quad: [Point; 4]) -> Option<Rect> {
     {
         return None;
     }
-    Some(Rect {
-        x: top_left.x as u32,
-        y: top_left.y as u32,
-        w: (top_right.x - top_left.x) as u32,
-        h: (bottom_left.y - top_left.y) as u32,
-    })
+    Some(Clip::new(
+        top_left.x,
+        top_left.y,
+        bottom_right.x,
+        bottom_right.y,
+    ))
 }
 
 /// The convex quad shared by two flat TRI ops, ordered TL, BL, BR, TR

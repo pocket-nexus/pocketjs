@@ -52,8 +52,9 @@ extern "C"
  *
  *           A mirror swaps the columns or rows of the layer's part on the canvas.
  *           LL_EPIC_MIRROR_V reads upwards: the layer address names the last row.
- *           LL_EPIC_MIRROR_H moves the row one pixel right when the source's
- *           last column is at or past the column that would follow the layer.
+ *           LL_EPIC_MIRROR_H moves the row one pixel right when the position
+ *           that would follow the last pixel needs no further source column.
+ *           The row then begins with the pixel at that position.
  */
 /** @{ */
 #define LL_EPIC_MIRROR_NONE (0x0UL)
@@ -76,6 +77,19 @@ extern "C"
 /** @{ */
 #define LL_EPIC_MATRIX_SCALE_Pos  (20U) /**< Fraction bits of columns 0 and 1. */
 #define LL_EPIC_MATRIX_OFFSET_Pos (16U) /**< Fraction bits of column 2. */
+/** @} */
+
+/**
+ * @defgroup LL_EPIC_EZIP Layer Fed by the EZIP Decoder
+ *
+ *           The decoder feeds one layer of a drawing: its window is the layer's
+ *           source, in ARGB8888 and with the window's width as the stride. The
+ *           window ends at the last column and row the layer samples.
+ */
+/** @{ */
+#define LL_EPIC_EZIP_VIDEO  (0U)
+#define LL_EPIC_EZIP_LAYER0 (1U)
+#define LL_EPIC_EZIP_LAYER1 (2U)
 /** @} */
 
 /** @defgroup LL_EPIC_PALETTE Palettes */
@@ -216,6 +230,16 @@ static inline void ll_epic_set_canvas(EPIC_TypeDef *epic, uint32_t x, uint32_t y
 static inline void ll_epic_set_canvas_color(EPIC_TypeDef *epic, uint32_t color)
 {
     WRITE_REG(epic->CANVAS_BG, color & 0xFFFFFFUL);
+}
+
+/**
+ * @brief Write the pixels of the topmost layer as they are, alpha included. Call
+ *        after @ref ll_epic_set_canvas_color, which ends it.
+ * @param[in] epic EPIC instance pointer.
+ */
+static inline void ll_epic_bypass_blending(EPIC_TypeDef *epic)
+{
+    SET_BIT(epic->CANVAS_BG, EPIC_CANVAS_BG_ALL_BLENDING_BYPASS);
 }
 
 /**
@@ -426,6 +450,44 @@ static inline void ll_epic_disable_matrix_layer(EPIC_TypeDef *epic)
     WRITE_REG(epic->L2_CFG, 0U);
 }
 #endif /* EPIC_L2_MAT_A0_VAL */
+
+/**
+ * @brief Let the EZIP decoder feed a layer. Call after the layer's configuration.
+ * @param[in] epic  EPIC instance pointer.
+ * @param[in] layer One of @ref LL_EPIC_EZIP.
+ */
+static inline void ll_epic_connect_ezip(EPIC_TypeDef *epic, uint32_t layer)
+{
+#ifdef EPIC_COENG_CFG_EZIP_EN
+    WRITE_REG(epic->COENG_CFG, EPIC_COENG_CFG_EZIP_EN | MAKE_REG_VAL2(layer, EPIC_COENG_CFG_EZIP_CH_SEL));
+#else
+    if (LL_EPIC_EZIP_VIDEO == layer)
+    {
+        CLEAR_BIT(epic->VL_MISC_CFG, EPIC_VL_MISC_CFG_EZIP_SEL);
+        SET_BIT(epic->VL_CFG, EPIC_VL_CFG_EZIP_EN);
+    }
+    else
+    {
+        EPIC_LayerxTypeDef *config = (EPIC_LayerxTypeDef *)&epic->L0_CFG + (layer - LL_EPIC_EZIP_LAYER0);
+
+        CLEAR_BIT(config->MISC_CFG, EPIC_L0_MISC_CFG_EZIP_SEL);
+        SET_BIT(config->CFG, EPIC_L0_CFG_EZIP_EN);
+    }
+#endif
+}
+
+/**
+ * @brief Let every layer read memory again.
+ * @param[in] epic EPIC instance pointer.
+ */
+static inline void ll_epic_disconnect_ezip(EPIC_TypeDef *epic)
+{
+#ifdef EPIC_COENG_CFG_EZIP_EN
+    WRITE_REG(epic->COENG_CFG, 0U);
+#else
+    (void)epic; /* the layer's configuration holds the switch */
+#endif
+}
 
 /**
  * @brief Write palette 0, which L8 layers read.

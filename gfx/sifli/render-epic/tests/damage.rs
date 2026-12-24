@@ -5,7 +5,7 @@ use pocket_drivers::{
 };
 use pocket_render_sifli_epic::{
     geom::{pack_wh, pack_xy},
-    Capabilities, Cmd, EpicRenderer, ExecError, Executor, MaskId, Mirror, Rect, RenderStats,
+    Capabilities, Cmd, EpicRenderer, ExecError, Executor, Frame, MaskId, Mirror, Rect, RenderStats,
     RendererConfig, TextureSource, Thresholds, TileId,
 };
 use pocket_spec::{draw_op, tex_format};
@@ -144,7 +144,10 @@ fn caps() -> Capabilities {
         fill_alpha: false,
         a8_blend: false,
         gradient: false,
+        gradient_clip: false,
+        blend_image: false,
         blit: true,
+        blit_offscreen: false,
         blit_mirror_y: true,
         blit_quad: false,
         blit_quad_solid: false,
@@ -235,7 +238,7 @@ fn scaled_damage_keeps_the_full_sampling_transform() {
     assert!(recording.borrow().commands.iter().any(|c| matches!(c,
         Cmd::Blit { src_rect, dst, clip, .. }
         if *src_rect == Rect { x: 0, y: 0, w: 3, h: 2 }
-        && *dst == Rect { x: 3, y: 4, w: 5, h: 7 }
+        && *dst == Frame { x: 3, y: 4, w: 5, h: 7 }
         && *clip == Rect { x: 4, y: 6, w: 3, h: 4 }
     )));
 }
@@ -251,7 +254,7 @@ fn atlas_mirroring_and_scissors_keep_the_transform_at_scale_two() {
     assert!(recording.borrow().commands.iter().any(|c| matches!(c,
         Cmd::Blit { src_rect, dst, clip, mirror, .. }
         if *src_rect == Rect { x: 4, y: 2, w: 8, h: 4 }
-        && *dst == Rect { x: 6, y: 8, w: 22, h: 26 }
+        && *dst == Frame { x: 6, y: 8, w: 22, h: 26 }
         && *clip == Rect { x: 12, y: 16, w: 8, h: 10 }
         && *mirror == Mirror { x: true, y: true }
     )));
@@ -266,7 +269,7 @@ fn offscreen_integral_crops_still_use_hardware() {
     assert!(recording.borrow().commands.iter().any(|c| matches!(c,
         Cmd::Blit { src_rect, dst, .. }
         if *src_rect == Rect { x: 2, y: 1, w: 6, h: 7 }
-        && *dst == Rect { x: 0, y: 0, w: 6, h: 7 }
+        && *dst == Frame { x: 0, y: 0, w: 6, h: 7 }
     )));
 }
 
@@ -343,8 +346,8 @@ fn oversized_destination_keeps_an_addressable_integral_crop() {
     assert!(recording.borrow().commands.iter().any(|c| matches!(c,
         Cmd::Blit { src_rect, dst, clip, .. }
         if *src_rect == Rect { x: 2, y: 2, w: 5, h: 6 }
-        && *dst == Rect { x: 6, y: 7, w: 5, h: 6 }
-        && dst == clip
+        && *dst == Frame { x: 6, y: 7, w: 5, h: 6 }
+        && *dst == Frame::from(*clip)
     )));
 }
 
