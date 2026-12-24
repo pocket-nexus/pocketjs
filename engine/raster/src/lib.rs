@@ -231,12 +231,17 @@ fn swar_blend_rgba_le<const ARGB: bool>(dst_le: u32, r: u32, g: u32, b: u32, a: 
     if a == 0 {
         return dst_le;
     }
-    let d = u32::from_le(dst_le);
+    swar_blend_channels(u32::from_le(dst_le), c0 | (c2 << 16), g, a).to_le()
+}
+
+/// Blend a nonzero alpha with red and blue in destination order at bits 0 and 16.
+#[inline(always)]
+fn swar_blend_channels(d: u32, rb: u32, g: u32, a: u32) -> u32 {
     let ia = 255 - a;
-    let t_rb = (c0 | (c2 << 16)) * a + (d & 0x00ff_00ff) * ia + 0x0080_0080;
+    let t_rb = rb * a + (d & 0x00ff_00ff) * ia + 0x0080_0080;
     let out_rb = ((t_rb + ((t_rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
     let out_g = div255(g * a + ((d >> 8) & 0xff) * ia);
-    (out_rb | (out_g << 8) | 0xff00_0000).to_le()
+    out_rb | (out_g << 8) | 0xff00_0000
 }
 
 #[inline]
@@ -955,14 +960,9 @@ pub(crate) fn blit_psm8888_to_rgba_span<const ARGB: bool>(dst: &mut [u8], src: &
     }
     if let Some(dst32) = aligned_words_mut::<u32>(dst) {
         for (d, p) in dst32.iter_mut().zip(src_px) {
-            let a = p[3] as u32;
-            if a == 0 {
-                continue;
-            }
-            if a >= 255 {
-                *d = pixel_le_word::<true>(p[0] as u32, p[1] as u32, p[2] as u32);
-            } else {
-                *d = swar_blend_rgba_le::<true>(*d, p[0] as u32, p[1] as u32, p[2] as u32, a);
+            let (r, g, b, a) = channels(u32::from_le_bytes(*p));
+            if a != 0 {
+                *d = swar_blend_rgba_le::<true>(*d, r, g, b, a);
             }
         }
     } else {
@@ -1082,6 +1082,13 @@ pub(crate) trait RenderTarget {
     fn pixel_len(&self) -> usize;
     fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32);
     fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32);
+
+    /// Straight-alpha pixels and whether their bytes are in BGRA order.
+    #[cfg(not(pocket_simd_blend))]
+    #[inline]
+    fn rgba8888_span(&mut self, _start: usize, _len: usize) -> Option<(&mut [[u8; 4]], bool)> {
+        None
+    }
 
     /// An aligned span of little-endian RGB565 destination words, if available.
     #[inline]
@@ -1243,6 +1250,13 @@ pub(crate) struct RgbaTarget<'a, const ARGB: bool> {
 }
 
 impl<const ARGB: bool> RenderTarget for RgbaTarget<'_, ARGB> {
+    #[cfg(not(pocket_simd_blend))]
+    #[inline]
+    fn rgba8888_span(&mut self, start: usize, len: usize) -> Option<(&mut [[u8; 4]], bool)> {
+        let pixels = self.bytes.as_chunks_mut::<4>().0;
+        Some((&mut pixels[start..start + len], ARGB))
+    }
+
     #[inline]
     fn pixel_len(&self) -> usize {
         assert_eq!(
@@ -4031,7 +4045,9 @@ fn modulate_color(color: u32, [mr, mg, mb, ma]: [u32; 4]) -> u32 {
     div255(r * mr) | (div255(g * mg) << 8) | (div255(b * mb) << 16) | (div255(a * ma) << 24)
 }
 
-#[inline]
+// Share the portable loops across fetch and target specializations.
+#[cfg_attr(not(pocket_simd_modulate), inline(never))]
+#[cfg_attr(pocket_simd_modulate, inline)]
 fn modulate_span(colors: &mut [u32], m: [u32; 4]) {
     #[cfg(pocket_simd_modulate)]
     let colors = {
@@ -6085,9 +6101,12 @@ impl Axis {
     }
 }
 
-/// The texel at the first pixel of `quad.clip` when the quad draws one texel
-/// per pixel.
-fn unit_texel<T: RenderTarget>(target: &mut T, quad: &TexQuad, linear: bool) -> Option<(i32, i32)> {
+/// First clipped texel on each axis that advances one texel per pixel.
+fn unit_axes<T: RenderTarget>(
+    target: &mut T,
+    quad: &TexQuad,
+    linear: bool,
+) -> (Option<i32>, Option<i32>) {
     let axes = [
         Axis {
             from: quad.u0,
@@ -6121,7 +6140,10 @@ fn unit_texel<T: RenderTarget>(target: &mut T, quad: &TexQuad, linear: bool) -> 
             }
         }
     });
-    Some((x? + quad.clip.x0 - quad.x, y? + quad.clip.y0 - quad.y))
+    (
+        x.map(|tx| tx + (quad.clip.x0 - quad.x)),
+        y.map(|ty| ty + (quad.clip.y0 - quad.y)),
+    )
 }
 
 #[inline]
@@ -6251,7 +6273,7 @@ fn tex_quad_nearest_565_identity<T: RenderTarget, const SWAP_RB: bool>(
     }
 }
 
-/// Draw RGBA8888 texels when the quad draws one texel per pixel.
+/// Blit contiguous RGBA8 rows. Nearest filtering can select each row independently.
 fn tex_quad_8888_unit<T: RenderTarget>(
     target: &mut T,
     stride: i32,
@@ -6259,18 +6281,74 @@ fn tex_quad_8888_unit<T: RenderTarget>(
     pixels: &[u8],
     linear: bool,
 ) -> bool {
-    let Some((tx, ty)) = unit_texel(target, quad, linear) else {
+    let (Some(tx), ty) = unit_axes(target, quad, linear) else {
         return false;
     };
     let c = quad.clip;
     let width = quad.width as usize;
     let count = (c.x1 - c.x0) as usize;
-    let mut from = (ty as usize * width + tx as usize) * 4;
-    for py in c.y0..c.y1 {
+    let mut blit = |py: i32, row: i32| {
+        let from = (row as usize * width + tx as usize) * 4;
         target.blit_psm8888((py * stride + c.x0) as usize, &pixels[from..from + count * 4], count);
-        from += width * 4;
+    };
+    if let Some(ty) = ty {
+        for py in c.y0..c.y1 {
+            blit(py, ty + (py - c.y0));
+        }
+    } else if !linear && count > SPAN {
+        let last = quad.height as i32 - 1;
+        for py in c.y0..c.y1 {
+            blit(
+                py,
+                ((quad.v(py) * quad.height as f32) as i32).clamp(0, last),
+            );
+        }
+    } else {
+        return false;
     }
     true
+}
+
+/// Gather four texels at a time so opaque groups need no destination loads
+/// and transparent groups need no stores. Mixed groups and tails use the
+/// same integer blend as a contiguous span.
+#[cfg(not(pocket_simd_blend))]
+#[inline]
+fn blend_nearest_rgba8<const ARGB: bool>(dst: &mut [[u8; 4]], row: &[[u8; 4]], columns: &[i32]) {
+    let ordered = |color: u32| {
+        if ARGB {
+            // Exchange red and blue, keeping alpha in the high byte.
+            color.swap_bytes().rotate_right(8)
+        } else {
+            color
+        }
+    };
+    let blend = |pixel: &mut [u8; 4], color: u32| {
+        let a = color >> 24;
+        if a != 0 {
+            let rb = ordered(color) & 0x00ff_00ff;
+            let g = (color >> 8) & 255;
+            *pixel = swar_blend_channels(u32::from_le_bytes(*pixel), rb, g, a).to_le_bytes();
+        }
+    };
+    let (blocks, tail) = dst.as_chunks_mut::<4>();
+    let (groups, rest) = columns.as_chunks::<4>();
+    for (block, group) in blocks.iter_mut().zip(groups) {
+        let colors = group.map(|x| u32::from_le_bytes(row[x as usize]));
+        let [a, b, c, d] = colors;
+        if (a & b & c & d) >> 24 == 255 {
+            for (pixel, color) in block.iter_mut().zip(colors) {
+                *pixel = ordered(color).to_le_bytes();
+            }
+        } else if (a | b | c | d) >> 24 != 0 {
+            for (pixel, color) in block.iter_mut().zip(colors) {
+                blend(pixel, color);
+            }
+        }
+    }
+    for (pixel, &x) in tail.iter_mut().zip(rest) {
+        blend(pixel, u32::from_le_bytes(row[x as usize]));
+    }
 }
 
 fn tex_quad_nearest_8888_identity<T: RenderTarget>(
@@ -6285,7 +6363,7 @@ fn tex_quad_nearest_8888_identity<T: RenderTarget>(
     let width = quad.width as usize;
     let mut columns = [0i32; SPAN];
     let mut colors = [0u32; SPAN];
-    let fetch_words = aligned_words::<u32>(pixels);
+    let texels = pixels.as_chunks::<4>().0;
     let mut band = c.x0;
     while band < c.x1 {
         let count = ((c.x1 - band) as usize).min(SPAN);
@@ -6296,7 +6374,6 @@ fn tex_quad_nearest_8888_identity<T: RenderTarget>(
         #[cfg(pocket_simd_blend)]
         if !contiguous && c.y1 - c.y0 >= 4 {
             if let Some(plan) = span::Nearest::new(width, &columns[..count]) {
-                let texels = pixels.as_chunks::<4>().0;
                 for py in c.y0..c.y1 {
                     let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
                     let row = &texels[ty * width..][..width];
@@ -6321,25 +6398,25 @@ fn tex_quad_nearest_8888_identity<T: RenderTarget>(
                     count,
                 );
             }
-        } else if let Some(words) = fetch_words {
-            let fetch = FetchRgba8888Words(words);
-            for py in c.y0..c.y1 {
-                let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
-                let row = ty * width;
-                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
-                    *color = fetch.fetch(row + tx as usize);
-                }
-                target.blend_span((py * stride + band) as usize, &colors[..count]);
-            }
         } else {
-            let fetch = FetchRgba8888Bytes(pixels);
+            let columns = &columns[..count];
             for py in c.y0..c.y1 {
                 let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
-                let row = ty * width;
-                for (color, &tx) in colors[..count].iter_mut().zip(&columns[..count]) {
-                    *color = fetch.fetch(row + tx as usize);
+                let row = &texels[ty * width..][..width];
+                let start = (py * stride + band) as usize;
+                #[cfg(not(pocket_simd_blend))]
+                if let Some((dst, argb)) = target.rgba8888_span(start, count) {
+                    if argb {
+                        blend_nearest_rgba8::<true>(dst, row, columns);
+                    } else {
+                        blend_nearest_rgba8::<false>(dst, row, columns);
+                    }
+                    continue;
                 }
-                target.blend_span((py * stride + band) as usize, &colors[..count]);
+                for (color, &x) in colors[..count].iter_mut().zip(columns) {
+                    *color = u32::from_le_bytes(row[x as usize]);
+                }
+                target.blend_span(start, &colors[..count]);
             }
         }
         band += count as i32;
@@ -6431,6 +6508,13 @@ fn tex_quad_nearest<T: RenderTarget, F: Fetch>(
         } else {
             (post_mod, None)
         };
+        // The span path scales only alpha for a white tint. Keep the fetch loop
+        // free of per-channel modulation for these fades on portable targets too.
+        #[cfg(not(pocket_simd_modulate))]
+        let (post_mod, batch_mod) = match post_mod {
+            Some([255, 255, 255, _]) => (None, post_mod),
+            _ => (post_mod, None),
+        };
         for py in c.y0..c.y1 {
             let v = quad.v(py);
             let ty = ((v * thf) as i32).clamp(0, th_max);
@@ -6498,7 +6582,6 @@ fn tex_quad_nearest<T: RenderTarget, F: Fetch>(
                     *color = fetch.fetch((row + tx) as usize);
                 }
             }
-            #[cfg(pocket_simd_modulate)]
             if let Some(m) = batch_mod {
                 modulate_span(&mut colors[..count], m);
             }
@@ -6641,7 +6724,7 @@ fn tex_quad_white_alpha_unit<T: RenderTarget>(
     alphas: &[u8],
     linear: bool,
 ) -> bool {
-    let Some((tx, ty)) = unit_texel(sink.target, quad, linear) else {
+    let (Some(tx), Some(ty)) = unit_axes(sink.target, quad, linear) else {
         return false;
     };
     let c = quad.clip;

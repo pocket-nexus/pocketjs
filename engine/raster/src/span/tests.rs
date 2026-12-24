@@ -325,12 +325,15 @@ fn texture_rows_preserve_strip_origins_and_padding() {
             pixels: &data.0[1..],
             linear,
         };
-        for (handle, v1, tint) in [
-            (0, 1.0f32, u32::MAX),
-            (0, 1.0, 0x80ff_ffff),
-            (0, 0.5, 0x7f84_2105),
-            (0, 1.5, 0x7f84_2105),
-            (1, 1.0, 0x7f84_2105),
+        for (handle, u1, v1, tint) in [
+            (0, 1.0f32, 1.0f32, u32::MAX),
+            (0, 1.0, 0.5, u32::MAX),
+            (0, 1.0, 1.5, u32::MAX),
+            (0, 0.75, 1.0, u32::MAX),
+            (0, 1.0, 1.0, 0x80ff_ffff),
+            (0, 1.0, 0.5, 0x7f84_2105),
+            (0, 1.0, 1.5, 0x7f84_2105),
+            (1, 1.0, 1.0, 0x7f84_2105),
         ] {
             let words = [
                 draw_op::TEX_QUAD,
@@ -339,7 +342,7 @@ fn texture_rows_preserve_strip_origins_and_padding() {
                 128 | (3 << 16),
                 0,
                 0,
-                1f32.to_bits(),
+                u1.to_bits(),
                 v1.to_bits(),
                 tint,
             ];
@@ -379,7 +382,7 @@ fn texture_rows_preserve_strip_origins_and_padding() {
                     assert_eq!(
                         &actual[dst..dst + width * 4],
                         expected[src..src + width].as_flattened(),
-                        "linear={linear} handle={handle} width={width} y={y} tint={tint:x}"
+                        "linear={linear} handle={handle} uv={u1},{v1} width={width} y={y} tint={tint:x}"
                     );
                 }
             }
@@ -1009,6 +1012,70 @@ fn check_wide_texture<const ARGB: bool>(res: &SizedImage<'_>, words: &[u32], wid
 }
 
 #[test]
+fn scaled_rgba8_preserves_transparent_groups_and_mixed_tails() {
+    let mut data = texture_bytes();
+    // Distinct reds and blues expose a channel swap on opaque stores. The
+    // reference destination has non-opaque alpha even under transparent texels.
+    for (i, px) in data.0[1..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[3] = match i % 32 {
+            0..=11 => 255,
+            12..=23 => 0,
+            _ => [0, 128, 255, 1][i % 4],
+        };
+    }
+    let image = SizedImage {
+        pixels: &data.0[1..],
+        w: 128,
+        h: 3,
+        linear: false,
+    };
+    for width in [63, 64, 65, 97, 98, 99, 100, 128, 173] {
+        let words = [
+            draw_op::TEX_QUAD,
+            0,
+            0,
+            width | (9 << 16),
+            0,
+            1.25f32.to_bits(),
+            1f32.to_bits(),
+            (-0.25f32).to_bits(),
+            u32::MAX,
+        ];
+        check_wide_texture::<false>(&image, &words, width as i32);
+        check_wide_texture::<true>(&image, &words, width as i32);
+        let mut actual = vec![0x5aa5; width as usize * 9];
+        let mut expected = actual.clone();
+        let clip = Clip {
+            x0: 0,
+            y0: 0,
+            x1: width as i32,
+            y1: 9,
+        };
+        crate::render_scaled_clipped(
+            &image,
+            &words,
+            &mut crate::Rgb565Target {
+                pixels: &mut actual,
+            },
+            clip.x1,
+            1,
+            clip,
+        );
+        reference::render_scaled_clipped(
+            &image,
+            &words,
+            &mut reference::Rgb565Target {
+                pixels: &mut expected,
+            },
+            clip.x1,
+            1,
+            clip,
+        );
+        assert_eq!(actual, expected, "RGB565 width={width}");
+    }
+}
+
+#[test]
 fn nearest_gather_reuses_windows_across_rows_and_preserves_tails() {
     let data = texture_bytes();
     for offset in [0, 1] {
@@ -1018,23 +1085,31 @@ fn nearest_gather_reuses_windows_across_rows_and_preserves_tails() {
             h: 3,
             linear: false,
         };
-        // Upscaling repeats texels. Reversal and out-of-range UVs exercise both
-        // sides of the eight-texel window, including the last partial group.
-        for width in [16, 19, 63, 65, 147] {
-            for (u0, u1) in [(0.0f32, 0.125f32), (1.0, 0.875), (-0.02, 0.1), (0.9, 1.02)] {
-                let words = [
-                    draw_op::TEX_QUAD,
-                    0,
-                    0,
-                    width | (9 << 16),
-                    u0.to_bits(),
-                    0,
-                    u1.to_bits(),
-                    1f32.to_bits(),
-                    u32::MAX,
-                ];
-                check_wide_texture::<false>(&res, &words, width as i32);
-                check_wide_texture::<true>(&res, &words, width as i32);
+        // At width 96 the last mapping reads columns 32..128 as one row.
+        // Other mappings repeat, reverse or clamp texels across partial groups.
+        for width in [16, 19, 63, 65, 96, 147] {
+            for (u0, u1) in [
+                (0.0f32, 0.125f32),
+                (1.0, 0.875),
+                (-0.02, 0.1),
+                (0.9, 1.02),
+                (0.25, 1.0),
+            ] {
+                for tint in [u32::MAX, 0x80ff_ffff, 0x01ff_ffff, 0x7f84_2105] {
+                    let words = [
+                        draw_op::TEX_QUAD,
+                        0,
+                        0,
+                        width | (9 << 16),
+                        u0.to_bits(),
+                        0,
+                        u1.to_bits(),
+                        1f32.to_bits(),
+                        tint,
+                    ];
+                    check_wide_texture::<false>(&res, &words, width as i32);
+                    check_wide_texture::<true>(&res, &words, width as i32);
+                }
             }
         }
     }
