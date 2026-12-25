@@ -20,7 +20,8 @@ use super::{
     blend_rgba_fill_span, blend_rgba_span_colors, blit_psm5650_to_rgba_span,
     blit_psm8888_to_rgb565_bytes, blit_psm8888_to_rgb565_words, blit_psm8888_to_rgba_span,
     blit_rgb565_to_rgba_span, channels, fast, fill_opaque_rgb565_bytes, fill_opaque_span,
-    is_white_alpha_clut, pack_rgb565, render_record, render_rect_batch, Clip, RenderTarget,
+    is_white_alpha_clut, pack_rgb565, render_record, render_rect_batch, Clip, PaletteHint,
+    RenderTarget,
     use_rgb565_lut, Rgb565BlendLut, Rgb565Target, RgbaTarget, Shading, MAX_RENDER_SCALE,
 };
 #[cfg(test)]
@@ -826,10 +827,11 @@ fn execute_strip_draw<T: RenderTarget>(
         }
         return;
     }
+    let hint = PaletteHint::from_known(white_alpha);
     if draw.has_hole() {
         let (left, right) = draw.left_right_clips();
-        render_record(resources, words, at, target, stride, scale_i, left, white_alpha);
-        render_record(resources, words, at, target, stride, scale_i, right, white_alpha);
+        render_record(resources, words, at, target, stride, scale_i, left, hint);
+        render_record(resources, words, at, target, stride, scale_i, right, hint);
     } else {
         render_record(
             resources,
@@ -839,7 +841,7 @@ fn execute_strip_draw<T: RenderTarget>(
             stride,
             scale_i,
             draw.full_clip(),
-            white_alpha,
+            hint,
         );
     }
 }
@@ -1037,7 +1039,7 @@ fn render_one(
         geometry.width,
         scale,
         clip,
-        None,
+        PaletteHint::Unknown,
     );
     Ok(())
 }

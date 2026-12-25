@@ -933,3 +933,107 @@ fn a_covered_rectangle_skips_the_operations_before_its_last_cover() {
     right_underlay[12] = 0xfe10_2030;
     assert_eq!(fetched(&right_underlay, Rect::new(16, 0, 16, 16)), 1);
 }
+
+#[test]
+fn lenient_bands_and_palette_cache_skip_unmasked_bands_and_extra_fetches() {
+    use super::scene::{band_range_mask, SceneIndex};
+    use core::cell::Cell;
+    use pocket_drivers::{FontView, RenderResources, TexView};
+    use pocket_spec::{draw_op, tex_format};
+    use support::{wh, xy};
+
+    let mut white_alpha_pal = vec![0u8; 1024];
+    for i in 0..256 {
+        white_alpha_pal[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, i as u8]);
+    }
+    let alpha_tall: Vec<u8> = (0..16 * 48).map(|i| ((i * 7) & 0xff) as u8).collect();
+    struct BandResources<'a> {
+        pixels: &'a [u8],
+        palette: &'a [u8],
+        fetches: Cell<u32>,
+        revisions: Cell<u32>,
+    }
+    impl RenderResources for BandResources<'_> {
+        fn viewport(&self) -> (f32, f32) {
+            (64.0, 96.0)
+        }
+        fn raster_revision(&self) -> u64 {
+            1
+        }
+        fn texture_revision(&self, handle: i32) -> Option<u64> {
+            self.revisions.set(self.revisions.get() + 1);
+            (handle == 1).then_some(1)
+        }
+        fn texture(&self, handle: i32) -> Option<TexView<'_>> {
+            (handle == 1).then(|| {
+                self.fetches.set(self.fetches.get() + 1);
+                TexView {
+                    w: 16,
+                    h: 48,
+                    format: tex_format::INDEXED8,
+                    linear: false,
+                    pixels: self.pixels,
+                    palette: Some(self.palette),
+                }
+            })
+        }
+        fn font_atlas(&self, _slot: u8) -> Option<FontView<'_>> {
+            None
+        }
+    }
+    let res = BandResources {
+        pixels: &alpha_tall,
+        palette: &white_alpha_pal,
+        fetches: Cell::new(0),
+        revisions: Cell::new(0),
+    };
+    let words = [
+        draw_op::RECT,
+        xy(0, 0),
+        wh(64, 96),
+        0xff20_3040,
+        draw_op::TEX_QUAD,
+        1,
+        xy(10, 24),
+        wh(16, 48),
+        0f32.to_bits(),
+        0f32.to_bits(),
+        1f32.to_bits(),
+        1f32.to_bits(),
+        0xff80_c0ff,
+    ];
+    let viewport = DamageRect::new(0, 0, 64, 96);
+    let mut scene = SceneIndex::new();
+    scene.prepare_lenient_bands(&res, &words, viewport, 1, band_range_mask(2, 2));
+    assert!(scene.band_slice(0).is_empty() && scene.band_slice(1).is_empty());
+    assert_eq!(scene.band_slice(2).len(), 2);
+
+    let mut fb_565 = vec![0x1234u16; 64 * 96];
+    let untouched = fb_565.clone();
+    super::render_scaled_rgb565_regions(
+        &res,
+        &words,
+        &mut fb_565,
+        1,
+        &[DamageRect::new(64, 96, 80, 112), DamageRect::new(10, 10, 10, 20)],
+    );
+    assert_eq!(res.fetches.get(), 0);
+    assert_eq!(fb_565, untouched);
+
+    let partial = DamageRect::new(0, 48, 64, 80); // crosses bands 1 and 2 only
+    super::render_scaled_rgb565_regions(&res, &words, &mut fb_565, 1, &[partial]);
+    assert_eq!(res.fetches.get(), 2, "one fetch per intersected strip in bands 1..=2");
+    assert_eq!(res.revisions.get(), 0);
+
+    let mut ref_565 = untouched;
+    let mut ref_target = reference::Rgb565Target { pixels: &mut ref_565 };
+    reference::render_scaled_clipped(
+        &res,
+        &words,
+        &mut ref_target,
+        64,
+        1,
+        Clip { x0: 0, y0: 48, x1: 64, y1: 80 },
+    );
+    assert_eq!(fb_565, ref_565);
+}
