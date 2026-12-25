@@ -6346,3 +6346,151 @@ fn procedural_masks_use_t8_and_evict_when_unused_under_budget() {
         "evicting an unused mask bumps raster_revision so backend caches drop stale handles"
     );
 }
+
+fn encode_mesh_payload(verts: &[(f32, f32, f32, f32)], indices: &[u16], flags: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + verts.len() * 16 + indices.len() * 2);
+    out.extend_from_slice(&(verts.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(indices.len() as u16).to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    for &(x, y, u, v) in verts {
+        out.extend_from_slice(&x.to_le_bytes());
+        out.extend_from_slice(&y.to_le_bytes());
+        out.extend_from_slice(&u.to_le_bytes());
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for &idx in indices {
+        out.extend_from_slice(&idx.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn set_mesh_emits_tex_tri_and_validates_payloads() {
+    let mut ui = Ui::new();
+    let tex = ui.upload_texture(&[255u8; 4 * 4 * 4], 4, 4, spec::tex_format::RGBA8);
+    assert!(tex >= 0);
+    let node = abs_box(&mut ui, spec::ROOT_ID, 10.0, 20.0, 100.0, 100.0);
+
+    let payload = encode_mesh_payload(
+        &[
+            (0.0, 0.0, 0.0, 0.0),
+            (100.0, 0.0, 1.0, 0.0),
+            (100.0, 100.0, 1.0, 1.0),
+            (0.0, 100.0, 0.0, 1.0),
+        ],
+        &[0, 1, 2, 0, 2, 3],
+        0,
+    );
+    ui.set_mesh(node, tex, &payload);
+    ui.tick();
+    let words = ui.draw().words.clone();
+    validate_drawlist(&words);
+
+    let mut tri_count = 0usize;
+    let mut i = 0usize;
+    while i < words.len() {
+        match words[i] {
+            spec::draw_op::TEX_TRI => {
+                assert_eq!(words[i + 1] as i32, tex);
+                tri_count += 1;
+                i += 12;
+            }
+            spec::draw_op::RECT => i += 4,
+            other => panic!("unexpected draw op {other}"),
+        }
+    }
+    assert_eq!(tri_count, 2, "two indexed triangles should emit two TEX_TRI ops");
+
+    // NaN vertex and out-of-bounds index payloads must be rejected without corrupting state.
+    let bad_nan = encode_mesh_payload(
+        &[(f32::NAN, 0.0, 0.0, 0.0), (10.0, 0.0, 1.0, 0.0), (0.0, 10.0, 0.0, 1.0)],
+        &[0, 1, 2],
+        0,
+    );
+    ui.set_mesh(node, tex, &bad_nan);
+    let bad_oob = encode_mesh_payload(
+        &[(0.0, 0.0, 0.0, 0.0), (10.0, 0.0, 1.0, 0.0), (0.0, 10.0, 0.0, 1.0)],
+        &[0, 1, 9],
+        0,
+    );
+    ui.set_mesh(node, tex, &bad_oob);
+    ui.tick();
+    let words_after_bad = ui.draw().words.clone();
+    validate_drawlist(&words_after_bad);
+    assert_eq!(words_after_bad, words, "invalid mesh payloads keep previous mesh intact");
+
+    // Clearing with empty data removes all TEX_TRI ops.
+    ui.set_mesh(node, tex, &[]);
+    ui.tick();
+    let cleared = ui.draw().words.clone();
+    assert!(!cleared.contains(&spec::draw_op::TEX_TRI));
+}
+
+#[test]
+fn set_mesh_cage_evaluates_lattice_and_basis_displacement() {
+    let mut ui = Ui::new();
+    let tex = ui.upload_texture(&[255u8; 4 * 4 * 4], 4, 4, spec::tex_format::RGBA8);
+    assert!(tex >= 0);
+    let node = abs_box(&mut ui, spec::ROOT_ID, 0.0, 0.0, 100.0, 100.0);
+
+    // 2x2 lattice, 3 vertices (1 triangle), 1 basis channel.
+    let vcount: u16 = 3;
+    let icount: u16 = 3;
+    let mut spec_buf = Vec::new();
+    spec_buf.extend_from_slice(&vcount.to_le_bytes());
+    spec_buf.extend_from_slice(&icount.to_le_bytes());
+    spec_buf.push(2); // grid_cols
+    spec_buf.push(2); // grid_rows
+    spec_buf.push(1); // basis_count
+    spec_buf.push(0); // cage_flags (no clamp_y)
+    spec_buf.extend_from_slice(&0u32.to_le_bytes()); // mesh_flags
+    spec_buf.extend_from_slice(&42u32.to_le_bytes()); // spec_id
+    // 3 vertices, stride = 28 + 1*4 = 32 bytes:
+    // [u: f32, v: f32, cell: u16, pad: u16, w00, w10, w01, w11, basis0_weight]
+    let verts: [(f32, f32, u16, [f32; 4], f32); 3] = [
+        (0.0, 0.0, 0, [1.0, 0.0, 0.0, 0.0], 1.0),
+        (1.0, 0.0, 0, [0.0, 1.0, 0.0, 0.0], 0.0),
+        (0.0, 1.0, 0, [0.0, 0.0, 1.0, 0.0], 0.5),
+    ];
+    for &(u, v, cell, w, bw) in &verts {
+        spec_buf.extend_from_slice(&u.to_le_bytes());
+        spec_buf.extend_from_slice(&v.to_le_bytes());
+        spec_buf.extend_from_slice(&cell.to_le_bytes());
+        spec_buf.extend_from_slice(&0u16.to_le_bytes());
+        for &wf in &w {
+            spec_buf.extend_from_slice(&wf.to_le_bytes());
+        }
+        spec_buf.extend_from_slice(&bw.to_le_bytes());
+    }
+    for &idx in &[0u16, 1, 2] {
+        spec_buf.extend_from_slice(&idx.to_le_bytes());
+    }
+
+    // Params: 4 grid points (x, y) + offset (ox, oy) + 1 basis (dx, dy) + clamp_max_y.
+    let mut params = Vec::new();
+    for &(gx, gy) in &[(0.0f32, 0.0f32), (40.0, 0.0), (0.0, 50.0), (40.0, 50.0)] {
+        params.extend_from_slice(&gx.to_le_bytes());
+        params.extend_from_slice(&gy.to_le_bytes());
+    }
+    params.extend_from_slice(&10.0f32.to_le_bytes()); // off_x
+    params.extend_from_slice(&20.0f32.to_le_bytes()); // off_y
+    params.extend_from_slice(&5.0f32.to_le_bytes()); // basis0 dx
+    params.extend_from_slice(&(-4.0f32).to_le_bytes()); // basis0 dy
+    params.extend_from_slice(&0.0f32.to_le_bytes()); // clamp_max_y (unused)
+
+    ui.set_mesh_cage(node, tex, &spec_buf, &params);
+    ui.tick();
+    let words = ui.draw().words.clone();
+    validate_drawlist(&words);
+
+    let pos = words
+        .iter()
+        .position(|&w| w == spec::draw_op::TEX_TRI)
+        .expect("set_mesh_cage emits TEX_TRI");
+    // Vertex 0: gx[0]=0 + off_x=10 + 1.0*5 = 15, gy[0]=0 + off_y=20 + 1.0*(-4) = 16.
+    // Packed i16 pairs: (x as u16) | ((y as u16) << 16)
+    let p0 = words[pos + 2];
+    let x0 = (p0 & 0xffff) as i16;
+    let y0 = (p0 >> 16) as i16;
+    assert_eq!((x0, y0), (15, 16));
+}

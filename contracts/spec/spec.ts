@@ -296,6 +296,11 @@ export const OP = {
   layoutOf: 63, //        (id) -> bytes: the node's rounded layout box as four
   //                      LE f32 (x, y relative to the parent, w, h) after
   //                      settling pending layout; empty for a missing node.
+  // -- 2D textured triangle mesh & bilinear cage skinning -------------------
+  setMesh: 64, //         (id, texHandle, data: bytes) — bind an indexed 2D
+  //                      textured triangle mesh to a view or image node.
+  setMeshCage: 65, //     (id, texHandle, spec: bytes, params: bytes) — evaluate
+  //                      2D bilinear lattice cage + K-basis skinning in core.
 } as const;
 
 // ---------------------------------------------------------------------------
