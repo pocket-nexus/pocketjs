@@ -1,6 +1,6 @@
 // Framework-aware pass-1 Babel transform + AST collection.
 
-import { transformAsync, type PluginObj } from "@babel/core";
+import { transformAsync, types as t, type PluginObj } from "@babel/core";
 import type { ParserOptions } from "@babel/parser";
 import solidPreset from "babel-preset-solid";
 import tsPreset from "@babel/preset-typescript"; // untyped - see framework/compiler/ambient.d.ts
@@ -247,6 +247,291 @@ function makeFeatureFolder(features: BuildFeatures): PluginObj {
             path.replaceWith({ type: "BooleanLiteral", value: features[argument.value] === true });
           },
         });
+      },
+    },
+  };
+}
+
+const PRIMITIVES_PATH = fileURLToPath(new URL("../src/primitives.ts", import.meta.url));
+const COMPONENTS_PATH = RESOLVED.solid.components!;
+const HOST_PRIMITIVE_NAMES = new Set(["View", "Text", "Image", "Sprite"]);
+const HOST_SCALAR_PROPS = new Set(["class", "debugName", "src", "sprite", "focusable", "frameStep"]);
+const SAFE_BINARY_OPS = new Set(["===", "!==", "==", "!=", "<", "<=", ">", ">="]);
+
+/**
+ * Drop redundant `memo(...)` wrappers that Solid's `transformCondition` emits
+ * around pure-literal ternaries when dropping the memo boundary is semantically
+ * transparent:
+ *   1. Hoisted intrinsic `_$insert(el, (() => { var _c$ = _$memo(() => cond); return () => _c$() ? a : b; })())`
+ *   2. Verified PocketJS host primitive getters (`View`, `Text`, `Image`, `Sprite`)
+ *      for `children` (isolated `insert` effect) or scalar primitive props
+ *      (`class`, `debugName`, `src`, `sprite`, `focusable`, `frameStep`) when no
+ *      sibling non-scalar dynamic getter (e.g. `style`, `onPress`) or spread shares
+ *      `spreadProps`'s effect (and excluding `<Text resource={...}>`).
+ *
+ * Every leaf must be a pure primitive literal (`string`, `number`, `-number`,
+ * `boolean`, `null`), and every condition — outer and nested — must be a cheap
+ * side-effect-free expression (identifier, non-computed member chain, zero-arg
+ * accessor call, `!`, `&&`/`||`, or comparison over those and pure literals).
+ * Runs in `Program.exit` after `babel-preset-solid`, preserving custom components,
+ * `/* @once *\/` markers, expensive tests, and memo gating on dynamic branches.
+ */
+function makeSolidLiteralConditionalPlugin(): PluginObj {
+  const isPureLiteralLeaf = (node: t.Node): boolean =>
+    t.isStringLiteral(node) ||
+    t.isNumericLiteral(node) ||
+    t.isBooleanLiteral(node) ||
+    t.isNullLiteral(node) ||
+    (t.isUnaryExpression(node, { operator: "-", prefix: true }) && t.isNumericLiteral(node.argument));
+
+  const isSimpleRef = (node: t.Node): boolean =>
+    t.isIdentifier(node) ||
+    (t.isMemberExpression(node) && !node.computed && isSimpleRef(node.object));
+
+  const isSafeAtom = (node: t.Node): boolean =>
+    isSimpleRef(node) ||
+    (t.isCallExpression(node) && node.arguments.length === 0 && isSimpleRef(node.callee));
+
+  const isSafeCondition = (node: t.Node): boolean => {
+    if (isSafeAtom(node)) return true;
+    if (t.isUnaryExpression(node, { operator: "!", prefix: true })) {
+      return isSafeCondition(node.argument);
+    }
+    if (t.isLogicalExpression(node) && (node.operator === "&&" || node.operator === "||")) {
+      return isSafeCondition(node.left) && isSafeCondition(node.right);
+    }
+    if (t.isBinaryExpression(node) && SAFE_BINARY_OPS.has(node.operator)) {
+      return (
+        (isSafeAtom(node.left) || isPureLiteralLeaf(node.left)) &&
+        (isSafeAtom(node.right) || isPureLiteralLeaf(node.right))
+      );
+    }
+    return false;
+  };
+
+  const unwrapDoubleNeg = (expr: t.Expression): t.Expression =>
+    t.isUnaryExpression(expr, { operator: "!", prefix: true }) &&
+    t.isUnaryExpression(expr.argument, { operator: "!", prefix: true })
+      ? expr.argument.argument
+      : expr;
+
+  const memoArg = (node: t.Node | null | undefined, memoName: string): t.Expression | undefined => {
+    if (
+      !node ||
+      !t.isCallExpression(node) ||
+      !t.isIdentifier(node.callee, { name: memoName }) ||
+      node.arguments.length !== 1
+    ) {
+      return undefined;
+    }
+    const arg = node.arguments[0];
+    return t.isArrowFunctionExpression(arg) && arg.params.length === 0 && t.isExpression(arg.body)
+      ? unwrapDoubleNeg(arg.body)
+      : undefined;
+  };
+
+  const unwrapMemoCall = (node: t.Node, memoName: string): t.Expression | undefined =>
+    t.isCallExpression(node) && node.arguments.length === 0
+      ? memoArg(node.callee, memoName)
+      : undefined;
+
+  const isPureLiteralTree = (node: t.Node, memoName: string): boolean => {
+    if (isPureLiteralLeaf(node)) return true;
+    if (!t.isConditionalExpression(node)) return false;
+    const test = unwrapMemoCall(node.test, memoName) ?? node.test;
+    return (
+      isSafeCondition(test) &&
+      isPureLiteralTree(node.consequent, memoName) &&
+      isPureLiteralTree(node.alternate, memoName)
+    );
+  };
+
+  const unwrapMemoTests = (node: t.Node, memoName: string): boolean => {
+    if (!t.isConditionalExpression(node)) return false;
+    let changed = false;
+    const unwrapped = unwrapMemoCall(node.test, memoName);
+    if (unwrapped) {
+      node.test = unwrapped;
+      changed = true;
+    }
+    if (unwrapMemoTests(node.consequent, memoName)) changed = true;
+    if (unwrapMemoTests(node.alternate, memoName)) changed = true;
+    return changed;
+  };
+
+  const staticPropKey = (prop: t.ObjectProperty | t.ObjectMethod): string | undefined => {
+    if (t.isStringLiteral(prop.key)) return prop.key.value;
+    if (!prop.computed && t.isIdentifier(prop.key)) return prop.key.name;
+    return undefined;
+  };
+
+  const isHostPrimitiveSource = (source: string, filename: string | undefined): boolean => {
+    if (source === `${PACKAGE_NAME}/components` || source === `${PACKAGE_NAME}/solid/components`) {
+      return true;
+    }
+    if (filename && source.startsWith(".")) {
+      const resolved = resolveImport(filename, source);
+      return resolved === COMPONENTS_PATH || resolved === PRIMITIVES_PATH;
+    }
+    return source === COMPONENTS_PATH || source === PRIMITIVES_PATH;
+  };
+
+  return {
+    name: "pocketjs-solid-literal-conditionals",
+    visitor: {
+      Program: {
+        exit(program, state) {
+          let memoName: string | undefined;
+          let memoSpec: { remove: () => void } | undefined;
+          let memoDecl: { node: t.ImportDeclaration; remove: () => void } | undefined;
+          let insertName: string | undefined;
+          let createComponentName: string | undefined;
+          for (const stmt of program.get("body")) {
+            if (!stmt.isImportDeclaration() || stmt.node.source.value !== RENDERER_SOLID_PATH) continue;
+            for (const spec of stmt.get("specifiers")) {
+              if (!spec.isImportSpecifier() || !t.isIdentifier(spec.node.imported)) continue;
+              const imported = spec.node.imported.name;
+              if (imported === "memo") {
+                memoName = spec.node.local.name;
+                memoSpec = spec;
+                memoDecl = stmt;
+              } else if (imported === "insert") {
+                insertName = spec.node.local.name;
+              } else if (imported === "createComponent") {
+                createComponentName = spec.node.local.name;
+              }
+            }
+          }
+          if (!memoName) return;
+
+          const filename = state.filename ?? undefined;
+          let changed = false;
+          program.traverse({
+            CallExpression(path) {
+              // 1. Hoisted intrinsic host insert:
+              //    `_$insert(el, (() => { var _c$ = _$memo(() => cond); return () => _c$() ? a : b; })())`
+              if (
+                insertName &&
+                t.isIdentifier(path.node.callee, { name: insertName }) &&
+                path.node.arguments.length >= 2
+              ) {
+                const valuePath = path.get("arguments.1");
+                if (
+                  !Array.isArray(valuePath) &&
+                  valuePath.isCallExpression() &&
+                  valuePath.node.arguments.length === 0 &&
+                  t.isArrowFunctionExpression(valuePath.node.callee)
+                ) {
+                  const callee = valuePath.node.callee;
+                  if (
+                    callee.params.length === 0 &&
+                    t.isBlockStatement(callee.body) &&
+                    callee.body.body.length === 2
+                  ) {
+                    const [decl, ret] = callee.body.body;
+                    if (t.isVariableDeclaration(decl) && decl.declarations.length === 1) {
+                      const declarator = decl.declarations[0]!;
+                      if (!t.isIdentifier(declarator.id)) return;
+                      const cond = memoArg(declarator.init, memoName!);
+                      if (
+                        cond &&
+                        isSafeCondition(cond) &&
+                        t.isReturnStatement(ret) &&
+                        t.isArrowFunctionExpression(ret.argument) &&
+                        ret.argument.params.length === 0 &&
+                        t.isConditionalExpression(ret.argument.body)
+                      ) {
+                        const body = ret.argument.body;
+                        if (
+                          t.isCallExpression(body.test) &&
+                          body.test.arguments.length === 0 &&
+                          t.isIdentifier(body.test.callee, { name: declarator.id.name }) &&
+                          isPureLiteralTree(body.consequent, memoName!) &&
+                          isPureLiteralTree(body.alternate, memoName!)
+                        ) {
+                          body.test = cond;
+                          unwrapMemoTests(body.consequent, memoName!);
+                          unwrapMemoTests(body.alternate, memoName!);
+                          valuePath.replaceWith(ret.argument);
+                          changed = true;
+                        }
+                      }
+                    }
+                  }
+                }
+                return;
+              }
+
+              // 2. Verified PocketJS host primitive component getters:
+              //    `_$createComponent(View|Text|Image|Sprite, { get prop() { return cond ? a : b; } })`
+              if (
+                !createComponentName ||
+                !t.isIdentifier(path.node.callee, { name: createComponentName }) ||
+                path.node.arguments.length < 2
+              ) {
+                return;
+              }
+              const [compArg, propsArg] = path.node.arguments;
+              if (!t.isIdentifier(compArg) || !t.isObjectExpression(propsArg)) return;
+              const binding = path.scope.getBinding(compArg.name);
+              if (!binding?.path.isImportSpecifier()) return;
+              const imported = binding.path.node.imported;
+              const importedName = imported.type === "Identifier" ? imported.name : imported.value;
+              const declaration = binding.path.parentPath;
+              if (
+                !HOST_PRIMITIVE_NAMES.has(importedName) ||
+                !declaration?.isImportDeclaration() ||
+                !isHostPrimitiveSource(declaration.node.source.value, filename)
+              ) {
+                return;
+              }
+
+              // `<Text resource={...}>` enters ResourceBoundary and recreates style objects.
+              if (
+                importedName === "Text" &&
+                propsArg.properties.some(
+                  p => !t.isSpreadElement(p) && staticPropKey(p) === "resource",
+                )
+              ) {
+                return;
+              }
+
+              // `spreadProps` shares one `createRenderEffect` across dynamic non-children/non-ref
+              // props. Only unwrap scalar primitive getters when no non-scalar dynamic getter
+              // (such as `style` or `onPress`) or spread shares that effect.
+              const hasSharedNonScalarDynamic = propsArg.properties.some(p => {
+                if (t.isSpreadElement(p)) return true;
+                if (!t.isObjectMethod(p) || p.kind !== "get") return false;
+                const key = staticPropKey(p);
+                return key !== "children" && key !== "ref" && (!key || !HOST_SCALAR_PROPS.has(key));
+              });
+
+              for (const prop of propsArg.properties) {
+                if (!t.isObjectMethod(prop) || prop.kind !== "get") continue;
+                const key = staticPropKey(prop);
+                const eligible =
+                  key === "children" ||
+                  (!hasSharedNonScalarDynamic && key !== undefined && HOST_SCALAR_PROPS.has(key));
+                if (!eligible) continue;
+                if (prop.body.body.length !== 1) continue;
+                const ret = prop.body.body[0];
+                if (!t.isReturnStatement(ret) || !t.isConditionalExpression(ret.argument)) continue;
+                if (!isPureLiteralTree(ret.argument, memoName!)) continue;
+                if (unwrapMemoTests(ret.argument, memoName!)) {
+                  changed = true;
+                }
+              }
+            },
+          });
+
+          if (changed) {
+            program.scope.crawl();
+            if (program.scope.getBinding(memoName)?.references === 0) {
+              memoSpec?.remove();
+              if (memoDecl && memoDecl.node.specifiers.length === 0) memoDecl.remove();
+            }
+          }
+        },
       },
     },
   };
@@ -582,6 +867,7 @@ export async function transformFile(
   const plugins = [
     ...(options.features === undefined ? [] : [makeFeatureFolder(options.features)]),
     makeCollector(collected, framework),
+    ...(framework === "solid" ? [makeSolidLiteralConditionalPlugin()] : []),
   ];
   let res;
   if (framework === "vue-vapor") {
