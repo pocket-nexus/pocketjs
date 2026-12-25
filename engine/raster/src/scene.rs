@@ -194,7 +194,6 @@ struct SceneKey {
     scale: u32,
     raster_revision: u64,
     band_mask: u64,
-    strict: bool,
 }
 
 #[inline(always)]
@@ -365,8 +364,7 @@ impl SceneIndex {
         let raster_revision = resources.raster_revision();
         let mut target_bands = if frame == 0 { band_mask } else { u64::MAX };
         if let Some(prev) = self.key {
-            if prev.strict
-                && prev.words_len == words.len()
+            if prev.words_len == words.len()
                 && prev.viewport_w == viewport.x1
                 && prev.viewport_h == viewport.y1
                 && prev.scale == scale
@@ -391,7 +389,6 @@ impl SceneIndex {
             scale,
             raster_revision,
             band_mask: target_bands,
-            strict: true,
         };
         let scale_i = scale as i32;
         let phys_h = viewport.y1 * scale_i;
@@ -519,25 +516,17 @@ impl SceneIndex {
 
     /// Build an index using the lenient interpreter rules of `render_scaled*`
     /// (`SCISSOR_POP` at depth 0 resets to screen; unknown or truncated records
-    /// stop the stream cleanly).
-    pub fn prepare_lenient(
+    /// stop the stream cleanly), restricted to the 32-row Y-bands in `band_mask`.
+    pub fn prepare_lenient_bands(
         &mut self,
         resources: &(impl RenderResources + ?Sized),
         words: &[u32],
         viewport: DamageRect,
         scale: u32,
+        band_mask: u64,
     ) {
-        let key = SceneKey {
-            words_len: words.len(),
-            identity: ListIdentity::new(words, 0),
-            viewport_w: viewport.x1,
-            viewport_h: viewport.y1,
-            scale,
-            raster_revision: resources.raster_revision(),
-            band_mask: u64::MAX,
-            strict: false,
-        };
-        if self.key == Some(key) {
+        if band_mask == 0 {
+            self.reset_build(0);
             return;
         }
         let scale_i = scale as i32;
@@ -555,9 +544,15 @@ impl SceneIndex {
                 if at + 4 > words.len() {
                     break;
                 }
-                let Ok(next_at) =
-                    self.consume_rect_run(words, at, clip, viewport, scale_i, u64::MAX, false)
-                else {
+                let Ok(next_at) = self.consume_rect_run(
+                    words,
+                    at,
+                    clip,
+                    viewport,
+                    scale_i,
+                    band_mask,
+                    false,
+                ) else {
                     break;
                 };
                 at = next_at;
@@ -567,9 +562,15 @@ impl SceneIndex {
                 if at + 9 > words.len() {
                     break;
                 }
-                let Ok(next_at) =
-                    self.consume_tex_quad_run(words, at, clip, viewport, scale_i, u64::MAX, false)
-                else {
+                let Ok(next_at) = self.consume_tex_quad_run(
+                    words,
+                    at,
+                    clip,
+                    viewport,
+                    scale_i,
+                    band_mask,
+                    false,
+                ) else {
                     break;
                 };
                 at = next_at;
@@ -608,15 +609,14 @@ impl SceneIndex {
                         clip,
                         viewport,
                         scale_i,
-                        u64::MAX,
+                        band_mask,
                     );
                     at += len;
                 }
             }
         }
 
-        self.finalize_bands(u64::MAX);
-        self.key = Some(key);
+        self.finalize_bands(band_mask);
     }
 
     /// Tight register-resident consumer for contiguous `draw_op::RECT` runs

@@ -2,8 +2,8 @@
 //! 16-bit lanes so each interpolation step truncates exactly like RGBA8.
 
 use super::{
-    div255, linear_sample_unchecked, unit_texel, PaletteKind, RenderTarget, TexQuad, TexTriangle,
-    TexView, SPAN,
+    div255, linear_sample_unchecked, unit_texel, PaletteHint, PaletteKind, RenderTarget, TexQuad,
+    TexTriangle, TexView, SPAN,
 };
 use pocket_spec::tex_format;
 
@@ -60,7 +60,8 @@ pub(super) struct Image<'a> {
 impl<'a> Image<'a> {
     pub(super) fn new(
         view: &TexView<'a>,
-        kind: Option<PaletteKind>,
+        handle: i32,
+        palette_hint: PaletteHint<'_>,
         [r, g, b, alpha]: [u32; 4],
     ) -> Option<Self> {
         let count = view.w.checked_mul(view.h)?;
@@ -75,7 +76,7 @@ impl<'a> Image<'a> {
             tex_format::INDEXED8 => {
                 let indices = view.pixels.get(..count)?;
                 let palette = view.palette?.get(..1024)?;
-                match kind.unwrap_or_else(|| PaletteKind::of(palette)) {
+                match palette_hint.classify(handle, palette) {
                     PaletteKind::GrayRamp => Source::Gray(indices),
                     PaletteKind::GrayAlpha => {
                         Source::Indexed(indices, palette.as_chunks::<4>().0.try_into().ok()?)

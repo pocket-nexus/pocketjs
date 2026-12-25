@@ -968,3 +968,255 @@ fn a_covered_rectangle_skips_the_operations_before_its_last_cover() {
     right_underlay[12] = 0xfe10_2030;
     assert_eq!(fetched(&right_underlay, Rect::new(16, 0, 16, 16)), 1);
 }
+
+#[test]
+fn lenient_bands_and_palette_cache_skip_unmasked_bands_and_extra_fetches() {
+    use super::scene::{band_range_mask, SceneIndex};
+    use core::cell::Cell;
+    use pocket_drivers::{FontView, RenderResources, TexView};
+    use pocket_spec::{draw_op, tex_format};
+    use support::{wh, xy};
+
+    let mut white_alpha_pal = vec![0u8; 1024];
+    for i in 0..256 {
+        white_alpha_pal[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, i as u8]);
+    }
+    let alpha_tall: Vec<u8> = (0..16 * 48).map(|i| ((i * 7) & 0xff) as u8).collect();
+    struct BandResources<'a> {
+        pixels: &'a [u8],
+        palette: &'a [u8],
+        fetches: Cell<u32>,
+        revisions: Cell<u32>,
+    }
+    impl RenderResources for BandResources<'_> {
+        fn viewport(&self) -> (f32, f32) {
+            (64.0, 96.0)
+        }
+        fn raster_revision(&self) -> u64 {
+            1
+        }
+        fn texture_revision(&self, handle: i32) -> Option<u64> {
+            self.revisions.set(self.revisions.get() + 1);
+            (handle == 1).then_some(1)
+        }
+        fn texture(&self, handle: i32) -> Option<TexView<'_>> {
+            (handle == 1).then(|| {
+                self.fetches.set(self.fetches.get() + 1);
+                TexView {
+                    w: 16,
+                    h: 48,
+                    format: tex_format::INDEXED8,
+                    linear: false,
+                    pixels: self.pixels,
+                    palette: Some(self.palette),
+                }
+            })
+        }
+        fn font_atlas(&self, _slot: u8) -> Option<FontView<'_>> {
+            None
+        }
+    }
+    let res = BandResources {
+        pixels: &alpha_tall,
+        palette: &white_alpha_pal,
+        fetches: Cell::new(0),
+        revisions: Cell::new(0),
+    };
+    let words = [
+        draw_op::RECT,
+        xy(0, 0),
+        wh(64, 96),
+        0xff20_3040,
+        draw_op::TEX_QUAD,
+        1,
+        xy(10, 24),
+        wh(16, 48),
+        0f32.to_bits(),
+        0f32.to_bits(),
+        1f32.to_bits(),
+        1f32.to_bits(),
+        0xff80_c0ff,
+    ];
+    let viewport = DamageRect::new(0, 0, 64, 96);
+    let mut scene = SceneIndex::new();
+    scene.prepare_lenient_bands(&res, &words, viewport, 1, band_range_mask(2, 2));
+    assert!(scene.band_slice(0).is_empty() && scene.band_slice(1).is_empty());
+    assert_eq!(scene.band_slice(2).len(), 2);
+
+    let mut fb_565 = vec![0x1234u16; 64 * 96];
+    let untouched = fb_565.clone();
+    super::render_scaled_rgb565_regions(
+        &res,
+        &words,
+        &mut fb_565,
+        1,
+        &[DamageRect::new(64, 96, 80, 112), DamageRect::new(10, 10, 10, 20)],
+    );
+    assert_eq!(res.fetches.get(), 0);
+    assert_eq!(fb_565, untouched);
+
+    let partial = DamageRect::new(0, 48, 64, 80); // crosses bands 1 and 2 only
+    super::render_scaled_rgb565_regions(&res, &words, &mut fb_565, 1, &[partial]);
+    assert_eq!(res.fetches.get(), 2, "one fetch per intersected strip in bands 1..=2");
+    assert_eq!(res.revisions.get(), 0);
+
+    let mut ref_565 = untouched;
+    let mut ref_target = reference::Rgb565Target { pixels: &mut ref_565 };
+    reference::render_scaled_clipped(
+        &res,
+        &words,
+        &mut ref_target,
+        64,
+        1,
+        Clip { x0: 0, y0: 48, x1: 64, y1: 80 },
+    );
+    assert_eq!(fb_565, ref_565);
+}
+
+#[test]
+fn frame_palette_cache_handles_all_palette_kinds_gray_targets_and_pointer_changes() {
+    use super::{FramePaletteCache, PaletteKind};
+    use core::cell::Cell;
+    use pocket_drivers::{FontView, PixelFormat, Rect, RenderResources, Surface, TexView};
+    use pocket_spec::{draw_op, tex_format};
+    use support::{wh, xy};
+
+    assert!(core::mem::size_of::<FramePaletteCache>() <= 128);
+
+    let mut white_alpha = vec![0u8; 1024];
+    let mut gray_ramp = vec![0u8; 1024];
+    let mut gray_alpha = vec![0u8; 1024];
+    let mut color = vec![0u8; 1024];
+    for i in 0..256 {
+        let v = i as u8;
+        white_alpha[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, v]);
+        gray_ramp[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+        gray_alpha[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, v.saturating_mul(2)]);
+        color[i * 4..i * 4 + 4].copy_from_slice(&[v, 255 - v, 64, 255]);
+    }
+
+    let cache = FramePaletteCache::new();
+    assert_eq!(cache.classify(1, &white_alpha), PaletteKind::WhiteAlpha);
+    // Same handle, different palette backing slice must re-classify cleanly.
+    assert_eq!(cache.classify(1, &gray_ramp), PaletteKind::GrayRamp);
+    assert_eq!(cache.classify(1, &gray_alpha), PaletteKind::GrayAlpha);
+    assert_eq!(cache.classify(1, &color), PaletteKind::Color);
+    assert_eq!(cache.classify(1, &white_alpha), PaletteKind::WhiteAlpha);
+
+    // Gray8/Gray8Class lenient strip rendering with a custom provider that
+    // returns different palette pointers for the same handle across strips.
+    let pixels: Vec<u8> = (0..16 * 48).map(|i| ((i * 11 + 5) & 0xff) as u8).collect();
+    struct GrayResources<'a> {
+        pixels: &'a [u8],
+        handle1_first: &'a [u8],
+        handle1_second: &'a [u8],
+        handle2: &'a [u8],
+        handle1_calls: Cell<u32>,
+    }
+    impl RenderResources for GrayResources<'_> {
+        fn viewport(&self) -> (f32, f32) {
+            (64.0, 64.0)
+        }
+        fn raster_revision(&self) -> u64 {
+            1
+        }
+        fn texture_revision(&self, _handle: i32) -> Option<u64> {
+            None
+        }
+        fn texture(&self, handle: i32) -> Option<TexView<'_>> {
+            let palette = match handle {
+                1 => {
+                    let n = self.handle1_calls.get();
+                    self.handle1_calls.set(n + 1);
+                    if n == 0 {
+                        self.handle1_first
+                    } else {
+                        self.handle1_second
+                    }
+                }
+                2 => self.handle2,
+                _ => return None,
+            };
+            Some(TexView {
+                w: 16,
+                h: 48,
+                format: tex_format::INDEXED8,
+                linear: false,
+                pixels: self.pixels,
+                palette: Some(palette),
+            })
+        }
+        fn font_atlas(&self, _slot: u8) -> Option<FontView<'_>> {
+            None
+        }
+    }
+    let words = [
+        draw_op::RECT,
+        xy(0, 0),
+        wh(64, 64),
+        0xff10_1010,
+        draw_op::TEX_QUAD,
+        1,
+        xy(4, 8),
+        wh(16, 48),
+        0f32.to_bits(),
+        0f32.to_bits(),
+        1f32.to_bits(),
+        1f32.to_bits(),
+        0xffff_ffff,
+        draw_op::TEX_QUAD,
+        2,
+        xy(28, 8),
+        wh(16, 48),
+        0f32.to_bits(),
+        0f32.to_bits(),
+        1f32.to_bits(),
+        1f32.to_bits(),
+        0xffc0_c0c0,
+    ];
+    let screen = Rect::new(0, 0, 64, 64);
+    let clip = Clip { x0: 0, y0: 0, x1: 64, y1: 64 };
+    for format in [PixelFormat::Gray8, PixelFormat::Gray8Class] {
+        let bpp = format.bits_per_pixel() / 8;
+        let stride = 64 * bpp;
+        let mut lenient_bytes = vec![0u8; stride * 64];
+        let mut surface = Surface::new(&mut lenient_bytes, screen, stride, format).unwrap();
+        let res = GrayResources {
+            pixels: &pixels,
+            handle1_first: &gray_ramp,
+            handle1_second: &white_alpha,
+            handle2: &gray_alpha,
+            handle1_calls: Cell::new(0),
+        };
+        super::surface::interpret_for_test(&res, &words, &mut surface, 1, clip, true);
+        assert_eq!(res.handle1_calls.get(), 2, "two strips (0..32 and 32..64)");
+
+        // Strip 0 (rows 0..32) used gray_ramp for handle 1; strip 1 (rows 32..64) used white_alpha.
+        let mut expected_top = vec![0u8; stride * 64];
+        let mut top_surface = Surface::new(&mut expected_top, screen, stride, format).unwrap();
+        let top_res = GrayResources {
+            pixels: &pixels,
+            handle1_first: &gray_ramp,
+            handle1_second: &gray_ramp,
+            handle2: &gray_alpha,
+            handle1_calls: Cell::new(0),
+        };
+        super::render_surface(&top_res, &words, &mut top_surface, 1).unwrap();
+
+        let mut expected_bot = vec![0u8; stride * 64];
+        let mut bot_surface = Surface::new(&mut expected_bot, screen, stride, format).unwrap();
+        let bot_res = GrayResources {
+            pixels: &pixels,
+            handle1_first: &white_alpha,
+            handle1_second: &white_alpha,
+            handle2: &gray_alpha,
+            handle1_calls: Cell::new(0),
+        };
+        super::render_surface(&bot_res, &words, &mut bot_surface, 1).unwrap();
+
+        let mid = stride * 32;
+        assert_eq!(&lenient_bytes[..mid], &expected_top[..mid], "top strip {format:?}");
+        assert_eq!(&lenient_bytes[mid..], &expected_bot[mid..], "bottom strip {format:?}");
+        assert_ne!(&expected_top[mid..], &expected_bot[mid..], "palettes must differ visibly");
+    }
+}
