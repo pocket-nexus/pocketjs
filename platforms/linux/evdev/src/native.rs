@@ -160,6 +160,24 @@ impl Evdev {
         }
         self.decoder.set_sticks(&ranged);
     }
+    /// Reads these absolute axes as buttons (see Decoder::set_axis_buttons):
+    /// each evdev code and the button mask it presses, with the range the
+    /// device gives for it. A code the device does not report is left out.
+    pub fn set_axis_buttons(&mut self, buttons: &[(u16, u32)]) {
+        let Some(file) = self.file.as_ref() else {
+            return;
+        };
+        let ranged: Vec<_> = buttons
+            .iter()
+            .filter_map(|&(code, mask)| {
+                u8::try_from(code)
+                    .ok()
+                    .and_then(|c| range(file, c))
+                    .map(|r| (code, mask, r))
+            })
+            .collect();
+        self.decoder.set_axis_buttons(&ranged);
+    }
 }
 impl InputSource for Evdev {
     fn classes(&self) -> InputClasses {
