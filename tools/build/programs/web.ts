@@ -10,7 +10,26 @@ import { repository, buildHosts, nativeSources } from "./handheld-common.ts";
 import { requireProgramProfile, requireApplication } from "./application.ts";
 
 import { stageWebAssets, webAssetSources } from "../web-assets.ts";
+import type { ResolvedBuildPlan } from "../../../framework/compiler/plan.ts";
+import type { PocketProfile } from "../../../contracts/spec/profile.ts";
 const profile = POCKET_PROFILES["web-app"];
+
+/** The facts a browser page boots one application from (programs/web
+ *  program.json; `pocket dev` sends the same object): identity, the host the
+ *  plan was resolved for, the viewport, the turn rate and the enabled input
+ *  features. */
+export function webProgram(plan: ResolvedBuildPlan, host: PocketProfile, output: string) {
+  const viewport = plan.viewport;
+  return {
+    output, packageId: plan.app.id, title: plan.app.title,
+    host: host.id, hostAbi: POCKET_BINDING_GENERATION, viewport: viewport.logical, rasterDensity: viewport.rasterDensity,
+    simHz: cadenceFor(plan.profile.tickHz, host.cadences) ?? plan.profile.tickHz,
+    ...(plan.surfaces?.auxiliary ? { auxiliary: plan.surfaces.auxiliary.logical } : {}),
+    ...(viewport.policy === "dynamic" ? { dynamic: host.display.dynamicViewport } : {}),
+    // The page chooses its input facts (pointer or contacts, wheel, keyboard text) from these.
+    features: Object.entries(plan.features ?? {}).filter(([, on]) => on).map(([id]) => id),
+  };
+}
 
 export const wasmStep = cargo({ manifest: resolve(repository, "programs/web/wasm/Cargo.toml"), toolchain: STABLE_RUST_TOOLCHAIN, env: { CARGO_PROFILE_RELEASE_LTO: "true", CARGO_PROFILE_RELEASE_OPT_LEVEL: "s" }, target: "wasm32-unknown-unknown", targetDirectory: "{outdir}/cargo-target" });
 export const build: RuntimeBuild = {
@@ -35,13 +54,7 @@ export const build: RuntimeBuild = {
       }
       copyFileSync(resolve(repository, "programs/web/index.html"), resolve(out, "index.html"));
       copyFileSync(resolve(repository, "programs/web/main.js"), resolve(out, "programs/web/main.js"));
-      const viewport = application.plan.viewport;
-      writeFileSync(resolve(out, "program.json"), JSON.stringify({ output: context.output, packageId: application.plan.app.id, title: application.plan.app.title,
-        host: context.profile.id, hostAbi: POCKET_BINDING_GENERATION, viewport: viewport.logical, rasterDensity: viewport.rasterDensity, simHz: cadenceFor(application.plan.profile.tickHz, context.profile.cadences) ?? application.plan.profile.tickHz,
-        ...(application.plan.surfaces?.auxiliary ? { auxiliary: application.plan.surfaces?.auxiliary.logical } : {}),
-        ...(viewport.policy === "dynamic" ? { dynamic: context.profile.display.dynamicViewport } : {}),
-        // main.js chooses its input facts (pointer or contacts, wheel, keyboard text) from these.
-        features: Object.entries(application.plan.features ?? {}).filter(([, on]) => on).map(([id]) => id) }));
+      writeFileSync(resolve(out, "program.json"), JSON.stringify(webProgram(application.plan, context.profile, context.output)));
       files.push("index.html", "programs/web/main.js", "program.json");
     }
     await writeRuntimeManifest(out, { target: profile.id, profile: context.profile, hostAbi: POCKET_BINDING_GENERATION, files });

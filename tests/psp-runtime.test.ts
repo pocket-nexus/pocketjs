@@ -61,7 +61,7 @@ test("PSP --bundle captures admitted original bytes without requiring or compili
   expect(application.bundlePath).toStartWith(directory);
   expect(application.bundlePath).not.toBe(source);
   expect(readFileSync(application.bundlePath)).toEqual(Buffer.from(bytes));
-  const context = { profile, profileHash: hashPocketProfile(profile), configDirectory: directory, outdir: directory,
+  const context = { profile, profileHash: hashPocketProfile(profile), configDirectory: directory, appConfigDirectory: directory, outdir: directory,
     output: "original", args: [], env: {}, toolchainPaths: {}, application, async run() { throw new Error("compiler must not run"); } };
   expect(pspBundleInput(undefined, directory, context)).toBe(application);
   expect(() => pspBundleInput(source, directory, context)).toThrow("recipe owns --bundle");
@@ -74,7 +74,7 @@ test("PSP demo builds compile the demo's app section, with --framework replacing
   const hero = await demoApp("hero");
   expect(hero.framework).toBe("solid");
   expect(pspDemoVariant()).toBeUndefined();
-  expect(pspDemoVariant("octane")!(await demoApp("hero-main")).framework).toBe("octane");
+  expect(pspDemoVariant("vue-vapor")!(await demoApp("hero-main")).framework).toBe("vue-vapor");
   expect(await pspDemoBundle("hero", "/tmp/psp-out/")).toBe("/tmp/psp-out/hero-main.pkb");
   await expect(demoApp("apps/hero/main.tsx")).rejects.toThrow("not a stock demo");
 });

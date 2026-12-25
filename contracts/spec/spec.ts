@@ -85,7 +85,7 @@ export const SIZE_FULL = -1;
 //   setStyle(id, styleId)                  [STYLE_ID_NONE clears]
 //   setProp(id, propId:i32, value:f64)     [colors/enums pass u32 bits as number]
 //   setText(id, str) / replaceText(id, str)         [UTF-8; text nodes only]
-//   uploadTexture(buf, w, h, psm) -> handle          [pow2 <= 512, copied]
+//   uploadTexture(buf, w, h, format) -> handle       [pow2 <= 512, copied]
 //   setImage(id, texHandle)                [texHandle < 0 clears the image —
 //                                           handles are 0-based, so 0 is real]
 //   animate(id, propId, to:f64, durMs, easing, delayMs) -> animId [from = current]
@@ -136,7 +136,7 @@ export const OP = {
   //                      generation-tagged (below); a freed handle is dead
   //                      and draws nothing if still referenced.
   uploadImgEntry: 25, //  (blob) -> handle | -1. Upload a self-contained IMG
-  //                      entry (framework/compiler/pak.ts layout, v2: PSM_T8 palette +
+  //                      entry (framework/compiler/pak.ts layout, v2: INDEXED8 palette +
   //                      optional RLE + filter flags parsed core-side).
   setActive: 26, //       (id, activeInt) — set/clear the `active:` pressed
   //                      variant natively (same machinery as setFocus). The
@@ -597,22 +597,47 @@ export const ENUMS = {
 } as const;
 
 // ---------------------------------------------------------------------------
-// PSM texture pixel formats
+// Portable texture pixel formats
 // ---------------------------------------------------------------------------
-// Values MUST equal rust-psp's TexturePixelFormat (sceGuTexMode arg), as used
-// by the dreamcart runtime — verified against rust-psp/psp/src/sys/gu.rs
-// (Psm5650 = 0, Psm4444 = 2, Psm8888 = 3) and runtime/src/gfx3d.rs
-// psm_for().
+// Contiguous 0..4 codes stored in IMG/SPRITE entries and passed to
+// `uploadTexture`. Little-endian bit layouts name channel order explicitly;
+// BGR565 preserves zero-copy DMA on PSP GE while RGB565 matches native RGB565
+// framebuffers without channel swapping.
 
-export const PSM = {
-  PSM_5650: 0, // RGB 565, 16-bit (B5:G6:R5 bit order)
-  PSM_4444: 2, // RGBA 4444, 16-bit
-  PSM_8888: 3, // RGBA 8888, 32-bit
-  PSM_T8: 5, //   CLUT8: one palette index/px + a 256 x u32 ABGR palette
-  //              (rust-psp TexturePixelFormat::PsmT8 — the GE CLUT8 mode).
-  //              upload_texture data layout: 1024-byte palette, then w*h
-  //              index bytes. 4x smaller than 8888 — the tile-canvas format.
+export const TEX_FORMAT = {
+  /** 32-bit RGBA, 4 bytes/px in [R, G, B, A] byte order (LE u32 A8:B8:G8:R8). */
+  RGBA8: 0,
+  /** 16-bit opaque color, LE u16 B5:G6:R5 (red in bits 0..4). */
+  BGR565: 1,
+  /** 16-bit translucent color, LE u16 A4:B4:G4:R4 (red in bits 0..3, alpha in 12..15). */
+  ABGR4444: 2,
+  /** 8-bit indexed color: 1024-byte palette (256 x RGBA8) followed by w*h index bytes. */
+  INDEXED8: 3,
+  /** 16-bit opaque color, LE u16 R5:G6:B5 (red in bits 11..15). */
+  RGB565: 4,
 } as const;
+
+export type TexFormat = (typeof TEX_FORMAT)[keyof typeof TEX_FORMAT];
+
+/** Author-facing format strings accepted in `images.json` and `sprites.json`. */
+export const TEX_FORMAT_NAMES = {
+  rgba8: TEX_FORMAT.RGBA8,
+  rgb565: TEX_FORMAT.RGB565,
+  bgr565: TEX_FORMAT.BGR565,
+  rgba4: TEX_FORMAT.ABGR4444,
+  indexed8: TEX_FORMAT.INDEXED8,
+} as const;
+
+export type TexFormatName = keyof typeof TEX_FORMAT_NAMES;
+
+/** Resolve an author-facing `format` string (`"rgba8"` default) to a `TEX_FORMAT` code. */
+export function resolveTexFormatName(name: string | undefined, label = "texture"): TexFormat {
+  if (name === undefined) return TEX_FORMAT.RGBA8;
+  if (Object.hasOwn(TEX_FORMAT_NAMES, name)) {
+    return TEX_FORMAT_NAMES[name as TexFormatName];
+  }
+  throw new Error(`${label}: unknown texture format ${JSON.stringify(name)} (expected ${Object.keys(TEX_FORMAT_NAMES).join(", ")})`);
+}
 
 /** Textures must be power-of-two and no larger than this per side. */
 export const TEX_MAX_DIM = 512;

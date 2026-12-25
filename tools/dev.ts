@@ -7,7 +7,9 @@
 //   PORT=9000 bun tools/dev.ts
 //
 // Rebuild-on-change is deliberately manual (dev-tool simplicity): re-run
-// `bun tools/build.ts <app>` (or this script) and reload the page.
+// `bun tools/build.ts <app>` (or this script) and reload the page. An
+// application's preview that compiles again on change is `pocket dev`
+// (tools/dev/preview.ts).
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 

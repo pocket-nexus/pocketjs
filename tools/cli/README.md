@@ -27,7 +27,9 @@ bun run compile
 Outside a framework checkout this creates a standalone project with
 `pocket.host.config.ts`, `main.tsx`, `app.tsx`, `package.json`, `tsconfig.json`, a
 README and `.gitignore`. Inside a checkout it creates the application files under
-`apps/<name>/`. `--framework` accepts `solid`, `vue-vapor` and `octane`.
+`apps/<name>/`. `pocket create` defaults to SolidJS (`solid`). Other frameworks
+(Vue Vapor, Octane, Svelte, React, Effect UI, Angular) target
+`@pocketjs/framework/adapter`.
 Application scaffold targets are `psp`, `vita`, `web-app` and `esp-idf`.
 
 **The application is the `app` section of `pocket.host.config.ts`.** `host`
@@ -72,6 +74,20 @@ pocket compile --config apps/my-app/pocket.host.config.ts --target vita \
 For an application with `app.aot: true`, `pocket compile --aot --out dist/aot`
 generates MicroTS Rust modules, fonts, images, an include file and dependency
 metadata. It runs no Cargo build and emits neither JavaScript nor a bundle.
+
+## Preview an application
+
+```sh
+pocket dev
+pocket dev --target vita --open
+```
+
+**`pocket dev` runs the application in a browser page at the selected host's
+viewport.** It compiles the `app` section as `pocket compile` does, serves the
+bundle from `127.0.0.1` (the first free port from 8130 to 8139, or `--port N`) and watches
+the files the compile read. A saved change compiles the application again and
+restarts it in a new iframe; a compile error or a guest exception shows in the
+page and in the terminal. The scaffold's `dev` package script runs it.
 
 ## Host contracts and program builds
 
@@ -159,13 +175,64 @@ native program build.
 input identity, toolchain digest, native commands and artifact checksums.
 A failed command writes a failed receipt. `--deploy` invokes a host config's
 deploy hook after the artifact check; an absent hook is an error.
-`pack` uses `build.genericRuntime.repack` and checks the runtime's own
+`pack` uses `genericRuntime.repack` and checks the runtime's own
 `runtime.json` before writing the installation package, then admits the bundle
-by the runtime's `pocket.host.json`. The default runtime comes from the
-framework release; `--runtime` supplies a local build. Identity defaults to the
+by the runtime's `pocket.host.json`. When `--bundle` is omitted in an
+application directory, `pack` compiles the `app` section into a `.pkb` bundle
+before packing. The default runtime comes from the target's `genericRuntime.runtimeDirectory`,
+its `genericRuntime.release` manifest, or the framework release; `--runtime`
+supplies a local build. `--deploy` invokes `genericRuntime.deploy` after
+packaging and forwards arguments after `--`. Identity defaults to the
 compiled application's id, title and version and the bundle's icon section
 (`app.icon`). The author is `--author`, the `app.author` of the application's host
 config when `pack` runs in its directory, or `Unspecified`.
+
+## External board and host targets
+
+**An external board package exports a `defineHostTarget()` value that
+applications import into `hosts` in `pocket.host.config.ts`.** PocketJS
+retains no dependency on board repositories.
+
+```ts
+// External target package (e.g. @pocketjs/targets/m5stack-tab5)
+import { defineHostTarget } from "@pocketjs/framework/host-config";
+
+export const m5stackTab5 = defineHostTarget({
+  host: "./pocket.host.json",
+  root: import.meta.dir,
+  title: "M5Stack Tab5 (ESP32-P4)",
+  genericRuntime: {
+    release: { manifestUrl: "https://example.invalid/pocket-runtime-release.json" },
+    repack: repackTab5,
+    extension: ".bin",
+    deploy: flashTab5,
+  },
+});
+```
+
+```ts
+// Application pocket.host.config.ts
+import { defineHostConfig } from "@pocketjs/framework/host-config";
+import { m5stackTab5 } from "@pocketjs/targets/m5stack-tab5";
+
+export default defineHostConfig({
+  hosts: ["psp", m5stackTab5],
+  app: { /* ... */ },
+});
+```
+
+```sh
+pocket +m5stack-tab5 check
+pocket +m5stack-tab5 pack --deploy -- --app-only
+```
+
+External runtime releases use the `pocket-runtime-release/1` manifest format
+produced by `prepareRuntimeRelease()` from `@pocketjs/framework/runtime-release`.
+`pocket pack` and `pocket host fetch --manifest-url` check binding generation,
+`profileHash`, archive SHA-256 and per-file hashes without coupling the board
+repository's version to `@pocketjs/framework`. Pure repack modules import
+`@pocketjs/framework/repack`, which uses Web-platform APIs with no Node or Bun
+dependencies.
 
 The toolchain definitions live under `tools/build/toolchains/`.
 `pocket-toolchain/2` installs only declared components. Targets that require
@@ -230,6 +297,7 @@ toolchain manifest. The cache root is `POCKET_NEXUS_CACHE_DIR`,
 
 For an external C consumer, `pocket sdk export --triple <rust-target> --out
 dist/sdk` downloads and verifies a release archive, generated headers and CMake metadata.
+`--fast-raster` selects the archive with the software rasterizer's `POCKET_RASTER_FAST` kernels.
 `pocket sdk build` compiles a candidate from a source checkout; `pocket sdk export --cargo` creates a Cargo program template.
 `pocket sdk verify --dir dist/sdk` verifies the export. `pocket host export`
 supplies the program-specific identity alongside this SDK.
@@ -240,7 +308,6 @@ These commands require a source checkout or `POCKETJS_FRAMEWORK_ROOT` and run
 from the resolved framework root:
 
 ```sh
-pocket dev hero-main
 pocket psp hero
 pocket vita hero
 pocket hw hero

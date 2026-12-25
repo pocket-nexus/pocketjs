@@ -23,7 +23,7 @@ This directory is the entry point. The code sits on the axes
 
 | Path | Contents |
 | --- | --- |
-| [`devices/`](../../devices/README.md) | Device kernels with explicit memory and GPU-lifetime contracts: `pocket-vita-gxm` (GXM memory, patching, targets, descriptors), `pocket-psp-ge` (GE frame storage, byte swizzle, cache publication), `pocket-3ds-pica` (PICA texture storage and mip publication) |
+| [`gfx/`](../../gfx/README.md#pocket3d-device-kernels) | Device kernels with explicit memory and GPU-lifetime contracts: `pocket-vita-gxm` (GXM memory, patching, targets, descriptors), `pocket-psp-ge` (GE frame storage, byte swizzle, cache publication), `pocket-3ds-pica` (PICA texture storage and mip publication) |
 | `engine/pocket3d/` | Desktop wgpu mechanisms, skeletons and clips, mesh loading, the shared physical simulation, the citro3d mesh submission surface, the title card, the app icon, the browser kernel `pocket-web-wgpu` and example consumers; listed under [Mechanisms in PocketJS](#mechanisms-in-pocketjs) |
 | [`site/pocket3d/`](../../site/pocket3d/) | The homepage served at 3d.pocket.nexus |
 
@@ -88,14 +88,7 @@ procedure for a game repository.
 
 ## License
 
-Pocket3D is under the [Pocket3D License](./LICENSE), version 1.0. It grants
-what the MIT License grants, with one more condition: **a distributed product
-that draws 3D scenes with Pocket3D shows the title card each time it starts**,
-unmodified and at its full length. The PocketJS hosts in this repository, and
-software that reaches Pocket3D only through them to draw PocketJS interfaces,
-are exempt. A separate written license from the copyright holder removes the
-condition: write to support@pocket.nexus. Copies published under the MIT
-License before this license stay under the MIT License.
+Pocket3D is under the [MIT License](../../LICENSE).
 
 ## Engines
 
@@ -131,7 +124,7 @@ API for other members of the family:
 | `backends/citro3d` | Existing 3DS mesh submission surface used by handheld experiments and OpenStrike |
 | `examples/` | Widget and handheld consumers |
 
-[Device kernels](../../devices/README.md) expose native GXM, GE and PICA
+[Device kernels](../../gfx/README.md#pocket3d-device-kernels) expose native GXM, GE and PICA
 mechanisms with explicit memory and GPU-lifetime contracts. The browser kernel
 `crates/pocket-web-wgpu` exposes the browser's WebGPU device with the page
 around it. Platform compilers retain knowledge of target formats, limits and

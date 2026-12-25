@@ -103,16 +103,17 @@ import {
 } from "../framework/src/deepzoom.ts";
 import { resetPack } from "../framework/src/pak.ts";
 import { ResourceImage, pending, ready, failed, type ResourceState, type TextureResource } from "../framework/src/resource.ts";
-import { encodeImageEntry, pack } from "../framework/compiler/pak.ts";
+import { encodeImageEntry, encodeSpriteEntry, pack } from "../framework/compiler/pak.ts";
+import { convert as convertEpic, EPIC_RGB565 } from "../tools/build/sifli/epic.ts";
 import {
   BTN,
   IMG_FLAG_LINEAR,
   PAK_DTYPE,
   NODE_TYPE,
-  PSM,
   ROOT_ID,
   PROP,
   STYLE_ID_NONE,
+  TEX_FORMAT,
 } from "../contracts/spec/spec.ts";
 
 // ---------------------------------------------------------------------------
@@ -159,7 +160,7 @@ function makeMockHost(strict = true): MockHost {
     setProp: rec("setProp"),
     setText: rec("setText"),
     replaceText: rec("replaceText"),
-    uploadTexture(_buf, _w, _h, _psm) {
+    uploadTexture(_buf, _w, _h, _format) {
       calls.push(["uploadTexture"]);
       return 900 + calls.length;
     },
@@ -310,21 +311,21 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("pak image formats", () => {
-  test("PSM 5650 packs opaque RGBA as little-endian B5:G6:R5", () => {
+  test("BGR565 packs opaque RGBA as little-endian B5:G6:R5", () => {
     const image = encodeImageEntry(
       {
         width: 2,
         height: 1,
         rgba: new Uint8Array([255, 0, 0, 255, 0, 0, 255, 255]),
       },
-      PSM.PSM_5650,
+      TEX_FORMAT.BGR565,
     );
     expect(Array.from(image)).toEqual([
       2,
       0,
       1,
       0,
-      PSM.PSM_5650,
+      TEX_FORMAT.BGR565,
       0,
       0,
       0,
@@ -341,7 +342,58 @@ describe("pak image formats", () => {
           height: 1,
           rgba: new Uint8Array([255, 255, 255, 254]),
         },
-        PSM.PSM_5650,
+        TEX_FORMAT.BGR565,
+      ),
+    ).toThrow(/fully opaque/);
+  });
+
+  test("RGB565 packs opaque RGBA as little-endian R5:G6:B5 for images and sprites", () => {
+    const rgba = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+    const image = encodeImageEntry({ width: 4, height: 1, rgba }, TEX_FORMAT.RGB565);
+    expect(Array.from(image)).toEqual([
+      4,
+      0,
+      1,
+      0,
+      TEX_FORMAT.RGB565,
+      0,
+      0,
+      0,
+      0x00,
+      0xf8,
+      0xe0,
+      0x07,
+      0x1f,
+      0x00,
+      0xff,
+      0xff,
+    ]);
+
+    const sprite = encodeSpriteEntry(
+      { atlasW: 4, atlasH: 1, frameCount: 2, cols: 2, frameStep: 1, rgba },
+      TEX_FORMAT.RGB565,
+    );
+    expect(sprite[4]).toBe(TEX_FORMAT.RGB565);
+    expect(Array.from(sprite.subarray(16))).toEqual([0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0xff, 0xff]);
+
+    const baked = convertEpic({
+      width: 4,
+      height: 1,
+      format: TEX_FORMAT.RGB565,
+      flags: 0,
+      palette: null,
+      pixels: image.subarray(8),
+    });
+    expect(baked.format).toBe(EPIC_RGB565);
+    expect(Array.from(baked.payload)).toEqual([0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0xff, 0xff]);
+
+    expect(() =>
+      encodeImageEntry({ width: 1, height: 1, rgba: new Uint8Array([255, 255, 255, 254]) }, TEX_FORMAT.RGB565),
+    ).toThrow(/fully opaque/);
+    expect(() =>
+      encodeSpriteEntry(
+        { atlasW: 1, atlasH: 1, frameCount: 1, cols: 1, frameStep: 1, rgba: new Uint8Array([255, 255, 255, 254]) },
+        TEX_FORMAT.RGB565,
       ),
     ).toThrow(/fully opaque/);
   });
@@ -869,6 +921,62 @@ describe("setProperty dispatch table [R]", () => {
 });
 
 describe("focus + onPress (input.ts)", () => {
+  test("display:none excludes a subtree from navigation, queued presses and focus restoration", () => {
+    setInputRoot(root);
+    registerStyles({ hidden: 1, "overflow-hidden": 2, "hidden flex": 3 });
+    const group = createElement("view");
+    const item = createElement("view");
+    const next = createElement("view");
+    insertNode(root, group);
+    insertNode(group, item);
+    insertNode(root, next);
+    setProp(item, "focusable", true);
+    setProp(next, "focusable", true);
+    let presses = 0;
+    setProp(item, "onPress", () => presses++);
+    const down = () => { handleFrame(0); handleFrame(BTN.DOWN); };
+    down();
+    expect(getFocused()).toBe(item);
+    let pending!: () => void;
+    handleFrame(BTN.CIRCLE, (_node, invoke) => { pending = invoke; });
+    setProp(group, "style", { display: 1 });
+    expect(getFocused()).toBeNull();
+    pending();
+    expect(presses).toBe(0);
+    down();
+    expect(getFocused()).toBe(next);
+
+    setProp(group, "class", "hidden");
+    setProp(group, "style", { display: 0 }, { display: 1 });
+    focusNode(item);
+    expect(getFocused()).toBe(item);
+    const pop = pushFocusScope(next);
+    setProp(group, "style", {}, { display: 0 });
+    pop();
+    expect(getFocused()).toBe(next);
+    expect(host.of("setProp").at(-1)).toEqual(["setProp", group.id, PROP.display, 1]);
+    setProp(group, "class", "hidden flex");
+    expect(host.of("setProp").at(-1)).toEqual(["setProp", group.id, PROP.display, 0]);
+    setProp(group, "class", "overflow-hidden");
+    handleFrame(BTN.UP);
+    expect(getFocused()).toBe(item);
+    setProp(group, "class", "hidden");
+    down();
+    expect(getFocused()).toBe(next);
+  });
+
+  test("an imperative style patch preserves hitPass until the declarative style drops it", () => {
+    const node = createElement("view");
+    setProp(node, "style", { hitPass: 1 });
+    setProp(node, "style", { opacity: 0.5 });
+    setProp(node, "style", undefined, { hitPass: 1 });
+    expect(host.of("setProp")).toEqual([
+      ["setProp", node.id, PROP.hitPass, 1],
+      ["setProp", node.id, PROP.opacity, 0.5],
+      ["setProp", node.id, PROP.hitPass, 0],
+    ]);
+  });
+
   test("d-pad traversal in document order, CIRCLE fires focused handler", () => {
     setInputRoot(root);
     let pressedA = 0;
@@ -1801,7 +1909,7 @@ describe("public render() (index.ts)", () => {
     g.ui = host.ops;
     const image = encodeImageEntry(
       { width: 1, height: 1, rgba: new Uint8Array([10, 20, 30, 255]) },
-      PSM.PSM_8888,
+      TEX_FORMAT.RGBA8,
     );
     const pak = pack([
       { key: "ui:img.logo.png", dtype: PAK_DTYPE.u8, data: image },
@@ -1837,7 +1945,7 @@ describe("public render() (index.ts)", () => {
     };
     const image = encodeImageEntry(
       { width: 1, height: 1, rgba: new Uint8Array([10, 20, 30, 255]) },
-      PSM.PSM_8888,
+      TEX_FORMAT.RGBA8,
       IMG_FLAG_LINEAR,
     );
     const pak = pack([

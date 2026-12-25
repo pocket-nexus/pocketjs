@@ -1,5 +1,5 @@
-import { bindingGeneration, filesUnder, SDK_FEATURES, verifySdk, type SdkManifest } from "./receipt.ts";
-export { SDK_FEATURES, verifySdk } from "./receipt.ts";
+import { bindingGeneration, FAST_RASTER, filesUnder, sdkFeatures, verifySdk, type SdkManifest } from "./receipt.ts";
+export { verifySdk } from "./receipt.ts";
 export type { SdkManifest } from "./receipt.ts";
 import { STABLE_RUST_TOOLCHAIN } from "../build/toolchains/rust.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -9,10 +9,9 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 const ROOT = resolve(import.meta.dir, "../..");
 export interface SdkOptions {
   triple: string; out: string; cargo: string; rustc?: string; toolchain: string;
-  cargoArgs: string[]; rustflags: string[]; prepare?: "esp32p4"; archiver?: string;
+  cargoArgs: string[]; rustflags: string[]; prepare?: "esp32p4"; archiver?: string; fastRaster?: boolean;
 }
 const hash = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
-/** pocket-archive features of the C SDK archive: its default composition. */
 const roots = ["engine/spec", "engine/drivers", "engine/core", "engine/raster", "engine/package", "engine/modules/media", "engine/runtime", "programs/sdk/archive", "engine/render", "engine/physics"];
 
 function sourceHash(root: string): string {
@@ -39,6 +38,11 @@ export function parseSdkExport(args: string[], cwd = process.cwd()): SdkOptions 
     const match = /^--([a-z-]+)(?:=(.*))?$/.exec(args[index]!);
     if (!match) throw new Error(`unexpected SDK argument: ${args[index]}`);
     const name = match[1]!;
+    if (name === FAST_RASTER) {
+      if (match[2] !== undefined) throw new Error(`--${name} takes no value`);
+      result.fastRaster = true;
+      continue;
+    }
     if (!["triple", "out", "cargo", "rustc", "toolchain", "cargo-arg", "rustflag", "prepare", "archiver"].includes(name)) throw new Error(`unknown SDK option --${name}`);
     const value = match[2] ?? args[++index];
     if (!value || (match[2] === undefined && value.startsWith("--") && name !== "cargo-arg")) throw new Error(`--${name} requires a value`);
@@ -87,7 +91,7 @@ export async function exportSdk(options: SdkOptions, root = ROOT): Promise<SdkMa
   const targetBytes = options.triple.endsWith(".json") ? readFileSync(options.triple) : null;
   const cargo = Bun.which(options.cargo) ?? resolve(options.cargo);
   const rustc = options.rustc ?? (existsSync(join(dirname(cargo), "rustc")) ? join(dirname(cargo), "rustc") : "rustc");
-  const rustflags = [...options.rustflags, "-C", "panic=abort"];
+  const rustflags = [...options.rustflags, "-C", "panic=abort"], features = sdkFeatures(!!options.fastRaster);
   const ambient = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("CARGO_PROFILE_")));
   const env = { ...ambient, ...(options.toolchain === "none" ? {} : { RUSTUP_TOOLCHAIN: options.toolchain }), RUSTC: rustc, RUSTFLAGS: "", CARGO_ENCODED_RUSTFLAGS: rustflags.join("\x1f"), RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "" };
   const compiler = run([rustc, "-Vv"], root, env).trim();
@@ -100,23 +104,23 @@ export async function exportSdk(options: SdkOptions, root = ROOT): Promise<SdkMa
   const ownCheckout = checkout !== null && realpathSync(checkout) === realpathSync(root);
   const revision = ownCheckout ? git(root, ["rev-parse", "HEAD"]) : null;
   const status = ownCheckout ? git(root, ["status", "--porcelain", "--untracked-files=normal"]) : null;
-  const buildDir = join(root, ".pocket-build/validation/sdk/cargo", hash(JSON.stringify({ target: options.triple, compiler, rustflags, args: options.cargoArgs })).slice(0, 20));
+  const buildDir = join(root, ".pocket-build/validation/sdk/cargo", hash(JSON.stringify({ target: options.triple, compiler, rustflags, features, args: options.cargoArgs })).slice(0, 20));
   mkdirSync(buildDir, { recursive: true });
   console.error(`Pocket SDK: building candidate ${targetName} (${options.toolchain}, no_std)`);
-  const command = [cargo, "rustc", "--lib", "--crate-type", "staticlib", "--locked", "--manifest-path", join(root, existsSync(join(root, "Cargo.toml")) ? "Cargo.toml" : "engine/Cargo.toml"), "-p", "pocket-archive", "--no-default-features", "--features", SDK_FEATURES.join(","), "--release", "--target", options.triple, "--target-dir", buildDir, "--message-format=json-render-diagnostics", ...options.cargoArgs, "--", "--print=native-static-libs"];
+  const command = [cargo, "rustc", "--lib", "--crate-type", "staticlib", "--locked", "--manifest-path", join(root, existsSync(join(root, "Cargo.toml")) ? "Cargo.toml" : "engine/Cargo.toml"), "-p", "pocket-archive", "--no-default-features", "--features", features.join(","), "--release", "--target", options.triple, "--target-dir", buildDir, "--message-format=json-render-diagnostics", ...options.cargoArgs, "--", "--print=native-static-libs"];
   const child = Bun.spawn(command, { cwd: root, env, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   writeFileSync(join(buildDir, "sdk-build.log"), `${stdout}\n${stderr}`);
   if (code !== 0 || child.signalCode !== null) throw new Error(`SDK archive build failed (exit ${code}, signal ${child.signalCode ?? "none"}):\n${stderr}\n${stdout}`);
   let archive: string | undefined;
-  let features: string[] | undefined;
+  let enabled: string[] | undefined;
   const nativeStaticLibs: string[] = [];
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     const message = JSON.parse(line);
     if (message.reason === "compiler-artifact" && message.target?.name === "pocket_archive") {
       archive = message.filenames?.find((file: string) => /\.(a|lib)$/.test(file));
-      features = message.features;
+      enabled = message.features;
     }
     if (message.reason === "compiler-message") {
       const text: string = message.message?.message ?? "";
@@ -127,7 +131,7 @@ export async function exportSdk(options: SdkOptions, root = ROOT): Promise<SdkMa
     for (const library of match[1]!.trim().split(/\s+/).filter(Boolean)) if (!nativeStaticLibs.includes(library)) nativeStaticLibs.push(library);
   }
   if (!archive || !existsSync(archive)) throw new Error("Cargo did not report a pocket-archive static archive");
-  if (!features || [...features].sort().join(",") !== [...SDK_FEATURES].sort().join(",")) throw new Error(`SDK default archive must enable exactly ${SDK_FEATURES.join(", ")}: ${features?.join(", ") ?? "unknown"}`);
+  if (!enabled || [...enabled].sort().join(",") !== features.join(",")) throw new Error(`SDK archive must enable exactly ${features.join(", ")}: ${enabled?.join(", ") ?? "unknown"}`);
   mkdirSync(dirname(options.out), { recursive: true });
   const staging = join(dirname(options.out), `.${basename(options.out)}-${randomUUID()}.tmp`);
   mkdirSync(staging);
@@ -163,7 +167,7 @@ export async function exportSdk(options: SdkOptions, root = ROOT): Promise<SdkMa
     // build-directory references in its CMake package.
     writeFileSync(join(staging, "lib/cmake/Pocket/PocketArchive.cmake"), `set(Pocket_TRIPLE "${targetName}")\nset(Pocket_ARCHIVE "${archiveName}")\nset(Pocket_NATIVE_STATIC_LIBS "${nativeStaticLibs.join(";")}")\n`);
     if (before !== sourceHash(root) || (targetBytes && !targetBytes.equals(readFileSync(options.triple)))) throw new Error("SDK sources changed while the archive was building; export again");
-    const manifest: SdkManifest = { schemaVersion: 1, status: "candidate", abiFrozen: false, hostAbi, source: { revision, dirty: status === null ? null : status.length > 0, sha256: before }, build: { triple: targetName, target: options.triple.endsWith(".json") ? basename(options.triple) : options.triple, targetSha256: targetBytes ? hash(targetBytes) : null, cargo: cargoVersion, compiler, toolchain: options.toolchain, profile: "release", defaultFeatures: false, features: [...SDK_FEATURES], rustflags, cargoArgs: options.cargoArgs, archive: archiveName, nativeStaticLibs }, preparation, files: {} };
+    const manifest: SdkManifest = { schemaVersion: 1, status: "candidate", abiFrozen: false, hostAbi, source: { revision, dirty: status === null ? null : status.length > 0, sha256: before }, build: { triple: targetName, target: options.triple.endsWith(".json") ? basename(options.triple) : options.triple, targetSha256: targetBytes ? hash(targetBytes) : null, cargo: cargoVersion, compiler, toolchain: options.toolchain, profile: "release", defaultFeatures: false, features, rustflags, cargoArgs: options.cargoArgs, archive: archiveName, nativeStaticLibs }, preparation, files: {} };
     for (const file of filesUnder(staging)) { const bytes = readFileSync(file); manifest.files[relative(staging, file).split(sep).join("/")] = { sha256: hash(bytes), bytes: bytes.length }; }
     writeFileSync(join(staging, "sdk-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
     verifySdk(staging);

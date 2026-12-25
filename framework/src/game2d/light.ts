@@ -6,6 +6,7 @@
 // union. All integer: on a real PSP JS doubles are soft-float (Math.sqrt on the order of 20 µs),
 // so a scanline uses a lookup table and fixed point, and an unchanged light set skips the work.
 
+import { IMG_FLAG_LINEAR, TEX_FORMAT } from "../../../contracts/spec/spec.ts";
 import { getOps } from "../index.ts";
 
 export interface Light { x: number; y: number; r: number; a?: number }
@@ -15,10 +16,9 @@ export interface LightMask {
   handle(): number;
   dispose(): void;
 }
-type Ops = { uploadImgEntry?: (b: Uint8Array) => number; freeTexture?: (h: number) => void; uploadTexture: (b: Uint8Array, w: number, h: number, p: number) => number };
+type Ops = { uploadImgEntry?: (b: Uint8Array) => number; freeTexture?: (h: number) => void; uploadTexture: (b: Uint8Array, w: number, h: number, format: number) => number };
 
 const HEADER = 8, PAL = 1024;
-const IMG_FLAG_LINEAR = 2, PSM_T8 = 5;
 
 // Half-widths of the unit circle in 1/256ths, so a scanline never touches a soft-float sqrt.
 const CIRCLE = new Int16Array(257);
@@ -28,7 +28,7 @@ export function createLightMask(o: { screenW: number; screenH: number; texW?: nu
   const W = o.texW ?? 64, H = o.texH ?? 32, L = o.levels ?? 5, every = o.every ?? 4, aspect = o.aspect ?? 1.7;
   const blob = new Uint8Array(HEADER + PAL + W * H);
   const dv = new DataView(blob.buffer);
-  dv.setUint16(0, W, true); dv.setUint16(2, H, true); blob[4] = PSM_T8; blob[5] = IMG_FLAG_LINEAR;
+  dv.setUint16(0, W, true); dv.setUint16(2, H, true); blob[4] = TEX_FORMAT.INDEXED8; blob[5] = IMG_FLAG_LINEAR;
   // Palette: index i = light level i of L-1, alpha falls with light (ABGR, black).
   for (let i = 0; i < L; i++) {
     const k = i / (L - 1);
@@ -70,7 +70,7 @@ export function createLightMask(o: { screenW: number; screenH: number; texW?: nu
         }
       }
       const op = ops(), old = handle;
-      handle = op.uploadImgEntry ? op.uploadImgEntry(blob) : op.uploadTexture(blob.subarray(HEADER), W, H, PSM_T8);
+      handle = op.uploadImgEntry ? op.uploadImgEntry(blob) : op.uploadTexture(blob.subarray(HEADER), W, H, TEX_FORMAT.INDEXED8);
       if (old >= 0) op.freeTexture?.(old);
       return handle;
     },

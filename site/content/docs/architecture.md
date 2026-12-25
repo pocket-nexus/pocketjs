@@ -15,7 +15,7 @@ PocketJS turns component code into native pixels through
 host.**
 
 **Programs under `programs/` compose runtimes and drivers.** `platforms/`
-contains OS and SDK adapters; `devices/` contains GPU mechanisms and renderers.
+contains OS and SDK adapters; `gfx/` contains GPU mechanisms and renderers.
 `hosts/` holds the built-in host contracts, one `hosts/<id>/pocket.host.json`
 per host id. A consuming product can supply its own host contract and host
 config without a registry entry. Phone, music-player, reader and console
@@ -81,7 +81,7 @@ instance handle and the bodies of the `pocket_runtime_*` functions;
 panic handler and host hooks of a C archive. `programs/native/runtime` supplies
 the native program composition; `programs/esp-idf/archive` composes one Rust
 archive for IDF over the SDK archive. The GLES renderers
-live in `devices/gles/`. Program scene adapters connect existing embedding
+live in `gfx/gles/`. Program scene adapters connect existing embedding
 APIs to these renderers. C guest composition lives in
 `programs/native/quickjs`; generated guest bindings live in `engine/guest-quickjs`.
 
@@ -174,7 +174,10 @@ honors its byte stride**, including RGB565 slices without word alignment.
 damage rectangle; an empty damage list redraws the whole region.** A
 rectangle that a RECT or GRAD_RECT without transparency covers is replayed
 from the last such operation, without the clear: nothing before it shows. Its scale
-is a constructor parameter. `render_operation` draws one operation
+is a constructor parameter. In builds with the crate's `fast` feature,
+`with_quality(RasterQuality::Fast)` draws translucent colors, filtered images
+and color ramps on RGB565 targets with fewer levels and samples.
+`render_operation` draws one operation
 over the existing pixels, after the caller has completed earlier accelerator
 work and made the target cache visible. Native text and surface composition
 remain separate host responsibilities.
@@ -243,7 +246,7 @@ Reading it top to bottom:
    the browser canvas and the byte-exact PNG goldens.
 
 Everything *above* the backend follows the same contract across targets. The
-layout you see in the browser [playground](/playground/) is the same layout,
+layout you see in the browser [Playground](https://workbench.pocketjs.dev/) is the same layout,
 computed by the same code, that runs on the handheld.
 
 ESP-IDF composes `pocket_runtime`, `pocket_guest_quickjs`,

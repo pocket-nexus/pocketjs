@@ -18,7 +18,6 @@ const COMPILER_DIRECTORY = fileURLToPath(new URL(".", import.meta.url));
 export const GUEST_RUNTIME_PACKAGE: Readonly<Record<PocketFramework, string>> = {
   solid: "solid-js",
   "vue-vapor": "vue",
-  octane: "octane",
 };
 
 /** The installed directory of package `name`, found by walking `node_modules`

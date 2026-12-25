@@ -16,6 +16,12 @@ The declared parameters are:
   program owns allocator and panic handlers instead of the C archive.
 - `pocket-archive/software-renderer`: `pocket_runtime_create` registers the
   software rasterizer as renderer 0 and `pocket_raster_draw_op` draws.
+- `pocket-raster/fast` and `pocket-archive/fast-raster`: link the software
+  rasterizer's `RasterQuality::Fast` kernels. The program selects the quality
+  at run time.
+- `pocket-raster/armv7a-neon`: enable NEON acceleration on little-endian
+  ARMv7-A targets built with NEON support. Other targets keep the portable
+  rasterizer. This feature adds no dependencies.
 - `counters` and `model-trace`: diagnostic counters and model tracing.
 - `critical-section`: portable atomics use the embedding critical-section
   implementation on targets without the required atomics.

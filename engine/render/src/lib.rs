@@ -112,12 +112,14 @@ pub fn logical_rect(xy_word: u32, wh_word: u32) -> DamageRect {
 
 /// Allocation-free iterator. An error is yielded once and ends iteration.
 /// Reaching the end with an outstanding scissor yields `UnbalancedClip`.
+#[derive(Clone)]
 pub struct DrawOps<'a> {
     words: &'a [u32],
     at: usize,
     viewport: DamageRect,
     clip: DamageRect,
-    stack: [DamageRect; MAX_CLIP_DEPTH],
+    /// Offsets of the open SCISSOR records, outermost first.
+    stack: [usize; MAX_CLIP_DEPTH],
     depth: usize,
     finished: bool,
 }
@@ -129,7 +131,7 @@ impl<'a> DrawOps<'a> {
             at: 0,
             viewport,
             clip: viewport,
-            stack: [viewport; MAX_CLIP_DEPTH],
+            stack: [0; MAX_CLIP_DEPTH],
             depth: 0,
             finished: false,
         }
@@ -140,26 +142,180 @@ impl<'a> DrawOps<'a> {
         self.at
     }
 
+    #[inline(always)]
+    pub(crate) fn current_clip(&self) -> DamageRect {
+        self.clip
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_position(&mut self, at: usize) {
+        self.at = at;
+    }
+
+    /// This state over `words`, whose records before the current position are
+    /// the ones already read.
+    pub(crate) fn rebind_words<'b>(&self, words: &'b [u32]) -> DrawOps<'b> {
+        DrawOps {
+            words,
+            at: self.at,
+            viewport: self.viewport,
+            clip: self.clip,
+            stack: self.stack,
+            depth: self.depth,
+            finished: self.finished,
+        }
+    }
+
+    /// The clip a SCISSOR record at `at` sets.
+    #[inline]
+    fn scissor(&self, at: usize) -> DamageRect {
+        self.viewport
+            .intersect(logical_rect(self.words[at + 1], self.words[at + 2]))
+    }
+
+    #[inline]
+    fn push_clip(&mut self) -> Result<(), DecodeError> {
+        if self.depth == MAX_CLIP_DEPTH {
+            return Err(DecodeError::ClipOverflow);
+        }
+        self.stack[self.depth] = self.at;
+        self.depth += 1;
+        self.clip = self.scissor(self.at);
+        Ok(())
+    }
+
+    #[inline]
+    fn pop_clip(&mut self) -> Result<(), DecodeError> {
+        if self.depth == 0 {
+            return Err(DecodeError::ClipUnderflow);
+        }
+        self.depth -= 1;
+        self.clip = match self.depth {
+            0 => self.viewport,
+            open => self.scissor(self.stack[open - 1]),
+        };
+        Ok(())
+    }
+
+    pub(crate) fn same_clip_state(&self, other: &DrawOps<'_>) -> bool {
+        self.depth == other.depth
+            && self.clip == other.clip
+            && self.stack[..self.depth.saturating_sub(1)]
+                .iter()
+                .zip(&other.stack)
+                .all(|(&at, &other_at)| self.scissor(at) == other.scissor(other_at))
+    }
+
+    /// Advance across complete operations ending at or before `limit`, updating
+    /// the scissor stack and skipping 4-word `RECT` runs without constructing
+    /// `Operation` records.
+    pub(crate) fn advance_to(&mut self, limit: usize) -> Result<(), DecodeError> {
+        let words = self.words;
+        let bound = limit.min(words.len());
+        while self.at < bound {
+            while self.at + 4 <= bound && words[self.at] == draw_op::RECT {
+                self.at += 4;
+            }
+            if self.at >= bound {
+                break;
+            }
+            let len = word_len(words, self.at)?;
+            if self.at + len > limit {
+                break;
+            }
+            match words[self.at] {
+                draw_op::SCISSOR => {
+                    self.push_clip().inspect_err(|_| self.finished = true)?;
+                }
+                draw_op::SCISSOR_POP => {
+                    self.pop_clip().inspect_err(|_| self.finished = true)?;
+                }
+                _ => {}
+            }
+            self.at += len;
+        }
+        Ok(())
+    }
+
+    /// Follow `other` to `new_at` across records both lists share, from a
+    /// position where both had the same clip state.
+    pub(crate) fn sync_state_from(&mut self, other: &DrawOps<'_>, new_at: usize) {
+        // Scopes opened among the shared records sit at the same distance
+        // from the end of the run in both lists; older scopes stay open.
+        let run = new_at - self.at;
+        for (at, &other_at) in self.stack.iter_mut().zip(&other.stack[..other.depth]) {
+            let to_end = other.at - other_at;
+            if to_end <= run {
+                *at = new_at - to_end;
+            }
+        }
+        self.at = new_at;
+        self.clip = other.clip;
+        self.depth = other.depth;
+        self.finished = other.finished;
+    }
+
+    pub(crate) fn validate_rest(&mut self) -> Result<(), DecodeError> {
+        if self.finished {
+            return Ok(());
+        }
+        let mut at = self.at;
+        let mut depth = self.depth;
+        let words = self.words;
+        while at < words.len() {
+            while at + 4 <= words.len() && words[at] == draw_op::RECT {
+                at += 4;
+            }
+            if at >= words.len() {
+                break;
+            }
+            let len = word_len(words, at)?;
+            match words[at] {
+                draw_op::SCISSOR => {
+                    if depth == MAX_CLIP_DEPTH {
+                        self.finished = true;
+                        return Err(DecodeError::ClipOverflow);
+                    }
+                    depth += 1;
+                }
+                draw_op::SCISSOR_POP => {
+                    if depth == 0 {
+                        self.finished = true;
+                        return Err(DecodeError::ClipUnderflow);
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            at += len;
+        }
+        self.at = at;
+        self.depth = depth;
+        self.finished = true;
+        if depth == 0 {
+            Ok(())
+        } else {
+            Err(DecodeError::UnbalancedClip)
+        }
+    }
+
+    /// Skip up to `count` operations of a list that decodes.
+    pub(crate) fn skip_ops(&mut self, count: usize) {
+        for _ in 0..count {
+            if !matches!(self.step(), Some(Ok(_))) {
+                break;
+            }
+        }
+    }
+
+    #[inline(always)]
     fn decode(&mut self) -> Result<Operation<'a>, DecodeError> {
         let len = word_len(self.words, self.at)?;
         let words = &self.words[self.at..self.at + len];
         let opcode = words[0];
         match opcode {
-            draw_op::SCISSOR => {
-                if self.depth == MAX_CLIP_DEPTH {
-                    return Err(DecodeError::ClipOverflow);
-                }
-                self.stack[self.depth] = self.clip;
-                self.depth += 1;
-                self.clip = self.viewport.intersect(logical_rect(words[1], words[2]));
-            }
-            draw_op::SCISSOR_POP => {
-                if self.depth == 0 {
-                    return Err(DecodeError::ClipUnderflow);
-                }
-                self.depth -= 1;
-                self.clip = self.stack[self.depth];
-            }
+            draw_op::SCISSOR => self.push_clip()?,
+            draw_op::SCISSOR_POP => self.pop_clip()?,
             _ => {}
         }
         self.at += len;
@@ -171,10 +327,10 @@ impl<'a> DrawOps<'a> {
     }
 }
 
-impl<'a> Iterator for DrawOps<'a> {
-    type Item = Result<Operation<'a>, DecodeError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl<'a> DrawOps<'a> {
+    /// [`next`](Iterator::next), inlined where a loop decodes many operations.
+    #[inline(always)]
+    pub(crate) fn step(&mut self) -> Option<Result<Operation<'a>, DecodeError>> {
         if self.finished {
             return None;
         }
@@ -194,11 +350,16 @@ impl<'a> Iterator for DrawOps<'a> {
     }
 }
 
+impl<'a> Iterator for DrawOps<'a> {
+    type Item = Result<Operation<'a>, DecodeError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.step()
+    }
+}
+
 impl core::iter::FusedIterator for DrawOps<'_> {}
 
 pub fn validate(words: &[u32], viewport: DamageRect) -> Result<(), DecodeError> {
-    for operation in DrawOps::new(words, viewport) {
-        operation?;
-    }
-    Ok(())
+    DrawOps::new(words, viewport).validate_rest()
 }

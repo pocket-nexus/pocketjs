@@ -375,11 +375,16 @@ bool pocket_display_esp_lcd_get_stats(const pocket_display_esp_lcd *d,
                                             atomic_load(&d->present_us_max)};
   return true;
 }
-void pocket_display_esp_lcd_invalidate(pocket_display_esp_lcd *d) {
+void pocket_display_esp_lcd_drain(pocket_display_esp_lcd *d) {
   if (d) {
     if (d->staged)
       idle(d);
     terminal(d);
+  }
+}
+void pocket_display_esp_lcd_invalidate(pocket_display_esp_lcd *d) {
+  if (d) {
+    pocket_display_esp_lcd_drain(d);
     if (d->generation == UINT64_MAX)
       abort();
     d->generation++;

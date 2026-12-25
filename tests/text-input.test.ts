@@ -56,6 +56,21 @@ describe("dispatch", () => {
 });
 
 describe("the system keyboard session", () => {
+  test("switching fields releases the old subscription and stale cleanup leaves the new one open", () => {
+    __resetTextInput();
+    const edits: string[] = [];
+    const a = createOsk({ value: () => "", setValue: v => edits.push("a" + v) });
+    const b = createOsk({ value: () => "", setValue: v => edits.push("b" + v) });
+    a.open();
+    b.open();
+    expect(a.isOpen()).toBe(false);
+    a.close();
+    frame([{ kind: TEXT_EVENT_KINDS.COMMIT, text: "1" }]);
+    b.close();
+    frame([{ kind: TEXT_EVENT_KINDS.COMMIT, text: "2" }]);
+    expect(edits).toEqual(["b1"]);
+  });
+
   test("types, edits and commits from the keyboard while open", () => {
     __resetTextInput();
     const [value, setValue] = createSignal("");

@@ -360,7 +360,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_target, pixel_format) == POCKET_LAY
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_target, surface) == POCKET_LAYOUT_POCKET_TARGET_4_OFFSET, "pocket_target.surface");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_target, device_handle) == POCKET_LAYOUT_POCKET_TARGET_5_OFFSET, "pocket_target.device_handle");
 
-/* Dimensions are physical pixels. Refresh granularity and window alignments are positive. Flags describe buffering, GRAM, rotation, scaling and queued flush ordering. FILTERED_SCALING, with DEVICE_SCALING: the device's scaler reads the pixels beside each pixel of a flushed rectangle and repeats the rectangle's edge pixels outward, so the runtime flushes damage grown by one pixel on every side. */
+/* Dimensions are physical pixels. Refresh granularity and window alignments are positive. Flags describe buffering, GRAM, rotation, scaling and queued flush ordering. buffer_count states the persistent swapchain buffer count (2 for double buffering, 3 for triple buffering); 0 derives 2 from DOUBLE_BUFFERED and 1 otherwise. FILTERED_SCALING, with DEVICE_SCALING: the device's scaler reads the pixels beside each pixel of a flushed rectangle and repeats the rectangle's edge pixels outward, so the runtime flushes damage grown by one pixel on every side. */
 struct pocket_display_descriptor {
   size_t struct_size;
   uint32_t role;
@@ -375,6 +375,7 @@ struct pocket_display_descriptor {
   uint32_t window_x_alignment;
   uint32_t window_y_alignment;
   uint32_t vsync_source;
+  uint32_t buffer_count;
 };
 enum {
   POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_0_OFFSET = POCKET_ABI_ALIGN_UP(0, POCKET_ABI_ALIGNOF(size_t)),
@@ -403,10 +404,12 @@ enum {
   POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_11_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_10_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
   POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_12_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_11_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
   POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_12_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_11_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
-  POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_12_OFFSET + 4, POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_12_ALIGN)
+  POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_13_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_12_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_13_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_12_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_13_OFFSET + 4, POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_13_ALIGN)
 };
 POCKET_ABI_ASSERT(sizeof(pocket_display_descriptor) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_SIZE, "pocket_display_descriptor size");
-POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_display_descriptor) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_12_ALIGN, "pocket_display_descriptor alignment");
+POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_display_descriptor) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_13_ALIGN, "pocket_display_descriptor alignment");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_descriptor, struct_size) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_0_OFFSET, "pocket_display_descriptor.struct_size");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_descriptor, role) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_1_OFFSET, "pocket_display_descriptor.role");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_descriptor, width) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_2_OFFSET, "pocket_display_descriptor.width");
@@ -420,6 +423,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_descriptor, refresh_height)
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_descriptor, window_x_alignment) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_10_OFFSET, "pocket_display_descriptor.window_x_alignment");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_descriptor, window_y_alignment) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_11_OFFSET, "pocket_display_descriptor.window_y_alignment");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_descriptor, vsync_source) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_12_OFFSET, "pocket_display_descriptor.vsync_source");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_descriptor, buffer_count) == POCKET_LAYOUT_POCKET_DISPLAY_DESCRIPTOR_13_OFFSET, "pocket_display_descriptor.buffer_count");
 
 /* Facts used by present to select a strategy; no negotiation. pixel_formats stays valid for the driver lifetime. zero_copy is 0 or 1. */
 struct pocket_renderer_descriptor {
@@ -540,14 +544,14 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_draw_op, word_count) == POCKET_LAYO
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_draw_op, clip) == POCKET_LAYOUT_POCKET_DRAW_OP_3_OFFSET, "pocket_draw_op.clip");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_draw_op, scale) == POCKET_LAYOUT_POCKET_DRAW_OP_4_OFFSET, "pocket_draw_op.scale");
 
-/* psm is the existing DrawList texture format, independent of display pixel_format. Borrowed pixels and palette follow the frame borrow. */
+/* format is the DrawList texture format (POCKET_TEX_FORMAT_*), independent of display pixel_format. Borrowed pixels and palette follow the frame borrow. */
 struct pocket_texture_view {
   size_t struct_size;
   const uint8_t * pixels;
   size_t byte_length;
   uint32_t width;
   uint32_t height;
-  uint32_t psm;
+  uint32_t format;
   const uint8_t * palette;
   size_t palette_byte_length;
   uint64_t revision;
@@ -583,7 +587,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, pixels) == POCKET_LAY
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, byte_length) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_2_OFFSET, "pocket_texture_view.byte_length");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, width) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_3_OFFSET, "pocket_texture_view.width");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, height) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_4_OFFSET, "pocket_texture_view.height");
-POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, psm) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_5_OFFSET, "pocket_texture_view.psm");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, format) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_5_OFFSET, "pocket_texture_view.format");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, palette) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_6_OFFSET, "pocket_texture_view.palette");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, palette_byte_length) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_7_OFFSET, "pocket_texture_view.palette_byte_length");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, revision) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_8_OFFSET, "pocket_texture_view.revision");

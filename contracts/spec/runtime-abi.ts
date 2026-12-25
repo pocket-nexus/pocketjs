@@ -19,6 +19,7 @@ export const RUNTIME_ABI_RULES = [
 export const RUNTIME_ABI_CONSTANTS: Readonly<Record<string, number>> = {
   POCKET_RENDERER_SOFTWARE: 0,
   POCKET_RENDERER_INVALID: 0xffffffff,
+  POCKET_RASTER_EXACT: 0, POCKET_RASTER_FAST: 1,
   POCKET_ARG_INTEGER: 1, POCKET_ARG_REAL: 2, POCKET_ARG_BYTES: 3,
   POCKET_RESULT_NONE: 0, POCKET_RESULT_I64: 1, POCKET_RESULT_F64: 2, POCKET_RESULT_BYTES: 3,
 };
@@ -72,8 +73,8 @@ export const RUNTIME_ABI_STRUCTS: readonly AbiRecord[] = [
   record("PocketRuntimeConfig", "pocket_runtime_config", [
     f("profile_hash", `[u8; ${PROFILE_HASH_BYTES}]`), f("host_abi", "u32"), f("tick_hz", "u32"),
     f("heap_limit", "usize"), f("frame_buffer_budget", "usize"),
-    f("profile", "*const PocketProfileFacts"),
-  ], "profile points at the exported facts; profile_hash is the SHA-256 identity of the same profile, computed by the exporter. Limits are bytes; tick_hz must equal the facts' tick_hz. No target or toolchain selection occurs here."),
+    f("profile", "*const PocketProfileFacts"), f("raster_quality", "u32"),
+  ], "profile points at the exported facts; profile_hash is the SHA-256 identity of the same profile, computed by the exporter. Limits are bytes; tick_hz must equal the facts' tick_hz. raster_quality is how the software rasterizer rounds on RGB565 targets: POCKET_RASTER_EXACT per channel, POCKET_RASTER_FAST with fewer alpha levels, texture samples and ramp steps. pocket_runtime_create returns NULL for POCKET_RASTER_FAST in an archive built without the fast-raster feature. An archive without the rasterizer ignores the field. No target or toolchain selection occurs here."),
   record("PocketOpArg", "pocket_op_arg", [f("tag", "u32"), f("integer", "i64"), f("real", "f64"), f("bytes", "*const u8"), f("byte_length", "usize")], "One borrowed operation argument; tag selects integer, real, or bytes. runtime_op length is the total byte length of these extensible records, including per-record padding."),
   record("PocketNamedTexture", "pocket_named_texture", [f("name", "*const u8"), f("name_length", "usize"), f("handle", "i32")]),
   record("PocketNamedSprite", "pocket_named_sprite", [f("name", "*const u8"), f("name_length", "usize"), f("handle", "i32"), f("frames", "u32"), f("columns", "u32"), f("step", "u32")]),

@@ -13,7 +13,6 @@ import { targetProfile } from "../../hosts/contract.ts";
 export const POCKET_TARGETS = defineTargetRegistry({
   psp: targetProfile(POCKET_PROFILES.psp),
   vita: targetProfile(POCKET_PROFILES.vita),
-  pocketbook: targetProfile(POCKET_PROFILES.pocketbook),
   "macos-widget": targetProfile(POCKET_PROFILES["macos-widget"]),
   "web-app": targetProfile(POCKET_PROFILES["web-app"]),
 });

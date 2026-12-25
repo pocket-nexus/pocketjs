@@ -384,7 +384,7 @@ impl pocket_runtime::OpProvider for ProgramOps {
                 br#"{"apps":[],"current":"fixture","resume":null}"#.to_vec(),
             ),
             _ => pocket_runtime::OpResult::Integer(i64::from(*self.shot.get_or_insert_with(|| {
-                ui.upload_texture_flags(&[255; 4 * 4 * 4], 4, 4, spec::psm::PSM_8888, spec::img::FLAG_LINEAR)
+                ui.upload_texture_flags(&[255; 4 * 4 * 4], 4, 4, spec::tex_format::RGBA8, spec::img::FLAG_LINEAR)
             }))),
         })
     }

@@ -98,6 +98,26 @@ archive and the program archives do not enable it: no renderer has id 0,
 take ids from 1 in every archive. Rust programs register the rasterizer with
 `Runtime::set_software_renderer` before a display binds renderer 0.
 
+**`pocket_runtime_config.raster_quality` selects how that rasterizer rounds.**
+`POCKET_RASTER_EXACT`, the zero default, rounds every blend, bilinear sample
+and color ramp per channel. `POCKET_RASTER_FAST` changes RGB565 targets of
+whole rows: translucent images and triangles have 33 alpha levels, as have
+translucent rectangles where the background changes from one pixel pair to the
+next; a linear texture is sampled at half texels, and a triangle's color ramp
+changes every second pixel. Text, rounded corners, shadows, opaque images
+without filtering and translucent rectangles over flat areas keep the exact
+pixels. On other targets both values draw the same pixels, and on Xtensa, RV32
+and 32-bit ARM both draw nearest textured triangles with 33 alpha levels.
+`pocket_runtime_create` returns `NULL` for any other value.
+
+**`POCKET_RASTER_FAST` needs an archive built with the `pocket-archive` feature
+`fast-raster`**, which links its kernels. Other archives write the reason to
+`pocket_host_log`, and `pocket_runtime_create` returns `NULL`. A C SDK release
+and the ESP-IDF component have both archives of each target: `pocket sdk export
+--fast-raster` and `POCKETJS_FAST_RASTER=ON` select the second one. Rust
+programs enable the `fast` feature of `pocket-raster` and call
+`RasterRenderer::with_quality`.
+
 `DisplayOutput` owns acquired targets and display transfers. `Renderer`
 consumes the core's DrawList and borrowed resource views. The Rust render
 method takes `&mut FrameInput` because a CPU surface grants exclusive write
@@ -353,7 +373,7 @@ cases.
 |---|---|---|
 | 1–4 | `createNode`, `destroyNode`, `insertBefore`, `removeChild` | `createNode(type)` takes a `NODE_TYPE`: `0` view, `1` text, `2` image, `3` surface. `destroyNode` takes the whole subtree, frees its anim tracks, and clears focus if the focused node was inside. `insertBefore` has DOM move semantics (an attached child is unlinked first; anchor `0` appends) and no-ops past `MAX_TREE_DEPTH` (64). `removeChild` detaches but **keeps the node alive** for the end-of-frame sweep. |
 | 5–8 | `setStyle`, `setProp`, `setText`, `replaceText` | `styleId` indexes the compiled style table and `STYLE_ID_NONE` (`-1`) clears to default; a swap diffs old against new to start transitions. `setProp` writes one `PROP` id as an `f64`. The two text ops are UTF-8, text nodes only; Solid universal calls `replaceText` on reactive text updates. |
-| 9–10 | `uploadTexture`, `setImage` | Dimensions power-of-two and `≤ 512`, `psm` a `PSM` code, bytes copied 16-byte aligned. Texture handles are **0-based**, so `setImage` clears on `texHandle < 0`. |
+| 9–10 | `uploadTexture`, `setImage` | Dimensions power-of-two and `≤ 512`, `format` a `TEX_FORMAT` code (`0..3`), bytes copied 16-byte aligned. Texture handles are **0-based**, so `setImage` clears on `texHandle < 0`. |
 | 11–13 | `animate`, `cancelAnim`, `setFocus` | `animate(id, propId, to, durMs, easing, delayMs)` tweens from the current value and returns an anim id; `easing` is an `ENUMS.Easing` ordinal. `setFocus(0)` clears focus, a live id applies the `focus:` variant natively. |
 | 16–17 | `measureText`, `setSprite` | `measureText(str, fontSlot)` is the JS-side width query — layout measures natively. `setSprite` binds a native-ticked sprite atlas to an image node; non-positive `frames` clears it. |
 
@@ -573,6 +593,8 @@ export function removeNode(parent: NodeMirror, node: NodeMirror): void {
 ```
 
 If the same node is inserted again before the frame ends, `insertNode` removes it from the sweep set (`sweepSet.delete(node)`) and it survives untouched. Whatever is still detached when `runSweep()` runs at the end of `frame()` gets `destroyNode`'d — a single recursive native destroy per orphaned subtree.
+
+After the native destroy, `runSweep` empties the `children` list of every mirror in the destroyed subtree. A mirror and its children refer to each other, and QuickJS frees a reference cycle when its cycle collector runs, not when the last outside reference drops. **With the lists empty, reference counting frees each mirror when its last holder drops it.** Parent pointers stay. A computation that outlives its nodes can write to them after the sweep: its ops carry stale ids and are no-ops in the core, `insertNode` appends when the anchor's parent is that node and its list does not hold the anchor, and `replaceText` and `getNextSibling` accept a missing node.
 
 ### `retain()` / `release()`
 

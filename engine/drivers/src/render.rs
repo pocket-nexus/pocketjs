@@ -100,6 +100,11 @@ pub struct FrameInput<'a> {
     pub resources: &'a dyn RenderResources,
     pub damage: &'a [Rect],
     pub target: Target<'a>,
+    /// Identity of the frame this call draws a part of. Calls with the same
+    /// nonzero value and the same list pass the same words and the same
+    /// resource contents, so a renderer may keep what it derived from them.
+    /// Zero states nothing about other calls.
+    pub frame: u64,
 }
 
 impl<'a> FrameInput<'a> {
@@ -114,7 +119,15 @@ impl<'a> FrameInput<'a> {
             resources,
             damage,
             target,
+            frame: 0,
         }
+    }
+
+    /// State that this call draws a part of `frame`; see
+    /// [`frame`](Self::frame).
+    pub fn in_frame(mut self, frame: u64) -> Self {
+        self.frame = frame;
+        self
     }
 }
 

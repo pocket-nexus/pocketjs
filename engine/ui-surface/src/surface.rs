@@ -401,7 +401,7 @@ mod tests {
             ui.setText(node, 42);
             ui.replaceText(node, '\ud800');
             const backing = new Uint8Array([7, 255, 0, 0, 255, 9]);
-            globalThis.texture = ui.uploadTexture(backing.subarray(1, 5), 1, 1, 3);
+            globalThis.texture = ui.uploadTexture(backing.subarray(1, 5), 1, 1, 0);
             ui.setPropBatch(new Float64Array([node, 0, 8]).buffer);
         "#,
             )

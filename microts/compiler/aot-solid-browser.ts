@@ -147,13 +147,11 @@ export function resolveSolidAotMock(importer: string, specifier: string, entry?:
   if (view) return generateSolidAotMock(view.program, view.component);
 }
 
-/** The model module before the homonymous `.tsx` view, for every importer and
- *  in both build passes. TypeScript tries `.ts` before `.tsx`; Bun's resolver
- *  tries `.tsx` first. A `.d.ts` model resolves only beside an admitted view,
- *  whose mock replaces it in the bundle. */
+/** The declaration a preview replaces. A `.d.ts` model resolves only beside an
+ *  admitted view; a `.ts` model is the guest compiler's to resolve
+ *  (framework/compiler/model-path.ts). */
 export function resolveSolidAotModel(importer: string, specifier: string, entry?: string): string | undefined {
   const base = modelBase(importer, specifier);
-  if (base === undefined) return;
-  if (existsSync(base + ".ts")) return existsSync(base + ".tsx") ? realpathSync(base + ".ts") : undefined;
+  if (base === undefined || existsSync(base + ".ts")) return;
   if (existsSync(base + ".d.ts") && homonymousView(base, entry)) return realpathSync(base + ".d.ts");
 }

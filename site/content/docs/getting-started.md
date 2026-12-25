@@ -15,9 +15,9 @@ targets carry a default size and resize the core live. Each target owns its
 native renderer, raster density, and HostOps ABI.
 
 If you only want to *try* PocketJS, skip the toolchain entirely and open the
-online [Playground](/playground/): it runs the Rust core as WebAssembly in your
-browser, so you can edit JSX and see it render with nothing installed. Everything
-below is the local workflow.
+online [Playground](https://workbench.pocketjs.dev/): eight boards on a 3D bench run the Rust core as
+WebAssembly in your browser, and the laptop beside them edits an app's JSX, builds it, and
+restarts the board with nothing installed. Everything below is the local workflow.
 
 ## Prerequisites
 
@@ -27,7 +27,7 @@ the targets that compile the core natively — you don't need them to write UI.
 | You want to…                          | You need                                                        |
 | ------------------------------------- | --------------------------------------------------------------- |
 | Write components, build bundles       | [Bun](https://bun.sh) (drives the build, tests, and dev host)   |
-| Run the local **browser** dev host    | Bun + Rust with the wasm target (`rustup target add wasm32-unknown-unknown`) |
+| Preview an application in the browser | Bun; in a checkout, also Rust with the wasm target (`rustup target add wasm32-unknown-unknown`) |
 | Ship a **PSP EBOOT** | rustup, then `bun run pocket target add psp` (pinned Rust, [`cargo-psp`](https://github.com/pocket-nexus/rust-psp), the verified SDK and a prebuilt QuickJS) |
 | Ship a **PS Vita VPK** | [VitaSDK](https://vitasdk.org/), `cargo-vita` 0.2.2, and Rust nightly `2026-05-28` with `rust-src` |
 | Embed PocketJS in **ESP-IDF** | ESP-IDF 6.0 or 6.1; Registry releases include the P4/S3 native core archives |
@@ -47,8 +47,7 @@ bun install
 bun run pocket target add psp   # one-time PSP setup; omit for browser-only development
 ```
 
-That pulls `solid-js`, the Vue Vapor and Octane dependencies, and the
-build-time tooling (the
+That pulls `solid-js` and the build-time tooling (the
 Babel + Tailwind-subset compiler, the font baker, and the dev host). There is no
 separate runtime to install — the framework is the `@pocketjs/framework` package
 in this repo, exposed through subpath imports like
@@ -116,21 +115,17 @@ it and compiles to `false` elsewhere, so keep a controller path behind
 
 A component returns JSX. You lay out with `View`, draw text with `Text`, and
 style with `class` — a **build-time subset of Tailwind**, not runtime CSS.
-State comes directly from the selected framework: `createSignal` in Solid,
-`ref` in Vue Vapor, `useState` in Octane.
-
-Solid is the default low-level framework. Application builds select Solid,
-Vue Vapor, or Octane with `app.framework` in `pocket.host.config.ts`; see
-[Frameworks](/docs/frameworks/) for the full selection model.
+**SolidJS is the built-in default framework**, so reactive state comes from
+`solid-js` (`createSignal`). Other frameworks (Vue Vapor, Octane, Svelte, React,
+Effect UI, Angular) target the same native tree through
+`@pocketjs/framework/adapter`; see [Frameworks](/docs/frameworks/).
 
 `pocket create` writes an `app.tsx` that counts CROSS presses through
-`onButtonPress` from `@pocketjs/framework/solid/lifecycle` (or the
-`vue-vapor`/`octane` subpath for `--framework`). Replace it with
+`onButtonPress` from `@pocketjs/framework/solid/lifecycle`. Replace it with
 this focusable counter, which routes the same increment through d-pad focus and
 `onPress`:
 
-:::framework-code
-```tsx solid
+```tsx
 import { createSignal, Show } from "solid-js";
 import { Text, View } from "@pocketjs/framework/solid/components";
 
@@ -156,61 +151,6 @@ export default function App() {
 }
 ```
 
-```tsx vue-vapor
-import { ref } from "vue";
-import { Text, View } from "@pocketjs/framework/vue-vapor/components";
-
-export default function App() {
-  const count = ref(0);
-  return () => (
-    <View class="w-full h-full flex-col items-center gap-4 p-4 bg-slate-50">
-      <Text class="text-xl text-slate-950 font-bold">Count: {count.value}</Text>
-
-      <View
-        class="px-4 py-2 rounded-xl shadow-md bg-blue-600 focus:bg-blue-500 active:bg-blue-700 transition-colors duration-150"
-        focusable
-        onPress={() => {
-          count.value++;
-        }}
-      >
-        <Text class="text-base text-white font-bold">Press Circle</Text>
-      </View>
-
-      {count.value > 3 ? (
-        <Text class="text-sm text-emerald-600">Reactive on real hardware.</Text>
-      ) : null}
-    </View>
-  );
-}
-```
-
-```tsx octane
-import { useState } from "octane";
-import { Text, View } from "@pocketjs/framework/octane/components";
-
-export default function App() {
-  const [count, setCount] = useState(0);
-  return (
-    <View class="w-full h-full flex-col items-center gap-4 p-4 bg-slate-50">
-      <Text class="text-xl text-slate-950 font-bold">{`Count: ${count}`}</Text>
-
-      <View
-        class="px-4 py-2 rounded-xl shadow-md bg-blue-600 focus:bg-blue-500 active:bg-blue-700 transition-colors duration-150"
-        focusable
-        onPress={() => setCount(count + 1)}
-      >
-        <Text class="text-base text-white font-bold">Press Circle</Text>
-      </View>
-
-      {count > 3 ? (
-        <Text class="text-sm text-emerald-600">Reactive on real hardware.</Text>
-      ) : null}
-    </View>
-  );
-}
-```
-:::
-
 What's happening:
 
 - **Layout** is flexbox. `flex-col`, `items-center`, `gap-4`, `p-4` compile to a
@@ -224,52 +164,23 @@ What's happening:
 - **`focusable`** opts the `View` into d-pad focus, and **`onPress`** fires when
   the focused node is confirmed (the Circle button on a PSP). Focus and input
   are covered in [Input & focus](/docs/input-focus/).
-- **`{count()}` / `{count.value}` / `` {`…${count}`} ``** is a reactive read.
-  When the setter or ref
-  write runs, only that `Text` updates — no re-render of the whole native tree.
-  (In Octane, a text run that mixes static and dynamic segments is written as
-  one template literal.) More in [Reactivity](/docs/reactivity/).
+- **`{count()}`** is a reactive read. When the setter runs, only that `Text`
+  updates — no re-render of the whole native tree. More in
+  [Reactivity](/docs/reactivity/).
 
 ## The mount entry
 
 `app.tsx` exports a component but doesn't put anything on screen. The **mount
 entry** does that. Keep it small — this is app bootstrap. `pocket create`
-writes the spelling for its `--framework` (Solid by default) to `main.tsx`; the
-three differ in the import:
+writes this entry to `main.tsx`:
 
-:::framework-code
-```tsx solid
+```tsx
 // @title PocketJS: My App
 import App from "./app.tsx";
 import { mount } from "@pocketjs/framework/solid";
 
 mount(() => <App />);
 ```
-
-```tsx vue-vapor
-// @title PocketJS: My App
-import App from "./app.tsx";
-import { mount } from "@pocketjs/framework/vue-vapor";
-
-mount(App);
-```
-
-```tsx octane
-// @title PocketJS: My App
-import App from "./app.tsx";
-import { mount } from "@pocketjs/framework";
-
-// Pass the component itself: in Octane, JSX inside a call-argument arrow
-// (mount(() => <App />)) is a compile error.
-mount(App);
-```
-:::
-
-The Octane entry imports `mount` from the generic root: the build resolves
-`@pocketjs/framework` to the framework named in `app.framework`, and the root's
-`mount` type accepts a JSX component. `@pocketjs/framework/octane` types `mount`
-for compiled universal components, which `pocket check` does not see in app
-sources.
 
 `mount` comes from the selected framework runtime subpath. It handles host
 detection (native PSP/Vita vs. injected browser/headless hosts), wiring the generated style table,
@@ -308,19 +219,9 @@ the three commands and the `build` output of each target.
 
 For framework work, the lower-level compiler remains available:
 
-:::framework-code
-```sh solid
+```sh
 bun tools/build.ts hero
 ```
-
-```sh vue-vapor
-bun tools/build.ts hero --framework=vue-vapor
-```
-
-```sh octane
-bun tools/build.ts hero --framework=octane
-```
-:::
 
 That density-1 development command writes the bundle and its packed assets to
 `dist/`; the per-framework file names are in
@@ -344,28 +245,28 @@ A few notes on the low-level command:
 
 ## Run it
 
+### In the browser preview
+
+`pocket dev` compiles the application for its host and runs it in a browser
+page at that host's viewport. A saved change to a file the application was
+compiled from compiles it again and restarts it in the page:
+
+```sh
+pocket dev --target psp --open
+```
+
+Options, key bindings and the watch set are in
+[dev](/docs/cli/#dev).
+
 ### In the browser dev host
 
-The dev host builds the wasm core, builds the mounted demo, and serves it:
+In a checkout, the demo host builds the wasm core, builds the mounted demos
+under `apps/` by name, and serves them with the DevTools panel:
 
 ```sh
 bun tools/dev.ts          # builds the wasm core + hero-main, then serves
 # or: bun run dev
 ```
-
-:::framework-code
-```sh solid
-bun tools/dev.ts hero-main
-```
-
-```sh vue-vapor
-bun tools/dev.ts --framework=vue-vapor hero-main
-```
-
-```sh octane
-bun tools/dev.ts --framework=octane hero-main
-```
-:::
 
 Open the printed URL, **http://127.0.0.1:8130/**. Pass demo names to build
 specific ones, or set `PORT`:
@@ -375,7 +276,7 @@ bun tools/dev.ts hero-main cards
 PORT=9000 bun tools/dev.ts
 ```
 
-Rebuild-on-change is manual: after editing a component, re-run
+The demo host does not watch files: after editing a component, re-run
 `bun tools/build.ts <app>` (or the whole `dev` script) and reload the page.
 The first run compiles the Rust core to wasm with cargo, so it takes a moment;
 subsequent runs are fast.
@@ -398,7 +299,7 @@ for toolchain setup, key mappings, real-device installation, and the golden E2E.
 ## Next steps
 
 - [Architecture](/docs/architecture/) — how one Rust core drives every host.
-- [Frameworks](/docs/frameworks/) — switch between Solid, Vue Vapor, and Octane.
+- [Frameworks](/docs/frameworks/) — SolidJS default and external adapters via `@pocketjs/framework/adapter`.
 - [Components](/docs/components/) — `View`, `Text`, `Image`, control flow, and the app-shell primitives.
 - [Styling](/docs/styling/) — the compile-time class rules and the utility tables.
 - [Animation](/docs/animation/) — native tweens, baked timelines, and sprite atlases.

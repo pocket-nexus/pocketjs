@@ -21,7 +21,7 @@ export interface DocDemo {
   app: string;
   /** app.output — the dist artifact's base name. */
   output: string;
-  framework: "solid" | "vue-vapor" | "octane";
+  framework: "solid" | "vue-vapor";
   /** The application id, handed to the AppInstance realm as its package id. */
   packageId: string;
   title: string;
@@ -44,7 +44,7 @@ export interface DocDemo {
 // framework/compiler/jsx-plugin.ts FRAMEWORKS[*].outputSuffix. tools/build.ts:207
 // names a low-level artifact `${app.output}${outputSuffix}`; only a resolved
 // build plan drops the suffix, and a docs demo is a low-level build.
-const OUTPUT_SUFFIX = { solid: "", "vue-vapor": ".vue-vapor", octane: ".octane" } as const;
+const OUTPUT_SUFFIX = { solid: "", "vue-vapor": ".vue-vapor" } as const;
 
 /** The legacy touch wire form packs x:9,y:9 (framework/src/touch.ts). */
 const LEGACY_COORD_LIMIT = 512;
@@ -85,7 +85,7 @@ export async function resolveDocDemo(app: string): Promise<DocDemo> {
   const identity = appIdentity(application, output);
   const [width, height] = logical;
   if (width >= LEGACY_COORD_LIMIT || height >= LEGACY_COORD_LIMIT) {
-    // site/playground/embed.js packs contacts in the legacy 9-bit form.
+    // site/live/embed.js packs contacts in the legacy 9-bit form.
     throw new Error(
       `:::demo ${app} is ${width}x${height}; the embedded pointer driver packs the legacy 9-bit touch form (max 511 per axis)`,
     );

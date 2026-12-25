@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { AOT_CARGO_ENV } from "./cargo-target.ts";
 import { buildAot } from "./aot-build.ts";
 import { jsxPlugin } from "../../framework/compiler/jsx-plugin.ts";
+import { referenceLowering } from "./aot-reference.ts";
 
 export async function executeModelView(directory: string) {
   const fixture=resolve(directory), run=resolve(".pocket-build/validation/model-aot/view-frame",String(Date.now()));
@@ -29,7 +30,7 @@ const content=id=>{const n=wasm.inspectNode(id);return n.text+n.children.map(con
 const text=id=>{const n=wasm.inspectNode(id);if(!n||n.display===1)return [];return n.type===1?[content(id)]:n.children.flatMap(text);};
 export function check(){try{const frames=[];for(const sample of tape){globalThis.frame(sample.buttons,0,[],[],[],0,[]);wasm.tick();frames.push({text:text(root),commands:commands.splice(0)});}dispose();return {frames,cleanup:commands.splice(0)};}finally{console.log=log;}}
 `);
-  const build=await Bun.build({entrypoints:[oracle],target:"bun",format:"esm",conditions:["browser"],plugins:[jsxPlugin("solid")]});
+  const build=await Bun.build({entrypoints:[oracle],target:"bun",format:"esm",conditions:["browser"],plugins:[jsxPlugin("solid",{lower:referenceLowering})]});
   if(!build.success)throw new Error(build.logs.join("\n"));const bundle=resolve(run,"oracle.mjs");await Bun.write(bundle,build.outputs[0]!);
   const javascript=(await import(bundle)).check();
   await Bun.write(resolve(run,"javascript.json"),JSON.stringify(javascript,null,2));

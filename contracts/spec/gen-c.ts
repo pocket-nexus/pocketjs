@@ -9,7 +9,7 @@
 // the committed header, so the C constants can never drift from spec.ts. Keep
 // this generator free of anything non-deterministic.
 
-import { ANALOG_CENTER, BTN, DRAW_LIST_VERSION, DRAW_OP, OP, POCKET_BINDING_GENERATION } from "./spec.ts";
+import { ANALOG_CENTER, BTN, DRAW_LIST_VERSION, DRAW_OP, OP, POCKET_BINDING_GENERATION, TEX_FORMAT } from "./spec.ts";
 
 function hex(n: number, pad = 4): string {
   return "0x" + (n >>> 0).toString(16).toUpperCase().padStart(pad, "0");
@@ -43,6 +43,11 @@ export function generateC(): string {
   for (const [name, value] of Object.entries(DRAW_OP)) {
     const constant = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase();
     put(`#define POCKET_DRAW_OP_${constant} ${value}U`);
+  }
+  put();
+  put("/* Portable texture pixel formats (contracts/spec/spec.ts TEX_FORMAT). */");
+  for (const [name, value] of Object.entries(TEX_FORMAT)) {
+    put(`#define POCKET_TEX_FORMAT_${name} ${value}U`);
   }
   put();
   put("/* Portable operation numbers (contracts/spec/ui-ops.ts): what a program's");

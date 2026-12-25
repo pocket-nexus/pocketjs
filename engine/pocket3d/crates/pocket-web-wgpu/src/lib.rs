@@ -1,9 +1,5 @@
 //! The browser's device kernel for a Pocket3D game drawn with wgpu.
 //!
-//! This crate is part of Pocket3D and is under the Pocket3D License
-//! (`engine/pocket3d/LICENSE`): a distributed game that draws its scenes with it
-//! shows the Pocket3D title card at every start.
-//!
 //! A game owns its scene: its pack, its pipelines, what a frame draws. What
 //! every such game needs around that is here:
 //!

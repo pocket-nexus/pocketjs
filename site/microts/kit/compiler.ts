@@ -3,7 +3,7 @@
 // site/microts/lib/kit.ts bundles it from site/microts/kit/ in this checkout,
 // so relative imports resolve from that directory (../../../framework/...).
 //
-// Same pipeline as site/playground/compiler-entry.ts and framework/compiler/vue-sfc-compile.ts:
+// Same pipeline as framework/compiler/vue-sfc-compile.ts:
 //   .vue  → class normalization → @vue/compiler-sfc (vapor, inlineTemplate) → Babel type strip
 //   .tsx  → babel-preset-solid (universal, @pocketjs/framework/solid/renderer) + Babel type strip
 //   .ts   → Babel type strip
@@ -21,7 +21,7 @@ import { parse as parseFont, type Font } from "opentype.js";
 import { compileClasses, fontSlotInfo } from "../../../framework/compiler/tailwind.ts";
 import { bakeSlot } from "../../../framework/compiler/bake-font.ts";
 import { PAK_DTYPE, KEY_STYLES, encodeImageEntry, keyFont, keyImage, pack, placeholderImage, type DecodedImage, type PakBlob } from "../../../framework/compiler/pak.ts";
-import { PSM } from "../../../contracts/spec/spec.ts";
+import { TEX_FORMAT } from "../../../contracts/spec/spec.ts";
 
 export type Framework = "vue-vapor" | "solid";
 
@@ -389,7 +389,7 @@ export async function compileProject(input: CompileInput): Promise<CompileOutput
     blobs.push({ key: keyFont(atlas.slot), dtype: PAK_DTYPE.u8, data: atlas.bytes });
   }
   const images = [...collected.classStrings].filter((s) => IMAGE_RE.test(s));
-  for (const name of images) blobs.push({ key: keyImage(name), dtype: PAK_DTYPE.u8, data: encodeImageEntry(await rasterizeImage(name), PSM.PSM_8888) });
+  for (const name of images) blobs.push({ key: keyImage(name), dtype: PAK_DTYPE.u8, data: encodeImageEntry(await rasterizeImage(name), TEX_FORMAT.RGBA8) });
   const packed = pack(blobs);
   const pak = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength) as ArrayBuffer;
 

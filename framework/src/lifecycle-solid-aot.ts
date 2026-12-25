@@ -1,5 +1,6 @@
 import { batch, getOwner, onCleanup as disposeWithOwner, type Owner } from "solid-js";
 import { createLifecycleScheduler } from "./aot-lifecycle.ts";
+import { cancelRootTasks } from "./guest-tasks.ts";
 import { reactModelRegions, type ModelRegion } from "./model-reactive.ts";
 import { disposeModelTasks, drainModelCommands } from "./model-tasks.ts";
 
@@ -13,7 +14,7 @@ export function registerModelLifecycle(region: ModelRegion, root = false): () =>
   models.set(region, { root, dispose });
   return dispose;
 }
-export function disposeRootModelRegions(): void { for (const entry of models.values()) if (entry.root) entry.dispose(); }
+export function disposeRootModelRegions(): void { for (const entry of models.values()) if (entry.root) entry.dispose(); cancelRootTasks(); }
 
 function register(callback: () => void, phase: "mount" | "unmount"): void {
   const owner = getOwner();

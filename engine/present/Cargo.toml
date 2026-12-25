@@ -14,7 +14,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-pocket-drivers = { workspace = true, default-features = true }
 pocket-raster = { workspace = true, default-features = true }
 pocket-render = { workspace = true, default-features = true }
 pocket-runtime = { workspace = true, default-features = true }

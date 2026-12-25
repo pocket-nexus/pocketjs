@@ -12,7 +12,6 @@ export interface ProgramEntry {
 /** The program recipes this repository ships, by CLI alias and host. A host
  * config with its own `build` needs no entry. */
 export const PROGRAMS: readonly ProgramEntry[] = [
-  { id: "pocketbook", profile: "pocketbook", directory: "pocketbook" },
   { id: "nokia-e7", profile: "symbian-e7-dev", directory: "nokia-e7" },
   { id: "ios-simulator", profile: "ios-dev", directory: "ios-simulator" },
   { id: "ipodtouch6", profile: "ipodtouch-dev", directory: "ipodtouch6" },
@@ -55,16 +54,18 @@ export async function resolveRuntimeProgram(options: {
   if (options.hostConfig || findHostConfig(options.from) || !target) {
     const selected = await resolveProfile({ ...options, target, requireConfig: true });
     const config = selected.config!;
-    // An application config without a recipe builds with the stock program
+    const targetRecipe = selected.target?.build ?? config.value.build;
+    const targetGeneric = selected.target?.genericRuntime ?? targetRecipe?.genericRuntime;
+    // An application config without a target recipe builds with the stock program
     // of the built-in host it selected.
-    if (!config.value.build && config.value.app && PROGRAMS.some(program => program.profile === selected.profile.id || program.generic?.profile === selected.profile.id)) {
+    if (!targetRecipe && !targetGeneric && config.value.app && PROGRAMS.some(program => program.profile === selected.profile.id || program.generic?.profile === selected.profile.id)) {
       const program = await stockProgram(selected.profile.id, options);
       // A generic runtime takes no application; pocket pack reads its identity defaults.
       if (options.generic) return { ...program, application: config };
       if (program.profileHash !== selected.profileHash) throw new Error(`the stock ${selected.profile.id} program implements a different host contract than ${config.path} lists`);
       return { ...program, application: config };
     }
-    if (options.generic && !config.value.build?.genericRuntime)
+    if (options.generic && !targetGeneric)
       throw new Error("the selected host config has no genericRuntime.repack adapter; choose its generic host configuration");
     return { ...selected, ...(config.value.app ? { application: config } : {}) };
   }

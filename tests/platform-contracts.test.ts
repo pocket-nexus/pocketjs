@@ -163,7 +163,7 @@ describe("the app section of a host config", () => {
     expect(defineHostConfig({ hosts: ["./pocket.host.json", ...BUILTIN_PROFILE_IDS] }).hosts).toHaveLength(BUILTIN_PROFILE_IDS.length + 1);
     expect(() => defineHostConfig({ host: "switch" })).toThrow("built-in host ids");
     expect(() => defineHostConfig({ hosts: ["psp", "psp"] })).toThrow("unique");
-    expect(() => defineHostConfig({ host: "psp", app: PORTABLE_APP, presentations: [] } as never)).toThrow("host/hosts, app and build only");
+    expect(() => defineHostConfig({ host: "psp", app: PORTABLE_APP, presentations: [] } as never)).toThrow("host/hosts, app, build and assets only");
     expect(() => defineHostConfig({ host: "psp", app: { ...PORTABLE_APP, entry: "../main.tsx" } })).toThrow("/app/entry:");
     expect(() => defineHostConfig({ host: "psp", app: { ...PORTABLE_APP, viewport: { logical: [480], presentation: "native" } } as never }))
       .toThrow("/app/viewport:");
@@ -192,7 +192,6 @@ describe("platform registry", () => {
     expect(Object.keys(POCKET_TARGETS)).toEqual([
       "psp",
       "vita",
-      "pocketbook",
       "macos-widget",
       "web-app",
     ]);
@@ -222,21 +221,6 @@ describe("platform registry", () => {
       presentations: ["integer-fit"],
       rasterDensity: 2,
       animation: "composited",
-    });
-    // The PocketBook e-reader target: real touch, no nub/cursor, and the
-    // same nominal 960×544 @2x surface as vita (the host integer-fits it
-    // onto whatever panel the device actually has).
-    expect(POCKET_TARGETS.pocketbook.capabilities).toEqual([
-      "input.buttons",
-      "input.touch",
-      "text.glyphs.baked",
-    ]);
-    expect(POCKET_TARGETS.pocketbook.display).toEqual({
-      physicalViewport: [960, 544],
-      logicalViewports: [[480, 272]],
-      presentations: ["integer-fit"],
-      rasterDensity: 2,
-      animation: "still",
     });
     // The desktop widget target: dynamic viewport, real pointer/text/IME,
     // runtime glyph baking, and no nub or synthesized cursor.
@@ -601,8 +585,8 @@ describe("app resolution", () => {
     expect(rate(20, "psp")).toBe(20);
     // Vita presents at 60 only; 30 is not a whole multiple of 60.
     expect(rate(30, "vita")).toEqual([["app.tickHz", "/app/tickHz"]]);
-    // PocketBook presents at 30; the default 60 runs two core ticks per frame.
-    expect(cadenceFor(60, POCKET_PROFILES.pocketbook.cadences)).toBe(30);
+    // A host that presents at 30 runs two core ticks per frame at the default 60.
+    expect(cadenceFor(60, [30])).toBe(30);
     for (const tickHz of [0, 61, 2.5]) {
       expect(validateAppConfig({ ...PORTABLE_APP, tickHz }).map(item => item.path), String(tickHz)).toEqual(["/app/tickHz"]);
     }

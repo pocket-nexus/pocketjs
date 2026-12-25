@@ -19,13 +19,14 @@ bunx @pocketjs/cli show
 | `pocket check [options]` | application config, host contract, viewport and TypeScript validation |
 | `pocket compile [options]` | an application bundle (`.pkb`) |
 | `pocket compile --aot --out <directory> [options]` | MicroTS Rust sources, fonts, images and dependency metadata |
+| `pocket dev [options]` | the application running in a browser page, compiled and restarted when a source file changes |
 | `pocket build [--config <file>] [--target <id>]` | the program's runtime build recipe |
 | `pocket host export --out <directory> [options]` | the selected host contract's C header, Rust module and stamped `pocket.host.json` |
 | `pocket host fetch --target <id> --out <file>` | the host contract a PocketJS release publishes for a runtime |
 | `pocket show [--json]` | framework resolution, host config, host contract selection and toolchain states |
 | `pocket target add`, `list`, `remove` | native toolchain installation and status |
 | `pocket sdk export`, `build`, `verify` | download, build or verify a C runtime SDK |
-| `pocket dev`, `psp`, `vita`, `hw`, `psplink`, `devtools`, `tape`, `play`, `symbian`, `ios` | host-development scripts from a checkout |
+| `pocket psp`, `vita`, `hw`, `psplink`, `devtools`, `tape`, `play`, `symbian`, `ios` | host-development scripts from a checkout |
 | `pocket --version` | CLI version and the resolved framework version |
 
 `pocket`, `pocket help` and `pocket --help` print the command list.
@@ -73,8 +74,8 @@ than the current binding generation is rejected.
 
 Selection follows this order:
 
-1. An explicit `--target`, or the `+<id>` shorthand for `check`, `compile` and
-   `build`. For example, `pocket +psp compile` and `pocket compile +psp`.
+1. An explicit `--target`, or the `+<id>` shorthand for `check`, `compile`,
+   `dev` and `build`. For example, `pocket +psp compile` and `pocket compile +psp`.
 2. `POCKET_TARGET`.
 3. The single host contract in the nearest `pocket.host.config.ts`.
 
@@ -115,10 +116,47 @@ export default defineHostConfig({
 ```
 
 Use `hosts: ["psp", "vita", "./boards/a/pocket.host.json"]` for several host
-contracts. `host` and `hosts` are alternatives. The `app` section owns the
+contracts, or import `defineHostTarget()` objects from external board packages.
+`host` and `hosts` are alternatives. The `app` section owns the
 entry, framework, viewport, tick rate, theme, font faces and features
 ([Application config](/docs/app-config/)); the host contract supplies display
 geometry, cadences and capabilities.
+
+### External host targets
+
+**`defineHostTarget()` packages a host contract with its optional native build
+recipe and prebuilt generic runtime adapter.** Applications import external
+targets into `host` or `hosts` in `pocket.host.config.ts`; `@pocketjs/framework`
+has no dependency on external board packages.
+
+```ts
+import { defineHostTarget } from "@pocketjs/framework/host-config";
+
+export const board = defineHostTarget({
+  host: "./pocket.host.json",
+  root: import.meta.dir,
+  title: "Example Board",
+  genericRuntime: {
+    release: { manifestUrl: "https://example.invalid/pocket-runtime-release.json" },
+    repack: repackBoard,
+    extension: ".bin",
+    deploy: flashBoard,
+  },
+});
+```
+
+Relative paths in `host`, `build` and `genericRuntime.runtimeDirectory` resolve
+against `root` (or the importing config directory when `root` is absent).
+**Hooks receive both directories: `context.configDirectory` is that base, and
+`context.appConfigDirectory` is the directory of the application's
+`pocket.host.config.ts`**, for files the application supplies, such as a cover
+image. Neither depends on the working directory of the command.
+**`pocket pack` compiles `app` when `--bundle` is omitted, fetches and caches
+verified `pocket-runtime-release/1` runtimes by binding generation and
+`profileHash`, runs `repack`, and executes `genericRuntime.deploy` with
+`--deploy`.** Board release pipelines import `writeRuntimeManifest` and
+`prepareRuntimeRelease` from `@pocketjs/framework/runtime-release`; pure
+repack modules import `@pocketjs/framework/repack`.
 
 `pocket show --json` reports the selected framework, host config, host
 contract selection, build machine and toolchain states. `--host-config <file>`
@@ -215,6 +253,122 @@ animation data. **The faces `app.fonts` names are baked into the `font-N.bin`
 atlases, and the layout oracle measures with those atlases**;
 `dependencies.json` and the depfile list the face files.
 
+## dev
+
+```sh
+pocket dev
+pocket dev --target vita --open
+pocket dev --config apps/cafe/pocket.host.config.ts --target psp --port 9000
+```
+
+**`pocket dev` compiles the application for the selected host contract and
+runs the bundle in the browser engine at that host's viewport.** Host
+selection follows `compile`: `--target`, `+<id>`, `POCKET_TARGET`, then the
+config's single host. A config that lists several hosts and no selection is
+an error before the server starts. A selected host stays for the session;
+without a selection each compile reads the config's host again, so an edit
+of `host` takes effect at the next compile. The server listens on `127.0.0.1`, prints
+the page's URL and answers only requests whose `Host` names `127.0.0.1`,
+`localhost` or `[::1]`, with any port, so a site that points a DNS name at
+`127.0.0.1` cannot read the builds and a forwarded port reaches the page.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--config <file>` | nearest `pocket.host.config.ts` | the host config whose `app` section runs |
+| `--target <id\|file>` | the config's single host | the host contract the application is compiled for |
+| `--port <number>` | the first free port from 8130 to 8139 | the port to listen on; a port that accepts connections on `127.0.0.1` or `::1` is in use, and an explicit port in use is an error |
+| `--open` | off | open the page in the system browser |
+
+**Each compile is the `pocket compile` pipeline, type check included.**
+Intermediates go to `.pocket-build/dev/<host>/` in the config's directory.
+The page reads the plan's logical viewport, auxiliary surface, turn rate and
+input features. With `input.pointer` the mouse is a pointer; without it, a
+click is a touch contact, which focuses and presses the focusable node under
+it on every host. `input.scroll` adds the wheel, and `input.text` adds
+keyboard text and IME composition. A fixed viewport scales by whole multiples
+while it fits the window; a dynamic viewport takes the window's size within
+the host's limits. On a host whose contract provides `input.buttons`, the
+keyboard maps to buttons: arrows to the d-pad, Z or
+Enter to ○, X to ✕, A to □, S to △, Space to START, left Shift to SELECT, L
+and R to the shoulders. With `input.text`, a click on the screen gives the
+keyboard focus to the application until a click elsewhere on the page; a
+restart keeps it. While the application has the focus, keys that type a
+character (AltGr combinations included) and Shift type text and press no
+button; arrows and Enter stay buttons. **A click, tap or key press released
+between two turns counts as down for one turn.**
+
+**The watch set is the list of files the last successful compile read**, the
+list `--depfile` writes: the application's modules, resources and fonts, the
+host config modules, the host contract and the compiler's sources.
+`pocket dev` watches the directories of those files and the directories of
+the config's directory tree, except dot directories, `node_modules`, `dist`
+and `target`, each without recursion. A file event compiles again when a
+listed file's modification time or size differs from its value before the
+last compile, or when a listed directory gains or loses an entry a compile
+can read: a subdirectory other than `dist` and `target`, or a file with a
+module, JSON, Vue, image, font, sound or package manager extension. A listed
+directory stands for a file a compile looked for and did not find, such as
+`fonts.json` beside the entry, and for the files module resolution reads, so
+the config's directory is one; a new `notes.md` or `dist/` there compiles
+nothing. An input a compile read for the first time counts as changed when it
+changed while that compile ran, whether the compile succeeded or failed.
+Dotfiles and editor scratch files (`#name#`, `name~`) are not inputs. A
+failed compile adds the directories of the files it read to the watch set;
+after a package version check fails, that includes the `node_modules`
+directory, so a package install compiles again. Until a compile succeeds, a
+file event compiles again when it names a file a compile read, a directory, a
+file the error message names, or a file with one of those extensions; a log
+file written in the project does not.
+
+**The host contracts built into the framework and the modules of the compile
+that run in the `pocket dev` process are loaded once**: plan resolution, the
+type check and the host config loader. When one of those files changes,
+`pocket dev` compiles with the loaded copy and prints a line asking for a
+restart.
+
+**Each successful compile restarts the application in a new iframe.** The
+iframe holds the build's JavaScript realm and wasm instance; removing the
+previous iframe ends that build's timers, workers and globals. Application
+state starts over with each build. A compile error shows in a panel above the
+last build, which keeps running. An exception during boot or a turn stops the
+application; the page shows its stack and the terminal prints its first 4000
+characters. An error or promise rejection the application leaves unhandled
+does not stop it: the terminal prints each distinct one once per build, up to
+ten, and the page counts repeats.
+
+The page loads the browser engine `platforms/web/pocketjs.wasm` and the text
+engine `platforms/web/pocket_text.wasm` from the framework directory. The npm
+package ships both. **In a checkout, `pocket dev` builds both with cargo
+before it starts**, as `bun tools/wasm.ts` and `bun tools/text-wasm.ts` do; if
+cargo fails and a file exists, the preview uses that file. Without
+`pocket_text.wasm` the application runs with no text offload worker. The
+browser engine checks the bundle's binding generation and the guest checks
+its tick rate; neither compares host contracts, so a bundle compiled for a
+device host runs. The page provides the services of the web program:
+display, input and text offload. The audio, network and file-system modules
+of device hosts are absent. A codepoint the baked glyph atlases lack draws
+with the browser's fonts when the host contract lists `text.glyphs.runtime`
+or the plan enables `text.glyphs.streamed`; without either, it draws as on
+the device.
+
+**The DevTools panel inspects the running application.** The `DevTools`
+button in the status bar docks the panel at the right of the page; dragging
+its left edge resizes it, and the page keeps it open at that width across
+reloads. The panel shows the component tree, the hovered or pinned node drawn
+as a highlight on the application's screen with its type, classes, text and
+rectangle, pause and single step, the console and a REPL that evaluates in
+the application's realm, screenshots, and the input tape with seek and replay
+([DevTools](/docs/devtools/)). The panel is `/devtools` on the same server in
+an iframe; `/devtools` opened in a window of its own follows the first
+preview page that answers. The panel and the page exchange messages over a
+`BroadcastChannel`, which only pages of the same origin can open, so the
+server adds no socket. While the dock is closed the application sends no
+tree. After a restart the panel shows the new build's tree and sends the
+pinned node's highlight to it while a node with that id exists. A seek
+restarts the build, replays the session's input up to the chosen turn and
+pauses there. Keys typed in the panel stay in the panel; a click on the
+application's screen gives the keyboard back to the application.
+
 ## build
 
 **`pocket build` executes a program's host config.** `--bundle <file>`
@@ -288,7 +442,9 @@ bundle's plan, identity section and header.
 `context.application` contains the extracted plan, JavaScript and resource
 pack; `context.aot` contains the source directory and include file;
 `context.app` is the `app` section when `pocket build` compiled the
-application from its config. Paths in steps can use `{outdir}`, `{output}`,
+application from its config. `context.appConfigDirectory` is the directory of
+the application's host config, or of the selected host config when there is no
+application config. Paths in steps can use `{outdir}`, `{output}`,
 `{config}`, `{application}` and `{aot}`.
 
 `sourceInputs` declares native files or directories that the recipe reads
@@ -453,9 +609,9 @@ For an application target, the scaffold contains `pocket.host.config.ts`,
 its `app` section states the entry, the output `<name>-main`, a 480×272
 `integer-fit` viewport and the `text.glyphs.baked` and `input.buttons`
 features. A standalone project also receives `package.json`, `tsconfig.json`,
-a README and `.gitignore`. Its scripts are `check: pocket check` and
-`compile: pocket compile --output dist/<name>.pkb`; the config lists one
-host, so neither names a target. **The scaffold's `build` package script is
+a README and `.gitignore`. Its scripts are `check: pocket check`,
+`compile: pocket compile --output dist/<name>.pkb` and `dev: pocket dev`; the
+config lists one host, so none names a target. **The scaffold's `build` package script is
 an alias for the `compile` command** and produces `dist/<name>.pkb`.
 
 ### ESP-IDF products
@@ -507,7 +663,8 @@ pocket sdk verify --dir dist/sdk
 
 **`sdk export` downloads and verifies a release SDK for the requested Rust target.**
 The release defaults to the installed framework version; `--version` selects
-another version. `sdk verify` checks its file list and hashes. `sdk build`
+another version. `--fast-raster` selects the archive whose software rasterizer
+has the kernels of `POCKET_RASTER_FAST`. `sdk verify` checks its file list and hashes. `sdk build`
 compiles a candidate SDK from a source checkout with the selected Rust toolchain.
 `sdk export --cargo --out native-program` creates a program crate template with
 versioned dependencies. `pocket host export` supplies the product's host contract.
@@ -519,7 +676,6 @@ the resolved checkout or `POCKETJS_FRAMEWORK_ROOT`:
 
 | Command | Script | Purpose |
 | --- | --- | --- |
-| `pocket dev [<app>-main …]` | `tools/dev.ts` | build and serve browser demos |
 | `pocket psp <app>` | `tools/psp.ts` | build a PSP demo's EBOOT |
 | `pocket vita <app>` | `tools/vita.ts` | build a Vita demo's VPK |
 | `pocket hw [<app>]` | `tools/hw.ts` | build and run a PSP demo through PSPLINK |
@@ -531,6 +687,9 @@ the resolved checkout or `POCKETJS_FRAMEWORK_ROOT`:
 | `pocket symbian doctor\|setup\|build\|deploy\|coda …` | `tools/symbian.ts` | inspect the Nokia E7 toolchain, build SIS packages and use CODA USB |
 | `pocket ios doctor\|setup\|devices\|native\|build\|stage\|play …` | `tools/ios.ts` | inspect the Apple toolchain and build or launch the simulator shell |
 
+In a checkout, `bun run dev` (`tools/dev.ts`) builds demos under `apps/` by
+name and serves the demo browser host with the DevTools panel.
+
 ## Environment variables
 
 | Variable | Effect |
@@ -541,7 +700,7 @@ the resolved checkout or `POCKETJS_FRAMEWORK_ROOT`:
 | `XDG_CACHE_HOME` | parent of `pocket-nexus/` when no cache root is supplied |
 | `CARGO_HOME` | location of `bin/rustup` when rustup is absent from `PATH` |
 | `VITASDK` | VitaSDK location for Vita host-development scripts |
-| `PORT` | browser development or DevTools server port |
+| `PORT` | port of the demo browser host or the DevTools server |
 
 Runtime build recipes receive `POCKETJS_TARGET`, `POCKETJS_HOST_ABI`,
 `POCKETJS_TICK_HZ`, `POCKETJS_PROFILE_JSON`, `POCKETJS_PROFILE_HASH` and

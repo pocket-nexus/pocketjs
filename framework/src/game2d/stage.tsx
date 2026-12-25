@@ -146,7 +146,7 @@ export function createStage(cfg: StageConfig): { gfx: Gfx; View: () => JSX.Eleme
   const iList = new Array(NI).fill(0), rList = new Array(NR).fill(0), tList = new Array(NT).fill(0);
   function StageView() {
     return (
-      <View class="absolute left-0 top-0 overflow-hidden" style={{ width: cfg.width, height: cfg.height }}>
+      <View class="absolute left-0 top-0 overflow-hidden" style={{ width: cfg.width, height: cfg.height, hitPass: 1 }}>
         <Index each={iList}>{(_, i) => <Image class="absolute left-0 top-0 opacity-0" style={unit} ref={(n: NodeMirror) => { imgNodes[i] = n; }} />}</Index>
         <Index each={rList}>{(_, i) => <View class="absolute left-0 top-0 opacity-0" style={unit} ref={(n: NodeMirror) => { rectNodes[i] = n; }} />}</Index>
         <Index each={tList}>{(_, i) => <Text class="absolute left-0 top-0 opacity-0 text-xs" style={{ width: TW, height: 16 }} ref={(n: NodeMirror) => { textNodes[i] = n; }}>{" "}</Text>}</Index>

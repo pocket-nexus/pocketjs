@@ -1269,7 +1269,7 @@ fn zero_copy_deferred_frames_report_borrowed_textures_until_retired() {
                 pixels: &self.0,
                 w: 1,
                 h: 1,
-                psm: pocket_spec::psm::PSM_8888,
+                format: pocket_spec::tex_format::RGBA8,
                 palette: None,
                 linear: false,
             })

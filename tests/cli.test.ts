@@ -110,6 +110,7 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
       { cliArgs: ["check", "--target", "psp"], script: "pocket.ts", args: ["check", "--target", "psp", "--cli-protocol", "1"] },
       { cliArgs: ["compile", "--target", "vita"], script: "pocket.ts", args: ["compile", "--target", "vita", "--cli-protocol", "1"] },
       { cliArgs: ["build", "--target", "vita", "--", "--release"], script: "pocket.ts", args: ["build", "--target", "vita", "--cli-protocol", "1", "--", "--release"] },
+      { cliArgs: ["dev", "--target", "psp", "--port", "9000"], script: "pocket.ts", args: ["dev", "--target", "psp", "--cli-protocol", "1", "--port", "9000"] },
       { cliArgs: ["play", "vita", "hero"], script: "play.ts", args: ["vita", "hero"] },
       { cliArgs: ["vita", "hero", "--release"], script: "vita.ts", args: ["hero", "--release"] },
       { cliArgs: ["symbian", "doctor", "--device"], script: "symbian.ts", args: ["doctor", "--device"] },
@@ -190,7 +191,7 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
 
   test("standalone create writes a project that depends on the published framework", async () => {
     const cwd = scratch();
-    const result = runCli(cwd, ["create", "counter", "--target", "vita", "--framework", "vue-vapor"]);
+    const result = runCli(cwd, ["create", "counter", "--target", "vita"]);
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(result.stdout.toString()).toContain("bun install");
 
@@ -202,26 +203,26 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
     expect(existsSync(join(app, "pocket.app.json"))).toBe(false);
 
     const pkg = readJson(join(app, "package.json"));
-    expect(pkg.dependencies).toEqual({ "@pocketjs/framework": `^${cliVersion}`, vue: FRAMEWORK_DEPENDENCIES["vue-vapor"].vue });
+    expect(pkg.dependencies).toEqual({ "@pocketjs/framework": `^${cliVersion}`, "solid-js": FRAMEWORK_DEPENDENCIES.solid["solid-js"] });
     expect(pkg.devDependencies).toEqual({ "@pocketjs/cli": `^${cliVersion}` });
     expect(pkg.scripts).toEqual({
       check: "pocket check",
       compile: "pocket compile --output dist/counter.pkb",
       build: "pocket compile --output dist/counter.pkb",
+      dev: "pocket dev",
     });
     expect(existsSync(join(app, "pocket.config.ts"))).toBe(false);
-    expect(readFileSync(join(app, "main.tsx"), "utf8")).toContain('from "@pocketjs/framework/vue-vapor"');
-    expect(readFileSync(join(app, "app.tsx"), "utf8")).toContain('from "@pocketjs/framework/vue-vapor/lifecycle"');
+    expect(readFileSync(join(app, "main.tsx"), "utf8")).toContain('from "@pocketjs/framework/solid"');
+    expect(readFileSync(join(app, "app.tsx"), "utf8")).toContain('from "@pocketjs/framework/solid/lifecycle"');
     expect(readJson(join(app, "tsconfig.json")).include).toEqual([
       "*.ts",
       "*.tsx",
       "node_modules/@pocketjs/framework/framework/src/jsx.d.ts",
-      "node_modules/@pocketjs/framework/framework/src/vue-sfc.d.ts",
     ]);
 
     const config = await scaffoldedConfig(join(app, "pocket.host.config.ts"));
     expect(config.profiles.map(profile => profile.id)).toEqual(["vita"]);
-    expect(config.value.app?.framework).toBe("vue-vapor");
+    expect(config.value.app?.framework).toBe("solid");
     expect(resolveAppPlan(config.value.app, { target: "vita" }).ok).toBe(true);
   });
 
@@ -308,14 +309,12 @@ await Bun.write(process.env.POCKET_CLI_TEST_LOG, JSON.stringify({
     const cwd = scratch();
     mkdirSync(join(cwd, "node_modules/@pocketjs"), { recursive: true });
     symlinkSync(root, join(cwd, "node_modules/@pocketjs/framework"), "dir");
-    for (const dependency of ["solid-js", "vue", "octane"]) {
-      symlinkSync(join(root, "node_modules", dependency), join(cwd, "node_modules", dependency), "dir");
-    }
+    symlinkSync(join(root, "node_modules/solid-js"), join(cwd, "node_modules/solid-js"), "dir");
 
     const projects = [
       ["solid-psp", "--target", "psp"],
-      ["vue-vita", "--target", "vita", "--framework", "vue-vapor"],
-      ["octane-web", "--target", "web-app", "--framework", "octane"],
+      ["solid-vita", "--target", "vita"],
+      ["solid-web", "--target", "web-app"],
       ["idf-app", "--target", "esp-idf"],
     ];
     for (const [name, ...flags] of projects) {
@@ -373,6 +372,13 @@ await Bun.write(log,JSON.stringify([...previous,Bun.argv.slice(2)]));`);
     expect(pocket(framework,["check"]).calls).toEqual([["check","--cli-protocol","1"]]);
     expect(pocket(framework,["compile"],project([{id:"psp"},{id:"vita"}])).calls).toEqual([["compile","--cli-protocol","1"]]);
   });
+  test("dev keeps a selected host and leaves the config's one host to each compile",()=>{
+    const framework=fakeFramework();
+    expect(pocket(framework,["dev"],project([{id:"vita"}])).calls[0]).toEqual(["dev","--host-config","/work/game/pocket.host.config.ts","--cli-protocol","1"]);
+    expect(pocket(framework,["dev"],project([{id:"vita"}]),{POCKET_TARGET:"psp"}).calls[0]).toEqual(["dev","--target","psp","--cli-protocol","1"]);
+    expect(pocket(framework,["+psp","dev","--open"],project([{id:"vita"}])).calls[0]).toEqual(["dev","--target","psp","--cli-protocol","1","--open"]);
+    expect(pocket(framework,["dev"],project([{id:"psp"},{id:"vita"}])).calls).toEqual([["dev","--cli-protocol","1"]]);
+  });
   test("CLI overrides env, which overrides the single runtime profile",()=>{
     const framework=fakeFramework();
     const first=pocket(framework,["check"],project([{id:"vita"}]));
@@ -393,7 +399,7 @@ await Bun.write(log,JSON.stringify([...previous,Bun.argv.slice(2)]));`);
     expect(pocket(framework,["check","--target=psp","--target=vita"]).err).toContain("conflicting targets");
     expect(pocket(framework,["check","--target="]).err).toContain("requires a value");
     expect(pocket(framework,["check","--config","pocket.host.config.ts","+psp"]).err).toContain("must come right after");
-    expect(pocket(framework,["+psp","create","x"]).err).toContain("selects a target for check, compile, build, pack or show");
+    expect(pocket(framework,["+psp","create","x"]).err).toContain("selects a target for check, compile, dev, build, pack or show");
   });
   test("retired matrix and JSON host-profile options fail before execution",()=>{
     const framework=fakeFramework();

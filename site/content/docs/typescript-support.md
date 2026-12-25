@@ -25,14 +25,14 @@ ownership and host integration.
 |---|---|---|---|
 | Ordinary guest path without AOT admission | Framework transform and PocketJS component rules | Framework and host API rules | No Model AOT implementation is selected |
 | AOT view with `app.model: "rust"` or omitted | AOT view subset | Bodies provide guest behavior; their types define the native contract | Application implements the generated Rust trait |
-| `app.aot: true`, `app.model: "compiled"` | AOT view subset | Model AOT subset on both guest and native builds | Compiler generates the implementation from `.ts` bodies |
+| `app.aot: true`, `app.model: "compiled"` | AOT view subset | Model AOT subset | Compiler generates the implementation from `.ts` bodies |
 
-Native AOT commands check their input views. In guest builds, `app.aot: true`
-enables Solid graph admission. A Vue SFC also enables its AOT checks when it
-imports a value from its basename model or imports
-`@pocketjs/framework/vue-vapor/std`. Omitting `app.aot` from the application's
-host config does not bypass those Vue contract checks. Compiled model selection still requires both
-`app.aot: true` and `app.model: "compiled"`.
+**A guest build runs the application's TypeScript as written.** `app.aot`,
+`app.model` and `app.recursionLimit` apply to native AOT builds: `pocket compile
+--aot` and the MicroTS `check` command report sources outside the AOT subset, and
+compiled model selection requires both `app.aot: true` and
+`app.model: "compiled"`. See [Guest and native builds](#guest-and-native-builds)
+for the results that differ.
 
 **Model AOT restrictions apply to compiled model modules, not all TypeScript
 application code.** An ordinary guest application does not acquire native AOT
@@ -49,6 +49,27 @@ or `Counter.d.ts` for declarations in Rust mode. Declaration previews supply
 default values and empty methods; they do not execute Rust business logic.
 Compiled mode requires `.ts` bodies and never selects a replacement Rust
 implementation after an admission error.
+
+### Guest and native builds
+
+| Source | Native build | Guest build |
+|---|---|---|
+| Integer arithmetic outside the type's range | Wraps | Keeps the engine's number; `i32(value)` converts |
+| `f32` arithmetic | Rounds to 32 bits | Keeps 64 bits; `f32(value)` rounds |
+| An array or object assigned, passed or returned | Copied | Shared |
+| An array read outside its length | The element type's default value | `undefined` |
+| `%` by zero on integers | `0` | `NaN`; `imod(a, b)` gives `0` |
+| A write of the same array to its Solid signal | Updates the view | No update; write a new array |
+| A module variable read by a view function | Updates the view | No update; use a signal |
+
+A model's `async` functions are tasks in both builds: a wait ends at a frame
+boundary, a second call restarts the task, and an unmount cancels it. **In a
+guest build these are the `async` function declarations of a `.ts` module that
+imports a wait** (`frames`, `after`, `until`, `join`, `all`, `any`, `cancel` or
+`createNodeRef`). Other `async` functions, in `.tsx` and `.vue` files for example,
+can await the same values and the tasks; they continue after the frame, and a
+second call does not restart them. Host services (modules whose path ends in
+`/model`) have no guest implementation.
 
 ## Data types and Rust values
 
@@ -122,8 +143,8 @@ Import numeric types and standard functions from
 | Float-to-integer conversion | `trunc`, `floor`, `ceil`, `round` | Same functions; a type assertion is not a conversion |
 | Numeric reassignment | Must fit the contract | A local keeps its numeric type for its scope |
 
-Compiled model arithmetic and the view transform normalize 8/16/32-bit integer
-operations and `f32` results. `f64` uses double precision. `idiv` truncates
+Native builds normalize 8/16/32-bit integer operations and `f32` results in
+compiled models and views. `f64` uses double precision. `idiv` truncates
 toward zero; `idiv` and `imod` return zero for a zero divisor. Float-to-`i32`
 conversions saturate at its limits, and NaN becomes zero.
 
@@ -393,8 +414,7 @@ admit one. A native host must provide its transport and typed deliveries. See
 
 Compiled models also admit the imperative forms below: state shared between
 modules, loops, in-place array operations, numeric conversions and float math.
-Native AOT hosts compile them to Rust; guest builds lower the same Model IR to
-JavaScript, and the reference interpreter executes it.
+Native AOT hosts compile them to Rust, and guest builds run them as written.
 
 | Form | Rule |
 |---|---|

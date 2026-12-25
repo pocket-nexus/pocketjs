@@ -1,4 +1,4 @@
-# File-loaded PocketJS PS3 runtime with closed-loop TCP hot-reload debug shell.
+# File-loaded PocketJS PS3 runtime with RSX hardware GPU backend and TCP DevShell.
 # Invoked inside the ps3dev container by tools/build/programs/ps3.ts.
 POCKETJS_ROOT          ?= $(abspath $(CURDIR)/../..)
 PLATFORM               := $(POCKETJS_ROOT)/platforms/ps3
@@ -31,7 +31,8 @@ CFLAGS   := -Wall -Wextra -Werror -O2 -g -std=gnu11 $(ARCH) -DPOCKET_QJS_BELLARD
 LDFLAGS  := $(ARCH) -Wl,--gc-sections -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBS     := $(LIBPSL1GHT_LIB) -lrsx -lgcm_sys -lio -lsysutil -lnet -lsysmodule -lrt -llv2 -lm
 
-OBJECTS  := $(addprefix $(BUILD)/,main.o package_source.o hooks.o display.o input.o devshell.o canonical_guest.o qjs_program.o)
+SHADERS  := $(BUILD)/ui_vp.h $(BUILD)/ui_fp.h
+OBJECTS  := $(addprefix $(BUILD)/,main.o package_source.o hooks.o rsx_driver.o input.o input_source.o devshell.o ui_vp.o ui_fp.o canonical_guest.o qjs_program.o)
 ELF      := $(BUILD)/$(TARGET).elf
 STRIPPED := $(BUILD)/$(TARGET).stripped.elf
 
@@ -43,7 +44,25 @@ all: $(OUT_EBOOT) $(OUT_PKG)
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/main.o: $(CURDIR)/main.c $(CURDIR)/package_source.h $(PLATFORM)/display.h $(PLATFORM)/input.h $(PLATFORM)/devshell.h $(BUILD)/pocket_profile.h | $(BUILD)
+$(BUILD)/ui_vp.vpo: $(PLATFORM)/shaders/ui.vp | $(BUILD)
+	cgcomp -a -v $< $@
+
+$(BUILD)/ui_vp.h $(BUILD)/ui_vp.s &: $(BUILD)/ui_vp.vpo
+	raw2h $< $(BUILD)/ui_vp.h $(BUILD)/ui_vp.s ui_vp_vpo
+
+$(BUILD)/ui_vp.o: $(BUILD)/ui_vp.s
+	$(CC) $(ARCH) -c $< -o $@
+
+$(BUILD)/ui_fp.fpo: $(PLATFORM)/shaders/ui.fp | $(BUILD)
+	cgcomp -a -f $< $@
+
+$(BUILD)/ui_fp.h $(BUILD)/ui_fp.s &: $(BUILD)/ui_fp.fpo
+	raw2h $< $(BUILD)/ui_fp.h $(BUILD)/ui_fp.s ui_fp_fpo
+
+$(BUILD)/ui_fp.o: $(BUILD)/ui_fp.s
+	$(CC) $(ARCH) -c $< -o $@
+
+$(BUILD)/main.o: $(CURDIR)/main.c $(CURDIR)/package_source.h $(PLATFORM)/rsx_driver.h $(PLATFORM)/input.h $(PLATFORM)/input_source.h $(PLATFORM)/devshell.h $(SHADERS) $(BUILD)/pocket_profile.h | $(BUILD)
 	$(CC) $(CFLAGS) -DPOCKETJS_HOST_ABI=$(POCKETJS_HOST_ABI) -c $< -o $@
 
 $(BUILD)/package_source.o: $(CURDIR)/package_source.c $(CURDIR)/package_source.h | $(BUILD)
@@ -52,10 +71,13 @@ $(BUILD)/package_source.o: $(CURDIR)/package_source.c $(CURDIR)/package_source.h
 $(BUILD)/hooks.o: $(PLATFORM)/hooks.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/display.o: $(PLATFORM)/display.c $(PLATFORM)/display.h | $(BUILD)
+$(BUILD)/rsx_driver.o: $(PLATFORM)/rsx_driver.c $(PLATFORM)/rsx_driver.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/input.o: $(PLATFORM)/input.c $(PLATFORM)/input.h | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/input_source.o: $(PLATFORM)/input_source.c $(PLATFORM)/input_source.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/devshell.o: $(PLATFORM)/devshell.c $(PLATFORM)/devshell.h | $(BUILD)

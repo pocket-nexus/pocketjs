@@ -23,7 +23,7 @@ import {
 import { __setAnalog } from "../framework/src/frame.ts";
 import { resetClock } from "../framework/src/clock.ts";
 import type { NodeMirror } from "../framework/src/renderer.ts";
-import { ANALOG_CENTER, BTN, NODE_TYPE, PSM, ROOT_ID, SCREEN_H, SCREEN_W } from "../contracts/spec/spec.ts";
+import { ANALOG_CENTER, BTN, NODE_TYPE, ROOT_ID, SCREEN_H, SCREEN_W, TEX_FORMAT } from "../contracts/spec/spec.ts";
 
 type Call = [string, ...unknown[]];
 
@@ -65,8 +65,8 @@ function makeCursorHost(strict = true): CursorMockHost {
     setProp: rec("setProp"),
     setText: rec("setText"),
     replaceText: rec("replaceText"),
-    uploadTexture(_buf, w, h, psm) {
-      calls.push(["uploadTexture", w, h, psm]);
+    uploadTexture(_buf, w, h, format) {
+      calls.push(["uploadTexture", w, h, format]);
       return 700 + calls.length;
     },
     setImage: rec("setImage"),
@@ -128,7 +128,7 @@ describe("enableCursor lifecycle", () => {
     enableCursor();
     expect(host.of("setCursor")).toEqual([]); // nothing until a frame runs
     handleFrame(0);
-    expect(host.of("uploadTexture")).toEqual([["uploadTexture", 16, 16, PSM.PSM_8888]]);
+    expect(host.of("uploadTexture")).toEqual([["uploadTexture", 16, 16, TEX_FORMAT.RGBA8]]);
     const tex = (host.of("setCursor")[0] ?? [])[1];
     expect(host.of("setCursor")).toEqual([["setCursor", tex, 0, 0, 0, 0]]);
     expect(host.of("setCursorPos")).toEqual([["setCursorPos", CENTER[0], CENTER[1]]]);

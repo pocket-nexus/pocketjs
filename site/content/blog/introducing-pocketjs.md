@@ -2,7 +2,7 @@ PocketJS is a UI stack that runs modern JSX — real [Solid](https://www.solidjs
 
 <video class="w-full rounded-xl border border-line" src="/assets/pocketjs-hardware-demo.mp4" autoplay muted loop playsinline></video>
 
-PocketJS is open source under MIT, and the [playground](/playground/) is live. The engine running in that page is not a web mockup of PocketJS — it is the same Rust core that ships inside the PSP executable, compiled to WebAssembly.
+PocketJS is open source under MIT, and the [playground](https://workbench.pocketjs.dev/) is live. The engine running in that page is not a web mockup of PocketJS — it is the same Rust core that ships inside the PSP executable, compiled to WebAssembly.
 
 Getting JavaScript to run on retro hardware is not new. What we believe *is* new is the combination PocketJS ships: unmodified mainstream frameworks, a design system that compiles away, animation that runs natively, and a UI engine you can regression-test byte-for-byte — all inside a memory budget smaller than a single browser tab's baseline heap. This post walks through the pieces.
 
@@ -92,7 +92,7 @@ The whole app — QuickJS heap, Rust-core allocations, uploaded textures — liv
 
 ## 8. The toolchain runs in the browser too
 
-The [playground](/playground/) does not talk to a build server. Babel with the framework JSX transforms, the Tailwind-subset compiler, and the font baker are all bundled to run client-side, feeding the same wasm core you see everywhere else. Edit a component and you are re-running the actual PocketJS toolchain — in a tab.
+The [playground](https://workbench.pocketjs.dev/) does not talk to a build server. Babel with the framework JSX transforms, the Tailwind-subset compiler, and the font baker are all bundled to run client-side, feeding the same wasm core you see everywhere else. Edit a component and you are re-running the actual PocketJS toolchain — in a tab.
 
 ## Why a PSP?
 
@@ -106,7 +106,7 @@ PocketJS v1 has a pinned scope and loud errors at its edges: no `hover:` (there 
 
 ## Try it
 
-- **[Playground](/playground/)** — the full toolchain and core, in your browser.
+- **[Playground](https://workbench.pocketjs.dev/)** — the full toolchain and core, in your browser.
 - **[Getting started](/docs/getting-started/)** — build and run your first app.
 - **[Architecture](/docs/architecture/)** — the deep dive this post summarizes.
 - **[GitHub](https://github.com/pocket-nexus/pocketjs)** — MIT, contributions welcome.

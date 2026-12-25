@@ -486,9 +486,9 @@ navigation and CIRCLE press are unaffected (they are contained by whatever
 [focus scope](#focus-scopes) the overlay pushes). [`Modal`](/docs/app-shell/) combines
 both: it pushes a focus scope *and* a handler block for you.
 
-## Browser & playground keyboard mapping
+## Browser keyboard mapping
 
-The browser host and the [playground](/playground/) map the keyboard onto the same
+The browser host maps the keyboard onto the same
 `BTN` bitmask the console reads from hardware, so the exact same code runs everywhere:
 
 | Key | Button |

@@ -11,11 +11,9 @@ import { fileURLToPath } from "node:url";
 import { compileVueSfc } from "./vue-sfc-compile.ts";
 import { compilerPackageDirectory, findPackageDirectory, packageVersion } from "./runtime-packages.ts";
 import { pocketNexusCacheRoot } from "../../tools/targets/cache.ts";
-import { getSolidAotProgram, resolveSolidAotMock, resolveSolidAotModel } from "../../microts/compiler/aot-solid-browser.ts";
-import { normalizeSolidAotSemantics } from "../../microts/compiler/aot-solid-semantics.ts";
-import { transformCompiledModel } from "../../microts/compiler/aot-model-build.ts";
+import { resolveModelPath, type ModelPreviews } from "./model-path.ts";
+import { transformModelTasks } from "./task-transform.ts";
 import { exposeVaporFrameFlush } from "./vue-vapor-frame-flush.ts";
-import { checkVueAotSource, hasVueAotContract, resolveVueAotMock } from "../../microts/compiler/aot-browser.ts";
 import {
   propsHelperCode,
   propsHelperId,
@@ -27,12 +25,10 @@ import {
   vdomHelperId,
 } from "@vue-jsx-vapor/runtime/raw";
 import type { BunPlugin } from "bun";
-import { compile as octaneCompile } from "octane/compiler";
 import solidPresetPkg from "babel-preset-solid/package.json";
 import compilerSfcPkg from "@vue/compiler-sfc/package.json";
 import vuePkg from "vue/package.json";
 import vueJsxVaporPkg from "vue-jsx-vapor/package.json";
-import octanePkg from "octane/package.json";
 import babelCorePkg from "@babel/core/package.json";
 import tsPresetPkg from "@babel/preset-typescript/package.json";
 import type { PocketFramework } from "../../contracts/spec/app-config.ts";
@@ -45,7 +41,6 @@ export type { PocketFramework };
 export const RENDERER_PATH = fileURLToPath(new URL("../src/renderer.ts", import.meta.url));
 export const RENDERER_SOLID_PATH = fileURLToPath(new URL("../src/renderer-solid.ts", import.meta.url));
 export const RENDERER_VUE_VAPOR_PATH = fileURLToPath(new URL("../src/renderer-vue-vapor.ts", import.meta.url));
-export const RENDERER_OCTANE_PATH = fileURLToPath(new URL("../src/renderer-octane.ts", import.meta.url));
 
 /**
  * subpath -> absolute module file, per framework — derived once from the
@@ -59,7 +54,6 @@ const RESOLVED: Record<PocketFramework, Record<string, string>> = (() => {
   const out: Record<PocketFramework, Record<string, string>> = {
     solid: {},
     "vue-vapor": {},
-    octane: {},
   };
   for (const [name, decl] of Object.entries(SUBPATHS)) {
     for (const fw of POCKET_FRAMEWORKS) {
@@ -69,9 +63,6 @@ const RESOLVED: Record<PocketFramework, Record<string, string>> = (() => {
   }
   return out;
 })();
-const OCTANE_PROFILING_STUB_PATH = fileURLToPath(
-  new URL("../src/octane-profiling-stub.ts", import.meta.url),
-);
 const GENERATED_STYLES_PATH = fileURLToPath(
   new URL("../src/styles.generated.ts", import.meta.url),
 );
@@ -165,26 +156,7 @@ export const FRAMEWORKS: Record<
     rendererPath: RESOLVED["vue-vapor"].renderer,
     rootPath: RESOLVED["vue-vapor"][""],
   },
-  octane: {
-    ...FRAMEWORK_CHOICES["octane"],
-    rendererPath: RESOLVED.octane.renderer,
-    rootPath: RESOLVED.octane[""],
-  },
 };
-
-/**
- * The universal-renderer descriptor handed to the Octane compiler: JSX lowers
- * to static host plans + dynamic slots and every runtime import retargets to
- * the pocket renderer module (framework/src/renderer-octane.ts).
- */
-export const OCTANE_RENDERER_DESCRIPTOR = {
-  id: "pocket",
-  module: `${"@pocketjs/framework"}/octane/renderer`,
-  target: "universal",
-  server: "unsupported",
-  text: "host",
-  capabilities: ["portal"],
-} as const;
 
 function patchVaporHelperCode(code: string): string {
   return code.replace(
@@ -430,8 +402,6 @@ async function hashKey(
       "\0" +
       vueJsxVaporPkg.version +
       "\0" +
-      octanePkg.version +
-      "\0" +
       babelCorePkg.version +
       "\0" +
       tsPresetPkg.version +
@@ -534,11 +504,16 @@ function transformOptions(framework: PocketFramework) {
   };
 }
 
+/** Rewrites a module before the framework transform. The MicroTS tests pass
+ *  the lowering that gives a guest the semantics of the generated Rust
+ *  (microts/compiler/aot-reference.ts); a shipped guest has none. */
+export type SourceLowering = (source: string, path: string, entry?: string) => { source: string; classes?: readonly string[]; cache?: boolean };
+
 export async function transformFile(
   path: string,
   src: string,
   framework: PocketFramework,
-  options: { features?: BuildFeatures; entry?: string } = {},
+  options: { features?: BuildFeatures; entry?: string; lower?: SourceLowering } = {},
 ): Promise<TransformResult> {
   const isVueSfc = path.endsWith(".vue");
   if (isVueSfc && framework !== "vue-vapor") {
@@ -547,13 +522,10 @@ export async function transformFile(
         `(set app.framework in pocket.host.config.ts or pass --framework=vue-vapor)`,
     );
   }
-  // Contract dependencies can change without changing the SFC's transform
-  // hash, so admission precedes the cache lookup on browser and guest builds.
-  if (isVueSfc && hasVueAotContract(src, path)) checkVueAotSource(src, path);
   const written = src;
-  const solidAot = framework === "solid" && path.endsWith(".tsx") ? getSolidAotProgram(path, src, options.entry) : undefined;
-  if (solidAot) src = normalizeSolidAotSemantics(src, path, solidAot);
-  src = transformCompiledModel(src, path, options.entry) ?? src;
+  const lowered = options.lower?.(src, path, options.entry);
+  if (lowered) src = lowered.source;
+  else src = transformModelTasks(src, path, framework) ?? src;
   // A lowering above rewrote the text, so the collector's positions are not the file's.
   const positionsHold = src === written;
   const key = await hashKey(path, src, framework, options.features);
@@ -561,7 +533,7 @@ export async function transformFile(
   const cached = (await Bun.file(cacheFile).json().catch(() => null)) as CacheEntry | null;
   // SFC output also depends on imported props and declaration modules. Their
   // contents are outside this per-file hash, including on pure child views.
-  if (!isVueSfc && !solidAot && cached && typeof cached.code === "string") {
+  if (!isVueSfc && lowered?.cache !== false && cached && typeof cached.code === "string") {
     return {
       code: cached.code,
       classStrings: cached.classStrings,
@@ -571,8 +543,8 @@ export async function transformFile(
   }
 
   if (isVueSfc) {
-    const result = compileVueSfc(src, path, { stripTypes: true, checkedAot: true });
-    const collected: Collected = { classStrings: solidAot ? Object.keys(solidAot.styles.ids) : [], textCodepoints: new Set(), literalSites: [] };
+    const result = compileVueSfc(src, path, { stripTypes: true });
+    const collected: Collected = { classStrings: [], textCodepoints: new Set(), literalSites: [] };
     const transformed = await transformAsync(result.code, {
       filename: path,
       presets: [],
@@ -604,7 +576,7 @@ export async function transformFile(
     };
   }
 
-  const collected: Collected = { classStrings: solidAot ? Object.keys(solidAot.styles.ids) : [], textCodepoints: new Set(), literalSites: [] };
+  const collected: Collected = { classStrings: [...lowered?.classes ?? []], textCodepoints: new Set(), literalSites: [] };
   const opts = transformOptions(framework);
   const plugins = [
     ...(options.features === undefined ? [] : [makeFeatureFolder(options.features)]),
@@ -631,36 +603,6 @@ export async function transformFile(
       configFile: false,
       sourceMaps: false,
     });
-  } else if (framework === "octane" && path.endsWith(".tsx")) {
-    // Collector pass on the pristine source (classes/text literals), then the
-    // Octane compiler lowers JSX + hooks against the pocket universal
-    // renderer. Plain .ts modules take the shared TS-preset branch below —
-    // Octane hook modules must be .tsx so their call sites get slots.
-    await transformAsync(src, {
-      filename: path,
-      presets: opts.presets,
-      parserOpts: opts.parserOpts,
-      plugins,
-      babelrc: false,
-      configFile: false,
-      sourceMaps: false,
-    });
-    const compiled = octaneCompile(src, path, {
-      mode: "client",
-      renderer: OCTANE_RENDERER_DESCRIPTOR,
-    }) as { code: string; diagnostics?: readonly unknown[] };
-    res =
-      options.features === undefined
-        ? { code: compiled.code }
-        : await transformAsync(compiled.code, {
-            filename: path,
-            presets: [],
-            parserOpts: opts.parserOpts,
-            plugins: [makeFeatureFolder(options.features)],
-            babelrc: false,
-            configFile: false,
-            sourceMaps: false,
-          });
   } else {
     res = await transformAsync(src, {
       filename: path,
@@ -694,6 +636,8 @@ export function jsxPlugin(
     generatedStyles?: string;
     /** `app.alias`: package specifiers resolved as others, from the entry's directory. */
     alias?: Readonly<Record<string, string>>;
+    lower?: SourceLowering;
+    previews?: ModelPreviews;
   } = {},
 ): BunPlugin {
   return {
@@ -737,27 +681,24 @@ export function jsxPlugin(
         const path = packagePath(args.path, framework);
         return path ? { path } : undefined;
       });
+      const preview = (importer: string, specifier: string) => {
+        const found = opts.previews?.resolve(importer, specifier, opts.entry);
+        if (!found) return;
+        declarationMocks.set(found.path, found.code);
+        return { path: found.path, namespace: "model-declarations" };
+      };
+      build.onLoad({ filter: /.*/, namespace: "model-declarations" }, args => ({ contents: declarationMocks.get(args.path)!, loader: "js", resolveDir: new URL(".", import.meta.url).pathname }));
       if (framework === "solid") {
         build.onResolve({ filter: /^\.{1,2}\// }, args => {
-          const mock = resolveSolidAotMock(args.importer, args.path, opts.entry);
-          if (mock === undefined) {
-            const path = resolveSolidAotModel(args.importer, args.path, opts.entry);
-            return path ? { path } : undefined;
-          }
-          const path = resolveSolidAotModel(args.importer, args.path, opts.entry)!;
-          declarationMocks.set(path, mock);
-          return { path, namespace: "solid-aot-declarations" };
+          const path = resolveModelPath(args.importer, args.path);
+          return path ? { path } : preview(args.importer, args.path);
         });
-        build.onLoad({ filter: /.*/, namespace: "solid-aot-declarations" }, args => ({ contents: declarationMocks.get(args.path)!, loader: "js", resolveDir: new URL(".", import.meta.url).pathname }));
       }
       if (framework !== "solid") {
         build.onResolve({ filter: /^\.{1,2}\// }, (args) => {
           if (framework === "vue-vapor") {
-            const mock = resolveVueAotMock(args.importer, args.path);
-            if (mock !== undefined) {
-              declarationMocks.set(args.importer, mock);
-              return { path: args.importer, namespace: "vue-aot-declarations" };
-            }
+            const found = preview(args.importer, args.path);
+            if (found) return found;
           }
           let resolved: string;
           try {
@@ -769,26 +710,7 @@ export function jsxPlugin(
           return variant !== resolved ? { path: variant } : undefined;
         });
       }
-      if (framework === "octane" && process.env.POCKETJS_OCTANE_PROFILER !== "1") {
-        // Octane's profiler is replaced with a no-op stub in Pocket bundles:
-        // its always-on per-render WeakMap bookkeeping pins render graphs
-        // under the pinned QuickJS's non-ephemeron weak marking (and costs
-        // frame time). See framework/src/octane-profiling-stub.ts.
-        build.onResolve({ filter: /^octane\/profiling$/ }, () => ({
-          path: OCTANE_PROFILING_STUB_PATH,
-        }));
-        build.onResolve({ filter: /^\.\/profiling\.js$/ }, (args) =>
-          args.importer.replace(/\\/g, "/").includes("/node_modules/octane/dist/")
-            ? { path: OCTANE_PROFILING_STUB_PATH }
-            : undefined,
-        );
-      }
       if (framework === "vue-vapor") {
-        build.onLoad({ filter: /.*/, namespace: "vue-aot-declarations" }, (args) => ({
-          contents: declarationMocks.get(args.path)!,
-          loader: "js",
-          resolveDir: new URL(".", import.meta.url).pathname,
-        }));
         build.onResolve({ filter: /^vue$/ }, () => ({ path: VUE_VAPOR_RUNTIME_PATH }));
         build.onLoad({ filter: /vue\.runtime-with-vapor\.esm-browser\.prod\.js$/ }, async args => ({ contents: exposeVaporFrameFlush(await Bun.file(args.path).text()), loader: "js" }));
         build.onResolve({ filter: /^\/vue-jsx-vapor\/(?:props|vdom|vapor|ssr)$/ }, (args) => ({
@@ -807,12 +729,12 @@ export function jsxPlugin(
         if (framework === "vue-vapor" && args.path === opts.entry) {
           src = `import "@pocketjs/framework/prelude";\n${src}`;
         }
-        const { code } = await transformFile(args.path, src, framework, { features: opts.features, entry: opts.entry });
+        const { code } = await transformFile(args.path, src, framework, { features: opts.features, entry: opts.entry, lower: opts.lower });
         return { contents: code, loader: "js" };
       });
       build.onLoad({ filter: /\.vue$/ }, async (args) => {
         const src = await Bun.file(args.path).text();
-        const { code } = await transformFile(args.path, src, framework, { features: opts.features, entry: opts.entry });
+        const { code } = await transformFile(args.path, src, framework, { features: opts.features, entry: opts.entry, lower: opts.lower });
         return { contents: code, loader: "js" };
       });
     },

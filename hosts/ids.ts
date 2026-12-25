@@ -2,7 +2,6 @@
 export const BUILTIN_PROFILE_IDS: readonly string[] = [
   "psp", "psp-runtime", "3ds-runtime", "ps3-runtime", "vita", "web-app", "macos-widget",
   "macos-embedded", "gba", "ipodnano",
-  "pocketbook",
   "symbian-e7-dev", "ios-dev", "ipodtouch-dev", "ipodtouch4-dev",
 ];
 

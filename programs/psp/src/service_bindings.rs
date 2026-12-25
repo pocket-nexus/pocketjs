@@ -417,13 +417,13 @@ unsafe fn upload_decoded(
             &d.bytes,
             d.width,
             d.height,
-            pocketjs_core::spec::psm::PSM_T8,
+            pocketjs_core::spec::tex_format::INDEXED8,
         )
     })
     .unwrap_or(-1)
 }
 /// offload.uploadCoverage(base64, width, height, color, columns?, palette?) -> handle | -1:
-/// the 3DS's native coverage upload, here as one PSM_T8 texture.
+/// the 3DS's native coverage upload, here as one `INDEXED8` texture.
 unsafe extern "C" fn js_offload_upload_coverage(
     ctx: *mut JSContext,
     _this: JSValue,
@@ -462,7 +462,7 @@ unsafe extern "C" fn js_offload_upload_coverage(
     JS_NewInt32(ctx, handle)
 }
 /// offload.uploadIndexedImage(pixels, width, height, palette) -> handle | -1:
-/// a 16-colour 4 bpp reply as one PSM_T8 texture, no JS expansion.
+/// a 16-colour 4 bpp reply as one `INDEXED8` texture, no JS expansion.
 unsafe extern "C" fn js_offload_upload_indexed(
     ctx: *mut JSContext,
     _this: JSValue,

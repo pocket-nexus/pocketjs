@@ -4,7 +4,7 @@
 // (not into external page UI), so the readout travels with the screen wherever
 // the host is embedded. The values are sampled once per second by the host loop
 // and drawn every blit. This is a first-class part of the Web host (both
-// programs/web/dev/engine.js and site/playground/host.js draw it, on by default).
+// programs/web/dev/engine.js and site/live/host.js draw it, on by default).
 
 /** Total wasm linear memory in bytes — the running app's RAM (core arena +
  *  uploaded textures + heap; grows in 64 KiB pages as the app allocates). */

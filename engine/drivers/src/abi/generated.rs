@@ -124,6 +124,8 @@ pub const POCKET_STATUS_FAILED: i32 = -3;
 pub const POCKET_PACKAGE_STORAGE_VERIFIED: u32 = 1;
 pub const POCKET_RENDERER_SOFTWARE: u32 = 0;
 pub const POCKET_RENDERER_INVALID: u32 = 4294967295;
+pub const POCKET_RASTER_EXACT: u32 = 0;
+pub const POCKET_RASTER_FAST: u32 = 1;
 pub const POCKET_ARG_INTEGER: u32 = 1;
 pub const POCKET_ARG_REAL: u32 = 2;
 pub const POCKET_ARG_BYTES: u32 = 3;
@@ -292,7 +294,7 @@ abi_record! {
 }
 
 abi_record! {
-    /// Dimensions are physical pixels. Refresh granularity and window alignments are positive. Flags describe buffering, GRAM, rotation, scaling and queued flush ordering. FILTERED_SCALING, with DEVICE_SCALING: the device's scaler reads the pixels beside each pixel of a flushed rectangle and repeats the rectangle's edge pixels outward, so the runtime flushes damage grown by one pixel on every side.
+    /// Dimensions are physical pixels. Refresh granularity and window alignments are positive. Flags describe buffering, GRAM, rotation, scaling and queued flush ordering. buffer_count states the persistent swapchain buffer count (2 for double buffering, 3 for triple buffering); 0 derives 2 from DOUBLE_BUFFERED and 1 otherwise. FILTERED_SCALING, with DEVICE_SCALING: the device's scaler reads the pixels beside each pixel of a flushed rectangle and repeats the rectangle's edge pixels outward, so the runtime flushes damage grown by one pixel on every side.
     pub struct PocketDisplayDescriptor {
         pub struct_size: usize,
         pub role: u32,
@@ -307,6 +309,7 @@ abi_record! {
         pub window_x_alignment: u32,
         pub window_y_alignment: u32,
         pub vsync_source: u32,
+        pub buffer_count: u32,
     }
 }
 
@@ -355,14 +358,14 @@ abi_record! {
 }
 
 abi_record! {
-    /// psm is the existing DrawList texture format, independent of display pixel_format. Borrowed pixels and palette follow the frame borrow.
+    /// format is the DrawList texture format (POCKET_TEX_FORMAT_*), independent of display pixel_format. Borrowed pixels and palette follow the frame borrow.
     pub struct PocketTextureView {
         pub struct_size: usize,
         pub pixels: *const u8,
         pub byte_length: usize,
         pub width: u32,
         pub height: u32,
-        pub psm: u32,
+        pub format: u32,
         pub palette: *const u8,
         pub palette_byte_length: usize,
         pub revision: u64,
@@ -743,7 +746,7 @@ abi_record! {
 }
 
 abi_record! {
-    /// profile points at the exported facts; profile_hash is the SHA-256 identity of the same profile, computed by the exporter. Limits are bytes; tick_hz must equal the facts' tick_hz. No target or toolchain selection occurs here.
+    /// profile points at the exported facts; profile_hash is the SHA-256 identity of the same profile, computed by the exporter. Limits are bytes; tick_hz must equal the facts' tick_hz. raster_quality is how the software rasterizer rounds on RGB565 targets: POCKET_RASTER_EXACT per channel, POCKET_RASTER_FAST with fewer alpha levels, texture samples and ramp steps. pocket_runtime_create returns NULL for POCKET_RASTER_FAST in an archive built without the fast-raster feature. An archive without the rasterizer ignores the field. No target or toolchain selection occurs here.
     pub struct PocketRuntimeConfig {
         pub struct_size: usize,
         pub profile_hash: [u8; 32],
@@ -752,6 +755,7 @@ abi_record! {
         pub heap_limit: usize,
         pub frame_buffer_budget: usize,
         pub profile: *const PocketProfileFacts,
+        pub raster_quality: u32,
     }
 }
 

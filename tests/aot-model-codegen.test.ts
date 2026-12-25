@@ -57,8 +57,8 @@ export function checkModelRust(name: string, source: string, harness: string) {
   mkdirSync(`${directory}/src`, { recursive: true });
   writeFileSync(`${directory}/Cargo.toml`, `[package]\nname = "model-aot-${name}"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n[dependencies]\nmicrots = { path = ${JSON.stringify(resolve("engine/microts-runtime"))} }\n`);
   writeFileSync(`${directory}/src/model.rs`, source);
-  // Unused-code lints in the generated module (dead stores, unreachable code or arms) fail the check.
-  writeFileSync(`${directory}/src/lib.rs`, `#[deny(unused)]\nmod model;\nuse model::*;\nuse microts::{Cmd, Ready};\n${harness}`);
+  // Compiler warnings in the generated module (dead stores, unreachable code or arms, non-shorthand patterns) fail the check.
+  writeFileSync(`${directory}/src/lib.rs`, `#[deny(warnings)]\nmod model;\nuse model::*;\nuse microts::{Cmd, Ready};\n${harness}`);
   const result = Bun.spawnSync(["cargo", "test", "--quiet", "--manifest-path", `${directory}/Cargo.toml`], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...AOT_CARGO_ENV } });
   expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
   return result.stdout.toString() + result.stderr.toString();
@@ -332,4 +332,63 @@ export const [flag, setFlag] = createSignal<Flag>({ kind: "off" });
 export function press() { setFlag({ kind: "on", level: 2 }); }
 `), `use microts::model::{ModelValue, Value};
 #[test]fn decode(){let off=Flag::from_model_value(&Value::Object(vec![("kind".into(),Value::String("off".into()))]));assert!(matches!(off,Some(Flag::Off{})));let mut m=AppModel::default();m.press();assert!(matches!(m.flag(),Flag::On{level:2}));}`);
+}, 120_000);
+
+test("union variants with fields emit shorthand field patterns in codecs and narrowed reads", () => {
+  const source = compileSource(`
+export type Flag = { kind: "off" } | { kind: "on"; value: i32 };
+export const [flag, setFlag] = createSignal<Flag>({ kind: "off" });
+export const [count, setCount] = createSignal<i32>(0);
+export function toggle(): void {
+  const current = flag();
+  if (current.kind === "on") {
+    setCount(current.value);
+    setFlag({ kind: "off" });
+  } else {
+    setFlag({ kind: "on", value: count() + 1 });
+  }
+}
+`);
+  expect(source).toContain("Flag::On { value } =>");
+  expect(source).toContain("Flag::On { value, .. } => value");
+  checkModelRust("union-shorthand-fields", source, `use microts::model::ModelValue;
+#[test]fn toggle_shorthand(){let mut m=AppModel::default();m.toggle();let encoded=m.flag().model_value();assert_eq!(Flag::from_model_value(&encoded),Some(Flag::On{value:1}));m.toggle();assert_eq!(m.count(),1);assert_eq!(m.flag(),&Flag::Off{});}`);
+}, 120_000);
+
+test("a model local assigned across every branch compiles without unused_assignments warnings", () => {
+  checkModelRust("branch-assigned-local", compileSource(`
+export const [value, setValue] = createSignal<i32>(0);
+export function step(dir: i32): void {
+  const cell = value();
+  let next = cell;
+  if (dir === 0) {
+    next = cell - 1;
+  } else if (dir === 1) {
+    next = cell + 1;
+  } else {
+    next = 0;
+  }
+  setValue(next);
+}
+`), `#[test]fn step_branches(){let mut m=AppModel::default();m.step(1);assert_eq!(m.value(),1);m.step(0);assert_eq!(m.value(),0);m.step(2);assert_eq!(m.value(),0);}`);
+}, 120_000);
+
+test("division with an integer-literal left operand and a required numeric type preserves floating operands and declared constant types", () => {
+  checkModelRust("division-typed-constants", compileSource(`import type { f32, f64 } from "@pocketjs/framework/solid/std";
+const H: f64 = 2.5;
+const B: f64 = 3000000000;
+const ZERO: f64 = 0;
+const HALF_F32: f32 = 2.5;
+export const [value, setValue] = createSignal<f64>(0);
+export const [large, setLarge] = createSignal<f64>(0);
+export const [negInf, setNegInf] = createSignal<f64>(0);
+export const [single, setSingle] = createSignal<f32>(0);
+export function flip(): void {
+  const q: f64 = 3 / H;
+  setValue(q + (3 / 2.5));
+  setLarge(1 / B);
+  setNegInf(1 / -ZERO);
+  setSingle(3 / HALF_F32);
+}
+`), `#[test]fn division_constants(){let mut m=AppModel::default();m.flip();assert_eq!(m.value(),2.4f64);assert_eq!(m.large(),1.0f64/3000000000.0f64);assert_eq!(m.negInf(),f64::NEG_INFINITY);assert_eq!(m.single(),1.2f32);}`);
 }, 120_000);

@@ -19,12 +19,16 @@ owner task. ESP32-P4 can register PPA; S3, C3 and C6 use the software renderer.
 Only the runner creates a task. Only the PPA component includes accelerator
 headers. Package admission and UI state remain in runtime crates.
 
-**The M5Stack Tab5 firmware lives in pocket-nexus/pocket-m5**
-(`programs/m5stack-tab5`), which pins this repository as a submodule and
-composes these components. The DPI display turns a landscape picture 90
-degrees onto a portrait panel with the PPA and moves retained pixels for
-content that only scrolled (`POCKET_DISPLAY_RETAINED_MOVE`); two PPA
-renderers, one per core, split every strip (`pocketjs_esp32p4_ppa_lanes`).
+**The M5Stack board targets live in pocket-nexus/pocket-targets**
+(`@pocketjs/targets`). Its `pocket_app` component
+(`kits/esp-idf/components/pocket_app`) composes these components for the Tab5,
+CoreP4X, StopWatch, StickS3 and AtomS3, and builds against the source release
+of the installed `@pocketjs/framework` version or the checkout `POCKETJS_ROOT`
+names. On the Tab5 (`targets/m5stack-tab5/host/main.c`) the DPI display turns
+a landscape picture 90 degrees onto a portrait panel with the PPA and moves
+retained pixels for content that only scrolled
+(`POCKET_DISPLAY_RETAINED_MOVE`); two PPA renderers, one per core, split every
+strip (`pocketjs_esp32p4_ppa_lanes`).
 
 ## Native archive identity
 
@@ -33,7 +37,15 @@ The runtime component owns:
 ```text
 pocket_runtime/lib/<target>/libpocket_idf_runtime.a
 pocket_runtime/lib/<target>/build-receipt.json
+pocket_runtime/lib/<target>/fast-raster/libpocket_idf_runtime.a
+pocket_runtime/lib/<target>/fast-raster/build-receipt.json
 ```
+
+**`POCKETJS_FAST_RASTER=ON` links the second archive of the target**, whose
+software rasterizer has the kernels of `POCKET_RASTER_FAST`. The firmware picks
+the quality with `pocket_runtime_config.raster_quality`. Without the option
+`pocket_runtime_create` writes the reason to the ESP log and returns `NULL` for
+`POCKET_RASTER_FAST`.
 
 `programs/esp-idf/archive` composes `pocket-archive` (`programs/sdk/archive`) and
 `pocket-render-esp-ppa` with its C factory feature. The generic SDK archive has
@@ -48,19 +60,23 @@ bun tools/packaging/esp-idf/native.ts --target esp32c6
 bun tools/packaging/esp-idf/stage.ts --output /path/to/staged-components
 ```
 
-The script uses the supplied toolchain. Compiler commits are pinned in
-`tools/build/toolchains/esp-idf/compiler-pins.json`. Receipts record compiler, target,
-build policy, source digest, archive digest, byte size and P4 archiver identity.
+The script uses the supplied toolchain and builds both archives of the target.
+Compiler commits are pinned in
+`tools/build/toolchains/esp-idf/compiler-pins.json`. Receipts record compiler,
+target, features, build policy, source digest, archive digest, byte size and P4
+archiver identity.
 Release staging verifies these fields before copying files. Vendoring discovers local path dependencies and expands workspace inheritance.
 `cargo vendor` includes registry dependencies; the staged workspace builds with
 network access disabled and an empty Cargo home. No crate allowlist controls
 the source closure. A component release advertises the targets whose verified
-archives it contains.
+archives it contains; staging fails for a target with one of its two archives.
 
 `POCKETJS_RUST_FROM_SOURCE=ON` enables development builds. RISC-V runs a locked
-`cargo build --no-default-features`; S3 adds `-Zbuild-std=core,alloc`.
+`cargo build --no-default-features`; S3 adds `-Zbuild-std=core,alloc`, and
+`POCKETJS_FAST_RASTER=ON` adds `--features fast-raster`.
 `POCKETJS_CARGO` selects Cargo and its adjacent rustc. `POCKET_RUNTIME_ARCHIVE`
-selects an existing prepared archive when source builds are disabled.
+selects an existing prepared archive when source builds are disabled;
+`POCKETJS_FAST_RASTER` has no effect on it.
 
 **P4 archive preparation removes Rust-bundled soft-float compiler-rt C members.**
 ESP-IDF supplies their symbols through ROM or libgcc under its `ilp32f` ABI.

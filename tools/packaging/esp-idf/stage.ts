@@ -2,7 +2,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NATIVE_COMPONENTS, RUST_TARGETS, verifyNativeReceipt, type IdfTarget } from "./receipt.ts";
+import { NATIVE_COMPONENTS, NATIVE_SETS, RUST_TARGETS, verifyNativeReceipt, type IdfTarget } from "./receipt.ts";
 import { verifyComponentVersions } from "./component-versions.ts";
 import { generatedIdfContracts } from "./contracts.ts";
 import { vendorIdfProgram } from "./vendor.ts";
@@ -22,8 +22,8 @@ export async function stageEspIdfComponents(root: string, output: string): Promi
   const targets = (Object.keys(RUST_TARGETS) as IdfTarget[]).filter(target =>
     NATIVE_COMPONENTS.every(spec => existsSync(join(root, "platforms/esp-idf", spec.component, "lib", target, spec.archive))));
   if (!targets.length) throw new Error("no native archives to stage");
-  for (const spec of NATIVE_COMPONENTS) for (const target of targets)
-    await verifyNativeReceipt(root, spec, target);
+  for (const spec of NATIVE_COMPONENTS) for (const target of targets) for (const set of NATIVE_SETS)
+    await verifyNativeReceipt(root, spec, target, set);
   // No staging output is created before all source/archive/version checks pass.
   mkdirSync(output, { recursive: true });
   for (const name of names) {
@@ -32,12 +32,12 @@ export async function stageEspIdfComponents(root: string, output: string): Promi
   }
   for (const spec of NATIVE_COMPONENTS) {
     const component = join(output, spec.component);
-    for (const target of targets) {
-      const destination = join(component, "lib", target);
+    for (const target of targets) for (const set of NATIVE_SETS) {
+      const destination = join(component, "lib", target, set.directory);
       mkdirSync(destination, { recursive: true });
       for (const file of [spec.archive, "build-receipt.json"])
-        cpSync(join(root, "platforms/esp-idf", spec.component, "lib", target, file), join(destination, file));
-      await verifyNativeReceipt(root, spec, target, destination);
+        cpSync(join(root, "platforms/esp-idf", spec.component, "lib", target, set.directory, file), join(destination, file));
+      await verifyNativeReceipt(root, spec, target, set, destination);
     }
     const vendor = join(component, "vendor");
     mkdirSync(vendor, { recursive: true });
@@ -51,14 +51,14 @@ export async function stageEspIdfComponents(root: string, output: string): Promi
   }
   const ppaInclude = join(output, "pocket_render_esp_ppa/include/pocket");
   mkdirSync(ppaInclude, { recursive: true });
-  cpSync(join(root, "devices/esp-idf/render-ppa/include/pocket/render_esp_ppa.h"), join(ppaInclude, "render_esp_ppa.h"));
+  cpSync(join(root, "gfx/esp-idf/render-ppa/include/pocket/render_esp_ppa.h"), join(ppaInclude, "render_esp_ppa.h"));
   const guest = join(output, "pocket_guest_quickjs");
   mkdirSync(join(guest, "generated"), { recursive: true });
   for (const name of ["guest.c", "generated_ops.h"])
     cpSync(join(root, "engine/guest-quickjs/src", name), join(guest, "generated", name));
   cpSync(join(root, "engine/guest-quickjs/include/pocket_guest_quickjs.h"), join(guest, "include/pocket_guest_quickjs.h"));
-  for (const spec of NATIVE_COMPONENTS) for (const target of targets)
-    await verifyNativeReceipt(root, spec, target, join(output, spec.component, "lib", target));
+  for (const spec of NATIVE_COMPONENTS) for (const target of targets) for (const set of NATIVE_SETS)
+    await verifyNativeReceipt(root, spec, target, set, join(output, spec.component, "lib", target, set.directory));
   console.log("ESP-IDF component staging verified: " + output);
 }
 

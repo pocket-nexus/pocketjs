@@ -14,7 +14,7 @@ config POCKETJS_HEAP_KB
     default 7168
 
 config POCKETJS_MPU_OVERRIDE
-    bool "SF32LB58x MPU table: PSRAM1 cached, PSRAM2 non-cacheable"
+    bool "SF32LB57x/58x MPU table: PSRAM1 cached, PSRAM2 non-cacheable"
     default n
     help
       Replaces the SDK's weak mpu_config. The framebuffers live in PSRAM2;
@@ -22,7 +22,7 @@ config POCKETJS_MPU_OVERRIDE
       LCD controller read them without cache maintenance. Adding the region
       after the SDK table is live raises DACCVIOL on the first framebuffer
       write. The chip is a compiler define, not a Kconfig symbol: mpu.c
-      refuses chips other than SF32LB58x.
+      refuses chips other than SF32LB57x and SF32LB58x.
 
 config POCKETJS_RUST_FROM_SOURCE
     bool "Build programs/sifli/archive with cargo"
@@ -31,6 +31,27 @@ config POCKETJS_RUST_FROM_SOURCE
       Runs cargo for thumbv8m.main-none-eabihf with the toolchain pinned in
       rust-toolchain.toml. Without it, POCKET_RUNTIME_ARCHIVE names a
       prebuilt libpocket_sifli_runtime.a.
+
+config POCKETJS_FAST_RASTER
+    bool "Build the software rasterizer's fast kernels"
+    default n
+    depends on POCKETJS_RUST_FROM_SOURCE
+    help
+      Links the kernels pocket_runtime_config.raster_quality =
+      POCKET_RASTER_FAST draws with: fewer alpha levels, texture samples and
+      color ramp steps on RGB565 targets. Without it
+      pocket_runtime_create returns NULL for that value.
+
+config POCKETJS_SRAM_CODE
+    bool "Draw list code in SRAM"
+    depends on !SOC_SF32LB58X && !(SOC_SF32LB56X && PM_STANDBY_ENABLE)
+    default n
+    help
+      The functions of the core, the damage tracker and the runtime that run
+      for every node or operation of a frame, 55 KB, are copied from flash to
+      SRAM at startup. A gallery of 480x480 pixels on SF32LB57x takes 14 %
+      less time per frame than with this code in flash. The SRAM heap, which
+      also holds every thread's stack, shrinks by the same size.
 
 config POCKETJS_DISPLAY
     bool "Framebuffer ring over the RT-Thread LCD device"
@@ -47,10 +68,17 @@ config POCKETJS_INPUT_TOUCH
     default y
     depends on BSP_USING_TOUCHD
 
+config POCKETJS_QUICKJS_EXTERNAL
+    bool "The program supplies QuickJS"
+    depends on !PKG_USING_QUICKJS
+    default n
+    help
+      The project provides quickjs.h and the engine objects in its SConscript.
+
 config POCKETJS_GUEST_QUICKJS
     bool "Generated QuickJS guest"
     default y
-    depends on PKG_USING_QUICKJS
+    depends on PKG_USING_QUICKJS || POCKETJS_QUICKJS_EXTERNAL
 
 config POCKETJS_QUICKJS_BELLARD
     bool "The SDK's QuickJS is Bellard's engine"
@@ -75,15 +103,71 @@ menuconfig POCKETJS_EPIC
 
 if POCKETJS_EPIC
 
+config POCKETJS_EPIC_QUEUE
+    bool "Thread for callbacks behind EPIC drawings"
+    default y if SOC_SF32LB57X
+    default n
+    help
+      A thread runs the callbacks of pocket_sifli_epic_after when the
+      drawings submitted before them have completed. The display uses it to
+      start an LCD transfer behind the frame's rendering while the runtime
+      goes on. EPIC's interrupt starts the drawings with or without it, so
+      the guest and the renderer run while EPIC draws.
+
+config POCKETJS_EPIC_SRAM_CODE
+    bool "Renderer code in SRAM"
+    depends on !SOC_SF32LB58X && !(SOC_SF32LB56X && PM_STANDBY_ENABLE)
+    default y if SOC_SF32LB52X || SOC_SF32LB57X
+    default n
+    help
+      The functions of the renderer and the executor that run for every
+      operation of a frame, 79 KB, are copied from flash to SRAM at startup.
+      The CPU's share of a frame takes 32 % less time on SF32LB52x and 37 %
+      less on SF32LB57x than from flash.
+
 config POCKETJS_EPIC_MASK_TILE_KB
     int "A8 plane per slot (KB, two slots in SRAM)"
-    default 64
+    default 16
     range 4 512
 
 config POCKETJS_EPIC_CPU_TILE_KB
     int "RGB565 fallback tile per slot (KB, two slots in SRAM)"
-    default 64
+    default 16
     range 4 512
+
+config POCKETJS_EPIC_SRAM_TEXTURES
+    int "SRAM for textures of turned and projected images (units of 64 KB)"
+    depends on SOC_SF32LB52X || SOC_SF32LB57X
+    default 2 if SOC_SF32LB57X
+    default 1
+    range 1 8 if SOC_SF32LB57X
+    range 0 8
+    help
+      EPIC reads the texture of a turned or projected image 5 to 20 times
+      faster from SRAM than from PSRAM or flash. The engine copies such a
+      texture here once, up to 64 KB of it. Turned and projected images with a
+      palette on SF32LB57x, and those stored as EZIP on both chips, are drawn
+      from a copy only. A copy takes 16, 32 or 64 KB. When the turned images on
+      screen need more than this, every frame copies. 0 leaves out the copies
+      on SF32LB52x: turned EZIP images are then drawn by the CPU.
+
+config POCKETJS_EPIC_EZIP
+    bool "EZIP images"
+    default y
+    help
+      Draws the EZIP streams of the .epic table through the chip's decoder.
+      Owns the decoder and EZIP_IRQHandler: nothing else in the program may
+      start the SDK's EZIP HAL. Without it the CPU draws the images that the
+      table stores as streams.
+
+config POCKETJS_EPIC_BGR565
+    bool "Stage BGR565 textures for EPIC blits"
+    depends on SOC_SF32LB57X
+    default n
+    help
+      Convert dynamic PocketJS BGR565 images to aligned RGB565 on registration.
+      Each registered revision uses two bytes per pixel from the PocketJS heap.
+      If a copy does not fit, the renderer uses a CPU tile.
 
 config POCKETJS_EPIC_MAX_TEXTURES
     int "Registered textures"
@@ -91,7 +175,7 @@ config POCKETJS_EPIC_MAX_TEXTURES
     range 1 256
 
 config POCKETJS_EPIC_MIN_PIXELS
-    int "Smallest rectangle (physical pixels) worth a hardware transaction"
+    int "Physical pixels below which an operation joins a CPU batch next to it"
     default 64
     range 1 1048576
 

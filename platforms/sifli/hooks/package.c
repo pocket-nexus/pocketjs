@@ -35,6 +35,14 @@ static int32_t read_range(void *context, size_t offset, uint8_t *out, size_t cap
   return POCKET_STATUS_OK;
 }
 
-static const pocket_package_source_v1 VTABLE = {sizeof(VTABLE), length, bytes, read_range, NULL, NULL};
+/* The linked package outlives the runtime: nothing to copy or release. */
+static int32_t take(void *context, pocket_package_storage *out) {
+  if (out == NULL)
+    return POCKET_STATUS_INVALID;
+  *out = (pocket_package_storage){.struct_size = sizeof(*out)};
+  return bytes(context, &out->bytes, &out->length);
+}
+
+static const pocket_package_source_v1 VTABLE = {sizeof(VTABLE), length, bytes, read_range, take, NULL};
 
 const pocket_package_source_v1 *pocket_sifli_package_vtable(void) { return &VTABLE; }

@@ -56,6 +56,7 @@ import {
   type HostProps,
   type NodeMirror,
 } from "./native-tree.ts";
+import { installNativeDom } from "./native-dom.ts";
 import { getOverlayRoot, setOverlayRoot } from "./overlay.ts";
 import { mountAuxiliarySurface, unmountAuxiliarySurface } from "./display.ts";
 import { registerStyles, resolveStyle } from "./styles.ts";
@@ -153,11 +154,11 @@ function uploadPakSprites(ops: HostOps): void {
     const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
     const w = dv.getUint16(0, true);
     const h = dv.getUint16(2, true);
-    const psm = blob[4];
+    const format = blob[4];
     const frames = dv.getUint16(6, true);
     const cols = dv.getUint16(8, true);
     const step = dv.getUint16(10, true);
-    const handle = ops.uploadTexture(blob.subarray(16), w, h, psm);
+    const handle = ops.uploadTexture(blob.subarray(16), w, h, format);
     if (handle >= 0) {
       rendererRegisterSprite(key.slice(SPRITE_PREFIX.length), { handle, frames, cols, step });
     }
@@ -349,6 +350,9 @@ export function mountAdapter(
     runSweep();
   };
 }
+
+// An adapter's framework may treat nodes as DOM nodes.
+installNativeDom();
 
 // Re-export the framework-neutral native tree, gestures, kinetics, animation,
 // clock, and host primitives so external adapters have one stable import root.

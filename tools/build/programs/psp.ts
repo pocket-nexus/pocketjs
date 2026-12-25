@@ -14,7 +14,7 @@ const genericProfile = POCKET_PROFILES["psp-runtime"];
 
 export const build: RuntimeBuild = {
   deploy: deployPsp,
-  sourceInputs: [resolve(import.meta.dir, "../embedded-bundle.rs"), ...nativeSources("engine/spec", "engine/drivers", "engine/core", "engine/package", "engine/runtime", "programs/sdk/archive", "engine/profile-build", "engine/modules/media", "engine/render", "programs/psp", "platforms/psp", "devices/psp", "devices/psp/pocket-psp-render", "engine/guest-quickjs")],
+  sourceInputs: [resolve(import.meta.dir, "../embedded-bundle.rs"), ...nativeSources("engine/spec", "engine/drivers", "engine/core", "engine/package", "engine/runtime", "programs/sdk/archive", "engine/profile-build", "engine/modules/media", "engine/render", "programs/psp", "platforms/psp", "gfx/psp", "gfx/psp/pocket-psp-render", "engine/guest-quickjs")],
   hosts: buildHosts, toolchain: pspToolchain, input: "bundle", steps: compilerOnly(), artifact: "{outdir}/{output}.pbp",
   async run(context) {
     requireProgramProfile(context, profile);
@@ -27,7 +27,7 @@ export const build: RuntimeBuild = {
   },
 };
 export const genericBuild: RuntimeBuild = {
-  sourceInputs: [resolve(import.meta.dir, "../embedded-bundle.rs"), ...nativeSources("engine/spec", "engine/drivers", "engine/core", "engine/package", "engine/runtime", "programs/sdk/archive", "engine/profile-build", "engine/modules/media", "engine/render", "programs/psp", "platforms/psp", "devices/psp", "devices/psp/pocket-psp-render", "engine/guest-quickjs")],
+  sourceInputs: [resolve(import.meta.dir, "../embedded-bundle.rs"), ...nativeSources("engine/spec", "engine/drivers", "engine/core", "engine/package", "engine/runtime", "programs/sdk/archive", "engine/profile-build", "engine/modules/media", "engine/render", "programs/psp", "platforms/psp", "gfx/psp", "gfx/psp/pocket-psp-render", "engine/guest-quickjs")],
   hosts: buildHosts, toolchain: pspToolchain, steps: compilerOnly(), artifact: "{outdir}/runtime",
   genericRuntime: { repack: repackPsp, extension: ".zip" },
   async run(context) {

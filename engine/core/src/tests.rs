@@ -922,10 +922,12 @@ fn rounded_boxes_emit_subpixel_edge_coverage() {
     }
     assert_eq!(corner_quads, 4, "four corner sprites per rounded box");
     let view = ui.texture(disc_tex.unwrap()).expect("baked disc texture");
-    assert_eq!(view.psm, spec::psm::PSM_8888);
+    assert_eq!(view.format, spec::tex_format::INDEXED8);
+    let palette = view.palette.expect("baked disc carries white-alpha CLUT");
+    assert_eq!(palette.len(), 1024);
     let mut partial = false;
-    for px in view.pixels.chunks_exact(4).take((view.w * view.w) as usize) {
-        if px[3] > 0 && px[3] < 255 {
+    for &cov in view.pixels.iter().take((view.w * view.h) as usize) {
+        if cov > 0 && cov < 255 {
             partial = true;
             break;
         }
@@ -2423,23 +2425,23 @@ fn zindex_orders_siblings_stably() {
 fn image_tex_quad_clips_with_uv_reinterpolation() {
     let mut ui = Ui::new();
     let pixels = alloc::vec![0xffu8; 16 * 16 * 4];
-    let tex = ui.upload_texture(&pixels, 16, 16, spec::psm::PSM_8888);
+    let tex = ui.upload_texture(&pixels, 16, 16, spec::tex_format::RGBA8);
     assert_eq!(tex, 0);
     // Validation failures.
-    assert_eq!(ui.upload_texture(&pixels, 17, 16, spec::psm::PSM_8888), -1);
+    assert_eq!(ui.upload_texture(&pixels, 17, 16, spec::tex_format::RGBA8), -1);
     assert_eq!(
-        ui.upload_texture(&pixels, 1024, 16, spec::psm::PSM_8888),
+        ui.upload_texture(&pixels, 1024, 16, spec::tex_format::RGBA8),
         -1
     );
     assert_eq!(
-        ui.upload_texture(&pixels[..8], 16, 16, spec::psm::PSM_8888),
+        ui.upload_texture(&pixels[..8], 16, 16, spec::tex_format::RGBA8),
         -1
     );
     assert_eq!(ui.upload_texture(&pixels, 16, 16, 99), -1);
     let view = ui.texture(tex).unwrap();
     assert_eq!(
-        (view.pixels.len(), view.w, view.h, view.psm),
-        (1024, 16, 16, spec::psm::PSM_8888)
+        (view.pixels.len(), view.w, view.h, view.format),
+        (1024, 16, 16, spec::tex_format::RGBA8)
     );
     assert!(view.palette.is_none() && !view.linear);
     assert_eq!(
@@ -3036,7 +3038,7 @@ fn insert_past_max_tree_depth_is_a_noop() {
 fn set_image_negative_clears_the_binding() {
     let mut ui = Ui::new();
     let pixels = alloc::vec![0xffu8; 16 * 16 * 4];
-    let tex = ui.upload_texture(&pixels, 16, 16, spec::psm::PSM_8888);
+    let tex = ui.upload_texture(&pixels, 16, 16, spec::tex_format::RGBA8);
     assert_eq!(tex, 0, "texture handles are 0-based");
     let img = ui.create_node(spec::NodeType::Image as u8);
     ui.set_prop(img, spec::prop::WIDTH, 32.0);
@@ -3435,8 +3437,8 @@ fn perspective_subtree_emits_depth_sorted_tris() {
 fn perspective_subdivided_images_form_one_texture_run_per_image() {
     let mut ui = Ui::new();
     let pixels = alloc::vec![0xffu8; 8 * 8 * 4];
-    let cover_tex = ui.upload_texture(&pixels, 8, 8, spec::psm::PSM_8888);
-    let reflection_tex = ui.upload_texture(&pixels, 8, 8, spec::psm::PSM_8888);
+    let cover_tex = ui.upload_texture(&pixels, 8, 8, spec::tex_format::RGBA8);
+    let reflection_tex = ui.upload_texture(&pixels, 8, 8, spec::tex_format::RGBA8);
     assert!(cover_tex >= 0 && reflection_tex >= 0);
     assert_ne!(cover_tex, reflection_tex);
 
@@ -3835,12 +3837,12 @@ fn t8_upload_carries_an_aligned_palette_and_raw_indices() {
     data.extend_from_slice(&palette);
     let indices: Vec<u8> = (0..64u32).map(|i| (i * 3 % 256) as u8).collect(); // 8x8
     data.extend_from_slice(&indices);
-    let tex = ui.upload_texture(&data, 8, 8, spec::psm::PSM_T8);
+    let tex = ui.upload_texture(&data, 8, 8, spec::tex_format::INDEXED8);
     assert_eq!(tex, 0, "first slot at gen 0 is handle 0");
     let view = ui.texture(tex).unwrap();
     assert_eq!(
-        (view.w, view.h, view.psm, view.linear),
-        (8, 8, spec::psm::PSM_T8, false)
+        (view.w, view.h, view.format, view.linear),
+        (8, 8, spec::tex_format::INDEXED8, false)
     );
     assert_eq!(view.pixels, &indices[..]);
     assert_eq!(
@@ -3858,11 +3860,11 @@ fn t8_upload_carries_an_aligned_palette_and_raw_indices() {
     assert_eq!((pal[4], pal[7]), (1, 255));
     // Undersized: palette alone, or palette + short index stream.
     assert_eq!(
-        ui.upload_texture(&data[..1023], 8, 8, spec::psm::PSM_T8),
+        ui.upload_texture(&data[..1023], 8, 8, spec::tex_format::INDEXED8),
         -1
     );
     assert_eq!(
-        ui.upload_texture(&data[..1024 + 63], 8, 8, spec::psm::PSM_T8),
+        ui.upload_texture(&data[..1024 + 63], 8, 8, spec::tex_format::INDEXED8),
         -1
     );
 }
@@ -3875,20 +3877,20 @@ fn upload_texture_flags_decodes_rle_and_marks_linear() {
     let mut data = alloc::vec![0u8; 1024];
     data.extend_from_slice(&packbits_encode(&indices));
     let flags = spec::img::FLAG_RLE | spec::img::FLAG_LINEAR;
-    let tex = ui.upload_texture_flags(&data, 4, 4, spec::psm::PSM_T8, flags);
+    let tex = ui.upload_texture_flags(&data, 4, 4, spec::tex_format::INDEXED8, flags);
     assert!(tex >= 0);
     let view = ui.texture(tex).unwrap();
     assert!(view.linear);
     assert_eq!(view.pixels, &indices[..]);
     // Truncated RLE stream -> -1 (must decode to EXACTLY w*h bytes).
     assert_eq!(
-        ui.upload_texture_flags(&data[..1025], 4, 4, spec::psm::PSM_T8, spec::img::FLAG_RLE),
+        ui.upload_texture_flags(&data[..1025], 4, 4, spec::tex_format::INDEXED8, spec::img::FLAG_RLE),
         -1
     );
     // Non-T8 RLE: the whole payload is the compressed pixel stream.
     let px8888 = [0xabu8; 2 * 2 * 4];
     let enc = packbits_encode(&px8888);
-    let tex2 = ui.upload_texture_flags(&enc, 2, 2, spec::psm::PSM_8888, spec::img::FLAG_RLE);
+    let tex2 = ui.upload_texture_flags(&enc, 2, 2, spec::tex_format::RGBA8, spec::img::FLAG_RLE);
     assert!(tex2 >= 0);
     let view2 = ui.texture(tex2).unwrap();
     assert_eq!(view2.pixels, &px8888[..]);
@@ -3898,11 +3900,11 @@ fn upload_texture_flags_decodes_rle_and_marks_linear() {
 #[test]
 fn img_entry_uploads_v1_and_v2_blobs_and_rejects_malformed() {
     let mut ui = Ui::new();
-    // v2 T8 entry: header (w, h, psm, flags, reserved) + palette + RLE stream.
+    // v2 INDEXED8 entry: header (w, h, format, flags, reserved) + palette + RLE stream.
     let mut blob = Vec::new();
     blob.extend_from_slice(&4u16.to_le_bytes());
     blob.extend_from_slice(&4u16.to_le_bytes());
-    blob.push(spec::psm::PSM_T8 as u8);
+    blob.push(spec::tex_format::INDEXED8 as u8);
     blob.push(spec::img::FLAG_RLE);
     blob.extend_from_slice(&[0, 0]); // reserved
     blob.extend_from_slice(&[0u8; 1024]); // palette (never compressed)
@@ -3910,21 +3912,21 @@ fn img_entry_uploads_v1_and_v2_blobs_and_rejects_malformed() {
     let tex = ui.upload_img_entry(&blob);
     assert!(tex >= 0);
     let view = ui.texture(tex).unwrap();
-    assert_eq!((view.w, view.h, view.psm), (4, 4, spec::psm::PSM_T8));
+    assert_eq!((view.w, view.h, view.format), (4, 4, spec::tex_format::INDEXED8));
     assert_eq!(view.pixels, &[3u8; 16][..]);
     assert!(!view.linear);
     // v1 8888 entry (flags byte was reserved/0) still decodes identically.
     let mut v1 = Vec::new();
     v1.extend_from_slice(&2u16.to_le_bytes());
     v1.extend_from_slice(&2u16.to_le_bytes());
-    v1.push(spec::psm::PSM_8888 as u8);
+    v1.push(spec::tex_format::RGBA8 as u8);
     v1.push(0);
     v1.extend_from_slice(&[0, 0]);
     v1.extend_from_slice(&[0xcdu8; 16]);
     let tex1 = ui.upload_img_entry(&v1);
     assert!(tex1 >= 0);
     assert_eq!(ui.texture(tex1).unwrap().pixels, &[0xcdu8; 16][..]);
-    // Malformed: short header, truncated payload, bogus psm.
+    // Malformed: short header, truncated payload, bogus format.
     assert_eq!(ui.upload_img_entry(&v1[..7]), -1);
     assert_eq!(ui.upload_img_entry(&v1[..20]), -1);
     let mut bad = v1.clone();
@@ -3971,7 +3973,7 @@ fn tileset_tile_materializes_pixel_stream_tiles_only() {
     let t0 = ui.upload_tileset_tile(&blob, 0);
     assert!(t0 >= 0);
     let view = ui.texture(t0).unwrap();
-    assert_eq!((view.w, view.h, view.psm), (4, 4, spec::psm::PSM_T8));
+    assert_eq!((view.w, view.h, view.format), (4, 4, spec::tex_format::INDEXED8));
     assert!(view.linear, "tileset flags bit 1 maps to bilinear sampling");
     assert_eq!(view.pixels, &[5u8; 16][..]);
     assert_eq!(
@@ -4027,8 +4029,8 @@ fn tileset_tile_rejects_malformed_blobs_without_panicking() {
 fn freed_handles_go_stale_and_slots_reuse_under_a_new_generation() {
     let mut ui = Ui::new();
     let px = alloc::vec![0xffu8; 8 * 8 * 4];
-    let a = ui.upload_texture(&px, 8, 8, spec::psm::PSM_8888);
-    let b = ui.upload_texture(&px, 8, 8, spec::psm::PSM_8888);
+    let a = ui.upload_texture(&px, 8, 8, spec::tex_format::RGBA8);
+    let b = ui.upload_texture(&px, 8, 8, spec::tex_format::RGBA8);
     assert_eq!(
         (a, b),
         (0, 1),
@@ -4039,7 +4041,7 @@ fn freed_handles_go_stale_and_slots_reuse_under_a_new_generation() {
     ui.free_texture(a); // double free: silent no-op
     assert!(ui.texture(b).is_some(), "other slots unaffected");
     // LIFO reuse of slot 0 under generation 1 -> a DIFFERENT handle.
-    let c = ui.upload_texture(&px, 8, 8, spec::psm::PSM_8888);
+    let c = ui.upload_texture(&px, 8, 8, spec::tex_format::RGBA8);
     assert_ne!(c, a, "reused slot must not resurrect the old handle");
     assert!(c > 0, "handles stay positive (bit 31 clear)");
     assert_eq!(c as u32 & spec::TEX_SLOT_MASK, 0, "slot 0 reused LIFO");
@@ -4448,7 +4450,7 @@ fn cursor_sprite_draws_last_hides_and_survives_free() {
     let mut ui = Ui::new();
     let n = abs_box(&mut ui, spec::ROOT_ID, 0.0, 0.0, 100.0, 100.0);
     ui.set_prop(n, spec::prop::BG_COLOR, abgr(20, 20, 20, 255) as f64);
-    let tex = ui.upload_texture(&[0xffu8; 8 * 8 * 4], 8, 8, spec::psm::PSM_8888);
+    let tex = ui.upload_texture(&[0xffu8; 8 * 8 * 4], 8, 8, spec::tex_format::RGBA8);
     assert!(tex >= 0);
     ui.tick();
 
@@ -4515,7 +4517,7 @@ fn cursor_sprite_draws_last_hides_and_survives_free() {
     );
 
     // Unbinding via tex < 0 also hides it.
-    let tex2 = ui.upload_texture(&[0x80u8; 8 * 8 * 4], 8, 8, spec::psm::PSM_8888);
+    let tex2 = ui.upload_texture(&[0x80u8; 8 * 8 * 4], 8, 8, spec::tex_format::RGBA8);
     ui.set_cursor(tex2, 0.0, 0.0, 0.0, 0.0);
     ui.set_cursor(-1, 0.0, 0.0, 0.0, 0.0);
     let words = ui.draw().words.clone();
@@ -4529,7 +4531,7 @@ fn cursor_sprite_draws_last_hides_and_survives_free() {
 fn hit_test_never_sees_the_cursor_sprite() {
     let mut ui = Ui::new();
     let under = abs_box(&mut ui, spec::ROOT_ID, 50.0, 50.0, 30.0, 30.0);
-    let tex = ui.upload_texture(&[0xffu8; 8 * 8 * 4], 8, 8, spec::psm::PSM_8888);
+    let tex = ui.upload_texture(&[0xffu8; 8 * 8 * 4], 8, 8, spec::tex_format::RGBA8);
     ui.set_cursor(tex, 0.0, 0.0, 0.0, 0.0);
     ui.set_cursor_pos(60.0, 60.0);
     ui.tick();
@@ -4613,7 +4615,7 @@ fn update_texture_t8_overwrites_in_place() {
     let mut data = alloc::vec![0u8; 1024 + 16];
     data[4..8].copy_from_slice(&abgr(255, 0, 0, 255).to_le_bytes());
     data[1024..].fill(1);
-    let plane = ui.upload_texture(&data, 4, 4, spec::psm::PSM_T8);
+    let plane = ui.upload_texture(&data, 4, 4, spec::tex_format::INDEXED8);
     assert!(plane >= 0);
     assert_eq!(ui.texture_revision(plane), Some(0));
 
@@ -4640,7 +4642,7 @@ fn update_texture_t8_overwrites_in_place() {
         "wrong pixel count"
     );
     assert_eq!(ui.texture_revision(plane), Some(1));
-    let rgba = ui.upload_texture(&[0u8; 4 * 4 * 4], 4, 4, spec::psm::PSM_8888);
+    let rgba = ui.upload_texture(&[0u8; 4 * 4 * 4], 4, 4, spec::tex_format::RGBA8);
     assert!(!ui.update_texture_t8(rgba, &pal, &px), "non-T8 texture");
     ui.free_texture(plane);
     assert!(!ui.update_texture_t8(plane, &pal, &px), "stale handle");
@@ -4651,8 +4653,8 @@ fn retained_textures_survive_free_and_overwrite_until_their_frame_retires() {
     let mut ui = Ui::new();
     let mut data = alloc::vec![0u8; 1024 + 16];
     data[1024..].fill(3);
-    let plane = ui.upload_texture(&data, 4, 4, spec::psm::PSM_T8);
-    let icon = ui.upload_texture(&[9u8; 4 * 4 * 4], 4, 4, spec::psm::PSM_8888);
+    let plane = ui.upload_texture(&data, 4, 4, spec::tex_format::INDEXED8);
+    let icon = ui.upload_texture(&[9u8; 4 * 4 * 4], 4, 4, spec::tex_format::RGBA8);
     let read = |pointer: *const u8, length: usize| unsafe {
         core::slice::from_raw_parts(pointer, length).to_vec()
     };
@@ -4681,7 +4683,7 @@ fn retained_textures_survive_free_and_overwrite_until_their_frame_retires() {
 
     ui.free_texture(icon);
     assert!(ui.texture(icon).is_none());
-    let reused = ui.upload_texture(&[1u8; 4 * 4 * 4], 4, 4, spec::psm::PSM_8888);
+    let reused = ui.upload_texture(&[1u8; 4 * 4 * 4], 4, 4, spec::tex_format::RGBA8);
     assert_ne!(reused, icon);
     assert_eq!(read(icon_pixels, 64), [9; 64]);
     assert_eq!(ui.retained_texture_bytes(), 16 + 1024 + 64);
@@ -5646,7 +5648,7 @@ fn text_capture_reports_painted_runs_with_their_visible_boxes() {
 #[test]
 fn update_texture_rect_overwrites_in_place() {
     let mut ui = Ui::new();
-    let plane = ui.upload_texture(&[0u8; 4 * 2 * 2], 4, 2, spec::psm::PSM_5650);
+    let plane = ui.upload_texture(&[0u8; 4 * 2 * 2], 4, 2, spec::tex_format::BGR565);
     assert!(plane >= 0);
     let before = ui.raster_revision();
     let resources_before = ui.resource_revision();
@@ -5673,7 +5675,7 @@ fn update_texture_rect_overwrites_in_place() {
         "empty rectangle"
     );
     assert_eq!(ui.texture_revision(plane), Some(1));
-    let indexed = ui.upload_texture(&[0u8; 1024 + 16], 4, 4, spec::psm::PSM_T8);
+    let indexed = ui.upload_texture(&[0u8; 1024 + 16], 4, 4, spec::tex_format::INDEXED8);
     assert!(
         !ui.update_texture_rect(indexed, 0, 0, 1, 1, &[0u8; 1]),
         "T8 texture"
@@ -5808,7 +5810,7 @@ fn package_textures_decode_when_drawn_and_release_under_the_budget() {
         let mut blob = alloc::vec![0u8; 8 + 16 * 16 * 4];
         blob[0] = 16;
         blob[2] = 16;
-        blob[4] = spec::psm::PSM_8888 as u8;
+        blob[4] = spec::tex_format::RGBA8 as u8;
         for pixel in &mut blob[8..] {
             *pixel = fill;
         }
@@ -5909,7 +5911,7 @@ fn package_textures_without_their_pixels_draw_nothing() {
     let mut blob = alloc::vec![0u8; 8 + 16 * 16 * 4];
     blob[0] = 16;
     blob[2] = 16;
-    blob[4] = spec::psm::PSM_8888 as u8;
+    blob[4] = spec::tex_format::RGBA8 as u8;
     for pixel in &mut blob[8..] {
         *pixel = 3;
     }
@@ -6081,4 +6083,266 @@ fn hover_cursor_is_the_nearest_cursor_on_the_hovered_chain() {
     assert_eq!(ui.hover_cursor(), spec::Cursor::Text as u8);
     ui.set_hover(0);
     assert_eq!(ui.hover_cursor(), spec::Cursor::Default as u8);
+}
+
+#[test]
+fn analytic_arc_span_solver_matches_brute_force_supersampling() {
+    use crate::fmath::{clampf, cosf, sinf, sqrtf, PI};
+    use crate::layout::{floorf, roundf};
+
+    let ceilf = |x: f32| -floorf(-x);
+    let xy_word = |x: f32, y: f32| {
+        let xi = (roundf(x) as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u32;
+        let yi = (roundf(y) as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u32;
+        xi | (yi << 16)
+    };
+    let wh_word = |w: f32, h: f32| {
+        let wi = (roundf(w).max(0.0) as u32).min(0xffff);
+        let hi = (roundf(h).max(0.0) as u32).min(0xffff);
+        wi | (hi << 16)
+    };
+    let scale_alpha = |c: u32, factor: f32| {
+        let a = ((c >> 24) & 0xff) as f32;
+        let na = (clampf(a * factor, 0.0, 255.0) + 0.5) as u32;
+        (c & 0x00ff_ffff) | (na << 24)
+    };
+
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next_u32 = || -> u32 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 32) as u32
+    };
+
+    let mut ui = Ui::new();
+    ui.set_viewport(240.0, 240.0);
+    let n = ui.create_node(0);
+    ui.set_prop(
+        n,
+        spec::prop::POS_TYPE,
+        spec::PosType::Absolute as u32 as f64,
+    );
+    ui.insert_before(spec::ROOT_ID, n, 0);
+
+    for case in 0..300 {
+        let x = (next_u32() % 120) as i32 - 20;
+        let y = (next_u32() % 120) as i32 - 20;
+        let w = 8 + (next_u32() % 160) as i32;
+        let h = 8 + (next_u32() % 160) as i32;
+        let arc_w = 1.0 + (next_u32() % 40) as f32 * 0.5;
+        let start = (next_u32() % 720) as f32 - 360.0;
+        let sweep = match case % 7 {
+            0 => 360.0,
+            1 => -360.0,
+            2 => 0.5 + (next_u32() % 20) as f32 * 0.25,
+            3 => 180.0,
+            _ => {
+                let s = (next_u32() % 700) as f32 - 350.0;
+                if s == 0.0 { 17.5 } else { s }
+            }
+        };
+        let color = abgr(
+            (next_u32() & 0xff) as u8,
+            ((next_u32() >> 8) & 0xff) as u8,
+            ((next_u32() >> 16) & 0xff) as u8,
+            64 + (next_u32() % 192) as u8,
+        );
+
+        ui.set_prop(n, spec::prop::INSET_L, x as f64);
+        ui.set_prop(n, spec::prop::INSET_T, y as f64);
+        ui.set_prop(n, spec::prop::WIDTH, w as f64);
+        ui.set_prop(n, spec::prop::HEIGHT, h as f64);
+        ui.set_prop(n, spec::prop::ARC_WIDTH, arc_w as f64);
+        ui.set_prop(n, spec::prop::ARC_START, start as f64);
+        ui.set_prop(n, spec::prop::ARC_SWEEP, sweep as f64);
+        ui.set_prop(n, spec::prop::BG_COLOR, color as f64);
+        ui.tick();
+        let actual = ui.draw().words.clone();
+
+        // Brute-force 2x2 supersampling oracle over every column of every row.
+        let mut expected = Vec::new();
+        let cx = x as f32 + w as f32 * 0.5;
+        let cy = y as f32 + h as f32 * 0.5;
+        let outer = (w.min(h) as f32) * 0.5;
+        let width = arc_w.min(outer);
+        let rmid = outer - width * 0.5;
+        let half = width * 0.5;
+        let ring_in = (rmid - half).max(0.0);
+        let ring_in2 = ring_in * ring_in;
+        let ring_out = rmid + half;
+        let ring_out2 = ring_out * ring_out;
+        let c_sweep = clampf(sweep, -360.0, 360.0);
+        let (a0, asweep) = if c_sweep < 0.0 {
+            (start + c_sweep, -c_sweep)
+        } else {
+            (start, c_sweep)
+        };
+        if asweep > 0.0 {
+            let full = asweep >= 360.0;
+            let major = asweep > 180.0;
+            let dir = |deg: f32| {
+                let rad = deg * (PI / 180.0);
+                (sinf(rad), -cosf(rad))
+            };
+            let (svx, svy) = dir(a0);
+            let (evx, evy) = dir(a0 + asweep);
+            let cap0 = (cx + svx * rmid, cy + svy * rmid);
+            let cap1 = (cx + evx * rmid, cy + evy * rmid);
+            let half2 = half * half;
+            let ix0 = floorf(clampf(cx - outer, 0.0, 240.0)) as i32;
+            let ix1 = ceilf(clampf(cx + outer, 0.0, 240.0)) as i32;
+            let iy0 = floorf(clampf(cy - outer, 0.0, 240.0)) as i32;
+            let iy1 = ceilf(clampf(cy + outer, 0.0, 240.0)) as i32;
+            if ix0 < ix1 && iy0 < iy1 {
+                for row in iy0..iy1 {
+                    let dy = row as f32 + 0.5 - cy;
+                    if dy * dy > ring_out2 + ring_out + 1.0 {
+                        continue;
+                    }
+                    let half_span = sqrtf((ring_out2 - dy * dy).max(0.0)) + 1.0;
+                    let rx0 = (floorf(cx - half_span) as i32).max(ix0);
+                    let rx1 = (ceilf(cx + half_span) as i32).min(ix1);
+                    if rx0 >= rx1 {
+                        continue;
+                    }
+                    let dy2 = dy * dy;
+                    let hole_span = if dy2 < ring_in2 {
+                        sqrtf(ring_in2 - dy2) - 1.0
+                    } else {
+                        -1.0
+                    };
+                    let (hole_x0, hole_x1) = if hole_span > 1.0 {
+                        ((cx - hole_span) as i32, (cx + hole_span) as i32)
+                    } else {
+                        (i32::MAX, i32::MIN)
+                    };
+                    let mut run_start = rx0;
+                    let mut run_cov = 0u32;
+                    for col in rx0..rx1 {
+                        let mut cov = 0u32;
+                        if !(col >= hole_x0 && col < hole_x1) {
+                            for sy in [0.25f32, 0.75] {
+                                let py = row as f32 + sy;
+                                let sdy = py - cy;
+                                for sx in [0.25f32, 0.75] {
+                                    let px = col as f32 + sx;
+                                    let sdx = px - cx;
+                                    let d2 = sdx * sdx + sdy * sdy;
+                                    let in_ring = d2 >= ring_in2 && d2 <= ring_out2;
+                                    let in_wedge = full || {
+                                        let cross_s = svx * sdy - svy * sdx;
+                                        let cross_e = evx * sdy - evy * sdx;
+                                        if major {
+                                            cross_s >= 0.0 || cross_e <= 0.0
+                                        } else {
+                                            cross_s >= 0.0 && cross_e <= 0.0
+                                        }
+                                    };
+                                    let in_cap = !full && {
+                                        let d0x = px - cap0.0;
+                                        let d0y = py - cap0.1;
+                                        let d1x = px - cap1.0;
+                                        let d1y = py - cap1.1;
+                                        d0x * d0x + d0y * d0y <= half2
+                                            || d1x * d1x + d1y * d1y <= half2
+                                    };
+                                    if (in_ring && in_wedge) || in_cap {
+                                        cov += 1;
+                                    }
+                                }
+                            }
+                        }
+                        if cov != run_cov {
+                            if run_cov > 0 && col > run_start {
+                                let c = scale_alpha(color, run_cov as f32 * 0.25);
+                                if (c >> 24) > 0 {
+                                    expected.extend_from_slice(&[
+                                        spec::draw_op::RECT,
+                                        xy_word(run_start as f32, row as f32),
+                                        wh_word((col - run_start) as f32, 1.0),
+                                        c,
+                                    ]);
+                                }
+                            }
+                            run_start = col;
+                            run_cov = cov;
+                        }
+                    }
+                    if run_cov > 0 && rx1 > run_start {
+                        let c = scale_alpha(color, run_cov as f32 * 0.25);
+                        if (c >> 24) > 0 {
+                            expected.extend_from_slice(&[
+                                spec::draw_op::RECT,
+                                xy_word(run_start as f32, row as f32),
+                                wh_word((rx1 - run_start) as f32, 1.0),
+                                c,
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+        let mut actual_fb = alloc::vec![0u8; 240 * 240 * 4];
+        let mut expected_fb = alloc::vec![0u8; 240 * 240 * 4];
+        pocket_raster::render(&ui, &actual, &mut actual_fb);
+        pocket_raster::render(&ui, &expected, &mut expected_fb);
+        assert_eq!(actual_fb, expected_fb, "arc pixel mismatch at case {case}");
+    }
+}
+
+#[test]
+fn procedural_masks_use_t8_and_evict_when_unused_under_budget() {
+    let mut ui = Ui::new();
+    let box_a = ui.create_node(0);
+    ui.set_prop(box_a, spec::prop::WIDTH, 96.0);
+    ui.set_prop(box_a, spec::prop::HEIGHT, 96.0);
+    ui.set_prop(box_a, spec::prop::RADIUS, 24.0);
+    ui.set_prop(box_a, spec::prop::BG_COLOR, abgr(255, 80, 40, 255) as f64);
+    ui.insert_before(spec::ROOT_ID, box_a, 0);
+
+    ui.set_texture_budget(1024);
+    ui.tick();
+    let words = ui.draw().words.clone();
+    let mut disc_a = None;
+    let mut i = 0usize;
+    while i < words.len() {
+        match words[i] {
+            spec::draw_op::RECT => i += 4,
+            spec::draw_op::TEX_QUAD => {
+                disc_a = Some(words[i + 1] as i32);
+                i += 9;
+            }
+            _ => break,
+        }
+    }
+    let disc_a = disc_a.expect("radius 24 disc baked");
+    let view = ui.texture(disc_a).unwrap();
+    assert_eq!(view.format, spec::tex_format::INDEXED8);
+    // 64x64 INDEXED8 = 4 KB (4x smaller than 16 KB RGBA8), static palette.
+    assert_eq!(view.pixels.len(), 64 * 64);
+
+    // Switch radius to 8: disc_a is no longer drawn after one frame and evicts under budget
+    // without invalidating global `resource_revision` on the subsequent idle frame.
+    ui.set_prop(box_a, spec::prop::RADIUS, 8.0);
+    ui.tick();
+    ui.draw();
+    let resource_rev_before = ui.resource_revision();
+    let raster_rev_before = ui.raster_revision();
+    ui.tick();
+    ui.draw();
+    assert!(
+        ui.texture(disc_a).is_none(),
+        "unused disc evicted under texture budget"
+    );
+    assert_eq!(
+        ui.resource_revision(),
+        resource_rev_before,
+        "evicting an unused mask must not bump resource_revision on an idle frame"
+    );
+    assert_ne!(
+        ui.raster_revision(),
+        raster_rev_before,
+        "evicting an unused mask bumps raster_revision so backend caches drop stale handles"
+    );
 }

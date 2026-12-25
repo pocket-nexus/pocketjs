@@ -62,7 +62,7 @@ export function decodeTextEvent(record: TextEventRecord): TextEvent | null {
 /** Latch the frame's events (the ninth frame argument). */
 export function __setTextEvents(records: readonly TextEventRecord[] | undefined): void {
   if (!records || records.length === 0) {
-    pending = [];
+    if (pending.length !== 0) pending = [];
     return;
   }
   const events: TextEvent[] = [];

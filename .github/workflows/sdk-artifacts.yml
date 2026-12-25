@@ -42,14 +42,14 @@ jobs:
           fi
       - name: Build and verify the no_std archive
         env:
-          TRIPLE: ${{ matrix.triple }}
+          SDK: ${{ matrix.id }}
           TOOLCHAIN: ${{ matrix.toolchain }}
         run: |
           if [[ "$TOOLCHAIN" == esp ]]; then source "$HOME/export-esp.sh"; fi
-          bun tools/release/matrix.ts "$TRIPLE" ".pocket-build/validation/sdk-release/$TRIPLE"
-          bun tools/pocket.ts sdk verify --dir ".pocket-build/validation/sdk-release/$TRIPLE"
+          bun tools/release/matrix.ts "$SDK" ".pocket-build/validation/sdk-release/$SDK"
+          bun tools/pocket.ts sdk verify --dir ".pocket-build/validation/sdk-release/$SDK"
       - uses: actions/upload-artifact@v4
         with:
-          name: pocket-sdk-${{ matrix.triple }}
-          path: .pocket-build/validation/sdk-release/${{ matrix.triple }}
+          name: pocket-sdk-${{ matrix.id }}
+          path: .pocket-build/validation/sdk-release/${{ matrix.id }}
           if-no-files-found: error

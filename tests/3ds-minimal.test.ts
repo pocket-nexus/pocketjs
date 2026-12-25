@@ -15,7 +15,7 @@ test("the 3ds alias and the 3ds-runtime profile id select the file-loaded progra
   expect(minimal.profile.id).toBe("3ds-runtime");
   const declared = minimal.config?.value.build?.sourceInputs;
   const sources = typeof declared === "function" ? declared({ profile: minimal.profile,
-    profileHash: minimal.profileHash, configDirectory: dirname(minimal.config!.path),
+    profileHash: minimal.profileHash, configDirectory: dirname(minimal.config!.path), appConfigDirectory: dirname(minimal.config!.path),
     invocationDirectory: root, outdir: root, output: minimal.profile.id, args: [] }) : declared ?? [];
   // Every declared source input is a path inside this repository that exists.
   for (const path of sources) expect(existsSync(path), path).toBe(true);

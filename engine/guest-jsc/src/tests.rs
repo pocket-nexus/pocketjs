@@ -130,7 +130,10 @@ fn typed_array_offset_is_borrowed_after_reentrant_scalar_coercion() {
     let (guest, ops) = guest();
     let handle = number(
         &guest,
-        "ui.uploadTexture(new Uint8Array([99,99,99,99,10,20,30,255]).subarray(4), {valueOf(){ui.createNode(0);return 1}},1,3)",
+        &format!(
+            "ui.uploadTexture(new Uint8Array([99,99,99,99,10,20,30,255]).subarray(4), {{valueOf(){{ui.createNode(0);return 1}}}},1,{})",
+            pocket_drivers::spec::tex_format::RGBA8
+        ),
     ) as i32;
     let core = ops.core().unwrap();
     assert_eq!(core.ui.texture(handle).unwrap().pixels, &[10, 20, 30, 255]);
@@ -163,7 +166,7 @@ fn missing_arguments_throw_type_errors_and_empty_results_follow_the_profile() {
         &guest,
         "(()=>{try{ui.createNode();return false}catch(e){return e instanceof TypeError}})()"
     ));
-    assert!(truth(&guest, "(()=>{try{ui.uploadTexture(5,1,1,3);return false}catch(e){return e instanceof TypeError}})()"));
+    assert!(truth(&guest, "(()=>{try{ui.uploadTexture(5,1,1,0);return false}catch(e){return e instanceof TypeError}})()"));
     assert!(truth(&guest, "(()=>{try{ui.setText(ui.createNode(1),{toString(){throw 7}});return false}catch(e){return e===7}})()"));
     assert_eq!(text(&guest, "ui.takeAnimationCompletions()"), "[]");
     assert_eq!(text(&guest, "JSON.stringify(ui.wrapText('',0,100))"), "[]");
@@ -174,7 +177,7 @@ fn detached_views_are_rejected() {
     let (guest, _) = guest();
     assert!(truth(
         &guest,
-        "(()=>{const buf=new ArrayBuffer(4);const view=new Uint8Array(buf);try{ui.uploadTexture(view,{valueOf(){buf.transfer();return 1}},1,3);return false}catch(e){return true}})()"
+        "(()=>{const buf=new ArrayBuffer(4);const view=new Uint8Array(buf);try{ui.uploadTexture(view,{valueOf(){buf.transfer();return 1}},1,0);return false}catch(e){return true}})()"
     ));
 }
 

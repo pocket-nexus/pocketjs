@@ -130,13 +130,15 @@ export class ModelRegion {
   enter(name: string): void { if (this.development && ++this.depth > this.recursionLimit) { this.depth--; throw new Error(`model recursion limit exceeded in ${name}`); } }
   leave(): void { if (this.development) this.depth--; }
   state(): Record<string, unknown> { return Object.fromEntries([...this.cells.values()].map(cell => [cell.name, copy(cell.value)]).concat([...this.fields].map(([name, read]) => [name, copy(read())]))); }
-  dispose(): void { this.disposed = true; }
+  onDispose?: () => void;
+  dispose(): void { this.disposed = true; this.onDispose?.(); }
 }
 
 const regions = new Set<ModelRegion>();
 export function registerModelRegion(region: ModelRegion): ModelRegion { regions.add(region); return region; }
 export function liveModelRegions(): ModelRegion[] { return [...regions].filter(region => !region.disposed); }
 export function reactModelRegions(): void {
+  if (regions.size === 0) return; // every frame and every hook round asks
   for (const region of regions) {
     if (region.disposed) { regions.delete(region); continue; }
     if (!region.initial && region.dirty) { region.react(); region.settle(); }

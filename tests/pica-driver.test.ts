@@ -19,7 +19,7 @@ test.skipIf(!cc)("PICA driver retains independent screen submissions and exact r
   run(["cargo", `+${STABLE_RUST_TOOLCHAIN}`, "rustc", "--lib", "--crate-type", "staticlib", "--locked", "--manifest-path", "Cargo.toml", "-p", "pocket-archive", "--no-default-features", "--features", "software-renderer", "--release", "--target-dir", target], { ...process.env, RUSTFLAGS: "-C panic=abort" });
   const binary = resolve(runDir, "driver");
   run([cc!, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", resolve(root,"tests/fixtures/pica-driver"),
-    "-I", resolve(root,"devices/3ds/pocket-3ds-pica/include"), "-I", resolve(root,"contracts/generated"),
+    "-I", resolve(root,"gfx/3ds/pocket-3ds-pica/include"), "-I", resolve(root,"contracts/generated"),
     resolve(root,"tests/fixtures/pica-driver/driver.c"), resolve(target,"release/libpocket_archive.a"), "-lm", "-o", binary]);
   expect(run([binary])).toContain("PICA driver lifecycle, versioning, guarded fonts and real DrawList visitor passed");
 }, 180_000);

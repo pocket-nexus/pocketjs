@@ -2,7 +2,7 @@
 
 **Programs compose runtime instances, drivers and platform hooks.** Engine
 libraries hold contracts and shared mechanisms. Operating-system and SDK drivers
-live in `platforms/`; GPU mechanisms and DrawList drivers live in `devices/`.
+live in `platforms/`; GPU mechanisms and DrawList drivers live in `gfx/`.
 
 ```text
 pocketjs/
@@ -14,7 +14,7 @@ pocketjs/
 │  └─ schema/               host contract JSON schema
 ├─ engine/
 │  ├─ spec/                 generated no_std constants and ABI records
-│  ├─ drivers/              resource views, device-class contracts, C ABI adapters and e-ink refresh
+│  ├─ drivers/              resource views, device-class contracts and C ABI adapters
 │  ├─ driver-kit/           Rust and C driver conformance checks
 │  ├─ core/                 retained UI tree, layout, text and animation
 │  ├─ physics/              2D bodies, contacts, zones and emitters for ui.physics
@@ -37,12 +37,13 @@ pocketjs/
 │  ├─ vrm/ widget/          VRM characters and desktop widgets
 │  ├─ microts-runtime/      `microts` crate that compiled MicroTS models and views link
 │  └─ pocket3d/             Pocket3D entry point, 3D libraries, browser kernel and examples
-├─ devices/                 GPU mechanisms and DrawList renderers
+├─ gfx/                     GPU mechanisms and DrawList renderers
 │  ├─ psp/ vita/ 3ds/       fixed-console GPU libraries
 │  ├─ gles/                 GLES traversal and GLES1/GLES2 pipelines
 │  ├─ wgpu/                 wgpu DrawList renderer
 │  ├─ esp-idf/              ESP32-P4 PPA renderer
-│  └─ sifli/                SF32LB5x EPIC renderer
+│  ├─ sifli/                SF32LB5x EPIC renderer
+│  └─ hpm/                  HPM6880 VG-Lite and PDMA renderer
 ├─ platforms/               OS, SDK and fixed-console drivers
 │  ├─ psp/ vita/ 3ds/       input, display, audio, I/O and system services
 │  ├─ apple/                UIKit runtime integration
@@ -60,7 +61,6 @@ pocketjs/
 │  ├─ ipodtouch4/ ipodtouch6/ music-player programs
 │  ├─ ios-simulator/        NativeScript shell and UIKit integration
 │  ├─ nokia-e7/             Symbian program
-│  ├─ pocketbook/           reader program and InkView integration
 │  ├─ linux-kms/            Linux program with its own host contract
 │  ├─ esp-idf/archive/      one Rust archive for the IDF composition
 │  ├─ sifli/archive/        one Rust archive for the SiFli composition
@@ -86,7 +86,7 @@ pocketjs/
 
 **Phone, music-player, reader and console programs live in this repository.**
 Shared mechanisms belong in `engine/`, OS and SDK adapters in `platforms/`,
-and GPU mechanisms in `devices/`. Programs own their entries and driver
+and GPU mechanisms in `gfx/`. Programs own their entries and driver
 composition; host contracts state the capabilities, display and cadences a
 program provides. Device age and product category do not determine directory
 or repository ownership. See
@@ -182,7 +182,7 @@ and Pocket3D consumers.
 ## Adding code
 
 - Add a shared mechanism under `engine/` and expose the types it needs.
-- Add an OS or SDK driver under `platforms/`; add GPU code under `devices/`.
+- Add an OS or SDK driver under `platforms/`; add GPU code under `gfx/`.
 - Put composition and entry points under `programs/`, with a host config.
 - Keep product-specific host contracts with the product; built-in host contracts
   live in `hosts/<id>/pocket.host.json`.
@@ -200,4 +200,4 @@ maintained device programs out of this repository.
 
 Solid AOT admission, contract mapping and JSX lowering live in `microts/compiler/aot-solid-frontend.ts`. Both front ends share `aot-contract.ts`, `aot-program.ts` and the Rust generator. The reference is `site/content/docs/microts-solid.md`; `apps/solid-aot-lab/` contains the TSX view and compiled TypeScript model example.
 
-**Model AOT admission is separate from View IR.** `microts/compiler/aot-model-frontend.ts` builds Model IR, `aot-model-ledger.ts` records dependencies and schedules reactions, and `aot-model-tasks.ts` lowers task continuations. `aot-model-codegen.ts` emits Rust; `aot-model-js.ts` emits the browser and guest model. `model-interp.ts` executes the reference contract, and `model-fuzz.ts` generates programs for differential tests. The runtime protocol lives in `engine/microts-runtime/src/model.rs`; JavaScript scheduling and service delivery live in `framework/src/model-reactive.ts` and `model-tasks.ts`. The reference is `site/content/docs/microts-model.md`.
+**Model AOT admission is separate from View IR.** `microts/compiler/aot-model-frontend.ts` builds Model IR, `aot-model-ledger.ts` records dependencies and schedules reactions, and `aot-model-tasks.ts` lowers task continuations. `aot-model-codegen.ts` emits Rust; `aot-model-js.ts` emits the reference model the differential tests run beside it. Guests run the model as written; their tasks live in `framework/src/guest-tasks.ts`. `model-interp.ts` executes the reference contract, and `model-fuzz.ts` generates programs for differential tests. The runtime protocol lives in `engine/microts-runtime/src/model.rs`; JavaScript scheduling and service delivery live in `framework/src/model-reactive.ts` and `model-tasks.ts`. The reference is `site/content/docs/microts-model.md`.

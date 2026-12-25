@@ -4,7 +4,7 @@ import { __packTouchWide } from "../framework/src/touch.ts";
 import type { HostOps } from "../framework/src/host.ts";
 import type { OffloadRequest } from "../contracts/spec/offload.ts";
 import { IME } from "../contracts/spec/ime.ts";
-import { PROP } from "../contracts/spec/spec.ts";
+import { PROP, TEX_FORMAT } from "../contracts/spec/spec.ts";
 import { KB_H, KB_PAD, KB_ROW_H, KB_GAP, IME_BAR_H, IME_LABEL_H, IME_LABEL_GAP } from "../apps/clear/keyboard-metrics.ts";
 
 afterAll(() => { delete (globalThis as { offload?: unknown }).offload; });
@@ -38,7 +38,7 @@ for (const [width, height] of [[320, 480], [360, 800]]) test(`Clear retains text
         const i = y * width + x, j = (y * envelope + x) * 4;
         data[j] = data[j + 1] = data[j + 2] = 255; data[j + 3] = ((packed[i >> 2] >> ((i & 3) * 2)) & 3) * 85;
       }
-      return ops.uploadTexture(data, envelope, height, 3);
+      return ops.uploadTexture(data, envelope, height, TEX_FORMAT.RGBA8);
     },
   } }, native => {
     ops = native as unknown as HostOps;

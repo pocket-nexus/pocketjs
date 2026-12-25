@@ -18,28 +18,28 @@ application options, and is the compiler's input:
 [--config=<pocket.host.config.ts>]`. See
 [Platform contracts](/docs/platform-contracts/) for the plan fields.
 
-With `app.aot: true` and `app.model: "compiled"`, model admission and lowering
-run before JSX transformation and transform-cache lookup. The model's signals,
-memos, effects and tasks become calls into the framework model scheduler.
-The emitted bundle follows the same frame contract as the generated Rust
-model; native `async` execution and Promise microtasks do not schedule its
-task segments.
+**A guest build compiles the model's TypeScript as written**, whatever
+`app.aot` and `app.model` select for native builds. One rewrite precedes the
+JSX transformation: the `async` functions of a module that imports a frame wait
+become generators, and the frame loop resumes them
+(`framework/compiler/task-transform.ts`), so Promise microtasks do not schedule
+them.
 
-**The compiler reads no file to find application settings.** Before a
+In a Solid build, an extensionless relative import that matches `app.ts` and
+`app.tsx` names `app.ts`, as in TypeScript's resolution.
+
+**The AOT frontends read no file to find application settings.** Before a
 compile, the build driver registers each application's `aot`, `model`,
 `recursionLimit`, `framework`, entry, theme and tick rate with
 `registerApplication` (`microts/compiler/aot-model-config.ts`), keyed by the
-real path of the application directory; model lowering and the AOT frontends
-look up the nearest registered directory above a source file. `tools/build.ts
---plan --config=<file>` registers the config's `app` section and **rejects a
-plan whose model settings differ from it**; without `--config`, it registers
-the plan's settings for the entry's directory. Before pass 1 it sets the
-application's theme and tick rate to the ones its style table bakes with, so
-**AOT admission in the guest build accepts the same class literals as
-`pocket compile --aot`**. Pass 1 registers the host config nearest each
-source file it walks, so **sources one application imports from another
-compile with the owning application's settings**: `apps/iphone16-demo` mounts
-`apps/hero/app.tsx`, whose compiled model is lowered with hero's settings.
+real path of the application directory; the frontends look up the nearest
+registered directory above a source file. `tools/build.ts --plan
+--config=<file>` registers the config's `app` section and **rejects a plan
+whose model settings differ from it**; without `--config`, it registers the
+plan's settings for the entry's directory. **A guest build analyzes a view only
+to preview a model that exists as a `.d.ts` declaration**
+(`microts/compiler/aot-previews.ts`); the preview supplies default values, and
+its class literals bake with the theme and tick rate of the build's style table.
 `pocket compile` produces a bundle (`.pkb`) by default.
 `pocket compile --aot --out <directory>` generates Rust application code,
 font/image data and a dependency manifest for the program to compile. It does
@@ -395,13 +395,19 @@ in `assets/images/`, then in `assets/`:
 - if nothing is found, a **32×32 checkerboard placeholder** is baked so the
   build still succeeds (with a warning).
 
-Each image is packed as `ui:img.<name>`, encoded `PSM_8888` (RGBA) unless the
-app overrides it. An optional `images.json` next to the entry maps an asset name
-to `{ linear, psm }`: **`psm: 2` selects `PSM_4444` and halves that texture's
-memory**, `linear` sets `IMG_FLAG_LINEAR` so the core samples it bilinearly
-(rotated or scaled art). A name listed in the app's `sprites.json` becomes a
-`ui:sprite.<name>` atlas entry instead, with the same `psm` override. Texture
-dimensions must be power-of-two and within the hardware limit.
+Each image is packed as `ui:img.<name>`, encoded `TEX_FORMAT.RGBA8` (`"rgba8"`,
+32-bit RGBA) unless the app overrides it. An optional `images.json` next to the
+entry maps an asset name to `{ linear, format }`: **`format: "rgba4"` selects
+`TEX_FORMAT.ABGR4444` and halves that texture's memory**, **`format: "rgb565"`
+selects `TEX_FORMAT.RGB565` for opaque 16-bit art in native RGB565 bit order**,
+**`format: "bgr565"` selects `TEX_FORMAT.BGR565` for opaque 16-bit art in PSP GE
+bit order**, **`format: "indexed8"`
+selects `TEX_FORMAT.INDEXED8`, one byte per pixel behind a 1024-byte palette
+that the build computes**, and `linear` sets `IMG_FLAG_LINEAR` so the core
+samples it with bilinear filtering (rotated or scaled art). A name listed in the
+app's `sprites.json` becomes a `ui:sprite.<name>` atlas entry instead; its
+`format` accepts `"rgba8"`, `"rgba4"`, `"rgb565"`, or `"bgr565"`. Texture dimensions must be
+power-of-two and within the hardware limit.
 
 For density-2 targets the compiler prefers a sibling `@2x` PNG and otherwise
 falls back to the base bitmap. SVGs and rounded masks rasterize directly at the
@@ -506,13 +512,13 @@ PocketJS build: done
 
 ## The same pipeline in the browser — the Playground
 
-The [Playground](/playground/) runs the same compiler stages **live in the
+The [Playground](https://workbench.pocketjs.dev/) runs the same compiler stages **live in the
 browser**: it transforms and collects, compiles the Tailwind subset, bakes
-atlases, packs a pak, and bundles — then loads the result into the WebAssembly
-core and renders to a canvas. It exercises the same logical UI and pak formats,
-but its density-1 browser development pair is not interchangeable with a PSP
-or Vita artifact built from a build plan, which carries target-specific
-density and ABI constants.
+atlases, packs a pak, and bundles — then starts the result in the board's worker,
+where the WebAssembly core renders it. Each board builds at its own viewport and
+density. **The output is JavaScript for the browser host**, not a firmware image:
+a board's artifact is built from a build plan, which carries target-specific ABI
+constants.
 
 ## Related
 

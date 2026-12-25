@@ -3,8 +3,10 @@
  * logical pixels. Poll, cancel and destroy run on the thread that runs the
  * runtime. */
 #include <rtdevice.h>
+#include <rthw.h>
 #include <rtthread.h>
 
+#include "../hooks/priority.h"
 #include "drv_touch.h"
 #include "pocket/sifli.h"
 
@@ -45,6 +47,7 @@ pocket_sifli_touch *pocket_sifli_touch_create(const pocket_sifli_touch_config *c
   }
   g_touch = d;
   rt_device_set_rx_indicate(d->device, received);
+  pocket_sifli_raise_thread("tpread");
   return d;
 }
 

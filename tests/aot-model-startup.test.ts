@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { AOT_CARGO_ENV } from "../microts/compiler/cargo-target.ts";
 import { buildAot } from "../microts/compiler/aot-build.ts";
 import { jsxPlugin } from "../framework/compiler/jsx-plugin.ts";
+import { referenceLowering } from "../microts/compiler/aot-reference.ts";
 import { registerModelFixture } from "./app-fixtures.ts";
 
 test("compiled mount completes before first input without advancing frames or virtual time", async () => {
@@ -28,7 +29,7 @@ const wasm=await createWasmUi(await Bun.file(${JSON.stringify(resolve("platforms
 const text=id=>{const n=wasm.inspectNode(id);return n.text+n.children.map(text).join("")};
 export function check(){try{const frames=[text(root)];for(const buttons of [16384,0]){globalThis.frame(buttons,0,[],[],[],0,[]);wasm.tick();frames.push(text(root));}dispose();return {frames,commands};}finally{console.log=log;}}
 `);
-  const build=await Bun.build({entrypoints:[oracle],target:"bun",format:"esm",conditions:["browser"],plugins:[jsxPlugin("solid")]});expect(build.success,build.logs.join("\n")).toBe(true);const bundle=resolve(run,"oracle.mjs");await Bun.write(bundle,build.outputs[0]!);const previousLog=console.log;let javascript:any;try{javascript=(await import(bundle)).check();}finally{console.log=previousLog;}
+  const build=await Bun.build({entrypoints:[oracle],target:"bun",format:"esm",conditions:["browser"],plugins:[jsxPlugin("solid",{lower:referenceLowering})]});expect(build.success,build.logs.join("\n")).toBe(true);const bundle=resolve(run,"oracle.mjs");await Bun.write(bundle,build.outputs[0]!);const previousLog=console.log;let javascript:any;try{javascript=(await import(bundle)).check();}finally{console.log=previousLog;}
   expect(javascript.frames).toEqual(["5:0:0:0","5:5:1:0","5:5:1:1"]);
   expect(javascript.commands).toEqual(["child-initial","child-mount","child-unmount"]);
   await Bun.write(resolve(run,"Cargo.toml"),`[package]\nname="model-startup"\nversion="0.0.0"\nedition="2021"\n[workspace]\n[dependencies]\nmicrots={path=${JSON.stringify(resolve("engine/microts-runtime"))}}\nserde_json="1"\n`);

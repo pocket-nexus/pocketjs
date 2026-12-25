@@ -1,10 +1,12 @@
 // Native tree mirror + HostOps mutation helpers shared by the Solid and Vue
 // Vapor renderers.
 
-import { NODE_TYPE, PROP, ROOT_ID, STYLE_ID_NONE, type PropName } from "../../contracts/spec/spec.ts";
+import { ENUMS, NODE_TYPE, PROP, ROOT_ID, STYLE_ID_NONE, type PropName } from "../../contracts/spec/spec.ts";
 import { encodePropValue, getHost, getOps } from "./host.ts";
-import { __notifyTreeMutation, notifyDetached, registerFocusable, registerPress } from "./input.ts";
+import { __notifyTreeMutation, notifyDetached, registerFocusable, registerPress, setDisplayNone } from "./input.ts";
 import { clearNodeReferences } from "./model-node-ref.ts";
+import { isNativeNode, markNativeNode, nativeRoots } from "./native-roots.ts";
+export { isConnected, isNativeNode } from "./native-roots.ts";
 
 export interface NodeMirror {
   /** Native generation-tagged node id. */
@@ -15,13 +17,20 @@ export interface NodeMirror {
   children: NodeMirror[];
   /** Current text (text nodes only). */
   text?: string;
-  /** DOM-compatible nodeType for Vue Vapor's DOM-shaped runtime helpers. */
+  /** The `class` prop, for the DevTools tree. */
+  class?: string;
+  /** Base display for focus traversal. An inline value takes precedence. */
+  displayNone?: boolean;
+  inlineDisplay?: number | null;
+  /** An empty text node that marks a position. */
+  anchor?: boolean;
+  /** The `sprite` and `frameStep` props of an animated image. */
+  sprite?: unknown;
+  frameStep?: unknown;
+  /** DOM nodeType, tag, attributes and comment text: set when native-dom.ts is installed. */
   domNodeType?: number;
-  /** Lowercase DOM-compatible tag name for element nodes. */
   domTag?: string;
-  /** Attribute cache used by DOM-style setAttribute/cloneNode adapters. */
   domAttrs?: Record<string, unknown>;
-  /** Comment payload for DOM-compatible comment anchors. */
   domData?: string;
   /** Focus traversal membership (input.ts). */
   focusable?: boolean;
@@ -54,264 +63,44 @@ export function setDebugName(node: NodeMirror, name: string | undefined): void {
   treeMutated();
 }
 
+/** The mirror of a native node owns its data and nothing else: a guest keeps
+ *  one per node. */
+interface NativeNode extends NodeMirror {}
+class NativeNode {
+  constructor(id: number, type: number, text?: string) {
+    this.id = id;
+    this.type = type;
+    this.parent = null;
+    this.children = [];
+    if (text !== undefined) this.text = text;
+  }
+}
+markNativeNode(NativeNode.prototype);
+
+/** What a framework written for the DOM adds to the nodes (native-dom.ts). */
+export interface NodeExtension {
+  created(node: NodeMirror, tag: string, data?: string): void;
+  prop(node: NodeMirror, name: string, value: unknown): void;
+}
+let extension: NodeExtension | undefined;
+
+export function extendNodes(value: NodeExtension, members: object): void {
+  extension = value;
+  const { constructor: _, ...descriptors } = Object.getOwnPropertyDescriptors(members) as PropertyDescriptorMap;
+  Object.defineProperties(NativeNode.prototype, descriptors);
+  for (const root of nativeRoots) value.created(root, "root");
+}
+
 /** Mirror of the pre-created native root (full-screen flex column, id 1). */
-export const rootMirror: NodeMirror = {
-  id: ROOT_ID,
-  type: NODE_TYPE.view,
-  parent: null,
-  children: [],
-  domNodeType: 1,
-  domTag: "root",
-};
+export const rootMirror: NodeMirror = new NativeNode(ROOT_ID, NODE_TYPE.view);
 
-// Host-created UI roots share the node arena with the primary root but are
-// not its children. The auxiliary display root is the first such root. Keep
-// them out of detached-node sweeping and treat them as connected boundaries.
-const nativeRoots = new Set<NodeMirror>([rootMirror]);
+// Roots are never swept as detached nodes.
+nativeRoots.add(rootMirror);
 
-const DOM_NODE = Symbol.for("pocketjs.native-node");
-const DOM_ELEMENT = 1;
-const DOM_TEXT = 3;
-const DOM_COMMENT = 8;
-const NATIVE_ATTRIBUTE_NAMES = new Set([
-  "class",
-  "className",
-  "style",
-  "src",
-  "sprite",
-  "frameStep",
-  "onPress",
-  "on:press",
-  "focusable",
-  "debugName",
-  "ref",
-  "nodeRef",
-  "key",
-  "children",
-]);
-
-function domAttrs(node: NodeMirror): Record<string, unknown> {
-  return (node.domAttrs ??= {});
-}
-
-export function isNativeNode(value: unknown): value is NodeMirror {
-  return !!value && typeof value === "object" && (value as Record<symbol, unknown>)[DOM_NODE] === true;
-}
-
-function cloneNativeNode(node: NodeMirror, deep: boolean): NodeMirror {
-  const nodeType = node.domNodeType ?? (isTextNode(node) ? DOM_TEXT : DOM_ELEMENT);
-  const clone =
-    nodeType === DOM_TEXT
-      ? createTextNode(node.text ?? "")
-      : nodeType === DOM_COMMENT
-        ? createCommentNode(node.domData ?? "")
-        : createElement(node.domTag ?? tagName(node));
-  for (const key of Object.keys(node.domAttrs ?? {})) {
-    setDomAttribute(clone, key, node.domAttrs![key]);
-  }
-  if (deep) {
-    for (const child of node.children) insertNode(clone, cloneNativeNode(child, true));
-  }
-  return clone;
-}
-
-function setDomAttribute(node: NodeMirror, name: string, value: unknown): void {
-  if (NATIVE_ATTRIBUTE_NAMES.has(name)) {
-    setProp(node, name, value, node.domAttrs?.[name]);
-    return;
-  }
-  if (value == null) delete domAttrs(node)[name];
-  else domAttrs(node)[name] = value;
-}
-
+/** Makes a mirror built as a plain object a native node. */
 export function decorateNativeNode(node: NodeMirror): NodeMirror {
-  if ((node as unknown as Record<symbol, unknown>)[DOM_NODE] === true) return node;
-  Object.defineProperty(node, DOM_NODE, { value: true });
-  Object.defineProperties(node, {
-    nodeType: {
-      configurable: true,
-      get() {
-        return node.domNodeType ?? (isTextNode(node) ? DOM_TEXT : DOM_ELEMENT);
-      },
-    },
-    nodeValue: {
-      configurable: true,
-      get() {
-        return node.domNodeType === DOM_COMMENT ? node.domData ?? "" : node.text ?? "";
-      },
-      set(value: unknown) {
-        if (node.domNodeType === DOM_COMMENT) node.domData = String(value ?? "");
-        else replaceText(node, String(value ?? ""));
-      },
-    },
-    data: {
-      configurable: true,
-      get() {
-        return node.domNodeType === DOM_COMMENT ? node.domData ?? "" : node.text ?? "";
-      },
-      set(value: unknown) {
-        if (node.domNodeType === DOM_COMMENT) node.domData = String(value ?? "");
-        else replaceText(node, String(value ?? ""));
-      },
-    },
-    textContent: {
-      configurable: true,
-      get() {
-        if (node.domNodeType === DOM_COMMENT) return node.domData ?? "";
-        if (isTextNode(node)) return node.text ?? "";
-        return node.children.map((child) => child.text ?? "").join("");
-      },
-      set(value: unknown) {
-        const text = String(value ?? "");
-        if (node.domNodeType === DOM_COMMENT) {
-          node.domData = text;
-        } else if (isTextNode(node)) {
-          replaceText(node, text);
-        } else {
-          clearContainer(node);
-          if (text) insertNode(node, createTextNode(text));
-        }
-      },
-    },
-    parentNode: {
-      configurable: true,
-      get() {
-        return node.parent;
-      },
-    },
-    parentElement: {
-      configurable: true,
-      get() {
-        return node.parent;
-      },
-    },
-    childNodes: {
-      configurable: true,
-      get() {
-        return node.children;
-      },
-    },
-    firstChild: {
-      configurable: true,
-      get() {
-        return node.children[0] ?? null;
-      },
-    },
-    lastChild: {
-      configurable: true,
-      get() {
-        return node.children[node.children.length - 1] ?? null;
-      },
-    },
-    nextSibling: {
-      configurable: true,
-      get() {
-        return getNextSibling(node) ?? null;
-      },
-    },
-    previousSibling: {
-      configurable: true,
-      get() {
-        const parent = node.parent;
-        if (!parent) return null;
-        const index = parent.children.indexOf(node);
-        return index > 0 ? parent.children[index - 1] : null;
-      },
-    },
-    tagName: {
-      configurable: true,
-      get() {
-        return (node.domTag ?? tagName(node)).toUpperCase();
-      },
-    },
-    nodeName: {
-      configurable: true,
-      get() {
-        if (node.domNodeType === DOM_TEXT) return "#text";
-        if (node.domNodeType === DOM_COMMENT) return "#comment";
-        return (node.domTag ?? tagName(node)).toUpperCase();
-      },
-    },
-    className: {
-      configurable: true,
-      get() {
-        return String(node.domAttrs?.class ?? "");
-      },
-      set(value: unknown) {
-        setProp(node, "class", value, node.domAttrs?.class);
-      },
-    },
-    isConnected: {
-      configurable: true,
-      get() {
-        let current: NodeMirror | null = node;
-        while (current) {
-          if (nativeRoots.has(current)) return true;
-          current = current.parent;
-        }
-        return false;
-      },
-    },
-  });
-  const methods = {
-    appendChild(child: NodeMirror) {
-      insertNode(node, child);
-      return child;
-    },
-    insertBefore(child: NodeMirror, anchor?: NodeMirror | null) {
-      insertNode(node, child, anchor ?? null);
-      return child;
-    },
-    removeChild(child: NodeMirror) {
-      removeNode(node, child);
-      return child;
-    },
-    replaceChild(next: NodeMirror, current: NodeMirror) {
-      insertNode(node, next, current);
-      removeNode(node, current);
-      return current;
-    },
-    cloneNode(deep = false) {
-      return cloneNativeNode(node, !!deep);
-    },
-    remove() {
-      if (node.parent) removeNode(node.parent, node);
-    },
-    setAttribute(name: string, value: unknown) {
-      setDomAttribute(node, name, value);
-    },
-    removeAttribute(name: string) {
-      setDomAttribute(node, name, undefined);
-    },
-    getAttribute(name: string) {
-      const value = node.domAttrs?.[name];
-      return value == null ? null : String(value);
-    },
-    hasAttribute(name: string) {
-      return node.domAttrs?.[name] != null;
-    },
-    hasChildNodes() {
-      return node.children.length > 0;
-    },
-    contains(other: NodeMirror | null | undefined) {
-      let current = other ?? null;
-      while (current) {
-        if (current === node) return true;
-        current = current.parent;
-      }
-      return false;
-    },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  Object.assign(node, methods, {
-    style: { length: 0, item: () => "" },
-    classList: { add() {}, remove() {} },
-  });
-  return node;
+  return isNativeNode(node) ? node : Object.setPrototypeOf(node, NativeNode.prototype);
 }
-
-decorateNativeNode(rootMirror);
 
 let styleResolver: ((cls: string) => number | undefined) | null = null;
 
@@ -396,6 +185,18 @@ function subtreeHasRetained(node: NodeMirror): boolean {
   return false;
 }
 
+/** Empties the child lists of a destroyed subtree. A node and its children
+ *  refer to each other, which keeps the mirror until the engine's cycle
+ *  collector runs; without the lists the last reference to a node frees it.
+ *  Parent pointers stay, so a renderer that still holds one of these nodes
+ *  finds the parent it expects: insertNode, replaceText and getNextSibling
+ *  accept what such a renderer then passes. */
+function severSubtree(node: NodeMirror): void {
+  const children = node.children;
+  for (let i = 0; i < children.length; i++) severSubtree(children[i]!);
+  children.length = 0;
+}
+
 /**
  * Destroy every subtree removed during the frame and still detached. Called
  * once per frame by globalThis.frame after app code and input handlers ran.
@@ -403,20 +204,21 @@ function subtreeHasRetained(node: NodeMirror): boolean {
 export function runSweep(): void {
   if (sweepSet.size === 0) return;
   const ops = getOps();
-  const keep: NodeMirror[] = [];
+  let keep: NodeMirror[] | undefined;
   for (const node of sweepSet) {
     if (!node) continue;
     if (node.parent !== null) continue;
     if (nativeRoots.has(node)) continue;
     if (subtreeHasRetained(node)) {
-      keep.push(node);
+      (keep ??= []).push(node);
       continue;
     }
     clearNodeReferences(node);
     ops.destroyNode(node.id);
+    severSubtree(node);
   }
   sweepSet.clear();
-  for (let i = 0; i < keep.length; i++) sweepSet.add(keep[i]);
+  if (keep) for (let i = 0; i < keep.length; i++) sweepSet.add(keep[i]!);
 }
 
 /** Tests: drop sweep/retain state without touching the native tree. */
@@ -433,14 +235,8 @@ export function adoptNativeRoot(id: number, tag = "native-root"): NodeMirror {
   if (!Number.isInteger(id) || id <= ROOT_ID) {
     throw new Error(`PocketJS: invalid adopted native root id ${id}`);
   }
-  const root = decorateNativeNode({
-    id,
-    type: NODE_TYPE.view,
-    parent: null,
-    children: [],
-    domNodeType: DOM_ELEMENT,
-    domTag: tag,
-  });
+  const root = new NativeNode(id, NODE_TYPE.view);
+  extension?.created(root, tag);
   nativeRoots.add(root);
   return root;
 }
@@ -463,14 +259,9 @@ export function createElement(tag: string): NodeMirror {
       `PocketJS: unknown element <${tag}> - only view/text/image exist`,
     );
   }
-  return decorateNativeNode({
-    id: getOps().createNode(type),
-    type,
-    parent: null,
-    children: [],
-    domNodeType: DOM_ELEMENT,
-    domTag: tag,
-  });
+  const node = new NativeNode(getOps().createNode(type), type);
+  extension?.created(node, tag);
+  return node;
 }
 
 export function createTextNode(value: string): NodeMirror {
@@ -479,26 +270,21 @@ export function createTextNode(value: string): NodeMirror {
   const ops = getOps();
   const id = ops.createNode(NODE_TYPE.text);
   ops.setText(id, value);
-  return decorateNativeNode({
-    id,
-    type: NODE_TYPE.text,
-    parent: null,
-    children: [],
-    text: value,
-    domNodeType: DOM_TEXT,
-    domTag: "#text",
-  });
+  const node = new NativeNode(id, NODE_TYPE.text, value);
+  extension?.created(node, "#text");
+  return node;
 }
 
 export function createCommentNode(data = ""): NodeMirror {
   const node = createTextNode("");
-  node.domNodeType = DOM_COMMENT;
-  node.domTag = "#comment";
-  node.domData = data;
+  node.anchor = true;
+  extension?.created(node, "#comment", data);
   return node;
 }
 
-export function replaceText(node: NodeMirror, value: string): void {
+export function replaceText(node: NodeMirror | undefined, value: string): void {
+  // Solid names a lone text child as its parent's first child, and a destroyed parent has none.
+  if (!node) return;
   value = String(value);
   getOps().replaceText(node.id, value);
   node.text = value;
@@ -542,8 +328,10 @@ function unlink(node: NodeMirror): void {
 
 export function insertNode(parent: NodeMirror, node: NodeMirror, anchor?: NodeMirror | null): void {
   const ops = getOps();
-  if (anchor && (anchor.parent !== parent || !parent.children.includes(anchor))) {
-    throw new Error("PocketJS: insert anchor is not a child of parent");
+  if (anchor) {
+    if (anchor.parent !== parent) throw new Error("PocketJS: insert anchor is not a child of parent");
+    // A destroyed parent has an empty child list: its anchors name no position.
+    if (!parent.children.includes(anchor)) anchor = null;
   }
   if (anchor === node) {
     // DOM pre-insertion re-anchors on the node's next sibling, so inserting a
@@ -587,11 +375,41 @@ export function getFirstChild(node: NodeMirror): NodeMirror | undefined {
   return node.children[0];
 }
 
-export function getNextSibling(node: NodeMirror): NodeMirror | undefined {
-  const p = node.parent;
+export function getNextSibling(node: NodeMirror | undefined): NodeMirror | undefined {
+  // Solid reconciles against the first child of a parent, which a destroyed parent lacks.
+  const p = node?.parent;
   if (!p) return undefined;
-  const i = p.children.indexOf(node);
+  const i = p.children.indexOf(node!);
   return i >= 0 ? p.children[i + 1] : undefined;
+}
+
+/** False when no `hidden` in `cls` can be a whole token: each occurrence
+ *  touches a character in 33..126, and none of those is whitespace. This
+ *  spares `overflow-hidden` and its like the token split below. */
+function mayHoldHiddenToken(cls: string): boolean {
+  for (let at = cls.indexOf("hidden"); at >= 0; at = cls.indexOf("hidden", at + 1)) {
+    const before = at === 0 ? 32 : cls.charCodeAt(at - 1);
+    const after = at + 6 === cls.length ? 32 : cls.charCodeAt(at + 6);
+    if ((before < 33 || before > 126) && (after < 33 || after > 126)) return true;
+  }
+  return false;
+}
+
+/** The compiler's two base display utilities, in declaration order. */
+function syncClassDisplay(node: NodeMirror): void {
+  if (node.inlineDisplay != null) return;
+  const cls = node.class;
+  let hidden = false;
+  if (cls && mayHoldHiddenToken(cls)) {
+    const tokens = cls.split(/\s+/);
+    hidden = tokens.lastIndexOf("hidden") > tokens.lastIndexOf("flex");
+  }
+  // The host has no clear-override op. Once a display override was removed,
+  // keep its slot (null) in sync with subsequent class changes.
+  if (node.inlineDisplay === null) {
+    getOps().setProp(node.id, PROP.display, hidden ? ENUMS.Display.None : ENUMS.Display.Flex);
+  }
+  setDisplayNone(node, hidden);
 }
 
 function setClass(node: NodeMirror, value: unknown): void {
@@ -599,6 +417,7 @@ function setClass(node: NodeMirror, value: unknown): void {
   treeMutated();
   if (value == null || value === "") {
     ops.setStyle(node.id, STYLE_ID_NONE);
+    syncClassDisplay(node);
     return;
   }
   if (typeof value !== "string") {
@@ -616,6 +435,7 @@ function setClass(node: NodeMirror, value: unknown): void {
     return;
   }
   ops.setStyle(node.id, styleId);
+  syncClassDisplay(node);
 }
 
 function setSrc(node: NodeMirror, value: unknown): void {
@@ -633,7 +453,7 @@ function setSrc(node: NodeMirror, value: unknown): void {
 
 /** `sprite` prop → bind an animated sprite atlas. Auto-play is native; JS never
  *  touches it per frame. Clearing reverts the node to a plain (empty) image. */
-function spriteStep(node: NodeMirror, fallback: number, value: unknown = node.domAttrs?.frameStep): number {
+function spriteStep(node: NodeMirror, fallback: number, value: unknown = node.frameStep): number {
   if (value == null) return fallback;
   if (typeof value !== "number" || !Number.isFinite(value)) {
     throw new Error("PocketJS: frameStep must be a finite number");
@@ -670,14 +490,30 @@ function setStyleObject(node: NodeMirror, value: unknown, prev: unknown): void {
   const next = (value ?? {}) as StyleObject;
   const before = (prev ?? {}) as StyleObject;
   let changed = false;
+  // Only a replacement style has a previous object. Imperative patches
+  // (e.g. changing opacity) must leave unrelated input properties intact.
+  if (before.hitPass !== undefined && next.hitPass === undefined) {
+    ops.setProp(node.id, PROP.hitPass, 0);
+    changed = true;
+  }
+  if (before.display !== undefined && next.display === undefined) {
+    node.inlineDisplay = null;
+    syncClassDisplay(node);
+    changed = true;
+  }
   for (const key in next) {
     const v = next[key];
-    if (before[key] === v) continue;
+    if (before[key] === v || v === undefined) continue;
     const propId = (PROP as Record<string, number>)[key];
     if (propId === undefined) {
       throw new Error(`PocketJS: unknown style prop '${key}' (see spec PROP)`);
     }
-    ops.setProp(node.id, propId, encodePropValue(key as PropName, v));
+    const encoded = encodePropValue(key as PropName, v);
+    ops.setProp(node.id, propId, encoded);
+    if (propId === PROP.display) {
+      node.inlineDisplay = encoded;
+      setDisplayNone(node, encoded === ENUMS.Display.None);
+    }
     changed = true;
   }
   // Inline style props move geometry — signal per-frame consumers (cursor
@@ -688,12 +524,10 @@ function setStyleObject(node: NodeMirror, value: unknown, prev: unknown): void {
 export function setProp<T>(node: NodeMirror, name: string, value: T, prev?: T): T {
   if (value === prev && name !== "style") return value;
   if (name === "className") name = "class";
-  if (name !== "children" && name !== "key" && name !== "ref" && name !== "nodeRef") {
-    if (value == null) delete domAttrs(node)[name];
-    else domAttrs(node)[name] = value;
-  }
+  extension?.prop(node, name, value);
   switch (name) {
     case "class":
+      node.class = typeof value === "string" ? value : undefined;
       setClass(node, value);
       return value;
     case "onPress":
@@ -704,12 +538,14 @@ export function setProp<T>(node: NodeMirror, name: string, value: T, prev?: T): 
       setSrc(node, value);
       return value;
     case "sprite":
+      node.sprite = value;
       setSpriteSrc(node, value);
       return value;
     case "frameStep":
       if (value != null) spriteStep(node, 1, value);
-      if (node.domAttrs?.sprite != null) {
-        const key = node.domAttrs.sprite;
+      node.frameStep = value;
+      if (node.sprite != null) {
+        const key = node.sprite;
         const meta = sprites.get(String(key));
         if (meta !== undefined) {
           getOps().setSprite(
@@ -771,7 +607,8 @@ export function clearContainer(container: NodeMirror): void {
   for (const child of [...container.children]) removeNode(container, child);
 }
 
-function tagName(node: NodeMirror): string {
+/** The element name of a node: view, text or image. */
+export function tagName(node: NodeMirror): string {
   for (const key of Object.keys(NODE_TYPE)) {
     if ((NODE_TYPE as Record<string, number>)[key] === node.type) return key;
   }

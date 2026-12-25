@@ -27,7 +27,7 @@
 import type { PocketFramework } from "../../contracts/spec/app-config.ts";
 import type { PocketDomain } from "../../contracts/spec/worker.ts";
 
-export const POCKET_FRAMEWORKS = ["solid", "vue-vapor", "octane"] as const;
+export const POCKET_FRAMEWORKS = ["solid", "vue-vapor"] as const;
 
 export interface SubpathDecl {
   /** Repo-relative module file. A plain string = the same file for every
@@ -56,16 +56,13 @@ export function resolvesIn(decl: SubpathDecl, domain: PocketDomain): boolean {
 }
 
 const ALL = POCKET_FRAMEWORKS;
-/** The non-Solid twins: modules that are framework-agnostic but published
- *  under prefixed aliases so twin app variants read uniformly. */
-const TWINS = ["vue-vapor", "octane"] as const;
+const TWINS = ["vue-vapor"] as const;
 
 export const SUBPATHS: Record<string, SubpathDecl> = {
   "": {
     file: {
       solid: "framework/src/index.ts",
       "vue-vapor": "framework/src/index-vue-vapor.ts",
-      octane: "framework/src/index-octane.ts",
     },
     aliases: ALL,
   },
@@ -97,6 +94,10 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
   "io/mqtt": { file: "framework/src/io/mqtt.ts", domains: ["worker"] },
   profile: { file: "framework/src/profile.ts" },
   "host-config": { file: "framework/src/host-config.ts" },
+  // Repack helpers for external board/device packagers (Web-platform APIs only).
+  repack: { file: "tools/repack/shared/runtime.ts" },
+  // Release manifest & runtime packaging helpers for external board repositories (Node/Bun).
+  "runtime-release": { file: "tools/release/runtime-release.ts" },
   // Build plans: resolve an application for a host and verify a plan.
   plan: { file: "framework/src/plan.ts" },
   hosts: { file: "hosts/index.ts" },
@@ -104,7 +105,6 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
   "hosts/3ds-runtime": { file: "hosts/3ds-runtime/pocket.host.json" },
   "hosts/psp": { file: "hosts/psp/pocket.host.json" },
   "hosts/vita": { file: "hosts/vita/pocket.host.json" },
-  "hosts/pocketbook": { file: "hosts/pocketbook/pocket.host.json" },
   "hosts/web-app": { file: "hosts/web-app/pocket.host.json" },
   "hosts/macos-widget": { file: "hosts/macos-widget/pocket.host.json" },
   "hosts/symbian-e7-dev": { file: "hosts/symbian-e7-dev/pocket.host.json" },
@@ -119,7 +119,6 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
     file: {
       solid: "framework/src/components.ts",
       "vue-vapor": "framework/src/components-vue-vapor.ts",
-      octane: "framework/src/components-octane.tsx",
     },
     aliases: ALL,
   },
@@ -131,9 +130,8 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
     file: {
       solid: "framework/src/gesture.ts",
       "vue-vapor": "framework/src/gesture.vue-vapor.ts",
-      octane: "framework/src/gesture-octane.tsx",
     },
-    aliases: ["vue-vapor", "octane"],
+    aliases: ["vue-vapor"],
   },
   host: { file: "framework/src/host.ts" },
   "native-tree": { file: "framework/src/native-tree.ts" },
@@ -146,7 +144,6 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
     file: {
       solid: "framework/src/lifecycle.ts",
       "vue-vapor": "framework/src/lifecycle-vue-vapor.ts",
-      octane: "framework/src/lifecycle-octane.ts",
     },
     aliases: ALL,
   },
@@ -155,7 +152,6 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
     file: {
       solid: "framework/src/input-api.ts",
       "vue-vapor": "framework/src/input-api-vue-vapor.ts",
-      octane: "framework/src/input-api.ts",
     },
     aliases: TWINS,
   },
@@ -163,9 +159,8 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
     file: {
       solid: "framework/src/kinetics.ts",
       "vue-vapor": "framework/src/kinetics.vue-vapor.ts",
-      octane: "framework/src/kinetics-octane.tsx",
     },
-    aliases: ["vue-vapor", "octane"],
+    aliases: ["vue-vapor"],
   },
   osk: { file: { solid: "framework/src/osk.tsx" } },
   bundle: { file: "contracts/spec/bundle.ts" },
@@ -183,16 +178,12 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
     file: {
       solid: "framework/src/prelude.ts",
       "vue-vapor": "framework/src/prelude.ts",
-      // Octane's prelude IS the scheduler polyfill; the neutral prelude.ts
-      // stays the npm-visible spelling.
-      octane: "framework/src/scheduler-polyfill.ts",
     },
   },
   renderer: {
     file: {
       solid: "framework/src/renderer-solid.ts",
       "vue-vapor": "framework/src/renderer-vue-vapor.ts",
-      octane: "framework/src/renderer-octane.ts",
     },
     npmFile: "framework/src/renderer.ts",
     aliases: ALL,

@@ -14,7 +14,7 @@ on:
       - "programs/3ds/**"
       - "programs/native/**"
       - "platforms/3ds/**"
-      - "devices/3ds/**"
+      - "gfx/3ds/**"
       - "apps/3ds-demo/**"
       - "hosts/3ds-*/pocket.host.json"
       - "tools/build/**"

@@ -47,6 +47,8 @@ import { ENUMS, SCREEN_H, SCREEN_W } from "../../contracts/spec/spec.ts";
 
 /** Gesture recognition for one frame's deferred presses; shared across frames. */
 const runDeferredGestures = (defer: DeferredPress): void => withDeferredPress(defer, __runGestures);
+/** Not a closure of the frame handler: that would be one allocation per frame. */
+const resolveFrameInput = (defer: DeferredPress, buttons: number): void => handleFrame(buttons, defer);
 
 export interface RenderOptions {
   /** web/wasm/test hosts inject their ops here; omit on PSP (globalThis.ui). */
@@ -99,11 +101,11 @@ function uploadPakSprites(ops: HostOps): void {
     const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
     const w = dv.getUint16(0, true);
     const h = dv.getUint16(2, true);
-    const psm = blob[4];
+    const format = blob[4];
     const frames = dv.getUint16(6, true);
     const cols = dv.getUint16(8, true);
     const step = dv.getUint16(10, true);
-    const handle = ops.uploadTexture(blob.subarray(16), w, h, psm);
+    const handle = ops.uploadTexture(blob.subarray(16), w, h, format);
     if (handle >= 0) {
       rendererRegisterSprite(key.slice(SPRITE_PREFIX.length), { handle, frames, cols, step });
     }
@@ -246,13 +248,7 @@ export function render(code: VaporRenderRoot, opts: RenderOptions = {}): () => v
       runServicePumps();
       __drainEffects();
       __dispatchScroll();
-      runFrameHooks(
-        buttons,
-        axisDeltas,
-        defer => handleFrame(buttons, defer),
-        runDeferredGestures,
-        motion,
-      );
+      runFrameHooks(buttons, axisDeltas, resolveFrameInput, runDeferredGestures, motion);
       runSweep();
     }),
   );

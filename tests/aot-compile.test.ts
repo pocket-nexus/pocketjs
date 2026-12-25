@@ -10,7 +10,7 @@ import { analyzeAot } from "../microts/compiler/aot-build.ts";
 import { AOT_CARGO_ENV } from "../microts/compiler/cargo-target.ts";
 import { parsePocketProfile } from "../framework/src/profile.ts";
 import { decodePng, encodeImageEntry } from "../framework/compiler/pak.ts";
-import { IMG_FLAG_LINEAR, PSM } from "../contracts/spec/spec.ts";
+import { IMG_FLAG_LINEAR, TEX_FORMAT } from "../contracts/spec/spec.ts";
 import { encodePNG } from "../tools/png.ts";
 import { missingHostWasm } from "../tools/wasm.ts";
 const gba = POCKET_PROFILES["gba"];
@@ -117,13 +117,13 @@ import {label} from './App';
       writeFileSync(join(project, "app.tsx"), `import {Image, View} from '@pocketjs/framework/solid/components';\nexport default function App(){return <View class="w-full h-full"><Image class="w-8 h-8" src="logo.png"/></View>}`);
       png("logo.png", 32, 32, 0x40);
       png("logo@2x.png", 64, 64, 0xc0);
-      writeFileSync(join(project, "images.json"), JSON.stringify({ "logo.png": { psm: PSM.PSM_4444, linear: true } }));
+      writeFileSync(join(project, "images.json"), JSON.stringify({ "logo.png": { format: "rgba4", linear: true } }));
       const out = join(project, "out");
       const result = await compileAot({ plan: resolved.plan, projectRoot: project, outdir: out });
       expect(readFileSync(join(out, "include.rs"), "utf8")).toContain(`{ let id = ui.core_mut().upload_img_entry(include_bytes!("images/image-0.img")); assert!(id >= 0); ui.register_image("logo.png", id); }`);
       const entry = readFileSync(join(out, "images/image-0.img"));
-      expect([entry.readUInt16LE(0), entry.readUInt16LE(2), entry[4], entry[5], entry.length]).toEqual([64, 64, PSM.PSM_4444, IMG_FLAG_LINEAR, 8 + 64 * 64 * 2]);
-      expect(entry.equals(encodeImageEntry(decodePng(readFileSync(join(project, "logo@2x.png"))), PSM.PSM_4444, IMG_FLAG_LINEAR))).toBe(true);
+      expect([entry.readUInt16LE(0), entry.readUInt16LE(2), entry[4], entry[5], entry.length]).toEqual([64, 64, TEX_FORMAT.ABGR4444, IMG_FLAG_LINEAR, 8 + 64 * 64 * 2]);
+      expect(entry.equals(encodeImageEntry(decodePng(readFileSync(join(project, "logo@2x.png"))), TEX_FORMAT.ABGR4444, IMG_FLAG_LINEAR))).toBe(true);
       expect(result.dependencies).toContain(join(project, "logo@2x.png"));
       expect(result.dependencies).toContain(join(project, "images.json"));
       const dependencies = JSON.parse(readFileSync(result.dependencyManifest, "utf8"));
@@ -136,6 +136,11 @@ import {label} from './App';
       rmSync(join(project, "logo@2x.png"));
       png("logo.png", 100, 60, 0x40);
       await expect(compileAot({ plan: resolved.plan, projectRoot: project, outdir: out })).rejects.toThrow("pak image: dims must be pow2 <= 512, got 100x60");
+      png("logo.png", 32, 32, 0x40);
+      writeFileSync(join(project, "images.json"), JSON.stringify({ "logo.png": { psm: 2 } }));
+      await expect(compileAot({ plan: resolved.plan, projectRoot: project, outdir: out })).rejects.toThrow(/replaced by "format"/);
+      writeFileSync(join(project, "images.json"), JSON.stringify({ "logo.png": { format: "bogus" } }));
+      await expect(compileAot({ plan: resolved.plan, projectRoot: project, outdir: out })).rejects.toThrow(/unknown texture format/);
     } finally { rmSync(project, { recursive: true, force: true }); }
   }, 120_000);
 
@@ -200,7 +205,7 @@ import {label} from './App';
   test.each([
     { framework: "solid", entry: "main.tsx", view: "app.tsx", wobble: "app.tsx:7:17" },
     { framework: "vue-vapor", entry: "main.ts", view: "App.vue", wobble: "App.vue:9:11" },
-  ] as const)("the $framework guest build and compile --aot admit the same class literals under the app theme", async ({ framework, entry, view, wobble }) => {
+  ] as const)("the $framework guest build and compile --aot bake the class literals of the app theme", async ({ framework, entry, view, wobble }) => {
     const project = temporary();
     try {
       writeFileSync(join(project, "pocket.host.json"), JSON.stringify({
@@ -252,13 +257,15 @@ import { count } from "./App";
       expect(built.output).toContain("2 baked timeline(s)");
       const generated = await compile(...aot);
       expect(generated.status, generated.output).toBe(0);
-      // An animation no theme defines is unsupported in both builds, reported at its literal.
+      // An animation no theme defines is an admission error, reported at its literal. A guest build
+      // admits no AOT subset and builds. It names the literal in TSX; an SFC keeps no literal positions.
       writeFileSync(join(project, view), source(`\n    <View class="w-8 h-8 animate-wobble" />`));
-      for (const args of [guest, aot]) {
-        const rejected = await compile(...args);
-        expect(rejected.status).not.toBe(0);
-        expect(rejected.output).toContain(`${wobble}: error: Unsupported class literal "w-8 h-8 animate-wobble"`);
-      }
+      const reported = await compile(...guest);
+      expect(reported.status, reported.output).toBe(0);
+      if (framework === "solid") expect(reported.output).toContain("animate-wobble");
+      const rejected = await compile(...aot);
+      expect(rejected.status).not.toBe(0);
+      expect(rejected.output).toContain(`${wobble}: error: Unsupported class literal "w-8 h-8 animate-wobble"`);
     } finally { rmSync(project, { recursive: true, force: true }); }
   }, 120_000);
 
@@ -318,7 +325,7 @@ export default function App(){return <View class="w-full h-full layout-baked bg-
       expect(atlases(selected)).toEqual(atlases(plain));
       expect(atlases(plain).length).toBeGreaterThan(0);
       for (const file of atlases(plain)) expect(readFileSync(join(selected.outdir, file)).equals(readFileSync(join(plain.outdir, file)))).toBe(false);
-      const rects = (result: Awaited<ReturnType<typeof compile>>) => [...readFileSync(join(result.outdir, "app.rs"), "utf8").matchAll(/set_layout_static\(node, ([^)]*)\)/g)].map(match => match[1]);
+      const rects = (result: Awaited<ReturnType<typeof compile>>) => [...readFileSync(join(result.outdir, "app.rs"), "utf8").matchAll(/set_layout_static\(node\d+, ([^)]*)\)/g)].map(match => match[1]);
       expect(rects(plain).length).toBeGreaterThan(0);
       expect(rects(selected)).not.toEqual(rects(plain));
       // The face is an input of the build and a source of every atlas.
@@ -330,6 +337,37 @@ export default function App(){return <View class="w-full h-full layout-baked bg-
       expect(readFileSync(join(selected.outdir, "dependencies.d"), "utf8")).toContain(face);
       // A face the plan names must be a readable file, used slot or not.
       await expect(compile({ bold: "fonts/Absent-Bold.ttf" }, "absent")).rejects.toThrow(`app.fonts.bold names ${join(project, "fonts/Absent-Bold.ttf")}, which is not a readable file`);
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  }, 120_000);
+
+  test("app.fonts.slots: the classes, the atlases and the layout oracle use the application's slots", async () => {
+    const project = temporary();
+    try {
+      const profile = parsePocketProfile({ format: "pocket-host/2", id: "aot-font-slots", platform: "esp-idf", form: "takeover", cadences: [30],
+        display: { logicalViewports: [[240, 240]], presentations: ["native"], rasterDensity: 1, animation: "repaint" },
+        panel: { primary: [240, 240] }, capabilities: ["input.buttons", "text.glyphs.baked"] });
+      mkdirSync(join(project, "fonts"));
+      const face = join(project, "fonts/W95FA.otf");
+      writeFileSync(face, readFileSync(resolve(ROOT, "assets/fonts/W95FA.otf")));
+      const app = { id: "dev.test.aot-font-slots", title: "AOT font slots", version: "1.0.0", features: ["text.glyphs.baked"],
+        entry: "app.tsx", framework: "solid", aot: true, viewport: { logical: [240, 240], presentation: "native" },
+        fonts: { faces: { w95: "fonts/W95FA.otf" }, slots: [{ slot: 24, px: 64, face: "regular" }, { slot: 25, px: 30, face: "w95", lineHeight: 40 }] } } as const;
+      // Each line's box is the line height of the slot its classes select.
+      writeFileSync(join(project, "app.tsx"), `import {Text, View} from '@pocketjs/framework/solid/components';
+export default function App(){return <View class="w-full h-full layout-baked bg-slate-100"><View class="absolute left-[8] top-[8] flex-col"><Text class="text-[64px] text-slate-900">42</Text><Text class="text-[30px] font-w95 text-slate-900">12:34</Text></View></View>}`);
+      const resolved = resolveAppPlan(app, { target: profile.id }, profileRegistry(profile));
+      if (!resolved.ok) throw new Error(JSON.stringify(resolved.diagnostics));
+      const result = await compileAot({ plan: resolved.plan, projectRoot: project, outdir: join(project, "out") });
+      const atlas = (slot: number) => readFileSync(join(result.outdir, `font-${slot}.bin`));
+      // Header bytes 11 and 12: line height and slot (contracts/spec/spec.ts, FONT ATLAS).
+      expect(atlas(24)[12]).toBe(24);
+      expect([atlas(25)[11], atlas(25)[12]]).toEqual([40, 25]);
+      const manifest = JSON.parse(readFileSync(result.dependencyManifest, "utf8"));
+      expect(manifest.outputs.find((output: { file: string }) => output.file === "font-25.bin").sources).toContain(face);
+      // The oracle measures each line with its slot's atlas: root, column, the 64 px line, the 30 px line.
+      const heights = [...readFileSync(join(result.outdir, "app.rs"), "utf8").matchAll(/set_layout_static\(node\d+, ([^)]*)\)/g)]
+        .map(match => Number.parseFloat(match[1]!.split(",").at(-1)!));
+      expect(heights).toEqual([240, atlas(24)[11]! + 40, atlas(24)[11]!, 40]);
     } finally { rmSync(project, { recursive: true, force: true }); }
   }, 120_000);
 
@@ -376,4 +414,36 @@ fn in_place_loaders_read_the_included_bytes() {
       expect(run.exitCode, run.stdout.toString() + run.stderr.toString()).toBe(0);
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 300_000);
+
+  test("pocket compile typechecks and builds a Solid AOT application whose model is a sibling .d.ts", async () => {
+    const project = temporary();
+    try {
+      writeFileSync(join(project, "pocket.host.json"), JSON.stringify({
+        format: "pocket-host/2", id: "repro-esp32s3", platform: "esp-idf", form: "takeover", cadences: [30],
+        display: { logicalViewports: [[240, 240]], presentations: ["native"], rasterDensity: 1, animation: "repaint" },
+        panel: { primary: [240, 240] }, capabilities: ["input.buttons", "text.glyphs.baked"],
+      }));
+      writeFileSync(join(project, "pocket.host.config.ts"), `import { defineHostConfig } from "@pocketjs/framework/host-config";
+export default defineHostConfig({
+  host: "./pocket.host.json",
+  app: {
+    id: "dev.example.repro", title: "Repro", version: "0.1.0", entry: "main.tsx", output: "repro",
+    framework: "solid", viewport: { logical: [240, 240], presentation: "native" },
+    features: ["input.buttons", "text.glyphs.baked"], aot: true,
+  },
+});\n`);
+      writeFileSync(join(project, "main.tsx"), `import { mount } from "@pocketjs/framework/solid";\nimport App from "./app.tsx";\nmount(() => <App />);\n`);
+      writeFileSync(join(project, "app.d.ts"), `import type { Accessor, Setter } from "solid-js";\nimport type { i32 } from "@pocketjs/framework/solid/std";\nexport declare const count: Accessor<i32>;\nexport declare const setCount: Setter<i32>;\n`);
+      writeFileSync(join(project, "app.tsx"), `import { Text, View } from "@pocketjs/framework/solid/components";\nimport { count, setCount } from "./app";\nexport default function App() {\n  return <View class="w-full h-full p-4 bg-slate-100" focusable onPress={() => setCount(count() + 1)}><Text class="text-lg text-slate-900">Count {count()}</Text></View>;\n}\n`);
+      const run = (...flags: string[]) => Bun.spawnSync([process.execPath, resolve(ROOT, "tools/pocket.ts"), "compile", "--config", join(project, "pocket.host.config.ts"), ...flags], { cwd: project, stdout: "pipe", stderr: "pipe" });
+      const aot = run("--aot", "--out", "gen");
+      expect(aot.exitCode, aot.stdout.toString() + aot.stderr.toString()).toBe(0);
+      expect(existsSync(join(project, "gen/include.rs"))).toBe(true);
+      const manifest = JSON.parse(readFileSync(join(project, "gen/dependencies.json"), "utf8"));
+      expect(manifest.inputs.some((input: { path: string }) => input.path.endsWith("/app.d.ts"))).toBe(true);
+      const guest = run("--output", "out/app.pkb");
+      expect(guest.exitCode, guest.stdout.toString() + guest.stderr.toString()).toBe(0);
+      expect(existsSync(join(project, "out/app.pkb"))).toBe(true);
+    } finally { rmSync(project, { recursive: true, force: true }); }
+  }, 120_000);
 });

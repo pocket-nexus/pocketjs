@@ -75,6 +75,19 @@ function animatablePropId(prop: PropName): number {
   return propId;
 }
 
+interface SlotAnimation {
+  animate(slot: NodeSlot, prop: PropName, to: number | string, opts?: AnimateOptions): unknown;
+  jump(slot: NodeSlot, prop: PropName, value: number | string): void;
+}
+let slots: SlotAnimation | undefined;
+/** model-animation.ts owns node slots; it imports this module. */
+export function installSlotAnimation(value: SlotAnimation): void { slots = value; }
+const isSlot = (node: NodeMirror | number | NodeSlot): node is NodeSlot => typeof node === "function" && node.__pocketNodeRef;
+function slotAnimation(): SlotAnimation {
+  if (!slots) throw new Error("PocketJS: this framework animates nodes, not node slots");
+  return slots;
+}
+
 /**
  * Tween a node prop from its CURRENT value to `to`. Returns the animId
  * (cancelAnim). `to` for color props: packed u32 ABGR or '#rrggbb[aa]'.
@@ -87,7 +100,7 @@ export function animate(
   to: number | string,
   opts: AnimateOptions = {},
 ): number | PromiseLike<ModelAnimationResult> {
-  if (typeof node === "function" && node.__pocketNodeRef) throw new Error("NodeSlot animation requires the compiled model transform");
+  if (isSlot(node)) return slotAnimation().animate(node, prop, to, opts) as PromiseLike<ModelAnimationResult>;
   const propId = animatablePropId(prop);
   if (animationClass === "still") {
     getOps().setProp(nodeId(node as NodeMirror | number), propId, encodePropValue(prop, to));
@@ -144,7 +157,7 @@ export function cancelAnim(animId: number): void {
  * animate()/spring() glide from wherever the last jump left the value.
  */
 export function jump(node: NodeMirror | number | NodeSlot, prop: PropName, value: number | string): void {
-  if (typeof node === "function" && node.__pocketNodeRef) throw new Error("NodeSlot jump requires the compiled model transform");
+  if (isSlot(node)) { slotAnimation().jump(node, prop, value); return; }
   getOps().setProp(nodeId(node as NodeMirror | number), animatablePropId(prop), encodePropValue(prop, value));
 }
 

@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ESP_IDF_QUICKJS_NG_0_14_0 } from "../contracts/spec/quickjs-bytecode.ts";
+import { findQuickJsSource } from "../tools/quickjs-bytecode.ts";
 
 const root = new URL("..", import.meta.url).pathname;
 
@@ -22,6 +24,28 @@ function packArchive(cwd: string, destination: string): string {
 }
 
 describe("published npm artifacts", () => {
+
+  // Building the compiler needs an engine source and cc; the file check does not.
+  const engine = Bun.which("cc") ? findQuickJsSource(ESP_IDF_QUICKJS_NG_0_14_0) : undefined;
+  test("the extracted package builds the QuickJS bytecode compiler from its own source", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "pocketjs-npm-bytecode-"));
+    try {
+      const archive = packArchive(root, scratch);
+      const extract = Bun.spawnSync(["tar", "-xf", archive, "-C", scratch], { stdout: "pipe", stderr: "pipe" });
+      expect(extract.success, extract.stderr.toString()).toBe(true);
+      const directory = join(scratch, "package");
+      expect(existsSync(join(directory, "tools/quickjs-bytecode-compiler.c"))).toBe(true);
+      if (!engine) return;
+      const consumer = Bun.spawnSync([process.execPath, "-e", `
+import { compileQuickJsBytecode } from "./tools/quickjs-bytecode.ts";
+import { ESP_IDF_QUICKJS_NG_0_14_0 as abi } from "./contracts/spec/quickjs-bytecode.ts";
+const { bytecode } = compileQuickJsBytecode(abi, new TextEncoder().encode("globalThis.answer = 42;"), { buildDirectory: ${JSON.stringify(join(scratch, "build"))} });
+console.log(String(bytecode[0] === abi.descriptor.engine.bytecodeVersion));`],
+        { cwd: directory, env: { ...process.env, POCKETJS_QUICKJS_SOURCE: engine.directory }, stdout: "pipe", stderr: "pipe" });
+      expect(consumer.success, consumer.stderr.toString()).toBe(true);
+      expect(consumer.stdout.toString().trim()).toBe("true");
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  }, 60_000);
 
   test("extracted framework resolves profiles and generic recipes without Cargo sources", async () => {
     const scratch = mkdtempSync(join(tmpdir(), "pocketjs-npm-consumer-"));

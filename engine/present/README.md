@@ -1,12 +1,12 @@
 # pocket-present
 
-Forwarding crate for damage tracking, software composition, the presentation coordinator, and e-ink refresh scheduling.
+Forwarding crate for damage tracking, software composition, and the presentation coordinator.
 
 ## Install
 
 ```toml
 [dependencies]
-pocket-present = "0.17.0"
+pocket-present = "0.18.0"
 ```
 
 ## Example
@@ -33,7 +33,6 @@ between code that names the former path and code that names the new one.
 | `pocket_present::damage`, `transaction` and the root damage types | `pocket_render::damage` |
 | `pocket_present::incremental` | `pocket_raster::incremental` |
 | `pocket_present::coordinator`, `Coordinator`, `DisplayId`, `PresentError`, `RendererId` | `pocket_runtime::coordinator` |
-| `pocket_present::ink` | `pocket_drivers::ink` |
 
 This crate is published for one release after `pocket-render` and is then
 deprecated. New code depends on the crates in the right column.

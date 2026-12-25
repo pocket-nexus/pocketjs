@@ -277,7 +277,7 @@ static bool exact_scale(uint32_t source_extent, uint32_t destination_extent,
   return true;
 }
 
-int pocketjs_ppa_srm_psm5650_rgb565(
+static int srm_565_to_rgb565(
     pocketjs_ppa_handle_t handle, uint16_t *destination,
     size_t destination_pixels, uint32_t width, uint32_t height,
     const uint8_t *source, size_t source_len, uint32_t source_width,
@@ -285,7 +285,7 @@ int pocketjs_ppa_srm_psm5650_rgb565(
     uint32_t source_rect_width, uint32_t source_rect_height,
     uint32_t destination_x, uint32_t destination_y,
     uint32_t destination_rect_width, uint32_t destination_rect_height,
-    uint32_t quarter_turn, int mirror_x, int mirror_y) {
+    uint32_t quarter_turn, int mirror_x, int mirror_y, bool rgb_swap) {
   if (handle == NULL || handle->srm == NULL ||
       !surface_is_valid(destination, destination_pixels, width, height,
                         sizeof(*destination)) ||
@@ -354,7 +354,7 @@ int pocketjs_ppa_srm_psm5650_rgb565(
       .scale_y = scale_y,
       .mirror_x = mirror_x != 0,
       .mirror_y = mirror_y != 0,
-      .rgb_swap = true,
+      .rgb_swap = rgb_swap,
       .byte_swap = false,
       .alpha_update_mode = PPA_ALPHA_NO_CHANGE,
       .mode = PPA_TRANS_MODE_BLOCKING,
@@ -364,4 +364,38 @@ int pocketjs_ppa_srm_psm5650_rgb565(
     return decline_operation("SRM", result, &handle->srm_error_logged);
   }
   return POCKET_STATUS_OK;
+}
+
+int pocketjs_ppa_srm_bgr565_rgb565(
+    pocketjs_ppa_handle_t handle, uint16_t *destination,
+    size_t destination_pixels, uint32_t width, uint32_t height,
+    const uint8_t *source, size_t source_len, uint32_t source_width,
+    uint32_t source_height, uint32_t source_x, uint32_t source_y,
+    uint32_t source_rect_width, uint32_t source_rect_height,
+    uint32_t destination_x, uint32_t destination_y,
+    uint32_t destination_rect_width, uint32_t destination_rect_height,
+    uint32_t quarter_turn, int mirror_x, int mirror_y) {
+  return srm_565_to_rgb565(
+      handle, destination, destination_pixels, width, height, source,
+      source_len, source_width, source_height, source_x, source_y,
+      source_rect_width, source_rect_height, destination_x, destination_y,
+      destination_rect_width, destination_rect_height, quarter_turn, mirror_x,
+      mirror_y, true);
+}
+
+int pocketjs_ppa_srm_rgb565_rgb565(
+    pocketjs_ppa_handle_t handle, uint16_t *destination,
+    size_t destination_pixels, uint32_t width, uint32_t height,
+    const uint8_t *source, size_t source_len, uint32_t source_width,
+    uint32_t source_height, uint32_t source_x, uint32_t source_y,
+    uint32_t source_rect_width, uint32_t source_rect_height,
+    uint32_t destination_x, uint32_t destination_y,
+    uint32_t destination_rect_width, uint32_t destination_rect_height,
+    uint32_t quarter_turn, int mirror_x, int mirror_y) {
+  return srm_565_to_rgb565(
+      handle, destination, destination_pixels, width, height, source,
+      source_len, source_width, source_height, source_x, source_y,
+      source_rect_width, source_rect_height, destination_x, destination_y,
+      destination_rect_width, destination_rect_height, quarter_turn, mirror_x,
+      mirror_y, false);
 }

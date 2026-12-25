@@ -10,12 +10,16 @@ const X_URL = "https://x.com/pocket_js";
 const NEXUS_URL = "https://pocket.nexus";
 export const APPLETS_URL = "https://applets.pocket.nexus/";
 const MICROTS_URL = "https://microts.pocket.nexus/";
+// AX333, the UI framework agent-experience benchmark that runs on PocketJS.
+const AX333_URL = "https://ax333.pocketjs.dev/";
+/** pocket-nexus/pocket-workbench: boards on a 3D bench and a laptop that edits, builds and debugs their apps. */
+export const PLAYGROUND_URL = "https://workbench.pocketjs.dev/";
 // The canonical origin: PocketJS lives under the Pocket Nexus homepage.
 // pocketjs.dev serves the same build; its pages point here as canonical.
 export const SITE_URL = "https://pocketjs.pocket.nexus";
-export const SITE_TITLE = "PocketJS · Modern UI. Minimal footprint.";
+export const SITE_TITLE = "PocketJS · Bringing modern JavaScript UI everywhere.";
 export const SITE_DESC =
-  "PocketJS brings modern layout, text, animation, and input to resource-constrained hardware. Build with a compact native engine, then add adaptive components and themes with PocketUI.";
+  "PocketJS is an open-source native UI runtime that brings modern JavaScript frameworks to devices of all shapes, sizes, and capabilities.";
 export const OG_IMAGE_URL = `${SITE_URL}/og-image.png`;
 
 // Every icon a browser, a phone home screen or a Safari tab asks for. All of it
@@ -55,7 +59,7 @@ export const ICON_LINKS = [
 
 export interface PageOpts {
   title: string | null; // null uses the bare wordmark (homepage)
-  active: string; // "home" | "docs" | "playground" | "blog"
+  active: string; // "home" | "docs" | "blog"
   body: string;
   bodyClass?: string;
   head?: string;
@@ -92,10 +96,11 @@ export function siteHeader(active = ""): string {
     <a class="brand" href="/" aria-label="PocketJS home">${LOGO}<span>PocketJS</span></a>
     <nav class="links" aria-label="Main">
       ${link("/docs/overview/", "Docs", "docs")}
-      ${link("/#pocketui", "PocketUI", "pocketui", "wide")}
-      ${link(APPLETS_URL, "Applets", "applets")}
+      ${link("/#pocketui", "PocketUI", "pocketui", "wider")}
+      ${link(APPLETS_URL, "Applets", "applets", "wide")}
+      ${link(AX333_URL, "Bench", "ax333", "wide")}
       ${link("/blog/", "Blog", "blog")}
-      ${link("/changelog/", "Changelog", "changelog", "wide")}
+      ${link("/changelog/", "Changelog", "changelog", "wider")}
     </nav>
     <nav class="icons" aria-label="Elsewhere">
       <a class="soc" href="${X_URL}" target="_blank" rel="noreferrer" aria-label="PocketJS on X">${X_ICON}</a>
@@ -112,7 +117,7 @@ export function siteFooter(): string {
   <div class="wrap">
     <a class="brand" href="/">${LOGO}<span>PocketJS</span></a>
     <nav aria-label="Footer">
-      <a href="/docs/overview/">Docs</a><a href="${APPLETS_URL}">Applets</a><a href="/blog/">Blog</a><a href="/changelog/">Changelog</a><a href="/playground/">Playground</a><a href="${MICROTS_URL}">MicroTS</a>
+      <a href="/docs/overview/">Docs</a><a href="${APPLETS_URL}">Applets</a><a href="${AX333_URL}">Bench</a><a href="/blog/">Blog</a><a href="/changelog/">Changelog</a><a href="${PLAYGROUND_URL}">Playground</a><a href="${MICROTS_URL}">MicroTS</a>
       <a href="${GH}" target="_blank" rel="noreferrer">GitHub</a><a href="${X_URL}" target="_blank" rel="noreferrer">X</a><a href="${DISCORD}" target="_blank" rel="noreferrer">Discord</a>
     </nav>
     <span class="legal">© ${YEAR} PocketJS · MIT · a <a href="${NEXUS_URL}">Pocket Nexus</a> project</span>

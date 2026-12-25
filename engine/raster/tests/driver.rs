@@ -4,7 +4,7 @@ use pocket_drivers::{
     RenderResources, Renderer, Surface, Synchronization, Target, TargetOwnership, TexView,
 };
 use pocket_raster::{render_operation, render_surface, render_surface_regions, RasterRenderer};
-use pocket_spec::{draw_op, psm};
+use pocket_spec::{draw_op, tex_format};
 
 struct Resources {
     width: f32,
@@ -32,7 +32,7 @@ impl RenderResources for Resources {
             ],
             w: 2,
             h: 2,
-            psm: psm::PSM_8888,
+            format: tex_format::RGBA8,
             palette: None,
             linear: handle == 0,
         })
@@ -479,6 +479,86 @@ fn quad_words() -> [u32; 9] {
     ]
 }
 
+#[test]
+fn scaled_bgr565_matches_unaligned_sampling_in_a_clipped_rgb565_surface() {
+    #[repr(align(2))]
+    struct Aligned<const N: usize>([u8; N]);
+    static PIXELS: Aligned<8> = Aligned([0x1f, 0, 0xe0, 7, 0, 0xf8, 0xaa, 0x55]);
+    let resources = Views {
+        texture: Some(TexView {
+            pixels: &PIXELS.0,
+            w: 2,
+            h: 2,
+            format: tex_format::BGR565,
+            palette: None,
+            linear: false,
+        }),
+        font: None,
+    };
+    let mut quad = quad_words();
+    quad[3] = wh(8, 6);
+    let region = Rect::new(1, 1, 6, 4);
+    let draw = |pixels: &mut [u8]| {
+        let mut surface = Surface::new(pixels, region, 16, PixelFormat::Rgb565).unwrap();
+        render_surface(&resources, &quad, &mut surface, 1).unwrap();
+    };
+    let mut aligned = Aligned([0x79; 64]);
+    let mut unaligned = Aligned([0x79; 65]);
+    draw(&mut aligned.0);
+    draw(&mut unaligned.0[1..]);
+    assert_eq!(aligned.0, unaligned.0[1..]);
+    assert_eq!(&aligned.0[..2], &0xf800u16.to_le_bytes());
+    assert_eq!(&aligned.0[6..8], &0x07e0u16.to_le_bytes());
+    assert_eq!(&aligned.0[32..34], &0x001fu16.to_le_bytes());
+    assert_eq!(&aligned.0[12..16], &[0x79; 4]);
+}
+
+#[test]
+fn scaled_and_unscaled_rgb565_match_unaligned_sampling_in_clipped_surfaces() {
+    #[repr(align(2))]
+    struct Aligned<const N: usize>([u8; N]);
+    // LE RGB565: red (0xf800), green (0x07e0), blue (0x001f), mixed (0x55aa)
+    static PIXELS: Aligned<8> = Aligned([0, 0xf8, 0xe0, 7, 0x1f, 0, 0xaa, 0x55]);
+    let resources = Views {
+        texture: Some(TexView {
+            pixels: &PIXELS.0,
+            w: 2,
+            h: 2,
+            format: tex_format::RGB565,
+            palette: None,
+            linear: false,
+        }),
+        font: None,
+    };
+    let mut quad = quad_words();
+    quad[3] = wh(8, 6);
+    let region = Rect::new(1, 1, 6, 4);
+    let draw = |words: &[u32], region: Rect, stride: usize, pixels: &mut [u8]| {
+        let mut surface = Surface::new(pixels, region, stride, PixelFormat::Rgb565).unwrap();
+        render_surface(&resources, words, &mut surface, 1).unwrap();
+    };
+    let mut aligned = Aligned([0x79; 64]);
+    let mut unaligned = Aligned([0x79; 65]);
+    draw(&quad, region, 16, &mut aligned.0);
+    draw(&quad, region, 16, &mut unaligned.0[1..]);
+    assert_eq!(aligned.0, unaligned.0[1..]);
+    assert_eq!(&aligned.0[..2], &0xf800u16.to_le_bytes());
+    assert_eq!(&aligned.0[6..8], &0x07e0u16.to_le_bytes());
+    assert_eq!(&aligned.0[32..34], &0x001fu16.to_le_bytes());
+    assert_eq!(&aligned.0[12..16], &[0x79; 4]);
+
+    // 1:1 unscaled copy exercises the direct copy_from_slice fast path.
+    let mut unit_quad = quad_words();
+    unit_quad[3] = wh(2, 2);
+    let unit_region = Rect::new(0, 0, 2, 2);
+    let mut unit_aligned = Aligned([0u8; 8]);
+    let mut unit_unaligned = Aligned([0u8; 9]);
+    draw(&unit_quad, unit_region, 4, &mut unit_aligned.0);
+    draw(&unit_quad, unit_region, 4, &mut unit_unaligned.0[1..]);
+    assert_eq!(unit_aligned.0, PIXELS.0);
+    assert_eq!(unit_aligned.0, unit_unaligned.0[1..]);
+}
+
 fn assert_invalid_resource(resources: &impl RenderResources, words: &[u32]) {
     let mut pixels = [0; 8 * 6 * 4];
     let mut surface = Surface::new(
@@ -509,7 +589,7 @@ fn invalid_resource_views_return_errors_at_both_public_entrypoints() {
         pixels: &[255; 16],
         w: 2,
         h: 2,
-        psm: psm::PSM_8888,
+        format: tex_format::RGBA8,
         palette: None,
         linear: false,
     };
@@ -521,27 +601,32 @@ fn invalid_resource_views_return_errors_at_both_public_entrypoints() {
             ..texture
         },
         TexView {
-            psm: psm::PSM_5650,
+            format: tex_format::BGR565,
             pixels: &[255; 7],
             ..texture
         },
         TexView {
-            psm: psm::PSM_4444,
+            format: tex_format::RGB565,
             pixels: &[255; 7],
             ..texture
         },
         TexView {
-            psm: psm::PSM_T8,
+            format: tex_format::ABGR4444,
+            pixels: &[255; 7],
+            ..texture
+        },
+        TexView {
+            format: tex_format::INDEXED8,
             palette: None,
             ..texture
         },
         TexView {
-            psm: psm::PSM_T8,
+            format: tex_format::INDEXED8,
             palette: Some(&[255; 1023]),
             ..texture
         },
         TexView {
-            psm: psm::PSM_T8,
+            format: tex_format::INDEXED8,
             palette: Some(&[255; 1024]),
             pixels: &[255; 3],
             ..texture
@@ -677,7 +762,7 @@ fn each_operation_draws_from_the_same_resource_view_that_was_validated() {
                 pixels: if calls == 0 { &[255; 16] } else { &[] },
                 w: 2,
                 h: 2,
-                psm: psm::PSM_8888,
+                format: tex_format::RGBA8,
                 palette: None,
                 linear: false,
             })

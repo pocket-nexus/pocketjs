@@ -13,20 +13,17 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-export const FRAMEWORKS = ["solid", "vue-vapor", "octane"];
+export const FRAMEWORKS = ["solid"];
 export const TARGETS = ["psp", "vita", "web-app", "esp-idf"];
 
 // Runtime dependencies a standalone project declares next to the framework.
 // tests/cli.test.ts keeps these equal to the framework package.json.
 export const FRAMEWORK_DEPENDENCIES = {
   solid: { "solid-js": "1.9.14" },
-  "vue-vapor": { vue: "3.6.0-rc.1" },
-  octane: { octane: "0.1.26" },
 };
 
 export const CREATE_USAGE =
-  "usage: pocket create <kebab-case-name> [--target psp|vita|web-app|esp-idf] " +
-  "[--framework solid|vue-vapor|octane]";
+  "usage: pocket create <kebab-case-name> [--target psp|vita|web-app|esp-idf] [--framework solid]";
 
 export class CreateUsageError extends Error {}
 
@@ -49,7 +46,9 @@ export function parseCreateArgs(argv) {
     throw new CreateUsageError("the app name is a kebab-case identifier such as my-app");
   }
   if (!FRAMEWORKS.includes(options.framework)) {
-    throw new CreateUsageError(`--framework is one of ${FRAMEWORKS.join(", ")}`);
+    throw new CreateUsageError(
+      `--framework defaults to "solid" (only built-in scaffold); external frameworks (Vue Vapor, Octane, Svelte, React, Effect UI, Angular) target @pocketjs/framework/adapter`,
+    );
   }
   if (options.target !== undefined && !TARGETS.includes(options.target)) {
     throw new CreateUsageError(
@@ -100,56 +99,6 @@ ${SCREEN(title, STATIC_HINT)}
   );
 }
 `,
-  "vue-vapor": ({ title, buttons }) => buttons
-    ? `// ${title} — scaffolded by \`pocket create\`.
-import { ref } from "vue";
-import { Text, View } from "@pocketjs/framework/vue-vapor/components";
-import { onButtonPress } from "@pocketjs/framework/vue-vapor/lifecycle";
-import { BTN } from "@pocketjs/framework/vue-vapor/input";
-
-export default function App() {
-  const count = ref(0);
-  onButtonPress(BTN.CROSS, () => {
-    count.value++;
-  });
-  return () => (
-${SCREEN("{`Count: ${count.value}`}", COUNT_HINT)}
-  );
-}
-`
-    : `// ${title} — scaffolded by \`pocket create\`.
-import { Text, View } from "@pocketjs/framework/vue-vapor/components";
-
-export default function App() {
-  return () => (
-${SCREEN(title, STATIC_HINT)}
-  );
-}
-`,
-  octane: ({ title, buttons }) => buttons
-    ? `// ${title} — scaffolded by \`pocket create\`.
-import { useState } from "octane";
-import { Text, View } from "@pocketjs/framework/octane/components";
-import { useButtonPress } from "@pocketjs/framework/octane/lifecycle";
-import { BTN } from "@pocketjs/framework/octane/input";
-
-export default function App() {
-  const [count, setCount] = useState(0);
-  useButtonPress(BTN.CROSS, () => setCount(count + 1));
-  return (
-${SCREEN("{`Count: ${count}`}", COUNT_HINT)}
-  );
-}
-`
-    : `// ${title} — scaffolded by \`pocket create\`.
-import { Text, View } from "@pocketjs/framework/octane/components";
-
-export default function App() {
-  return (
-${SCREEN(title, STATIC_HINT)}
-  );
-}
-`,
 };
 
 const MAIN = {
@@ -158,23 +107,6 @@ import App from "./app.tsx";
 import { mount } from "@pocketjs/framework/solid";
 
 mount(() => <App />);
-`,
-  "vue-vapor": (title) => `// @title PocketJS: ${title}
-import App from "./app.tsx";
-import { mount } from "@pocketjs/framework/vue-vapor";
-
-mount(App);
-`,
-  octane: (title) => `// @title PocketJS: ${title}
-import App from "./app.tsx";
-// The generic root resolves to the framework app.framework names at build
-// time; its mount accepts a JSX component. The /octane subpath types mount
-// for compiled universal components, which app sources are not yet.
-import { mount } from "@pocketjs/framework";
-
-// Pass the component itself: in Octane, JSX inside a call-argument arrow
-// (mount(() => <App />)) is a compile error.
-mount(App);
 `,
 };
 
@@ -221,9 +153,9 @@ function defaultProfile(name) {
   };
 }
 
-/** The commands that check and compile a scaffolded application. The host
- *  config names the one host; `config` is its path when the commands run
- *  outside the application's directory. */
+/** The commands that check, compile and preview a scaffolded application.
+ *  The host config names the one host; `config` is its path when the
+ *  commands run outside the application's directory. */
 export function pocketCommands({ name, config }) {
   const input = config ? ` --config ${config}` : "";
   const compile = `pocket compile${input} --output dist/${name}.pkb`;
@@ -231,6 +163,7 @@ export function pocketCommands({ name, config }) {
     check: `pocket check${input}`,
     compile,
     build: compile,
+    dev: `pocket dev${input}`,
   };
 }
 
@@ -279,6 +212,10 @@ bun install
 bun run check
 bun run compile
 \`\`\`
+
+**\`bun run dev\` runs the application in the browser** at the host's viewport,
+and compiles and restarts it when a file it was compiled from changes
+(\`pocket dev\`).
 `;
   if (target === "esp-idf") {
     const cmakeName = name.replace(/-/g, "_");

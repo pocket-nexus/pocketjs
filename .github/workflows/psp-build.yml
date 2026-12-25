@@ -35,7 +35,7 @@ on:
       - "tools/pocket.ts"
       - "tools/cli/**"
       - "programs/psp/**"
-      - "devices/psp/**"
+      - "gfx/psp/**"
       - "engine/core/**"
       - "engine/spec/**"
       - "engine/drivers/**"

@@ -1,7 +1,7 @@
 // Types for tests importing tools/cli/create.mjs; not part of the published
 // tarball (tools/cli/package.json "files").
 
-export type CreateFramework = "solid" | "vue-vapor" | "octane";
+export type CreateFramework = "solid";
 export type CreateTarget = "psp" | "vita" | "web-app" | "esp-idf";
 
 export const FRAMEWORKS: readonly CreateFramework[];
@@ -23,6 +23,7 @@ export interface PocketCommands {
   readonly check: string;
   readonly compile: string;
   readonly build: string;
+  readonly dev: string;
 }
 
 export function pocketCommands(input: {

@@ -37,14 +37,21 @@ bun tools/packaging/esp-idf/native.ts --target esp32c6
 ```
 
 The P4 command uses the pinned RISC-V compiler. S3 requires the supplied Xtensa
-compiler. The output is `libpocket_idf_runtime.a` under
-`platforms/esp-idf/pocket_runtime/lib/<target>/`, beside its receipt.
-The archive contains the runtime, software rasterizer and PPA factory. PPA's
+compiler. Each command writes `libpocket_idf_runtime.a` and its receipt to
+`platforms/esp-idf/pocket_runtime/lib/<target>/`, and a second archive to
+`fast-raster/` in that directory.
+Both contain the runtime, software rasterizer and PPA factory. PPA's
 IDF hardware callbacks belong to `pocket_render_esp_ppa`.
 
-`POCKETJS_RUST_FROM_SOURCE=ON` enables source builds during IDF configuration.
+**`POCKETJS_FAST_RASTER=ON` links the second archive.** Its software rasterizer
+has the kernels of `POCKET_RASTER_FAST`, which the firmware selects with
+`pocket_runtime_config.raster_quality`; see
+[Native contract](/docs/native-contract/).
+
+`POCKETJS_RUST_FROM_SOURCE=ON` enables source builds during IDF configuration;
+`POCKETJS_FAST_RASTER` applies to them as well.
 With source builds disabled, `POCKET_RUNTIME_ARCHIVE` selects a prepared
-archive. The receipt identifies compiler, target, source inputs and archive
+archive. The receipt identifies compiler, target, features, source inputs and archive
 hash; release staging checks those fields.
 
 For the generic archive without the PPA factory, `pocket sdk export` obtains
@@ -452,15 +459,18 @@ ESP32-S3 boards.
 ## M5Stack firmware
 
 [pocket-nexus/m5stack-firmware](https://github.com/pocket-nexus/m5stack-firmware)
-is the reference firmware for M5Stack boards. **Each application is one set of
-Solid TSX views and TypeScript models that builds in JS mode (a bundle in the
-QuickJS guest) and in AOT mode (MicroTS-generated Rust, no JavaScript
-engine).** Kconfig selects the mode: `CONFIG_M5_POCKET_APP_MODE_JS` or
-`CONFIG_M5_POCKET_APP_MODE_AOT`.
+is the reference firmware for M5Stack boards; it builds on the board targets
+of [`@pocketjs/targets`](https://github.com/pocket-nexus/pocket-targets).
+**Each application is one set of Solid TSX views and TypeScript models that
+builds in JS mode (a bundle in the QuickJS guest) and in AOT mode
+(MicroTS-generated Rust, no JavaScript engine).** The board target's
+`compose({ mode })` selects the mode and writes `CONFIG_POCKET_APP_MODE_JS` or
+`CONFIG_POCKET_APP_MODE_AOT` into the generated `sdkconfig.defaults`.
 
 | Board | SoC | Display | Application | Modes |
 | --- | --- | --- | --- | --- |
 | Tab5 | ESP32-P4, 32 MB PSRAM | 720×1280 MIPI-DSI, touch | Factory demo recreation | JS, AOT |
+| CoreP4X (C157) | ESP32-P4, 32 MB PSRAM | 480×480 MIPI-DSI, touch | Factory demo recreation | JS, AOT |
 | StopWatch (C152) | ESP32-S3, 8 MB PSRAM | 466×466 round AMOLED, touch | Factory demo recreation | JS, AOT |
 | StickS3 (K150) | ESP32-S3, 8 MB PSRAM | 135×240 IPS | Seven sensor, key and audio demos | JS, AOT |
 | AtomS3, AtomS3R | ESP32-S3, no PSRAM used | 128×128 IPS | Factory demo recreation | AOT |
@@ -468,15 +478,16 @@ engine).** Kconfig selects the mode: `CONFIG_M5_POCKET_APP_MODE_JS` or
 **The AtomS3 builds AOT mode only: with 512 KB of SRAM and no PSRAM, it runs
 out of internal RAM while the QuickJS guest boots.**
 
-The repository's layers map onto this page:
+The layers map onto this page:
 
 | Path | Responsibility |
 | --- | --- |
-| `platforms/esp-idf/m5_bsp_<board>` | Power, buses, panel, touch, keys, sensors and audio; returns ESP-IDF handles and does not depend on PocketJS |
-| `platforms/esp-idf/m5_pocket_app` | Display and input drivers over those handles, the frame task, and a device bridge that carries named values and string requests between `main` and the application's `device.ts` |
-| `programs/<board>/main` | Board bring-up, sensor publishing and request handling |
-| `programs/<board>/aot` | The AOT library crate described in [Native AOT applications](#native-aot-applications) |
-| `third_party/pocketjs` | PocketJS as a git submodule; the firmware builds the runtime archive from its sources |
+| `@pocketjs/targets`: `targets/<board>/bsp/m5_bsp_<board>` | Power, buses, panel, touch, keys, sensors and audio; returns ESP-IDF handles and does not depend on PocketJS |
+| `@pocketjs/targets`: `kits/esp-idf/components/pocket_app` | Display and input drivers over those handles, the frame task, and a device bridge that carries named values and string requests between native code and the application's `device.ts` |
+| `@pocketjs/targets`: `targets/<board>/host/main.c`, `targets/<board>/modules/` | Board bring-up; the optional peripheral modules publish sensor values and handle requests |
+| `@pocketjs/targets`: `kits/esp-idf/rust/pocket_app_aot` | The AOT host crate; `pocket build` generates the library crate described in [Native AOT applications](#native-aot-applications) around it |
+| m5stack-firmware: `apps/<app>` | Views, models, `device.ts`, the app's own native modules and the `pocket.host.config.ts` that composes a board target |
+| m5stack-firmware: `third_party/pocketjs` | PocketJS as a git submodule and the workspace's `@pocketjs/framework`; the firmware builds the runtime archive from its sources |
 
 Each [release](https://github.com/pocket-nexus/m5stack-firmware/releases)
 ships one merged flash image per board and mode, written at offset `0x0` with

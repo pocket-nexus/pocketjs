@@ -8,7 +8,7 @@ test("PICA allocation failures clean up; exact mip uploads publish every level",
   try {
     const binary = join(output, "texture");
     const result = Bun.spawnSync([process.env.CC || "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-      "-I", resolve("tests/fixtures/pica-kernel"), "-I", resolve("devices/3ds/pocket-3ds-pica/include"),
+      "-I", resolve("tests/fixtures/pica-kernel"), "-I", resolve("gfx/3ds/pocket-3ds-pica/include"),
       resolve("tests/fixtures/pica-kernel/texture.c"), "-o", binary]);
     expect(result.success, `exit=${result.exitCode} signal=${result.signalCode} ${result.stderr}`).toBe(true);
     const run = Bun.spawnSync([binary]);

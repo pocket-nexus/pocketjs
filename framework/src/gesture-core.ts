@@ -55,7 +55,7 @@
 
 import { simulationHz, virtualFrame } from "./clock.ts";
 import type { SurfaceId } from "./display.ts";
-import { resolveTouchHit } from "./input.ts";
+import { isInputHidden, isWithin, resolveTouchHit } from "./input.ts";
 import type { NodeMirror } from "./renderer.ts";
 import { __allTouches, __cancelledTouches } from "./touch.ts";
 
@@ -281,15 +281,6 @@ const pinchScratch = {
   fdspan: 0,
 };
 
-function withinSubtree(node: NodeMirror, ancestor: NodeMirror): boolean {
-  let n: NodeMirror | null = node;
-  while (n) {
-    if (n === ancestor) return true;
-    n = n.parent;
-  }
-  return false;
-}
-
 /** Region match for a down at (x, y). `hit` memoizes the down's resolution:
  *  the host FACT when delivered (`fact` — TouchContact.hit), else one cold
  *  bounds/ink query. undefined = not yet resolved, null = resolved-miss. */
@@ -308,11 +299,12 @@ function regionMatches(
   if (!region) return true;
   const target = region.node?.();
   if (target) {
+    if (isInputHidden(target)) return false;
     if (hitBox.hit === undefined) {
       hitBox.hit = resolveTouchHit(x, y, hitBox.fact, hitBox.surface);
     }
     const hit = hitBox.hit;
-    if (hit) return withinSubtree(hit, target);
+    if (hit) return isWithin(hit, target);
     // Miss (bare screen on a fact host, or no hit channel at all): the rect
     // decides, when provided. A hit OUTSIDE the subtree already returned
     // above — occluders win.
@@ -707,6 +699,24 @@ export function __runGestures(): void {
 function cancelContactsFor(rec: Recognizer): void {
   for (const t of tracks) {
     if (t.used && rec.flags[t.slot] & OBSERVING) fireCancel(rec, t);
+  }
+}
+
+/** A hidden subtree loses its node-bound contacts. Opening a primary modal
+ * also retires contacts on the nodes it covers. Whole-screen recognizers
+ * remain governed by pushTouchBlock. */
+export function cancelGestureRegions(subtree: NodeMirror, reason: "hidden" | "modal" = "hidden"): void {
+  if (!liveCount) return;
+  for (const t of tracks) {
+    if (!t.used) continue;
+    for (const rec of t.owners) {
+      if (!(rec.flags[t.slot] & OBSERVING)) continue;
+      const owner = rec.opts.region?.node?.();
+      if (!owner) continue;
+      if (reason === "modal" && (t.surface !== "primary" || rec.opts.allowWhenBlocked)) continue;
+      const inside = isWithin(owner, subtree);
+      if (reason === "hidden" ? inside : !inside) fireCancel(rec, t);
+    }
   }
 }
 

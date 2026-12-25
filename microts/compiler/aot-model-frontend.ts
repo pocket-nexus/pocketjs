@@ -88,6 +88,9 @@ export function analyzeModel(entry: string, options: AnalyzeModelOptions = {}): 
   const bindings = new Map<ts.Symbol, Binding>(), imports = new Map<ts.Symbol, Imported>(), aliases = new Map<string, ts.TypeNode>();
   const declarations = new Map<ModelModule, readonly ts.Statement[]>(), moduleByFile = new Map<string, ModelModule>(), constantActive = new Set<number>();
   const joinTypes = new Map<string, string>();
+  /** Literals lowered from explicitly typed constants keep their declared type at each use. */
+  const typedLiterals = new WeakSet<ModelExpr>();
+  const flexibleLiteral = (e: ModelExpr): e is Extract<ModelExpr, { kind: "literal" }> => e.kind === "literal" && !typedLiterals.has(e);
   /** Host accessor names of exported state fields, with the file that declares each. */
   const hostNames = new Map<string, string>();
   let nextId = 1, current!: ModelModule, currentFunction: ModelFunction | undefined, callbackReturnType: AotType | undefined, effectDepth = 0, generated = 0;
@@ -112,10 +115,10 @@ export function analyzeModel(entry: string, options: AnalyzeModelOptions = {}): 
     if (!expected || expected.kind === "void" || sameType(value.type, expected)) return value;
     if (expected.kind === "string" && value.type.kind === "string") return { ...value, type: expected };
     if (expected.kind === "array" && value.type.kind === "array" && sameType(expected.element, value.type.element)) return { ...value, type: expected };
-    if (value.kind === "literal" && typeof value.value === "number" && expected.kind === "number") return { ...value, type: modelNumberType(value.rawNumber ?? String(value.value), expected, loc(node)) };
+    if (flexibleLiteral(value) && typeof value.value === "number" && expected.kind === "number") return { ...value, type: modelNumberType(value.rawNumber ?? String(value.value), expected, loc(node)) };
     if (expected.kind === "option" && value.type.kind !== "option") return value.kind === "undefined" ? { ...value, type:expected } : make(node,{kind:"cast",value:check(value,expected.value,node)},expected);
     if (expected.kind === "named" && value.type.kind === "named" && value.kind === "struct") return { ...value, type: expected, name: expected.name };
-    if (expected.kind === "named" && value.kind === "literal") {
+    if (expected.kind === "named" && flexibleLiteral(value)) {
       const definition = result.types.find(type => type.name === expected.name);
       if (definition?.kind === "enum" && definition.variants.includes(String(value.value))) return { ...value, type: expected };
       if (definition?.kind === "newtype") {
@@ -232,7 +235,9 @@ export function analyzeModel(entry: string, options: AnalyzeModelOptions = {}): 
     if (b.value) return b.value;
     if (constantActive.has(b.id)) error(b.node, `constant cycle at ${b.name}`);
     constantActive.add(b.id); const before = current; current = b.module;
-    b.value = isolated(b.declaration!.initializer!, type(b.declaration!.type, b.name)); b.type = b.value.type;
+    const declared = type(b.declaration!.type, b.name);
+    b.value = isolated(b.declaration!.initializer!, declared); b.type = b.value.type;
+    if (declared && b.value.kind === "literal") typedLiterals.add(b.value);
     if (!constantExpression(b.value)) error(b.declaration!.initializer!, "module constants and seeds require literals, constants, or object and array literals of literals");
     current = before; constantActive.delete(b.id); return b.value;
   }
@@ -284,7 +289,13 @@ export function analyzeModel(entry: string, options: AnalyzeModelOptions = {}): 
     return copy(value) as ModelExpr;
   }
   function read(b: Binding, node: ts.Node): ModelExpr {
-    if (b.kind === "constant") { const value = loadConstant(b); return staticConstant(value) ? make(node, { kind: "constant", id: b.id, value }, value.type) : { ...instantiate(value), loc: loc(node) }; }
+    if (b.kind === "constant") {
+      const value = loadConstant(b);
+      if (staticConstant(value)) return make(node, { kind: "constant", id: b.id, value }, value.type);
+      const inlined = { ...instantiate(value), loc: loc(node) };
+      if ((b.declaration?.type || typedLiterals.has(value)) && inlined.kind === "literal") typedLiterals.add(inlined);
+      return inlined;
+    }
     if (b.kind === "function" || b.kind === "setter") error(node, "function values may not escape; call the function or use an admitted inline callback");
     if (b.kind === "ref") return make(node, { kind: "literal", value: b.name }, STRING);
     const value=make(node, { kind: b.kind, id: b.id }, b.type);
@@ -384,8 +395,8 @@ export function analyzeModel(entry: string, options: AnalyzeModelOptions = {}): 
     }
     if (ts.isConditionalExpression(node)) {
       const condition = expr(node.condition, BOOL, into);
-      let consequent = isolated(node.whenTrue, expected), alternate = isolated(node.whenFalse, expected ?? (consequent.kind==="literal"?undefined:consequent.type));
-      if(!expected&&consequent.kind==="literal"&&(numeric(alternate.type)||color(alternate.type)||declaration(alternate.type)?.kind==="enum"))consequent=check(consequent,alternate.type,node.whenTrue);
+      let consequent = isolated(node.whenTrue, expected), alternate = isolated(node.whenFalse, expected ?? (flexibleLiteral(consequent)?undefined:consequent.type));
+      if(!expected&&flexibleLiteral(consequent)&&(numeric(alternate.type)||color(alternate.type)||declaration(alternate.type)?.kind==="enum"))consequent=check(consequent,alternate.type,node.whenTrue);
       alternate=check(alternate,consequent.type,node.whenFalse);
       return make(node, { kind: "conditional", condition, consequent, alternate }, consequent.type);
     }
@@ -393,10 +404,11 @@ export function analyzeModel(entry: string, options: AnalyzeModelOptions = {}): 
       const operator = node.operatorToken.getText();
       if (!["+", "-", "*", "/", "%", "<", "<=", ">", ">=", "===", "!==", "&&", "||", "??", "&", "|", "^", "<<", ">>", ">>>"].includes(operator)) error(node.operatorToken, `operator ${operator} is outside the model subset`);
       const comparison = ["<", "<=", ">", ">=", "===", "!=="].includes(operator), logic = ["&&", "||"].includes(operator);
-      let left = expr(node.left, logic ? BOOL : !comparison && operator !== "/" && operator !== "??" && expected && numeric(expected) ? expected : undefined, into);
+      const leftExpected = !comparison && operator !== "/" && operator !== "??" && expected && numeric(expected) ? expected : undefined;
+      let left = expr(node.left, logic ? BOOL : leftExpected, into);
       left = temp(left, into);
-      const literalLeft = left.kind === "literal" && (typeof left.value === "number" || typeof left.value === "string");
-      const right = ["&&", "||", "??"].includes(operator) ? isolated(node.right, logic ? BOOL : left.type.kind === "option" ? left.type.value : undefined) : expr(node.right, literalLeft && !(expected&&!comparison&&numeric(expected)) || comparison && left.kind === "undefined" || operator === "+" && (left.type.kind === "string" || ts.isStringLiteral(node.right) || ts.isTemplateExpression(node.right)) ? undefined : left.type, into);
+      const literalLeft = flexibleLiteral(left) && (typeof left.value === "number" || typeof left.value === "string");
+      const right = ["&&", "||", "??"].includes(operator) ? isolated(node.right, logic ? BOOL : left.type.kind === "option" ? left.type.value : undefined) : expr(node.right, literalLeft && !leftExpected || comparison && left.kind === "undefined" || operator === "+" && (left.type.kind === "string" || ts.isStringLiteral(node.right) || ts.isTemplateExpression(node.right)) ? undefined : left.type, into);
       if (literalLeft && (numeric(right.type) && typeof (left as Extract<ModelExpr,{kind:"literal"}>).value === "number" || comparison && (declaration(right.type)?.kind === "enum" || color(right.type)))) left = check(left,right.type,node.left);
       const presence = left.type.kind === "option" && right.kind === "undefined" || left.kind === "undefined" && right.type.kind === "option";
       if ((color(left.type)||color(right.type))&&!["===","!==","??"].includes(operator)) error(node,"Color arithmetic and ordered comparisons are outside the subset");

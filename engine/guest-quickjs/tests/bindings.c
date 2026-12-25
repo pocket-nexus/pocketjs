@@ -110,12 +110,12 @@ static void canonical(void) {
   assert(pocket_guest_quickjs_vtable()->initialize(guest,&runtime,&env)==0);
   assert_generation(guest,&runtime);
   eval(guest,&runtime,"function check(x){if(!x)throw new Error('assertion')}check(ui.__host==='test'&&ui.__tickHz===60&&ui.__viewport.w===480);check(!('__textures' in ui)&&!('svcOpen' in ui)&&!('physicsCreate' in ui));check(ui.takeAnimationCompletions()==='[]');check(ui.wrapText('',0,1).length===0);let caught=false;try{ui.createNode()}catch(e){caught=e instanceof TypeError}check(caught)");
-  eval(guest,&runtime,"ui.uploadTexture(new Uint8Array([0,0,0,0,10,20,30,255]).subarray(4),{valueOf(){check(ui.createNode(0)===17);return 1}},1,3)");
+  eval(guest,&runtime,"ui.uploadTexture(new Uint8Array([0,0,0,0,10,20,30,255]).subarray(4),{valueOf(){check(ui.createNode(0)===17);return 1}},1,0)");
   assert(runtime.last_op==9&&runtime.length==4&&memcmp(runtime.bytes,"\x0a\x14\x1e\xff",4)==0);
   eval(guest,&runtime,"ui.loadStyles(new ArrayBuffer(0));ui.loadStyles(new Uint8Array(new ArrayBuffer(0)));let bad=false;try{ui.loadStyles({})}catch(e){bad=e instanceof TypeError}check(bad);ui.createNode(0)");assert(runtime.last_op==1);
   eval(guest,&runtime,"ui.setText(17,{toString(){ui.createNode(0);return 'ok'}})");assert(runtime.last_op==7&&runtime.length==2&&memcmp(runtime.bytes,"ok",2)==0);
   eval(guest,&runtime,"ui.setText(17,'\\ud800')");assert(runtime.length>0&&runtime.bytes[0]==0xef);
-  eval(guest,&runtime,"let b=new ArrayBuffer(4),v=new Uint8Array(b);let rejected=false;try{ui.uploadTexture(v,{valueOf(){b.transfer();return 1}},1,3)}catch(e){rejected=true}check(rejected)");
+  eval(guest,&runtime,"let b=new ArrayBuffer(4),v=new Uint8Array(b);let rejected=false;try{ui.uploadTexture(v,{valueOf(){b.transfer();return 1}},1,0)}catch(e){rejected=true}check(rejected)");
   eval(guest,&runtime,"globalThis.frame=(...args)=>{check(args.length===11&&args[2][0]===0x40040000&&args[6][0].axis===1&&args[6][0].delta===-5&&args[7].timestamp===100&&Array.isArray(args[8])&&args[8].length===0);globalThis.pointer=args[9];globalThis.positions=args[10];Promise.resolve().then(()=>globalThis.drained=true)}");
   const uint32_t touches[]={0x40040000};const int32_t hits[]={0};const uint8_t surfaces[]={1};pocket_axis_delta delta={0};delta.struct_size=sizeof delta;delta.axis=1;delta.delta=-5;pocket_motion_state motion={0};motion.struct_size=sizeof motion;motion.timestamp=100;
   pocket_guest_frame frame={0};frame.struct_size=sizeof frame;frame.touches=touches;frame.hits=hits;frame.touch_surfaces=surfaces;frame.touch_count=1;frame.axis_deltas=&delta;frame.axis_delta_count=1;frame.motion=&motion;
@@ -138,7 +138,7 @@ static void canonical(void) {
 static void idf(void) {
   pocket_runtime runtime={0};pocket_guest_quickjs *guest=pocket_guest_quickjs_create(POCKET_QJS_IDF);pocket_guest_environment env=environment();env.assets_present=1;
   assert(pocket_guest_quickjs_vtable()->initialize(guest,&runtime,&env)==0);
-  eval(guest,&runtime,"function check(x){if(!x)throw new Error('assertion')}check(Object.getPrototypeOf(ui.__textures)===null&&Object.keys(ui.__sprites).length===0);check(ui.createNode()===17&&ui.measureText()===0&&ui.wrapText('x').length===0);check(Object.values(ui).filter(v=>typeof v==='function').length===25);let caught=false;try{ui.uploadTexture(new ArrayBuffer(4),1,1,3)}catch(e){caught=e instanceof TypeError}check(caught)");
+  eval(guest,&runtime,"function check(x){if(!x)throw new Error('assertion')}check(Object.getPrototypeOf(ui.__textures)===null&&Object.keys(ui.__sprites).length===0);check(ui.createNode()===17&&ui.measureText()===0&&ui.wrapText('x').length===0);check(Object.values(ui).filter(v=>typeof v==='function').length===25);let caught=false;try{ui.uploadTexture(new ArrayBuffer(4),1,1,0)}catch(e){caught=e instanceof TypeError}check(caught)");
   eval(guest,&runtime,"ui.loadStyles(new Uint8Array(0));let bad=false;try{ui.loadStyles(new Int8Array(0))}catch(e){bad=e instanceof TypeError}check(bad);ui.createNode(0)");
   eval(guest,&runtime,"ui.setSprite(1,2,-1,-2,-3)");assert(runtime.integers[2]==UINT32_MAX&&runtime.integers[3]==UINT32_MAX-1);
   pocket_guest_quickjs_destroy(guest);

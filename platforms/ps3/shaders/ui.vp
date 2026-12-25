@@ -1,0 +1,10 @@
+!!VP2.0
+# PlayStation 3 RSX 2D UI vertex program.
+# v[0] = (x, y) logical pixels (auto-padded by RSX to (x, y, 0, 1)).
+# c[0] = (2/logical_w, 2/logical_h, 1, 1)
+# c[1] = (-1, -1, 0, 0) for upper-left RSX viewport origin.
+MUL R0, v[0], c[0];
+ADD o[HPOS], R0, c[1];
+MOV o[COL0], v[3];
+MOV o[TEX0], v[8];
+END

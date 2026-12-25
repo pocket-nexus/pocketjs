@@ -6,11 +6,11 @@
 // tests can import the public entry without a Solid transform step.
 
 import type { JSX as SolidJSX } from "solid-js";
-import { createRenderEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { $PROXY, createRenderEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { ResourceBoundary } from "./resource-boundary.ts";
 import { pending, type ResourceState } from "./resource-state.ts";
 import type { PreparedText, TextResource } from "./fonts.ts";
-import { createElement, spread } from "./renderer.ts";
+import { createElement, insert, setProp, spread } from "./renderer.ts";
 import type { NodeMirror } from "./renderer.ts";
 import type { PropName } from "../../contracts/spec/spec.ts";
 
@@ -76,9 +76,35 @@ export interface SpriteProps {
   ref?: RefProp;
 }
 
+/** `spread` for an object whose keys are fixed. It creates a computation for
+ *  children, for a `ref` and for getters, and for none of these that the
+ *  element does not have. The compiler writes a static prop as a plain value. */
+function spreadProps(el: NodeMirror, props: Record<string, unknown>): void {
+  if ("children" in props) insert(el, () => props.children as SolidJSX.Element);
+  if ("ref" in props) createRenderEffect(() => callRef(props.ref as RefProp, el));
+  let dynamic: string[] | undefined;
+  for (const name in props) {
+    if (name === "children" || name === "ref") continue;
+    const own = Object.getOwnPropertyDescriptor(props, name);
+    if (!own || own.get) (dynamic ??= []).push(name);
+    else if (props[name] !== undefined) setProp(el, name, props[name]);
+  }
+  if (!dynamic) return;
+  const names = dynamic, previous: unknown[] = [];
+  createRenderEffect(() => {
+    for (let i = 0; i < names.length; i++) {
+      const value = props[names[i]!];
+      if (value === previous[i]) continue;
+      setProp(el, names[i]!, value, previous[i]);
+      previous[i] = value;
+    }
+  });
+}
+
 function primitive(tag: "view" | "text" | "image", props: Record<string, unknown>): SolidJSX.Element {
   const el = createElement(tag);
-  spread(el, props, false);
+  if ($PROXY in props) spread(el, props, false);
+  else spreadProps(el, props);
   callRef(props.nodeRef as RefProp, el);
   return el as unknown as SolidJSX.Element;
 }

@@ -16,7 +16,7 @@ import { HOST_WASM, missingHostWasm } from "../../../tools/wasm.ts";
 const KIT = join(SITE, "kit");
 
 // The node-builtin shims site/build.ts uses to bundle @babel/core for the browser.
-const SHIMS = join(ROOT, "site/playground/babel-shims/");
+const SHIMS = join(ROOT, "site/microts/kit/babel-shims/");
 const SHIM_MAP: Record<string, string> = { assert: "assert.js", "node:assert": "assert.js", path: "path.js", "node:path": "path.js" };
 const SHIM_EMPTY = new Set(
   ["fs", "fs/promises", "os", "module", "url", "util", "zlib", "stream", "tty", "crypto", "v8", "process"].flatMap((m) => [m, `node:${m}`]),

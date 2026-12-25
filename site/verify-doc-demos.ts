@@ -1,9 +1,8 @@
 // Browser regression for the live docs demos (`:::demo <app>`).
 // Run after site:build. By default this owns an isolated local server; set
-// POCKETJS_PLAYGROUND_URL only when intentionally verifying an existing one.
+// POCKETJS_SITE_URL only when intentionally verifying an existing one.
 //
-// The Playground verifier injects PSP button bits. A docs demo takes POINTER
-// input instead, so this one dispatches a scripted pointer drag onto the
+// A docs demo takes POINTER input, so this dispatches a scripted pointer drag onto the
 // visible canvas and checks that the contacts reached the guest: packed
 // contacts counted on the wire, a non-zero bounds hit fact resolved through
 // the AppInstance realm, and a framebuffer that moved because of them.
@@ -115,7 +114,7 @@ async function serverReady() {
 }
 
 async function ensureServer() {
-  const configured = process.env.POCKETJS_PLAYGROUND_URL;
+  const configured = process.env.POCKETJS_SITE_URL;
   if (configured) {
     BASE_URL = configured.replace(/\/$/, "");
     if (!(await serverReady())) throw new Error(`${BASE_URL} does not serve /pg/embed.js`);
@@ -150,8 +149,7 @@ async function ensureServer() {
 //
 // Frames are then stepped by hand. Headless Chrome commits no compositor
 // frames, so requestAnimationFrame never fires there and the ambient loop
-// cannot advance the app; site/verify-playground.ts drives the Playground the
-// same way. What is checked instead is that the observer DID start the loop.
+// cannot advance the app. What is checked instead is that the observer DID start the loop.
 //
 // The drag point is searched rather than assumed: a docs demo is any app, and
 // only the app knows where its content sits. An attempt that leaves the

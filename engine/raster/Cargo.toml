@@ -13,6 +13,17 @@ repository.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+# RasterQuality::Fast and the kernels that draw it. Without the feature the
+# variant does not exist and the binary holds the exact kernels only.
+fast = []
+# Requires a little-endian ARMv7-A target with NEON enabled at build time.
+armv7a-neon = []
+
 [dependencies]
 pocket-spec = { workspace = true, default-features = true }
 pocket-drivers = { workspace = true, default-features = true }

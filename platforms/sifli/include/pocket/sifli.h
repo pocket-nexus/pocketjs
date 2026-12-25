@@ -12,7 +12,7 @@ extern "C" {
 
 /* ---- Hooks (hooks/hooks.c) ------------------------------------------------
  * The pocket_host_* allocator serves the Rust archive and the QuickJS guest
- * from one rt_memheap of POCKETJS_HEAP_KB in cached PSRAM. Call once before
+ * from one heap of POCKETJS_HEAP_KB in cached PSRAM. Call once before
  * creating a runtime. */
 int32_t pocket_sifli_heap_init(void);
 typedef struct {
@@ -28,7 +28,7 @@ typedef struct {
 const pocket_package_source_v1 *pocket_sifli_package_vtable(void);
 
 /* ---- EPIC and VG Lite executor (epic/) --------------------------------------
- * One instance owns the EPIC engine and, on SF32LB58 with
+ * One instance owns the EPIC engine, the EZIP decoder and, on SF32LB58 with
  * POCKETJS_EPIC_VGLITE, VG Lite. `framebuffers` are the RGB565
  * targets displays hand out: device handle N names framebuffers[N - 1].
  * They are `width` x `height` pixels, 64-byte aligned, in memory EPIC and
@@ -45,10 +45,20 @@ typedef struct pocket_sifli_epic pocket_sifli_epic;
 int32_t pocket_sifli_epic_create(const pocket_sifli_epic_config *config,
                                  pocket_sifli_epic **out);
 const pocket_epic_ops *pocket_sifli_epic_ops(pocket_sifli_epic *epic);
+/* Call `call` on the EPIC thread when the commands submitted so far have
+ * completed; `status` is POCKET_STATUS_FAILED when the engine dropped drawings.
+ * Submit from the thread that drives the executor. Commands submitted later
+ * run before, during or after the call: it must not program the engines, and
+ * whoever hands out a target that the call frees has to wait for the call.
+ * Needs POCKETJS_EPIC_QUEUE. */
+int32_t pocket_sifli_epic_after(pocket_sifli_epic *epic,
+                                void (*call)(void *argument, int32_t status), void *argument);
 typedef struct {
   size_t struct_size;
-  /* DWT cycles spent programming the engines and waiting for them. */
+  /* DWT cycles the submitting thread spent preparing drawings and waiting for
+   * the engines. */
   uint64_t submit_cycles, wait_cycles;
+  /* Drawings started, which may be none or several per command. */
   uint32_t transactions, rejected, engine_switches, vglite_commands;
   uint32_t textures;
 } pocket_sifli_epic_profile;
@@ -76,6 +86,13 @@ typedef struct {
   uint32_t width, height;     /* the LCD's physical size */
   uint8_t brightness;         /* percent */
   uint32_t wait_timeout_ms;
+  /* The panel shows a copy in its own memory, so a framebuffer is free once
+   * its transfer completes. Otherwise the panel scans the last one sent. */
+  bool panel_memory;
+  /* With POCKETJS_EPIC_QUEUE: the executor that renders the framebuffers. A
+   * transfer then starts behind the frame's rendering, without the runtime
+   * waiting for either. Destroy the display first. */
+  pocket_sifli_epic *epic;
 } pocket_sifli_display_config;
 typedef struct pocket_sifli_display pocket_sifli_display;
 pocket_sifli_display *pocket_sifli_display_create(const pocket_sifli_display_config *config);
@@ -83,6 +100,9 @@ const pocket_display_output_v1 *pocket_sifli_display_vtable(void);
 /* After external writes to a framebuffer, while no runtime call is active:
  * pending presents finish and the next frame repaints everything. */
 void pocket_sifli_display_invalidate(pocket_sifli_display *display);
+/* After pocket_runtime_complete_presentation, wait for the LCD transfer and
+ * borrow the most recent framebuffer until the next acquire. */
+const uint16_t *pocket_sifli_display_readback(pocket_sifli_display *display, uint64_t *transfers);
 /* Waits for the pending present and closes the LCD device. The panel may
  * keep scanning the last framebuffer: it outlives the display. */
 void pocket_sifli_display_destroy(pocket_sifli_display *display);
@@ -127,14 +147,20 @@ void pocket_sifli_touch_destroy(pocket_sifli_touch *touch);
 
 /* ---- Guest (guest/guest.c) --------------------------------------------------
  * The generated QuickJS guest with a heap and stack limit and thread-safe
- * cancellation. */
+ * cancellation. `engine_abi` names the program's QuickJS build: 32 bytes from
+ * contracts/generated/pocket_quickjs_abi.h that outlive the guest, or NULL to
+ * evaluate source. Bytecode sections written for that build then run without
+ * parsing. */
 typedef struct {
   size_t struct_size;
   size_t heap_limit, stack_limit;
+  const uint8_t *engine_abi;
 } pocket_sifli_guest_config;
 typedef struct pocket_sifli_guest pocket_sifli_guest;
 pocket_sifli_guest *pocket_sifli_guest_create(const pocket_sifli_guest_config *config);
 const pocket_guest_v1 *pocket_sifli_guest_vtable(void);
+/* Borrow the context to install program-specific bindings before boot. */
+struct JSContext *pocket_sifli_guest_context(pocket_sifli_guest *guest);
 const char *pocket_sifli_guest_error(const pocket_sifli_guest *guest);
 void pocket_sifli_guest_interrupt(pocket_sifli_guest *guest);
 /* Only after pocket_runtime_destroy released the registered guest. */

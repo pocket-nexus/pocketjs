@@ -26,7 +26,9 @@ relaunch, `q` quit. [`pocket devtools`](/docs/cli/#host-development-commands)
 runs the same script.
 
 Browser-host debugging needs nothing extra — any demo loaded from the dev
-server connects to the panel on load.
+server connects to the panel on load. Under [`pocket dev`](/docs/cli/#dev) the
+preview's status-bar button docks the panel beside the application, and the
+panel follows the application across restarts.
 
 The PS Vita wired development loop is in
 [pocket-nexus/pocket-devkit](https://github.com/pocket-nexus/pocket-devkit).
@@ -56,11 +58,14 @@ byte-identical with and without them).
 
 ## Time travel
 
-Every bundle runs a flight recorder: two 36 000-entry
-`Uint16Array` rings, one for the button mask and one for the packed analog
-position, so **144 KB buys 36 000 frames — 10 minutes at 60 Hz**. The touch
-track is a third ring allocated on the first frame that carries contacts, so
-touch-free sessions never pay for it. Because the runtime is deterministic,
+Every bundle runs a flight recorder. The button mask goes into a 36 000-entry
+`Uint16Array` ring, so **72 KB buys 36 000 frames — 10 minutes at 60 Hz**. The
+packed analog position has a second ring of the same size, **allocated on the
+first frame whose stick is off center**: a host without a stick does not hold it.
+The touch track is a third ring allocated on the first frame that carries
+contacts, so touch-free sessions never pay for it. **In a build without a DevTools
+connection, the first motion estimate limits the tape to the newest 600
+frames**, because each estimate is a heap object. Because the runtime is deterministic,
 that tape **is** the session.
 
 In the panel: **⏸ pause** freezes the entire world in the core — every

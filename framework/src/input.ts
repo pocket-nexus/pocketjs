@@ -35,7 +35,7 @@
 //     press of the classic model are suppressed; onButtonPress hooks are
 //     untouched (they run in frame.ts before this module).
 
-import { BTN, IMG_FLAG_RLE, PSM, SCREEN_H, SCREEN_W } from "../../contracts/spec/spec.ts";
+import { BTN, IMG_FLAG_RLE, SCREEN_H, SCREEN_W, TEX_FORMAT } from "../../contracts/spec/spec.ts";
 import { ticksPerFrame, TICKS_PER_SECOND } from "./clock.ts";
 import { analogX, analogY } from "./frame.ts";
 import { getHost, getOps, hostViewport, type HostOps } from "./host.ts";
@@ -48,7 +48,13 @@ let focused: NodeMirror | null = null;
 let pressedNode: NodeMirror | null = null;
 let prevButtons = 0;
 let deferredPressCapture: DeferredPress | undefined;
-const focusScopeStack: NodeMirror[] = [];
+interface GestureCancellation {
+  cancelActivation(): void;
+  cancelWithin(subtree: NodeMirror): void;
+}
+let gestures: GestureCancellation | undefined;
+const hideListeners = new Map<NodeMirror, () => void>();
+const focusScopeStack: { node: NodeMirror; restore: NodeMirror | null }[] = [];
 const focusGridStack: FocusGridRegistration[] = [];
 const focusControllerStack: FocusControllerRegistration[] = [];
 
@@ -64,6 +70,8 @@ export function setInputRoot(r: NodeMirror | null): void {
   focused = null;
   pressedNode = null;
   prevButtons = 0;
+  gestures = undefined;
+  hideListeners.clear();
   focusScopeStack.length = 0;
   focusGridStack.length = 0;
   focusControllerStack.length = 0;
@@ -106,10 +114,50 @@ export function registerFocusable(node: NodeMirror, on: boolean): void {
   }
 }
 
+/** Installed along with the default tap recognizer for both surfaces. */
+export function setGestureCancellation(handlers: GestureCancellation | undefined): void {
+  gestures = handlers;
+}
+
+/** An input session can own a separate Portal outside its field's subtree. */
+export function onInputHidden(node: NodeMirror, close: () => void): () => void {
+  if (isInputHidden(node)) close();
+  else hideListeners.set(node, close);
+  return () => { hideListeners.delete(node); };
+}
+
+export function isInputHidden(node: NodeMirror): boolean {
+  for (let n: NodeMirror | null = node; n; n = n.parent) {
+    if (n.displayNone) return true;
+  }
+  return false;
+}
+
+function cancelSubtreeInput(node: NodeMirror): void {
+  gestures?.cancelWithin(node);
+  if (pressedNode && isWithin(pressedNode, node)) {
+    gestures?.cancelActivation();
+    setPressedNode(null);
+  }
+  if (cursor?.pressTarget && isWithin(cursor.pressTarget, node)) cursor.pressTarget = null;
+  if (hideListeners.size) {
+    for (const [owner, close] of hideListeners) if (isWithin(owner, node)) close();
+  }
+}
+
+export function setDisplayNone(node: NodeMirror, value: boolean): void {
+  if (!!node.displayNone === value) return;
+  node.displayNone = value;
+  if (!value) return;
+  cancelSubtreeInput(node);
+  if (focused && isWithin(focused, node)) focusNode(null);
+}
+
 // ---- focus ------------------------------------------------------------------
 
 /** Programmatic focus (also used internally). null clears. */
 export function focusNode(node: NodeMirror | null): void {
+  if (node && isInputHidden(node)) return;
   if (pressedNode && pressedNode !== node) setPressedNode(null);
   focused = node;
   getOps().setFocus(node ? node.id : 0);
@@ -128,12 +176,20 @@ export function getFocused(): NodeMirror | null {
   return focused;
 }
 
+function activeScope(): NodeMirror | null {
+  for (let i = focusScopeStack.length - 1; i >= 0; i--) {
+    const { node } = focusScopeStack[i];
+    if (!isInputHidden(node)) return node;
+  }
+  return null;
+}
+
 function activeFocusRoot(): NodeMirror | null {
-  return focusScopeStack.length > 0 ? focusScopeStack[focusScopeStack.length - 1] : root;
+  return activeScope() ?? root;
 }
 
 function collectFocusables(node: NodeMirror, out: NodeMirror[]): void {
-  if (!node) return;
+  if (!node || node.displayNone) return;
   if (node.focusable) out.push(node);
   if (!Array.isArray(node.children)) return;
   for (let i = 0; i < node.children.length; i++) {
@@ -144,7 +200,7 @@ function collectFocusables(node: NodeMirror, out: NodeMirror[]): void {
 function focusables(): NodeMirror[] {
   const out: NodeMirror[] = [];
   const r = activeFocusRoot();
-  if (r) collectFocusables(r, out);
+  if (r && !isInputHidden(r)) collectFocusables(r, out);
   return out;
 }
 
@@ -301,12 +357,13 @@ function firePress(defer?: DeferredPress): void {
 }
 
 function firePressFrom(start: NodeMirror | null, defer: DeferredPress | undefined = deferredPressCapture): void {
+  if (!start) return;
   let n: NodeMirror | null = start;
   while (n) {
     if (n.onPress) {
       if (defer) {
         const node = n, callback = n.onPress;
-        defer(node, () => callback.call(node));
+        defer(node, () => { if (canActivate(start)) callback.call(node); });
       }
       else n.onPress();
       return;
@@ -326,13 +383,14 @@ export function setActiveNode(node: NodeMirror | null): void {
  *  handler) — the touch-tap equivalent of the CIRCLE press, so taps, d-pad,
  *  and cursor clicks all land in the same handler. */
 export function pressNode(node: NodeMirror): void {
+  if (!canActivate(node)) return;
   focusNode(node);
   firePressFrom(node);
 }
 
 // ---- removal repair [R] ------------------------------------------------------
 
-function isWithin(node: NodeMirror, ancestor: NodeMirror): boolean {
+export function isWithin(node: NodeMirror, ancestor: NodeMirror): boolean {
   if (!node || !ancestor) return false;
   let n: NodeMirror | null = node;
   while (n) {
@@ -342,13 +400,18 @@ function isWithin(node: NodeMirror, ancestor: NodeMirror): boolean {
   return false;
 }
 
+function canActivate(node: NodeMirror): boolean {
+  const scope = activeScope();
+  return !isInputHidden(node) && (!scope || isWithin(node, scope));
+}
+
 export interface FocusScopeOptions {
   autoFocus?: boolean;
   restoreFocus?: boolean;
 }
 
 function firstFocusable(node: NodeMirror): NodeMirror | null {
-  if (!node) return null;
+  if (!node || node.displayNone) return null;
   if (node.focusable) return node;
   if (!Array.isArray(node.children)) return null;
   for (let i = 0; i < node.children.length; i++) {
@@ -358,11 +421,17 @@ function firstFocusable(node: NodeMirror): NodeMirror | null {
   return null;
 }
 
+function scopeChanged(): void {
+  gestures?.cancelActivation();
+  if (cursor) cursor.pressTarget = null;
+  __notifyTreeMutation();
+}
+
 /** Temporarily restrict d-pad traversal and CIRCLE press to a subtree. */
 export function pushFocusScope(node: NodeMirror, opts: FocusScopeOptions = {}): () => void {
-  const previous = focused;
-  focusScopeStack.push(node);
-  __notifyTreeMutation(); // hover resolution depends on the active scope
+  const scope = { node, restore: opts.restoreFocus === false ? null : focused };
+  focusScopeStack.push(scope);
+  scopeChanged();
   if (opts.autoFocus !== false && (!focused || !isWithin(focused, node))) {
     focusNode(firstFocusable(node));
   }
@@ -371,12 +440,21 @@ export function pushFocusScope(node: NodeMirror, opts: FocusScopeOptions = {}): 
   return () => {
     if (disposed) return;
     disposed = true;
-    const i = focusScopeStack.lastIndexOf(node);
-    if (i >= 0) focusScopeStack.splice(i, 1);
-    __notifyTreeMutation();
+    const i = focusScopeStack.indexOf(scope);
+    if (i < 0) return;
+    focusScopeStack.splice(i, 1);
+    const previous = scope.restore;
+    const above = focusScopeStack[i];
+    if (above) {
+      // An owning modal can close before the keyboard's portal is torn
+      // down. Pass its restore target on without stealing the top scope.
+      if (previous && (!above.restore || isWithin(above.restore, node))) above.restore = previous;
+      return;
+    }
+    scopeChanged();
 
     const active = activeFocusRoot();
-    if (opts.restoreFocus !== false && previous && (!active || isWithin(previous, active))) {
+    if (previous && previous.focusable && !isInputHidden(previous) && (!active || isWithin(previous, active))) {
       focusNode(previous);
       return;
     }
@@ -411,6 +489,7 @@ export function pushFocusGrid(node: NodeMirror, opts: FocusGridOptions): () => v
  * sibling subtree → nearest focusable ancestor → none.
  */
 export function notifyDetached(node: NodeMirror): void {
+  cancelSubtreeInput(node);
   if (!focused || !isWithin(focused, node)) return;
   const parent = node.parent;
   if (parent) {
@@ -637,7 +716,7 @@ function cursorInitSprite(c: CursorState, ops: HostOps): void {
     }
   }
   if (tex < 0) {
-    tex = ops.uploadTexture(defaultArrowRGBA(), 16, 16, PSM.PSM_8888);
+    tex = ops.uploadTexture(defaultArrowRGBA(), 16, 16, TEX_FORMAT.RGBA8);
   }
   c.tex = tex;
   ops.setCursor!(tex, sprite.hotspot[0], sprite.hotspot[1], sprite.size[0], sprite.size[1]);
@@ -687,9 +766,9 @@ export function setAuxiliaryHitRoot(r: NodeMirror | null): void {
  *  restricts (modal backgrounds stay inert while a Modal's FocusScope is
  *  up); with no scope pushed, overlay focusables resolve like any other. */
 function cursorTarget(hit: NodeMirror | null): NodeMirror | null {
-  const scope =
-    focusScopeStack.length > 0 ? focusScopeStack[focusScopeStack.length - 1] : null;
-  let n = hit;
+  if (!hit || isInputHidden(hit)) return null;
+  const scope = activeScope();
+  let n: NodeMirror | null = hit;
   while (n) {
     if (n.focusable && (!scope || isWithin(n, scope))) return n;
     n = n.parent;
@@ -859,7 +938,7 @@ export function handleFrame(buttons: number, defer?: DeferredPress): void {
   if (pressed & BTN.RIGHT) moveFocus("right");
   if (pressed & BTN.UP) moveFocus("up");
   if (pressed & BTN.LEFT) moveFocus("left");
-  if (pressed & BTN.CIRCLE) {
+  if ((pressed & BTN.CIRCLE) && focused && canActivate(focused)) {
     setPressedNode(focused);
     firePress(defer);
   }

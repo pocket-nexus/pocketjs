@@ -29,10 +29,10 @@ export function collectReleaseInputs(base: string, sourceRoot: string, version: 
   if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error("release inputs require an exact source revision");
   base = resolve(base);
   const sdks: Record<string, string> = {}, runtimes: Record<string, string> = {};
-  for (const { triple } of SDK_MATRIX) {
-    const path = join(base, "sdks", "pocket-sdk-" + triple);
+  for (const { id } of SDK_MATRIX) {
+    const path = join(base, "sdks", "pocket-sdk-" + id);
     directory(path);
-    sdks[triple] = path;
+    sdks[id] = path;
   }
   for (const { profile } of RUNTIME_MATRIX) {
     const build = join(base, "runtimes", "pocket-runtime-" + profile);

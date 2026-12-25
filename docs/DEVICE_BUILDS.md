@@ -1,12 +1,11 @@
 # Device native builds
 
-**`pocket compile` produces an application bundle (`.pkb`); `pocket build` consumes that bundle or builds a reusable native runtime.** Phone, music-player, reader and console programs share the main repository. Each program selects its drivers and host contract.
+**`pocket compile` produces an application bundle (`.pkb`); `pocket build` consumes that bundle or builds a reusable native runtime.** Phone, music-player and console programs share the main repository. Each program selects its drivers and host contract.
 
 The native recipes live in `tools/build/programs/`. Their host configs live in `programs/<id>/pocket.host.config.ts`; native entry points and shell source live under `programs/`.
 
 | Program | Host contract | Native artifact | Application input |
 |---|---|---|---|
-| `pocketbook` | `pocketbook` | ARM Linux executable, payload directory and `.app` launcher | `--bundle` |
 | `nokia-e7` | `symbian-e7-dev` | `<output>.sis` | `--bundle` |
 | `ios-simulator` | `ios-dev` | `PocketJSHost.app` and `PocketApple.xcframework` | `--bundle` |
 | `ipodtouch6` | `ipodtouch-dev` | `PocketJSiPod.app` | `--bundle` |

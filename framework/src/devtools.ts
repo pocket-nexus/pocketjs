@@ -17,7 +17,7 @@ import type { TextEventRecord } from "./text-input.ts";
 import type { PointerRecord } from "./pointer.ts";
 import { ANALOG_CENTER } from "../../contracts/spec/spec.ts";
 import type { HostOps } from "./host.ts";
-import { rootMirror, setTreeMutationHook, type NodeMirror } from "./native-tree.ts";
+import { rootMirror, setTreeMutationHook, tagName, type NodeMirror } from "./native-tree.ts";
 import { getAuxiliarySurfaceRoots, hasAuxiliarySurface } from "./display.ts";
 
 export interface DevtoolsTransport {
@@ -71,6 +71,9 @@ export interface Tape {
 
 /** Flight-recorder capacity: 10 min at 60 fps ≈ 72 KB of u16 masks. */
 const TAPE_CAP = 36000;
+/** Frames kept once a motion estimate arrives and no debugger is attached:
+ *  each estimate is a heap object, and a microcontroller guest has 2 MB. */
+const MOTION_TAPE_CAP = 600;
 const TOUCH_CHUNK_BITS = 7;
 const TOUCH_CHUNK_SIZE = 1 << TOUCH_CHUNK_BITS;
 interface TouchPage {
@@ -155,7 +158,8 @@ interface DevtoolsState {
   frame: number; // frames actually executed (== core frame counter)
   // tape ring (masks + packed analog + touch share indices/start/len)
   tape: Uint16Array;
-  tapeAnalog: Uint16Array;
+  /** Allocated at the first frame whose stick is off center, like the right stick's. */
+  tapeAnalog: Uint16Array | null;
   tapeRightAnalog: Uint16Array | null;
   /** Packed pages cover 128 frames and grow their word stride with contact
    *  count. A page is released when its last recorded frame expires. */
@@ -198,7 +202,7 @@ const state: DevtoolsState = {
   app: undefined,
   frame: 0,
   tape: new Uint16Array(TAPE_CAP),
-  tapeAnalog: new Uint16Array(TAPE_CAP),
+  tapeAnalog: null,
   tapeRightAnalog: null,
   tapeTouch: null,
   tapeTouchSurfaces: null,
@@ -248,6 +252,7 @@ export function initDevtools(ops: HostOps): void {
   state.tapeLen = 0;
   state.tapeFirstFrame = 0;
   state.tapeTouch = null;
+  state.tapeAnalog = null;
   state.tapeRightAnalog = null;
   state.tapeTouchSurfaces = null;
   state.tapeAxes = null;
@@ -433,7 +438,8 @@ function recordMask(
 ): void {
   const axes = axisDeltas?.length ? axisDeltas.map(value => ({ ...value })) : null;
   if (axes && !state.tapeAxes) state.tapeAxes = new Array<AxisDelta[] | null>(TAPE_CAP).fill(null);
-  if (motion && !state.tapeMotion) state.tapeMotion = new Array<MotionState | null>(TAPE_CAP).fill(null);
+  if (motion && !state.tapeMotion) state.tapeMotion = new Array<MotionState | null>(state.transport ? TAPE_CAP : MOTION_TAPE_CAP).fill(null);
+  if (analog !== ANALOG_CENTER && !state.tapeAnalog) state.tapeAnalog = new Uint16Array(TAPE_CAP).fill(ANALOG_CENTER);
   const right = rightAnalog ?? ANALOG_CENTER;
   if (right !== ANALOG_CENTER && !state.tapeRightAnalog) state.tapeRightAnalog = new Uint16Array(TAPE_CAP).fill(ANALOG_CENTER);
   // writeTouch copies the words into pages before a host can reuse its buffer.
@@ -448,27 +454,30 @@ function recordMask(
       if (surfaces[word] === 1) { state.tapeTouchSurfaces = createTouchRing(true); break; }
     }
   }
-  if (state.tapeLen < TAPE_CAP) {
-    const at = (state.tapeStart + state.tapeLen) % TAPE_CAP;
-    state.tape[at] = mask;
-    state.tapeAnalog[at] = analog;
-    if (state.tapeRightAnalog) state.tapeRightAnalog[at] = right;
-    if (state.tapeTouch) writeTouch(state.tapeTouch, at, contacts, contactCount);
-    if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, at, surfaces, contactCount);
-    if (state.tapeAxes) state.tapeAxes[at] = axes;
-    if (state.tapeMotion) state.tapeMotion[at] = motion ?? null;
-    state.tapeLen++;
-  } else {
-    state.tape[state.tapeStart] = mask;
-    state.tapeAnalog[state.tapeStart] = analog;
-    if (state.tapeRightAnalog) state.tapeRightAnalog[state.tapeStart] = right;
-    if (state.tapeTouch) writeTouch(state.tapeTouch, state.tapeStart, contacts, contactCount);
-    if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, state.tapeStart, surfaces, contactCount);
-    if (state.tapeAxes) state.tapeAxes[state.tapeStart] = axes;
-    if (state.tapeMotion) state.tapeMotion[state.tapeStart] = motion ?? null;
-    state.tapeStart = (state.tapeStart + 1) % TAPE_CAP;
-    state.tapeFirstFrame++;
+  const motionCap = state.tapeMotion?.length ?? 0;
+  const limit = motionCap || TAPE_CAP;
+  if (state.tapeLen >= limit) {
+    const drop = state.tapeLen - limit + 1;
+    // Frees what the frames that leave the tape hold.
+    for (let frame = 0; frame < drop; frame++) {
+      const gone = (state.tapeStart + frame) % TAPE_CAP;
+      if (state.tapeTouch) writeTouch(state.tapeTouch, gone, null, 0);
+      if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, gone, null, 0);
+      if (state.tapeAxes) state.tapeAxes[gone] = null;
+    }
+    state.tapeStart = (state.tapeStart + drop) % TAPE_CAP;
+    state.tapeFirstFrame += drop;
+    state.tapeLen -= drop;
   }
+  const at = (state.tapeStart + state.tapeLen) % TAPE_CAP;
+  state.tape[at] = mask;
+  if (state.tapeAnalog) state.tapeAnalog[at] = analog;
+  if (state.tapeRightAnalog) state.tapeRightAnalog[at] = right;
+  if (state.tapeTouch) writeTouch(state.tapeTouch, at, contacts, contactCount);
+  if (state.tapeTouchSurfaces) writeTouch(state.tapeTouchSurfaces, at, surfaces, contactCount);
+  if (state.tapeAxes) state.tapeAxes[at] = axes;
+  if (state.tapeMotion) state.tapeMotion[(state.tapeFirstFrame + state.tapeLen) % motionCap] = motion ?? null;
+  state.tapeLen++;
 }
 
 function rlePairs(ring: Uint16Array): [number, number][] {
@@ -492,9 +501,11 @@ function exportTape(): Tape {
   };
   // An all-center session omits the analog track entirely, keeping tapes from
   // stickless hosts (and every pre-analog golden) byte-identical.
-  const analog = rlePairs(state.tapeAnalog);
-  if (analog.length > 1 || (analog.length === 1 && analog[0][0] !== ANALOG_CENTER)) {
-    tape.analog = analog;
+  if (state.tapeAnalog) {
+    const analog = rlePairs(state.tapeAnalog);
+    if (analog.length > 1 || (analog.length === 1 && analog[0][0] !== ANALOG_CENTER)) {
+      tape.analog = analog;
+    }
   }
   if (state.tapeRightAnalog) {
     const right = rlePairs(state.tapeRightAnalog);
@@ -535,7 +546,7 @@ function exportTape(): Tape {
   if (state.tapeMotion) {
     const motion: [number, MotionState][] = [];
     for (let i = 0; i < state.tapeLen; i++) {
-      const estimate = state.tapeMotion[(state.tapeStart + i) % TAPE_CAP];
+      const estimate = state.tapeMotion[(state.tapeFirstFrame + i) % state.tapeMotion.length];
       if (estimate) motion.push([i, __copyMotionState(estimate)]);
     }
     if (motion.length) { tape.v = 5; tape.motion = motion; }
@@ -868,14 +879,13 @@ function forEachTreeChild(node: NodeMirror, visit: (child: NodeMirror) => void):
 }
 
 function serializeNode(node: NodeMirror): TreeNodeJson {
-  const out: TreeNodeJson = { i: node.id, t: node.domTag ?? String(node.type) };
+  const out: TreeNodeJson = { i: node.id, t: node === rootMirror ? "root" : node.text === undefined ? tagName(node) : "#text" };
   if (node.debugName) out.n = node.debugName;
-  const cls = node.domAttrs?.class;
-  if (typeof cls === "string" && cls) out.c = cls;
+  if (node.class) out.c = node.class;
   if (node.text) out.x = node.text.length > 80 ? node.text.slice(0, 79) + "…" : node.text;
   const kids: TreeNodeJson[] = [];
   forEachTreeChild(node, (child) => {
-    if (child.domNodeType === 8) return; // comment anchors: invisible noise
+    if (child.anchor) return; // invisible noise
     kids.push(serializeNode(child));
   });
   if (kids.length) out.k = kids;

@@ -2,6 +2,7 @@
 function(pocketjs_link_native component_dir crate archive override)
     set(POCKETJS_RUST_FROM_SOURCE OFF CACHE BOOL "Build native archives with the developer's Rust toolchain")
     set(${override} "" CACHE FILEPATH "Override this component's native archive")
+    set(POCKETJS_FAST_RASTER OFF CACHE BOOL "Link the native archive that has the POCKET_RASTER_FAST kernels")
     if(IDF_TARGET STREQUAL "esp32p4")
         set(rust_target "riscv32imafc-unknown-none-elf")
     elseif(IDF_TARGET STREQUAL "esp32s3")
@@ -51,12 +52,16 @@ function(pocketjs_link_native component_dir crate archive override)
         if(IDF_TARGET STREQUAL "esp32s3")
             list(APPEND unstable "-Zbuild-std=core,alloc")
         endif()
+        set(features)
+        if(POCKETJS_FAST_RASTER)
+            list(APPEND features --features fast-raster)
+        endif()
         add_custom_command(OUTPUT "${native_archive}"
             COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_target}" "RUSTC=${POCKETJS_RUSTC}"
                 "CARGO_ENCODED_RUSTFLAGS=" "RUSTFLAGS=" "RUSTC_WRAPPER=" "RUSTC_WORKSPACE_WRAPPER="
                 "CARGO_PROFILE_RELEASE_PANIC=abort" "CARGO_PROFILE_RELEASE_LTO=false"
                 "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" "CARGO_PROFILE_RELEASE_OPT_LEVEL=3"
-                "${POCKETJS_CARGO}" build ${unstable} --release --locked --no-default-features
+                "${POCKETJS_CARGO}" build ${unstable} --release --locked --no-default-features ${features}
                 --target "${rust_target}" --manifest-path "${native_root}/Cargo.toml"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${cargo_target}/prepared/${rust_target}"
             COMMAND "${CMAKE_COMMAND}" -E copy "${raw_archive}" "${native_archive}"
@@ -69,11 +74,13 @@ function(pocketjs_link_native component_dir crate archive override)
     else()
         if(${override})
             get_filename_component(native_archive "${${override}}" ABSOLUTE)
+        elseif(POCKETJS_FAST_RASTER)
+            set(native_archive "${component_dir}/lib/${IDF_TARGET}/fast-raster/lib${archive}.a")
         else()
             set(native_archive "${component_dir}/lib/${IDF_TARGET}/lib${archive}.a")
         endif()
         if(NOT EXISTS "${native_archive}")
-            message(FATAL_ERROR "Missing ${archive} for ${IDF_TARGET}; install Registry archives or enable POCKETJS_RUST_FROM_SOURCE")
+            message(FATAL_ERROR "Missing ${native_archive}; install Registry archives or enable POCKETJS_RUST_FROM_SOURCE")
         endif()
     endif()
     add_library(${archive}_native STATIC IMPORTED GLOBAL)

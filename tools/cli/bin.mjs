@@ -6,23 +6,24 @@
 //   pocket create <name> [--target T] [--framework F]
 //                            scaffold an app: apps/<name> inside a checkout, a
 //                            standalone project anywhere else
-//   pocket [+<id>] check|compile|build [+<id>] [--target <id|pocket.host.json>] [...args]
+//   pocket [+<id>] check|compile|dev|build [+<id>] [--target <id|pocket.host.json>] [...args]
 //                            select a host, resolve the app section of the nearest
-//                            pocket.host.config.ts once, build from its plan
+//                            pocket.host.config.ts once, build from its plan; dev
+//                            previews it in the browser and rebuilds on change
 //   pocket show [--json]     framework, project, selected target and the catalog
 //                            with each target's install state
 //   pocket target add [<id> …] | list [--check] [--json] | remove <id> …
 //                            install the toolchains the framework pins
 //   pocket play vita <demo> build, install and launch a demo in Vita3K
-//   pocket dev|psp|vita|hw|psplink|devtools|tape [...args]
+//   pocket psp|vita|hw|psplink|devtools|tape [...args]
 //                            low-level passthrough to the checkout's bun scripts
 //
 // The CLI holds no toolchain pins: the framework it resolves carries the target
 // catalog and the toolchain manifests.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { platform } from "node:os";
+import { constants, platform } from "node:os";
 import { join, posix, relative, resolve } from "node:path";
 import { CREATE_USAGE, CreateUsageError, create, pocketCommands } from "./create.mjs";
 import { CLI_PROTOCOL, protocolMismatch, resolveFramework } from "./framework.mjs";
@@ -96,12 +97,14 @@ function scaffold(args) {
     console.log(C.dim("  bun install"));
     console.log(C.dim(`  bun run check     # ${commands.check}`));
     console.log(C.dim(`  bun run build     # ${commands.build}`));
+    console.log(C.dim(`  bun run dev       # ${commands.dev}`));
     return;
   }
   const commands = pocketCommands({ name, config: `apps/${name}/${result.hostConfigPath}` });
   console.log(C.ok(`apps/${name} scaffolded (${framework}, ${target})`));
   console.log(C.dim(`  ${commands.check}`));
   console.log(C.dim(`  ${commands.build}`));
+  console.log(C.dim(`  ${commands.dev}`));
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +112,6 @@ function scaffold(args) {
 // ---------------------------------------------------------------------------
 
 const SCRIPTS = {
-  dev: "tools/dev.ts",
   psp: "tools/psp.ts",
   vita: "tools/vita.ts",
   symbian: "tools/symbian.ts",
@@ -155,13 +157,43 @@ function projectFor(framework, config) {
   return result.project;
 }
 
+/** Run a framework command and resolve its exit status. SIGINT, SIGTERM or
+ *  SIGHUP sent to the CLI alone goes on to the command (tools/pocket.ts), so
+ *  `pocket dev` stops its server with the CLI. Processes that command started
+ *  (cargo, make, the compiler) receive a signal sent to the process group, as
+ *  terminal Ctrl-C is, and otherwise run to their end. */
+function runForwardingSignals(args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { stdio: "inherit", cwd: process.cwd() });
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+    const forward = (signal) => { if (child.exitCode === null && child.signalCode === null) child.kill(signal); };
+    for (const signal of signals) process.on(signal, forward);
+    const settle = (status) => {
+      for (const signal of signals) process.off(signal, forward);
+      resolve(status);
+    };
+    child.on("error", (error) => { console.error(C.bad(`cannot run ${args[0]}: ${error.message}`)); settle(1); });
+    child.on("exit", (code, signal) => {
+      if (signals.includes(signal)) {
+        // Die by the child's signal: a shell loop stops on a signal death,
+        // not on an exit status. A crash signal (SIGSEGV, SIGABRT) becomes an
+        // exit status, so the CLI writes no crash report or core file of its own.
+        for (const name of signals) process.off(name, forward);
+        try { process.kill(process.pid, signal); } catch { /* exit with the status below */ }
+      }
+      settle(code ?? 128 + (constants.signals[signal] ?? 0));
+    });
+  });
+}
+
 function runVerb(framework, cmd, selection, project, args) {
   if (selection) console.error(C.dim(`pocket: target ${selection.id} · ${selection.origin}`));
-  const selected = selection ? ["--target", selection.id] : [];
+  // `pocket dev` without a selected host reads the config's one host at each
+  // compile, so an edit of `host` reaches the running preview.
+  const selected = selection && !(cmd === "dev" && selection.source === "project") ? ["--target", selection.id] : [];
   if (selection?.source === "project" && project.config && optionValue(args, "host-config") === undefined && optionValue(args, "config") === undefined) selected.push("--host-config", project.config);
-  const result = spawnSync(process.execPath, [join(framework.root, "tools/pocket.ts"), cmd, ...selected,
-    "--cli-protocol", String(CLI_PROTOCOL), ...args], { stdio: "inherit", cwd: process.cwd() });
-  return result.status ?? 1;
+  return runForwardingSignals([join(framework.root, "tools/pocket.ts"), cmd, ...selected,
+    "--cli-protocol", String(CLI_PROTOCOL), ...args]);
 }
 
 /** `pocket target …`: the framework installs its own pins. */
@@ -175,7 +207,7 @@ function targetCommand(args, command = "target") {
   process.exit(result.status ?? 1);
 }
 
-function verb(cmd, args, leading) {
+async function verb(cmd, args, leading) {
   const framework = requireFramework();
   const taken = takeExplicitSelection(args, leading);
   if (taken.error) fail(taken.error);
@@ -187,7 +219,7 @@ function verb(cmd, args, leading) {
     ? projectFor(framework, config)
     : { config: null, profiles: [], build: false };
   const selection = select({ explicit: taken.explicit, project });
-  process.exit(runVerb(framework, cmd, selection, project, taken.args));
+  process.exit(await runVerb(framework, cmd, selection, project, taken.args));
 }
 
 function currentHostId() {
@@ -259,8 +291,8 @@ const argvAfterPocket = process.argv.slice(2);
 // `pocket +<id> <command>`: a leading selection, as `cargo +<toolchain>`.
 const leading = argvAfterPocket[0]?.startsWith("+") ? argvAfterPocket.shift().slice(1) : undefined;
 const [cmd, ...rest] = argvAfterPocket;
-const SELECTING = new Set(["check", "compile", "build", "pack", "show"]);
-if (leading !== undefined && !SELECTING.has(cmd)) fail(`+${leading} selects a target for check, compile, build, pack or show`);
+const SELECTING = new Set(["check", "compile", "dev", "build", "pack", "show"]);
+if (leading !== undefined && !SELECTING.has(cmd)) fail(`+${leading} selects a target for check, compile, dev, build, pack or show`);
 const HELP = `${C.bold("pocket")} — PocketJS applications and runtimes
 
   pocket create <name> [--target ID]
@@ -270,19 +302,22 @@ const HELP = `${C.bold("pocket")} — PocketJS applications and runtimes
       --output FILE          the bundle file (default <outdir>/<output>.pkb)
       --aot --out DIR        compile native guest sources
       --depfile FILE         emit build dependencies
+  pocket [+id] dev [--config FILE] [--target ID] [--port N] [--open]
+                             preview the app in the browser at the host's viewport;
+                             rebuild and restart it when a source file changes
   pocket build [--config FILE] [--target ID] [--out DIR]
       --bundle FILE          consume a compiled application bundle
       --aot-dir DIR          consume generated AOT sources
       --generic              build a reusable runtime
       --deploy               deploy the resulting artifact
-  pocket pack [--config FILE] [--target ID] --bundle FILE [--runtime DIR] [--out FILE]
+  pocket pack [--config FILE] [--target ID] [--bundle FILE] [--runtime DIR] [--out FILE] [--deploy] [-- ...args]
   pocket host export [--config FILE] [--target ID] --out DIR [--depfile FILE]
   pocket host fetch --target ID --out FILE   the host contract a release publishes
   pocket show [--json]       host selection and toolchain status
   pocket target add [ID…] | list [--check] [--json] | remove ID…
   pocket sdk export         export a relocatable C SDK
   pocket doctor --target ID inspect program tools, output receipts and device evidence
-  pocket dev|psp|vita|symbian|ios|hw|psplink|devtools|tape|play [...args]
+  pocket psp|vita|symbian|ios|hw|psplink|devtools|tape|play [...args]
   pocket --version
 `;
 
@@ -292,9 +327,10 @@ switch (cmd) {
     break;
   case "check":
   case "compile":
+  case "dev":
   case "build":
   case "pack":
-    verb(cmd, rest, leading);
+    await verb(cmd, rest, leading);
     break;
   case "show":
     show(rest, leading);
@@ -311,7 +347,6 @@ switch (cmd) {
   case "doctor":
     targetCommand(rest, "doctor");
     break;
-  case "dev":
   case "psp":
   case "vita":
   case "symbian":

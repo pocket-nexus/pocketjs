@@ -295,4 +295,27 @@ export async function snapshot() { const view = rows(); await frames(1); setRows
     [prelude + 'export async function load(): Promise<void> { load(); }', "cycle of task starts"],
     [prelude + 'export function f() { return (() => 1); }', "outside"],
   ])("rejects unavailable import, awaitable or closure: %s", (text, message) => expect(() => analyzeModel(entry, { source: text })).toThrow(message));
+
+  test("division with an integer-literal left operand and a required numeric type adopts floating right operands and preserves annotated constant types", () => {
+    const p = analyze(`import type { f64 } from "@pocketjs/framework/solid/std";
+const H: f64 = 2.5;
+const B: f64 = 3000000000;
+const ZERO: f64 = 0;
+export const [a, setA] = createSignal<f64>(0);
+export const [b, setB] = createSignal<f64>(0);
+export const [c, setC] = createSignal<f64>(0);
+export const [d, setD] = createSignal<f64>(0);
+export const [e, setE] = createSignal<f64>(0);
+export function flip(): void {
+  setA(3 / H);
+  setB(3 / 2.5);
+  const q: f64 = 3 / H;
+  setC(q);
+  setD(1 / B);
+  setE(1 / -ZERO);
+}`);
+    const state = new ModelInterpreter(p).frame({ dispatch: [{ fn: "flip" }] }).state;
+    expect(state).toEqual({ a: 1.2, b: 1.2, c: 1.2, d: 1 / 3000000000, e: -Infinity });
+    expect(() => analyze(`import type { f64 } from "@pocketjs/framework/solid/std"; const ZERO: f64 = 0; export const [n, setN] = createSignal<i32>(0); export function f(): void { setN(ZERO); }`)).toThrow("numeric type cannot change from i32 to f64");
+  });
 });

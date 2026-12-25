@@ -1,4 +1,4 @@
-#include "../../../devices/3ds/pocket-3ds-pica/src/driver.c"
+#include "../../../gfx/3ds/pocket-3ds-pica/src/driver.c"
 #include <stdio.h>
 
 void *pocket_host_alloc(size_t n, size_t a) {
@@ -33,8 +33,9 @@ static int32_t texture(const void *context, int32_t handle,
   (void)context;
   if (handle != 42)
     return POCKET_STATUS_INVALID;
-  *out = (pocket_texture_view){sizeof *out, image, sizeof image, 1, 1, 3,
-                               NULL,        0,     revision,     0};
+  *out = (pocket_texture_view){
+      sizeof *out, image, sizeof image, 1, 1, POCKET_TEX_FORMAT_RGBA8,
+      NULL,        0,     revision,     0};
   return 0;
 }
 static int32_t texture_revision(const void *context, int32_t handle,

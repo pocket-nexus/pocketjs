@@ -26,14 +26,14 @@ import type { i32 } from "./numeric-microts.ts";
 import { RowContext, captureNodeRow, type RowContextValue } from "./solid-row.ts";
 import { getOps, hostViewport, onViewport } from "./host.ts";
 import { pushFocusGrid, pushFocusScope, type FocusGridOptions, type FocusScopeOptions } from "./input.ts";
-import { getOverlayRoot } from "./overlay.ts";
+import { createModalFrame, createPortalHost, getOverlayRoot } from "./overlay.ts";
 import { getAuxiliarySurfaceRoots } from "./display.ts";
 import { View, type ViewProps } from "./primitives.ts";
 import {
   createElement,
   detachNode,
+  insert,
   insertNode,
-  render as rendererRender,
   setProp,
   type NodeMirror,
 } from "./renderer.ts";
@@ -156,13 +156,12 @@ export function FocusScope(props: FocusScopeProps): SolidJSX.Element {
     });
     onCleanup(dispose);
   });
-  return View({
-    ...viewProps,
-    ref: (node) => {
+  return View(mergeProps(viewProps, {
+    ref: (node: NodeMirror) => {
       root = node;
       callRef(viewProps.ref, node);
     },
-  });
+  }));
 }
 
 export interface FocusGridProps extends ViewProps, FocusGridOptions {
@@ -292,114 +291,43 @@ export interface PortalProps {
   children?: SolidJSX.Element | (() => SolidJSX.Element);
 }
 
-function renderPortalChild(child: PortalProps["children"]): unknown {
-  if (typeof child === "function") return child();
-  return child;
+function mountSurfaceContent(props: PortalProps, mountHost: () => NodeMirror): SolidJSX.Element {
+  onMount(() => {
+    const host = mountHost();
+    // Keep both the children getter and a single Show/Lazy accessor in the
+    // renderer's reactive insertion, owned by this mount.
+    insert(host, () => props.children as SolidJSX.Element);
+    onCleanup(() => {
+      if (host.parent) detachNode(host.parent, host);
+    });
+  });
+  return null;
 }
 
 export function Portal(props: PortalProps): SolidJSX.Element {
-  let host: NodeMirror | undefined;
-  let dispose: (() => void) | undefined;
-
-  onMount(() => {
-    host = createElement("view");
-    // Size to the live logical viewport — desktop widget hosts resize it
-    // (resizeViewport keeps ui.__viewport fresh); console hosts read the
-    // spec screen. A portal opened after a resize lands full-window.
-    const vp = hostViewport(getOps());
-    setProp(
-      host,
-      "style",
-      {
-        width: vp?.w ?? SCREEN_W,
-        height: vp?.h ?? SCREEN_H,
-        posType: ENUMS.PosType.Absolute,
-        insetT: 0,
-        insetR: 0,
-        insetB: 0,
-        insetL: 0,
-        zIndex: 1000,
-        // Pure plumbing: a full-screen box that must NEVER claim a hit
-        // itself (bounds facts would resolve every touch to it — the
-        // overlay-root lesson of op 42, portal edition). Its CONTENT still
-        // claims normally (a modal scrim keeps blocking touches behind it).
-        hitPass: 1,
-      },
-      undefined,
-    );
-    insertNode(getOverlayRoot(), host);
-    dispose = rendererRender(() => renderPortalChild(props.children) as NodeMirror, host);
-  });
-
-  onCleanup(() => {
-    dispose?.();
-    if (host?.parent) detachNode(host.parent, host);
-  });
-
-  return null;
+  return mountSurfaceContent(props, () => createPortalHost(getOverlayRoot()));
 }
 
-export interface AuxiliarySurfaceProps {
-  children?: SolidJSX.Element | (() => SolidJSX.Element);
-}
+export interface AuxiliarySurfaceProps extends PortalProps {}
 
 /** Mount children into the current AppInstance's auxiliary output. */
 export function AuxiliarySurface(props: AuxiliarySurfaceProps): SolidJSX.Element {
-  let host: NodeMirror | undefined;
-  let dispose: (() => void) | undefined;
-  onMount(() => {
+  return mountSurfaceContent(props, () => {
     const surface = getAuxiliarySurfaceRoots();
-    host = createElement("view");
-    setProp(
-      host,
-      "style",
-      {
-        width: surface.viewport.width,
-        height: surface.viewport.height,
-        overflow: ENUMS.Overflow.Hidden,
-      },
-      undefined,
-    );
+    const host = createElement("view");
+    setProp(host, "style", {
+      width: surface.viewport.width,
+      height: surface.viewport.height,
+      overflow: ENUMS.Overflow.Hidden,
+    });
     insertNode(surface.app, host);
-    dispose = rendererRender(() => renderPortalChild(props.children) as NodeMirror, host);
+    return host;
   });
-  onCleanup(() => {
-    dispose?.();
-    if (host?.parent) detachNode(host.parent, host);
-  });
-  return null;
 }
 
 /** Render overlay content above the auxiliary application layer. */
 export function AuxiliaryPortal(props: AuxiliarySurfaceProps): SolidJSX.Element {
-  let host: NodeMirror | undefined;
-  let dispose: (() => void) | undefined;
-  onMount(() => {
-    const surface = getAuxiliarySurfaceRoots();
-    host = createElement("view");
-    setProp(
-      host,
-      "style",
-      {
-        width: surface.viewport.width,
-        height: surface.viewport.height,
-        posType: ENUMS.PosType.Absolute,
-        insetT: 0,
-        insetR: 0,
-        insetB: 0,
-        insetL: 0,
-        hitPass: 1,
-      },
-      undefined,
-    );
-    insertNode(surface.overlay, host);
-    dispose = rendererRender(() => renderPortalChild(props.children) as NodeMirror, host);
-  });
-  onCleanup(() => {
-    dispose?.();
-    if (host?.parent) detachNode(host.parent, host);
-  });
-  return null;
+  return mountSurfaceContent(props, () => createPortalHost(getAuxiliarySurfaceRoots().overlay));
 }
 
 export interface ModalProps {
@@ -410,60 +338,11 @@ export interface ModalProps {
 }
 
 function ModalFrame(props: ModalProps): SolidJSX.Element {
-  let backdrop: NodeMirror | undefined;
-  let panel: NodeMirror | undefined;
-  let unblockButtons: (() => void) | undefined;
-
-  const open = () => resolveActive(props.open);
-
-  createEffect(() => {
-    const visible = open();
-    if (visible && !unblockButtons) {
-      unblockButtons = pushButtonHandlerBlock();
-    } else if (!visible && unblockButtons) {
-      unblockButtons();
-      unblockButtons = undefined;
-    }
-
-    if (backdrop) setProp(backdrop, "style", { opacity: visible ? 0.62 : 0 }, undefined);
-    if (panel) {
-      setProp(
-        panel,
-        "style",
-        {
-          opacity: visible ? 1 : 0,
-          translateY: 0,
-          scale: 1,
-        },
-        undefined,
-      );
-    }
-  });
-  onCleanup(() => unblockButtons?.());
-
-  return View({
-    class: props.class ?? "absolute inset-0 z-50 flex-col items-center justify-center",
-    children: [
-      View({
-        ref: (node) => {
-          backdrop = node;
-        },
-        class: "absolute inset-0 bg-slate-950",
-        style: { opacity: 0 },
-      }),
-      FocusScope({
-        active: open,
-        ref: (node) => {
-          panel = node;
-        },
-        class:
-          props.panelClass ??
-          "flex-col gap-2 w-[328] p-3 rounded-xl shadow-lg bg-white border-slate-200",
-        style: { opacity: 0, translateY: 0, scale: 1 },
-        children: props.children,
-      }),
-    ],
-  });
+  const modal = createModalFrame(props.class, props.panelClass, pushButtonHandlerBlock);
+  insert(modal.panel, () => props.children);
+  createEffect(() => modal.setOpen(resolveActive(props.open)));
+  onCleanup(modal.dispose);
+  return modal.frame as unknown as SolidJSX.Element;
 }
 
 export function Modal(props: ModalProps): SolidJSX.Element {
@@ -576,7 +455,7 @@ export function Lazy(props: LazyProps): SolidJSX.Element {
 
   // Two nested <Show>s, with reactive getters for when/fallback and a lazy
   // `get children()` (deferred exactly like the Solid JSX compiler's output),
-  // invoked directly as Modal calls FocusScope here. Owner = the demo's <Lazy>.
+  // invoked directly under the owner of this <Lazy>.
   const content = (): SolidJSX.Element =>
     SolidShow({
       get when() {

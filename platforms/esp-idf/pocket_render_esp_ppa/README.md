@@ -1,10 +1,10 @@
 # pocket_render_esp_ppa
 
 **PPA acceleration implements the public Renderer contract over RGB565 CPU
-surfaces.** The factory in `devices/esp-idf/render-ppa` registers an instance
+surfaces.** The factory in `gfx/esp-idf/render-ppa` registers an instance
 through `pocket_runtime_add_renderer`; no UI pointer or global renderer is used.
 
-The device table supplies blocking opaque FILL, A8 BLEND and PSM5650 SRM.
+The device table supplies blocking opaque FILL, A8 BLEND and BGR565 SRM.
 `Unsupported` permits software fallback before device writes. A transaction the
 IDF driver rejects returns it, so the renderer draws that operation in software
 and logs the first rejection per operation with its IDF error name. The table

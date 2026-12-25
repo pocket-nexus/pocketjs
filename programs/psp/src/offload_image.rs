@@ -1,6 +1,6 @@
 //! Native decode of the two bounded image replies the offload capability
 //! carries — `uploadCoverage` (2-bit text coverage) and `uploadIndexedImage`
-//! (16-colour 4 bpp) — into PSM_T8 textures the core uploads as-is.
+//! (16-colour 4 bpp) — into `INDEXED8` textures the core uploads as-is.
 //!
 //! Both arrive as base64 inside a 4 KiB record. Expanding them in QuickJS
 //! costs tens of milliseconds per row on the PSP; here each is one pass over
@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 
-/// Palette prefix of a PSM_T8 upload (engine/core spec: 256 x u32 ABGR).
+/// Palette prefix of an `INDEXED8` upload (engine/core spec: 256 x RGBA8).
 const PALETTE_BYTES: usize = 1024;
 const MAX_PIXELS: u32 = 8192;
 const MAX_ENVELOPE: u32 = 16384;
@@ -80,7 +80,7 @@ fn put_abgr(palette: &mut [u8], index: usize, abgr: u32) {
     palette[index * 4..index * 4 + 4].copy_from_slice(&abgr.to_le_bytes());
 }
 
-/// A decoded upload: the PSM_T8 buffer and its power-of-two envelope.
+/// A decoded upload: the `INDEXED8` buffer and its power-of-two envelope.
 pub struct Decoded {
     pub bytes: Vec<u8>,
     pub width: u32,

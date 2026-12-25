@@ -8,6 +8,7 @@ import { imageNames } from "../microts/compiler/aot-expressions.ts";
 import { getSolidAotDependencyVersions } from "../microts/compiler/aot-solid-frontend.ts";
 import { getAotDependencyVersions } from "../microts/compiler/aot-frontend.ts";
 import { bakeAtlases } from "../framework/compiler/bake-font.ts";
+import { registerFontSlots } from "../framework/compiler/tailwind.ts";
 import { encodeStaticImage, loadRasterImage, readImageManifest } from "../framework/compiler/raster-assets.ts";
 import { appFontFaces, readFontConfig } from "../framework/compiler/font-config.ts";
 import { BuildInputs, depfile } from "../framework/compiler/build-inputs.ts";
@@ -49,7 +50,7 @@ function children(file: string): string[] {
   return imports.flatMap(({ fileName }) => {
     if (!fileName.startsWith(".")) return [];
     const base = resolve(dirname(file), fileName);
-    const found = [base, ...[".ts", ".tsx", ".vue", ".d.ts", "/index.ts"].map(ext => base + ext),
+    const found = [base, ...[".ts", ".d.ts", ".tsx", ".vue", "/index.ts"].map(ext => base + ext),
       ...(/\.jsx?$/.test(base) ? [base.replace(/\.jsx?$/, ".ts"), base.replace(/\.jsx?$/, ".tsx")] : [])]
       .find(path => existsSync(path) && statSync(path).isFile());
     if (!found) throw new Error(`AOT: cannot resolve ${fileName} imported by ${file}`);
@@ -99,6 +100,10 @@ export async function compileAot(options: AotCompileOptions): Promise<AotCompile
   const theme = plan.app.theme, tickHz = plan.profile.tickHz;
   registerApplication({ directory: options.configPath ? dirname(resolve(options.configPath)) : dirname(entry), aot: plan.app.aot,
     model: plan.app.model, recursionLimit: plan.app.recursionLimit, framework: plan.app.framework, entry, theme, tickHz });
+  // Application font slots (app.fonts.slots) bind before analyzeAot compiles
+  // the classes that select them; bakeAtlases reads the same binding, as in
+  // tools/build.ts.
+  registerFontSlots(plan.app.fonts?.slots ?? [], Object.keys(plan.app.fonts?.faces ?? {}));
   const program = analyzeAot(component, { strict: true, theme, tickHz });
   const visited = new Set<string>();
   const collect = (path: string) => {

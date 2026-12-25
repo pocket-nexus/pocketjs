@@ -21,15 +21,15 @@ static inline pocket_op_arg pocket_texture_arg_integer(int64_t value) {
                          .tag = POCKET_ARG_INTEGER,
                          .integer = value};
 }
-/* Upload width x height texels in the DrawList format `psm`; -1 on failure. */
+/* Upload width x height texels in the DrawList `format` (POCKET_TEX_FORMAT_*); -1 on failure. */
 static inline int32_t pocket_texture_upload(pocket_runtime *runtime,
                                             const void *pixels, size_t length,
                                             uint32_t width, uint32_t height,
-                                            uint32_t psm) {
+                                            uint32_t format) {
   pocket_op_arg args[] = {pocket_texture_arg_bytes(pixels, length),
                           pocket_texture_arg_integer(width),
                           pocket_texture_arg_integer(height),
-                          pocket_texture_arg_integer(psm)};
+                          pocket_texture_arg_integer(format)};
   pocket_result result = {.struct_size = sizeof result};
   return runtime && pocket_runtime_op(runtime, POCKET_OP_uploadTexture, args,
                                       sizeof args, &result) == POCKET_STATUS_OK

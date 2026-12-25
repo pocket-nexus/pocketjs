@@ -1,7 +1,9 @@
 import { registerAppSettings, registerSourceApplication, resolveSourceEntry, sourceApplication, sourceOutputName } from "./source-app.ts";
-import { resolveSolidAotModel } from "../microts/compiler/aot-solid-browser.ts";
+import { resolveModelPath } from "../framework/compiler/model-path.ts";
+import { modelPreviews } from "../microts/compiler/aot-previews.ts";
 import { modelConfiguration, registerApplication, setApplicationAnimation } from "../microts/compiler/aot-model-config.ts";
-import { loadHostConfig } from "./profile-resolver.ts";
+import { loadHostConfig, type LoadedHostConfig } from "./profile-resolver.ts";
+import type { PakAssetBaker, PakAssetContext } from "../framework/src/host-config.ts";
 import { BuildInputs } from "../framework/compiler/build-inputs.ts";
 import { buildWorker } from "./build-worker.ts";
 // tools/build.ts <app> — the TWO-PASS app build (docs/DESIGN.md "Build pipeline").
@@ -48,7 +50,7 @@ import { buildWorker } from "./build-worker.ts";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve as resolvePath, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PSM } from "../contracts/spec/spec.ts";
+import { resolveTexFormatName, type TexFormatName } from "../contracts/spec/spec.ts";
 import {
   FRAMEWORKS,
   frameworkVariantPath,
@@ -138,6 +140,7 @@ for (const a of args) {
 }
 
 let buildPlan: ResolvedBuildPlan | undefined;
+let loadedHostConfig: LoadedHostConfig | undefined;
 if (planPath) {
   buildPlan = await Bun.file(planPath).json() as ResolvedBuildPlan;
   if (!verifyPlanHash(buildPlan) || !verifyPlanProfile(buildPlan)) {
@@ -150,12 +153,13 @@ if (planPath) {
     throw new Error("PocketJS build: --framework cannot override a ResolvedBuildPlan");
   }
   appArg = resolvePath(projectRoot, buildPlan.app.entry);
-  // Model lowering consults the registered application settings before
-  // transform caching. With --config the application is registered from its
+  // The previews of declaration-only models (microts/compiler/aot-previews.ts)
+  // consult the registered application settings. With --config the application is registered from its
   // host config, and a frozen plan must match it; without one, the plan's
   // settings are the application's.
   if (configPath) {
     const loaded = await loadHostConfig(configPath);
+    loadedHostConfig = loaded;
     if (!loaded.value.app) throw new Error(`PocketJS build: ${configPath} has no app section`);
     loaded.dependencies.forEach(path => buildInputs.add(path));
     registerAppSettings(dirname(configPath), loaded.value.app);
@@ -269,8 +273,10 @@ function resolveImport(fromFile: string, spec: string): string | null {
     return exported && /\.tsx?$/.test(exported) ? exported : null;
   }
   if (!spec.startsWith("./") && !spec.startsWith("../") && !spec.startsWith("/")) return resolveSourcePackage(fromFile, spec);
-  const model = framework === "solid" ? resolveSolidAotModel(fromFile, spec, entry) : undefined;
-  if (model) return model.endsWith(".d.ts") ? null : model;
+  const model = framework === "solid" ? resolveModelPath(fromFile, spec) : undefined;
+  if (model) return model;
+  // A preview stands in for a declaration-only model in pass 2.
+  if (framework === "solid" && modelPreviews.resolve(fromFile, spec, entry)) return null;
   let resolved: string;
   try {
     resolved = Bun.resolveSync(spec, dirname(fromFile));
@@ -309,7 +315,7 @@ const visited = new Set<string>();
 async function walk(file: string): Promise<void> {
   if (visited.has(file)) return;
   visited.add(file);
-  // Sources another application owns compile with its model settings.
+  // Sources another application owns are previewed with its settings.
   const owner = await registerSourceApplication(file);
   owner?.dependencies.forEach(path => buildInputs.add(path));
   // Never scan the compiled-styles module: its literals ARE the compiled
@@ -345,8 +351,8 @@ for (const layer of layerFlags) {
   if (!existsSync(layer)) throw new Error(`PocketJS build: --layer names ${layer}, which is not a file`);
   systemLayers.push(layer);
 }
-// Pass 1 admits an AOT application's Solid views, which compiles their class
-// literals; they bake with the theme and tick rate of this build's style table.
+// A preview analyzes its view, which compiles the view's class literals; they
+// bake with the theme and tick rate of this build's style table.
 const application = modelConfiguration(entry).directory;
 if (application) setApplicationAnimation(application, { theme: appContent.theme, tickHz });
 await walk(entry);
@@ -410,8 +416,7 @@ if (styles.records.length === 0) {
 const generatedStyles = generateStylesModule(styles);
 // Pass 2 receives this build's style table through jsxPlugin. The copy beside
 // the bundle is for inspection and for tools that bundle the framework with a
-// given table (the site's playground runtimes); nothing is written into the
-// framework directory.
+// given table; nothing is written into the framework directory.
 const generatedPath = `${DIST}${outName}.styles.ts`;
 await Bun.write(generatedPath, generatedStyles);
 console.log(
@@ -469,18 +474,27 @@ interface SpriteMeta {
   rows: number;
   frames: number;
   step: number;
-  /** spec PSM (default 8888); set 2 (PSM_4444) to halve atlas texmem on PSP. */
-  psm?: number;
+  /** `"rgba8"` (default), `"rgba4"` (16-bit translucent), `"rgb565"`, or `"bgr565"` (16-bit opaque). */
+  format?: Exclude<TexFormatName, "indexed8">;
 }
 const spriteManifestPath = join(appDir, "sprites.json");
 buildInputs.optional(spriteManifestPath);
 const spriteMeta: Record<string, SpriteMeta> = existsSync(spriteManifestPath)
   ? (JSON.parse(await Bun.file(spriteManifestPath).text()) as Record<string, SpriteMeta>)
   : {};
+for (const [name, entry] of Object.entries(spriteMeta as Record<string, SpriteMeta & Record<string, unknown>>)) {
+  if (entry && Object.hasOwn(entry, "psm")) {
+    throw new Error(`sprites.json (${name}): "psm" has been replaced by "format" ("rgba8" | "rgba4" | "rgb565" | "bgr565")`);
+  }
+  if ((entry?.format as string | undefined) === "indexed8") {
+    throw new Error(`sprites.json (${name}): sprite atlases do not support "indexed8"`);
+  }
+  resolveTexFormatName(entry?.format, `sprites.json (${name})`);
+}
 // Optional per-app static-image meta: <appDir>/images.json maps an asset
-// name to { linear?, psm? }. `linear` bakes IMG_FLAG_LINEAR so the core
-// samples it bilinearly (rotated or scaled art); psm 2
-// selects PSM_4444. Absent file or name = PSM_8888, nearest sampling.
+// name to { linear?, format? }. `linear` bakes IMG_FLAG_LINEAR so the core
+// samples it bilinearly (rotated or scaled art); `format` selects `"rgba8"`,
+// `"rgba4"`, `"rgb565"`, `"bgr565"`, or `"indexed8"`. Absent file or name = `"rgba8"`, nearest sampling.
 const imageMeta = readImageManifest(join(appDir, "images.json"), buildInputs);
 const imageNames = classStrings.filter((s) => /^[\w./-]+\.(?:png|svg)$/i.test(s));
 for (const name of imageNames) {
@@ -526,10 +540,10 @@ for (const name of imageNames) {
           frameStep: sp.step,
           rgba: img.rgba,
         },
-        sp.psm ?? PSM.PSM_8888,
+        resolveTexFormatName(sp.format, `sprites.json (${name})`),
       ),
     });
-    console.log(`  sprite: ${name} (${sp.frames} frames, ${sp.cols} cols, step ${sp.step}, psm ${sp.psm ?? PSM.PSM_8888})`);
+    console.log(`  sprite: ${name} (${sp.frames} frames, ${sp.cols} cols, step ${sp.step}, format ${sp.format ?? "rgba8"})`);
   } else {
     const meta = imageMeta[name];
     blobs.push({
@@ -568,6 +582,55 @@ if (existsSync(pakManifestPath)) {
     }
   }
   console.log(`  raw: ${rawEntries.length} prebaked blob(s) from pak.json, ${rawBytes} bytes`);
+}
+
+const assetBakers: PakAssetBaker[] = [];
+if (loadedHostConfig) {
+  const selectedTarget = buildPlan
+    ? loadedHostConfig.targets?.find((t) => t.profile.id === buildPlan.target.id)
+    : undefined;
+  if (selectedTarget?.assets) assetBakers.push(...selectedTarget.assets);
+  if (loadedHostConfig.value.assets) assetBakers.push(...loadedHostConfig.value.assets);
+} else if (source) {
+  if (source.config?.targets?.length === 1 && source.config.targets[0]!.assets) {
+    assetBakers.push(...source.config.targets[0]!.assets);
+  }
+  if (source.assets) assetBakers.push(...source.assets);
+}
+if (assetBakers.length > 0) {
+  const seenKeys = new Set(blobs.map((b) => b.key));
+  const assetContext: PakAssetContext = {
+    appDirectory: appDir,
+    configDirectory: loadedHostConfig ? dirname(loadedHostConfig.path) : (source?.directory ?? projectRoot),
+    projectRoot: appProjectRoot,
+    ...(buildPlan ? { target: buildPlan.target.id } : {}),
+    rasterDensity,
+    addInput: (path) => buildInputs.add(path),
+    addOptionalInput: (path) => buildInputs.optional(path),
+    addModuleInputs: (files, root) => buildInputs.compiler(files, root ?? appProjectRoot),
+  };
+  for (const baker of assetBakers) {
+    const produced = await baker(assetContext);
+    if (!Array.isArray(produced)) {
+      throw new Error("PocketJS build: asset baker must return an array of { key, data } entries");
+    }
+    for (const item of produced) {
+      if (!item || typeof item.key !== "string" || !item.key) {
+        throw new Error("PocketJS build: asset baker entry requires a nonempty string key");
+      }
+      if (item.key.startsWith("ui:")) {
+        throw new Error(`PocketJS build: asset baker key ${JSON.stringify(item.key)} uses reserved prefix "ui:"`);
+      }
+      if (!(item.data instanceof Uint8Array)) {
+        throw new Error(`PocketJS build: asset baker entry ${JSON.stringify(item.key)} requires Uint8Array data`);
+      }
+      if (seenKeys.has(item.key)) {
+        throw new Error(`PocketJS build: duplicate pak asset key ${JSON.stringify(item.key)}`);
+      }
+      seenKeys.add(item.key);
+      blobs.push({ key: item.key, dtype: PAK_DTYPE.u8, data: item.data });
+    }
+  }
 }
 
 const pak = pack(blobs);
@@ -633,6 +696,7 @@ const result = await Bun.build({
     features: buildPlan?.features,
     generatedStyles,
     alias: buildPlan?.app.alias,
+    previews: modelPreviews,
   })],
 });
 if (!result.success) {

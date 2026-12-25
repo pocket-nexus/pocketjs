@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveAppPlan } from "../framework/compiler/app-plan.ts";
 import { jsxPlugin, transformFile } from "../framework/compiler/jsx-plugin.ts";
+import { referenceLowering } from "../microts/compiler/aot-reference.ts";
 import { PORTABLE_APP, registerModelFixture } from "./app-fixtures.ts";
 
 function plan(app: Record<string, unknown>) {
@@ -58,13 +59,13 @@ export function press(): void { count.value = count.value + 1; }`;
   writeFileSync(resolve(directory, "main.ts"), `import App from "./App${extension}"; export default App;`);
   writeFileSync(resolve(directory, "buttons-main.ts"), `import Buttons from "./Buttons${extension}"; export default Buttons; export { count, press } from "./Buttons.ts";`);
   const entry = resolve(directory, "buttons-main.ts");
-  const transformed = await transformFile(resolve(directory, "Buttons.ts"), model, framework, { entry });
+  const transformed = await transformFile(resolve(directory, "Buttons.ts"), model, framework, { entry, lower: referenceLowering });
   expect(transformed.code).toContain("createModelRegion");
-  const standalone = await transformFile(resolve(directory, "App.ts"), model, framework);
+  const standalone = await transformFile(resolve(directory, "App.ts"), model, framework, { lower: referenceLowering });
   expect(standalone.code).toContain("createModelRegion");
-  const bootstrap = await transformFile(resolve(directory, "App.ts"), model, framework, { entry: resolve(directory, "main.ts") });
+  const bootstrap = await transformFile(resolve(directory, "App.ts"), model, framework, { entry: resolve(directory, "main.ts"), lower: referenceLowering });
   expect(bootstrap.code).toBe(standalone.code);
-  const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", conditions: ["browser"], plugins: [jsxPlugin(framework, { entry })] });
+  const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", conditions: ["browser"], plugins: [jsxPlugin(framework, { entry, lower: referenceLowering })] });
   expect(result.success, result.logs.join("\n")).toBe(true);
   const output = resolve(directory, "presentation.mjs");
   await Bun.write(output, result.outputs[0]!);

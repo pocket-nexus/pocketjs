@@ -14,7 +14,8 @@ west build -b <board> -- -DPOCKET_SDK=$PWD/build/pocket-sdk \
   -DPOCKET_PROFILE_EXPORT_DIR=$PWD/build/profile
 ```
 
-`sdk export` obtains a release archive. `pocket sdk build` compiles that archive
+`sdk export` obtains a release archive; `--fast-raster` selects the one with the
+software rasterizer's `POCKET_RASTER_FAST` kernels. `pocket sdk build` compiles that archive
 from a source checkout. `POCKET_RUNTIME_ARCHIVE` selects a program-owned archive;
 `POCKET_RUST_TARGET` overrides the architecture mapping. With
 `CONFIG_POCKETJS_RUST_FROM_SOURCE=y`, set `POCKET_PROGRAM_MANIFEST` and

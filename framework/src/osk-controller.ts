@@ -95,21 +95,23 @@ export function createOsk(opts: CreateOskOptions): OskController {
 
   const controller: OskController = {
     open() {
+      if (openController && openController !== controller) openController.close();
       setCaretRaw(opts.value().length);
       opened = virtualFrame();
-      setOpen(true);
       openController = controller;
       releaseKeyboard?.();
       releaseKeyboard = onTextEvent(typed);
       // a host with its keyboard elsewhere shows it now (osk.tsx keyboardElsewhere)
       peekOps()?.textSession?.(true);
+      setOpen(true);
     },
     close() {
-      setOpen(false);
-      if (openController === controller) openController = null;
+      if (openController !== controller) return;
+      openController = null;
       releaseKeyboard?.();
       releaseKeyboard = null;
       peekOps()?.textSession?.(false);
+      setOpen(false);
     },
     isOpen,
     caret,

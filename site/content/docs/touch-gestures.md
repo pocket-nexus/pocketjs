@@ -280,9 +280,9 @@ import { onCleanup } from "solid-js";
 onCleanup(pushTouchBlock());
 ```
 
-The touch block and the button block are separate pushes. `Modal` pushes only
-the button block, so an overlay that also needs to silence gestures pushes this
-one itself. The button twin is in
+Opening a `Modal` cancels held presses on covered controls. Hiding a subtree
+cancels contacts owned by its node regions. **Whole-screen gestures remain
+active** unless the overlay calls `pushTouchBlock()`. The button block is in
 [Input & focus](/docs/input-focus/#blocking-background-input).
 
 ## Keep it usable without a touchscreen

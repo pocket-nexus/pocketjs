@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { AOT_CARGO_ENV } from "../microts/compiler/cargo-target.ts";
 import { buildAot } from "../microts/compiler/aot-build.ts";
 import { jsxPlugin } from "../framework/compiler/jsx-plugin.ts";
+import { referenceLowering } from "../microts/compiler/aot-reference.ts";
 import { normalizeSolidAotSemantics } from "../microts/compiler/aot-solid-semantics.ts";
 import { normalizeVueAotSemantics } from "../microts/compiler/aot-browser-semantics.ts";
 import { registerModelFixture } from "./app-fixtures.ts";
@@ -42,7 +43,7 @@ export function check(){const frames=[text(root)];globalThis.frame(16384,0,[],[]
 `);
   const build = await Bun.build({ entrypoints: [oracle], target: "bun", format: "esm", conditions: ["browser"],
     define: framework === "vue-vapor" ? { document: "globalThis.__pocketDocument" } : {},
-    plugins: [jsxPlugin(framework)] });
+    plugins: [jsxPlugin(framework, { lower: referenceLowering })] });
   expect(build.success, build.logs.join("\n")).toBe(true);
   const bundle = resolve(run, "oracle.mjs"); await Bun.write(bundle, build.outputs[0]!);
   const javascript = (await import(bundle)).check();

@@ -3,7 +3,7 @@ import { bootWorld, treeHasText } from "../programs/sim/sim.ts";
 import { __packTouchWide, __packTouchCancel } from "../framework/src/touch.ts";
 import { KB_LAYERS } from "../apps/clear/kb-layout.ts";
 import { KB_H, KB_PAD, KB_ROW_H, KB_GAP } from "../apps/clear/keyboard-metrics.ts";
-import { PROP } from "../contracts/spec/spec.ts";
+import { PROP, TEX_FORMAT } from "../contracts/spec/spec.ts";
 import { IME } from "../contracts/spec/ime.ts";
 import type { OffloadRequest } from "../contracts/spec/offload.ts";
 import type { HostOps } from "../framework/src/host.ts";
@@ -37,7 +37,7 @@ for (const connected of [false, true]) test(`Clear text layout owns offline symb
       }
       return true;
     },
-    uploadCoverage(mask: string, w: number, h: number) { const envelope = 2 ** Math.ceil(Math.log2(w)); return ops.uploadTexture(new Uint8Array(envelope * h * 4).fill(255), envelope, h, 3); },
+    uploadCoverage(mask: string, w: number, h: number) { const envelope = 2 ** Math.ceil(Math.log2(w)); return ops.uploadTexture(new Uint8Array(envelope * h * 4).fill(255), envelope, h, TEX_FORMAT.RGBA8); },
   } }, native => {
     ops = native as unknown as HostOps;
     for (const method of ["setText", "replaceText"] as const) {

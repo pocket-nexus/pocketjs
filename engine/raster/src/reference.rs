@@ -646,9 +646,9 @@ fn glyph_run<T: RenderTarget>(
 
 #[inline]
 pub(crate) fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> {
-    match view.psm {
-        spec::psm::PSM_5650 => {
-            // PSP PSM 5650: u16 LE, B5:G6:R5 (red in the low bits). Always
+    match view.format {
+        spec::tex_format::BGR565 => {
+            // BGR565: u16 LE, B5:G6:R5 (red in the low bits). Always
             // opaque — there is no alpha channel to expand.
             let o = idx * 2;
             let px16 = view.pixels[o] as u32 | ((view.pixels[o + 1] as u32) << 8);
@@ -662,7 +662,22 @@ pub(crate) fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> 
                 255,
             ))
         }
-        spec::psm::PSM_8888 => {
+        spec::tex_format::RGB565 => {
+            // RGB565: u16 LE, R5:G6:B5 (red in the high bits). Always
+            // opaque — there is no alpha channel to expand.
+            let o = idx * 2;
+            let px16 = view.pixels[o] as u32 | ((view.pixels[o + 1] as u32) << 8);
+            let r5 = (px16 >> 11) & 0x1f;
+            let g6 = (px16 >> 5) & 0x3f;
+            let b5 = px16 & 0x1f;
+            Some((
+                (r5 << 3) | (r5 >> 2),
+                (g6 << 2) | (g6 >> 4),
+                (b5 << 3) | (b5 >> 2),
+                255,
+            ))
+        }
+        spec::tex_format::RGBA8 => {
             let o = idx * 4;
             Some((
                 view.pixels[o] as u32,
@@ -671,7 +686,7 @@ pub(crate) fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> 
                 view.pixels[o + 3] as u32,
             ))
         }
-        spec::psm::PSM_4444 => {
+        spec::tex_format::ABGR4444 => {
             // u16 LE, nibbles A<<12 | B<<8 | G<<4 | R; expand n -> n*17.
             let o = idx * 2;
             let px16 = view.pixels[o] as u32 | ((view.pixels[o + 1] as u32) << 8);
@@ -682,7 +697,7 @@ pub(crate) fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> 
                 ((px16 >> 12) & 0xf) * 17,
             ))
         }
-        spec::psm::PSM_T8 => {
+        spec::tex_format::INDEXED8 => {
             // CLUT8: one palette index/px; palette bytes are RGBA in memory
             // (same byte order as 8888 pixels). Index * 4 <= 1020 < 1024, so
             // the lookup can never leave the 1024-byte CLUT.

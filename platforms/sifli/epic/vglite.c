@@ -180,21 +180,25 @@ static bool source_from_texture(const epic_texture *texture, vg_lite_buffer_t *s
     }
   } else {
     switch (texture->format) {
-    case EPIC_PSM_5650:
+    case POCKET_TEX_FORMAT_BGR565:
       format = VG_LITE_RGB565;
       bytes_per_pixel = 2;
       break;
-    case EPIC_PSM_4444:
+    case POCKET_TEX_FORMAT_RGB565:
+      format = VG_LITE_BGR565;
+      bytes_per_pixel = 2;
+      break;
+    case POCKET_TEX_FORMAT_ABGR4444:
       format = VG_LITE_RGBA4444;
       bytes_per_pixel = 2;
       *has_alpha = true;
       break;
-    case EPIC_PSM_8888:
+    case POCKET_TEX_FORMAT_RGBA8:
       format = VG_LITE_RGBA8888;
       bytes_per_pixel = 4;
       *has_alpha = true;
       break;
-    case EPIC_PSM_T8:
+    case POCKET_TEX_FORMAT_INDEXED8:
       format = VG_LITE_INDEX_8;
       bytes_per_pixel = 1;
       clut = true;
@@ -232,7 +236,6 @@ int epic_vglite_blit(const pocket_epic_cmd *cmd, bool quad) {
   bool has_alpha = false;
   bool tinted = (cmd->color & 0x00FFFFFFu) != 0x00FFFFFFu;
   uint8_t alpha = (uint8_t)(cmd->color >> 24);
-  uint32_t started;
 
   if (!g_ready || !epic_rect_in_target(&cmd->clip))
     return EPIC_EXEC_REJECT;
@@ -285,6 +288,8 @@ int epic_vglite_blit(const pocket_epic_cmd *cmd, bool quad) {
   } else {
     bool mirror_x = (cmd->flags & POCKET_EPIC_MIRROR_X) != 0;
     bool mirror_y = (cmd->flags & POCKET_EPIC_MIRROR_Y) != 0;
+    const vg_lite_float_t x = (vg_lite_float_t)(int32_t)cmd->dst.x;
+    const vg_lite_float_t y = (vg_lite_float_t)(int32_t)cmd->dst.y;
     vg_lite_float_t scale_x;
     vg_lite_float_t scale_y;
     if (cmd->dst.w == 0 || cmd->dst.h == 0)
@@ -294,13 +299,13 @@ int epic_vglite_blit(const pocket_epic_cmd *cmd, bool quad) {
     /* Source texel (u, v) lands at dst + (u - src) * scale, flipped across
      * the destination when mirrored. */
     matrix.m[0][0] = mirror_x ? -scale_x : scale_x;
-    matrix.m[0][2] = mirror_x ? (vg_lite_float_t)(cmd->dst.x + cmd->dst.w) +
+    matrix.m[0][2] = mirror_x ? x + (vg_lite_float_t)cmd->dst.w +
                                     (vg_lite_float_t)rect.x * scale_x
-                              : (vg_lite_float_t)cmd->dst.x - (vg_lite_float_t)rect.x * scale_x;
+                              : x - (vg_lite_float_t)rect.x * scale_x;
     matrix.m[1][1] = mirror_y ? -scale_y : scale_y;
-    matrix.m[1][2] = mirror_y ? (vg_lite_float_t)(cmd->dst.y + cmd->dst.h) +
+    matrix.m[1][2] = mirror_y ? y + (vg_lite_float_t)cmd->dst.h +
                                     (vg_lite_float_t)rect.y * scale_y
-                              : (vg_lite_float_t)cmd->dst.y - (vg_lite_float_t)rect.y * scale_y;
+                              : y - (vg_lite_float_t)rect.y * scale_y;
   }
 
   if (tinted) {
@@ -311,7 +316,6 @@ int epic_vglite_blit(const pocket_epic_cmd *cmd, bool quad) {
   filter = (cmd->flags & POCKET_EPIC_LINEAR) != 0 ? VG_LITE_FILTER_BI_LINEAR
                                                   : VG_LITE_FILTER_POINT;
 
-  started = HAL_DBG_DWT_GetCycles();
   vg_lite_set_scissor((vg_lite_int32_t)cmd->clip.x, (vg_lite_int32_t)cmd->clip.y,
                       (vg_lite_int32_t)(cmd->clip.x + cmd->clip.w),
                       (vg_lite_int32_t)(cmd->clip.y + cmd->clip.h));
@@ -325,7 +329,7 @@ int epic_vglite_blit(const pocket_epic_cmd *cmd, bool quad) {
     return EPIC_EXEC_ERROR;
   }
   g_busy = true;
-  epic_profile_submit(started);
+  epic_profile_transaction();
   return EPIC_EXEC_OK;
 }
 

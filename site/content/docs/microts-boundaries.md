@@ -35,9 +35,11 @@ business implementation.
 
 The Rust model and a running guest do not share signal storage. They are
 implementations used in different execution paths. A native AOT application
-does not call into a guest to evaluate an unsupported expression. Selecting
-`"compiled"` also does not make the ordinary framework runtime an oracle for
-the model: all execution paths follow the Model AOT frame semantics.
+does not call into a guest to evaluate an unsupported expression. A guest runs
+the model's TypeScript on the framework's own runtime; its results
+[differ from the generated Rust](/docs/typescript-support/#guest-and-native-builds)
+in number widths, value copies and array bounds. Native builds and the reference
+interpreter follow the Model AOT frame semantics.
 
 View AOT and Model AOT support the documented Solid and Vue forms. Octane's
 guest adapter remains part of the ordinary framework build; it is not a Model
@@ -187,7 +189,7 @@ completion listener and leaves the native track's motion intact.
 | Area | Contract |
 |---|---|
 | Source admission | The [TypeScript support rules](/docs/typescript-support/) apply to each AOT view and reachable compiled model module; ordinary applications have separate framework and host constraints |
-| Arithmetic | The transforms normalize 8/16/32-bit integer operations and `f32` values; 64-bit integers retain the [guest precision limits](/docs/typescript-support/#numbers) |
+| Arithmetic | Native builds keep 8/16/32-bit integers and `f32` values at their width; 64-bit integers retain the [guest precision limits](/docs/typescript-support/#numbers) |
 | Memory | Rust AOT uses `no_std` with `alloc`; it does not promise an allocation-free application |
 | Capacities | `Cap<string, N>` bounds UTF-8 bytes and `Cap<T[], N>` bounds elements; contained untagged values can still allocate |
 | Recursion | Development builds enforce `app.recursionLimit`; that guard is omitted in release builds |

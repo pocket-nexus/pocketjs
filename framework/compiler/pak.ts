@@ -10,17 +10,19 @@
 // IMG entry layout (PocketJS addition — the container itself is unchanged):
 //   off 0  u16  width   (texture dims; pow2, <= TEX_MAX_DIM)
 //   off 2  u16  height
-//   off 4  u8   psm     (spec.ts PSM: 0 = 5650, 2 = 4444, 3 = 8888)
-//   off 5  u8   reserved (0)
+//   off 4  u8   format  (spec.ts TEX_FORMAT: 0 = RGBA8, 1 = BGR565, 2 = ABGR4444, 3 = INDEXED8, 4 = RGB565)
+//   off 5  u8   flags   (IMG_FLAG_*)
 //   off 6  u16  reserved (0)
-//   off 8  ...  raw pixel rows (8888: RGBA bytes == ABGR u32 LE; 5650: u16 LE
-//               B5:G6:R5; 4444: u16 LE A4:B4:G4:R4)
+//   off 8  ...  raw pixel rows (RGBA8: RGBA bytes == ABGR u32 LE; BGR565: u16 LE
+//               B5:G6:R5; RGB565: u16 LE R5:G6:B5; ABGR4444: u16 LE A4:B4:G4:R4;
+//               INDEXED8: 256 RGBA8 palette entries, then one index byte per pixel)
 //
 // Also here: a minimal PNG decoder (8-bit RGB/RGBA/gray, non-interlaced —
 // zlib via node:zlib inflateSync) for baking demo images. Palette/16-bit/
 // interlaced PNGs are rejected with a clear error.
 
 import { inflateSync } from "node:zlib";
+import { quantizeRgba } from "./palette.ts";
 import {
   PAK_ALIGN,
   PAK_DTYPE,
@@ -30,7 +32,7 @@ import {
   PAK_HEADER_SIZE,
   PAK_MAGIC,
   PAK_VERSION,
-  PSM,
+  TEX_FORMAT,
   TEX_MAX_DIM,
   TILESET_ABSENT,
   TILESET_DIR_ENTRY_SIZE,
@@ -154,7 +156,7 @@ export interface DecodedImage {
  *  just the first cook path to set it). */
 export function encodeImageEntry(
   img: DecodedImage,
-  psm: number = PSM.PSM_8888,
+  format: number = TEX_FORMAT.RGBA8,
   flags: number = 0,
 ): Uint8Array {
   const { width: w, height: h, rgba } = img;
@@ -163,26 +165,36 @@ export function encodeImageEntry(
     throw new Error(`pak image: dims must be pow2 <= ${TEX_MAX_DIM}, got ${w}x${h}`);
   }
   if (rgba.length !== w * h * 4) throw new Error("pak image: rgba length mismatch");
-  const bpp = psm === PSM.PSM_8888 ? 4 : 2;
-  const out = new Uint8Array(8 + w * h * bpp);
+  const bpp = format === TEX_FORMAT.RGBA8 ? 4 : 2;
+  const out = new Uint8Array(8 + (format === TEX_FORMAT.INDEXED8 ? 1024 + w * h : w * h * bpp));
   const dv = new DataView(out.buffer);
   dv.setUint16(0, w, true);
   dv.setUint16(2, h, true);
-  out[4] = psm;
+  out[4] = format;
   out[5] = flags & 0xff;
-  if (psm === PSM.PSM_8888) {
+  if (format === TEX_FORMAT.RGBA8) {
     out.set(rgba, 8); // RGBA byte order IS the ABGR u32 LE layout
-  } else if (psm === PSM.PSM_5650) {
+  } else if (format === TEX_FORMAT.BGR565) {
     for (let i = 0, n = w * h; i < n; i++) {
       if (rgba[i * 4 + 3] !== 255) {
-        throw new Error("pak image: PSM_5650 requires fully opaque pixels");
+        throw new Error("pak image: BGR565 (bgr565) requires fully opaque pixels");
       }
       const r = rgba[i * 4] >> 3;
       const g = rgba[i * 4 + 1] >> 2;
       const b = rgba[i * 4 + 2] >> 3;
       dv.setUint16(8 + i * 2, (b << 11) | (g << 5) | r, true);
     }
-  } else if (psm === PSM.PSM_4444) {
+  } else if (format === TEX_FORMAT.RGB565) {
+    for (let i = 0, n = w * h; i < n; i++) {
+      if (rgba[i * 4 + 3] !== 255) {
+        throw new Error("pak image: RGB565 (rgb565) requires fully opaque pixels");
+      }
+      const r = rgba[i * 4] >> 3;
+      const g = rgba[i * 4 + 1] >> 2;
+      const b = rgba[i * 4 + 2] >> 3;
+      dv.setUint16(8 + i * 2, (r << 11) | (g << 5) | b, true);
+    }
+  } else if (format === TEX_FORMAT.ABGR4444) {
     for (let i = 0, n = w * h; i < n; i++) {
       const r = rgba[i * 4] >> 4;
       const g = rgba[i * 4 + 1] >> 4;
@@ -190,8 +202,12 @@ export function encodeImageEntry(
       const a = rgba[i * 4 + 3] >> 4;
       dv.setUint16(8 + i * 2, (a << 12) | (b << 8) | (g << 4) | r, true);
     }
+  } else if (format === TEX_FORMAT.INDEXED8) {
+    const { palette, indices } = quantizeRgba(rgba, w);
+    out.set(palette, 8);
+    out.set(indices, 8 + palette.length);
   } else {
-    throw new Error(`pak image: unsupported psm ${psm}`);
+    throw new Error(`pak image: unsupported format ${format}`);
   }
   return out;
 }
@@ -215,23 +231,28 @@ export interface SpriteAtlas {
  * cycling UV sub-rects of one atlas texture. Header (16 bytes) then RGBA pixels:
  *   off 0  u16  atlasW      (pow2)
  *   off 2  u16  atlasH      (pow2)
- *   off 4  u8   psm         (spec PSM; 3 = 8888)
+ *   off 4  u8   format      (spec TEX_FORMAT; 0 = RGBA8)
  *   off 5  u8   reserved (0)
  *   off 6  u16  frameCount
  *   off 8  u16  cols
  *   off 10 u16  frameStep
  *   off 12 u16  reserved (0)
  *   off 14 u16  reserved (0)
- *   off 16 ...  atlas pixels (8888: RGBA bytes == ABGR u32 LE)
+ *   off 16 ...  atlas pixels (RGBA8: RGBA bytes == ABGR u32 LE)
  */
-export function encodeSpriteEntry(a: SpriteAtlas, psm: number = PSM.PSM_8888): Uint8Array {
+export function encodeSpriteEntry(a: SpriteAtlas, format: number = TEX_FORMAT.RGBA8): Uint8Array {
   const { atlasW: w, atlasH: h, rgba } = a;
   const pow2 = (n: number) => n > 0 && (n & (n - 1)) === 0;
   if (!pow2(w) || !pow2(h) || w > TEX_MAX_DIM || h > TEX_MAX_DIM) {
     throw new Error(`pak sprite: atlas dims must be pow2 <= ${TEX_MAX_DIM}, got ${w}x${h}`);
   }
-  if (psm !== PSM.PSM_8888 && psm !== PSM.PSM_4444 && psm !== PSM.PSM_5650) {
-    throw new Error(`pak sprite: unsupported psm ${psm} (5650, 4444, or 8888)`);
+  if (
+    format !== TEX_FORMAT.RGBA8 &&
+    format !== TEX_FORMAT.ABGR4444 &&
+    format !== TEX_FORMAT.BGR565 &&
+    format !== TEX_FORMAT.RGB565
+  ) {
+    throw new Error(`pak sprite: unsupported format ${format} (expected RGBA8, ABGR4444, BGR565, or RGB565)`);
   }
   if (rgba.length !== w * h * 4) throw new Error("pak sprite: rgba length mismatch");
   if (a.frameCount < 1 || a.cols < 1 || a.frameStep < 1) {
@@ -249,19 +270,19 @@ export function encodeSpriteEntry(a: SpriteAtlas, psm: number = PSM.PSM_8888): U
   if (a.frameCount > a.cols * rows) {
     throw new Error(`pak sprite: frameCount ${a.frameCount} exceeds grid ${a.cols}x${rows}`);
   }
-  const bpp = psm === PSM.PSM_8888 ? 4 : 2;
+  const bpp = format === TEX_FORMAT.RGBA8 ? 4 : 2;
   const out = new Uint8Array(16 + w * h * bpp);
   const dv = new DataView(out.buffer);
   dv.setUint16(0, w, true);
   dv.setUint16(2, h, true);
-  out[4] = psm;
+  out[4] = format;
   dv.setUint16(6, a.frameCount, true);
   dv.setUint16(8, a.cols, true);
   dv.setUint16(10, a.frameStep, true);
-  if (psm === PSM.PSM_8888) {
+  if (format === TEX_FORMAT.RGBA8) {
     out.set(rgba, 16); // RGBA byte order IS the ABGR u32 LE layout
-  } else if (psm === PSM.PSM_4444) {
-    // PSM_4444 (16-bit) — halves texmem for PSP; the GE ABGR4444 nibble layout.
+  } else if (format === TEX_FORMAT.ABGR4444) {
+    // ABGR4444 (16-bit) — halves atlas texture memory; LE A4:B4:G4:R4 nibble layout.
     for (let i = 0, n = w * h; i < n; i++) {
       const r = rgba[i * 4] >> 4;
       const g = rgba[i * 4 + 1] >> 4;
@@ -269,15 +290,25 @@ export function encodeSpriteEntry(a: SpriteAtlas, psm: number = PSM.PSM_8888): U
       const av = rgba[i * 4 + 3] >> 4;
       dv.setUint16(16 + i * 2, (av << 12) | (b << 8) | (g << 4) | r, true);
     }
-  } else {
+  } else if (format === TEX_FORMAT.BGR565) {
     for (let i = 0, n = w * h; i < n; i++) {
       if (rgba[i * 4 + 3] !== 255) {
-        throw new Error("pak sprite: PSM_5650 requires fully opaque pixels");
+        throw new Error("pak sprite: BGR565 (bgr565) requires fully opaque pixels");
       }
       const r = rgba[i * 4] >> 3;
       const g = rgba[i * 4 + 1] >> 2;
       const b = rgba[i * 4 + 2] >> 3;
       dv.setUint16(16 + i * 2, (b << 11) | (g << 5) | r, true);
+    }
+  } else {
+    for (let i = 0, n = w * h; i < n; i++) {
+      if (rgba[i * 4 + 3] !== 255) {
+        throw new Error("pak sprite: RGB565 (rgb565) requires fully opaque pixels");
+      }
+      const r = rgba[i * 4] >> 3;
+      const g = rgba[i * 4 + 1] >> 2;
+      const b = rgba[i * 4 + 2] >> 3;
+      dv.setUint16(16 + i * 2, (r << 11) | (g << 5) | b, true);
     }
   }
   return out;

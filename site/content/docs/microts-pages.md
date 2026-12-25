@@ -175,17 +175,16 @@ subset. The native runtime, `microts::Ui`, applies these rules:
 - With no focused node, or with a hidden one, `DOWN` or `RIGHT` focuses the
   first visible focusable node and `UP` or `LEFT` focuses the last.
 
-**After a branch swap that removed the focused node, no node is focused.**
-Unmount destroys a page's nodes one at a time, children before their parent.
-A destroyed node that holds focus passes it to the first focusable node of a
-following sibling subtree, then of a preceding one, then to the nearest
-focusable ancestor. When the page's last focusable node is destroyed, its
-sibling subtrees hold none, and focus becomes empty unless an ancestor is
-focusable. A focusable node beside the page branch does not receive it.
+**A branch swap that removes the focused node moves the focus once, from the
+root of the removed page.** It goes to the first focusable node of a following
+sibling subtree, then of a preceding one, then to the nearest focusable
+ancestor. The new page is mounted after that and does not receive it. Without
+a focusable sibling or ancestor, no node is focused.
 
 | Page structure | Focus after the switch | First `CIRCLE` |
 |---|---|---|
-| Branch swap, press came from a node of the old page | None | Dropped until a direction press |
+| Branch swap, press came from a node of the old page, a focusable node beside the branch | Moves to that node | Presses that node |
+| Branch swap, press came from a node of the old page, no focusable node outside it | None | Dropped until a direction press |
 | Hidden wrapper (`hidden` class or `v-show`) | Stays on the hidden node | Dropped until a direction press |
 | Press came from a focusable node outside both pages | Stays on that node | Presses that node |
 
@@ -211,13 +210,11 @@ document order.
 ### Differences in the guest build
 
 The guest build runs the framework's focus manager in place of `microts::Ui`.
-It repairs focus once per removed subtree, from that subtree's root, and it
-delivers `CIRCLE` to the focused node without a visibility test. A browser
-preview differs from the device in these cases:
+It delivers `CIRCLE` to the focused node without a visibility test. A browser
+preview differs from the device in this case:
 
 | Case | Native build | Guest build |
 |---|---|---|
-| The focused node is inside the removed page and a focusable node follows the branch | No node is focused | The node after the branch receives focus |
 | The focused node is inside a hidden wrapper | `CIRCLE` is dropped | `CIRCLE` runs the hidden node's handler |
 
 A Rust host on the development machine reproduces the device's focus

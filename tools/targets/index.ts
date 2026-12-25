@@ -66,7 +66,6 @@ function profile(
 }
 
 export const CATALOG: readonly TargetDescriptor[] = [
-  registered("pocketbook", "PocketBook e-reader"),
   profile("nokia-e7", "Nokia E7 (Symbian)", SYMBIAN_E7_DEV_TARGET_ID, SYMBIAN_E7_DEV_CONTRACTS, HOST_IDS),
   profile("ios-simulator", "iOS simulator", IOS_DEV_TARGET_ID, IOS_DEV_CONTRACTS, ["darwin-arm64"]),
   profile("ipodtouch6", "iPod touch (6th generation)", IPODTOUCH_DEV_TARGET_ID, IPODTOUCH_DEV_CONTRACTS, MACOS),

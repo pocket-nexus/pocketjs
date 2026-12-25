@@ -70,18 +70,20 @@ artifacts: `$JOB_TMP/map-*.json`).
   it.
   Framebuffer format/scale signatures and `Ui::raster_revision()` prevent
   stale reuse. Region limits and full-redraw thresholds remain backend policy.
-- **ESP32-P4 stays 16-bit**: `devices/esp-idf/render-ppa/` consumes the same
+- **ESP32-P4 stays 16-bit**: `gfx/esp-idf/render-ppa/` consumes the same
   DrawList into an opaque RGB565 target. It maps flat fills, A8 coverage
-  blending, and compatible PSM 5650 texture transforms to the PPA, then
+  blending, and compatible BGR565 texture transforms to the PPA, then
   preserves ordering with `engine/raster` for unsupported ops.
   It never allocates a full-frame RGB888/ARGB8888 intermediate.
 - **SiFli renders into device-owned RGB565 framebuffers**:
-  `devices/sifli/render-epic/` plans each damage rectangle against the
-  executor's capabilities and emits fills, A8 blends, gradients, blits,
-  four-point quads and tile copies; `platforms/sifli/epic/` runs them on EPIC
-  through `HAL_EPIC_*` and, on SF32LB58, on VG Lite. The CPU never writes a
-  framebuffer: `engine/raster` draws fallbacks into SRAM tiles that EPIC
-  copies out and back. See [platforms/sifli](../platforms/sifli/README.md).
+  `gfx/sifli/render-epic/` plans each damage rectangle against the executor's
+  capabilities and emits fills, blends of A8 coverage and of small images that
+  the CPU composes, gradients, blits, rotated and four-point quads and tile
+  copies; `platforms/sifli/epic/` runs them on EPIC and its EZIP decoder through
+  their registers and, on SF32LB58, on VG Lite. The CPU never writes a
+  framebuffer: `engine/raster` draws fallbacks into SRAM tiles that EPIC copies
+  to the framebuffer. When a tile needs the pixels below it, EPIC copies them
+  into the tile first. See [platforms/sifli](../platforms/sifli/README.md).
 - **Native animation**: tweens/springs tick in Rust per vblank with **fixed
   dt = 1/60 s** (frame content is a pure function of frame index — this is
   what makes byte-exact goldens possible **[R]**). JS only declares motion.
@@ -278,7 +280,7 @@ children[], …}`) so reconciler *reads* never cross the FFI. Handles are `i32`
 | setProp | `(id, propId:i32, value:f64)` | dynamic single prop (colors as u32 bits) |
 | setText | `(id, str)` | UTF-8; text nodes only |
 | replaceText | `(id, str)` | Solid universal calls this on text updates |
-| uploadTexture | `(buf, w, h, psm) → handle` | pow2 ≤512, copied + 16B-aligned |
+| uploadTexture | `(buf, w, h, format) → handle` | pow2 ≤512, copied + 16B-aligned |
 | setImage | `(id, texHandle)` | texHandle < 0 clears (handles are 0-based: 0 is the first upload); also clears any sprite binding |
 | setSprite | `(id, atlas, frames, cols, step)` | binds an ANIMATED SPRITE ATLAS to an image node: the atlas texture holds a `cols`-wide grid of `frames` cells; the core auto-plays it, drawing cell `(frame−start)/step % frames` as a TEX_QUAD UV sub-rect — derived at draw time from the vblank counter, so zero per-frame JS and byte-exact goldens. `frames ≤ 0` clears **[R]** |
 | animate | `(id, propId, to:f64, durMs, easing, delayMs) → animId` | from = current |
@@ -289,7 +291,7 @@ children[], …}`) so reconciler *reads* never cross the FFI. Handles are `i32`
 | wrapText | `(str, fontSlot, maxW) → u32[]` | soft-wrap break columns for one line (ascending UTF-16 indices, empty = fits): greedy word wrap over the slot's measure provider; native-text hosts install the host text system's wrapper and its positions win. Optional — apps fall back to the same greedy rules over measureText |
 | loadTileTexture | `(pakKey, tileIndex) → handle` | decode ONE tile of a TILESET pak entry (spec.ts) into a CLUT8 texture, host-side — on PSP straight from `.rodata`, zero JS-heap transit. Hosts without it: the runtime falls back to `__pak` + uploadTexture (framework/src/tiles.ts) |
 | freeTexture | `(handle)` | releases a texture slot. Texture handles are **generation-tagged** like node ids (spec `TEX_SLOT_BITS`): a stale handle resolves to nothing and draws nothing — tile churn cannot sample a stranger's texture |
-| uploadImgEntry | `(blob) → handle` | self-contained IMG entry upload (v2: PSM_T8 palette, PackBits-RLE + linear-filter flags parsed core-side) |
+| uploadImgEntry | `(blob) → handle` | self-contained IMG entry upload (v2: `INDEXED8` palette, PackBits-RLE + linear-filter flags parsed core-side) |
 
 **Text model [R].** A `<text>` element lays out its text-node children as one
 concatenated inline run (single measure, not N flex items). Text nodes inherit
@@ -463,7 +465,7 @@ kerning, `hover:`, percentage sizes beyond `-full`, Android hosts,
 `rounded-full` on runtime-sized nodes.
 
 The 3DS left this list with a QuickJS guest over a PICA200 backend
-(`programs/3ds`, `devices/3ds/pocket-3ds-pica`). The `3ds-runtime` host
+(`programs/3ds`, `gfx/3ds/pocket-3ds-pica`). The `3ds-runtime` host
 contract stays outside the production registry (`POCKET_TARGETS`) until its
 synthesized-cursor, sprite, streamed-texture and large-atlas paths have direct
 coverage.

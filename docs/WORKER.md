@@ -95,7 +95,8 @@ main();
 
 The example transports raw RTC registers. Device drivers must validate voltage
 loss, oscillator state and BCD fields before publishing a date. The Tab5
-RX8130CE and BMI270 drivers in `pocket-m5` perform device validation and unit
+RX8130CE and BMI270 drivers in pocket-nexus/pocket-shell
+(`devices/m5stack/apps/tab5-demo/drivers/`) perform device validation and unit
 conversion in TypeScript.
 
 ## Resource protocol
@@ -310,8 +311,9 @@ scheduler would give the UI no time.
 This implementation provides local worker tasks, one-shot I2C scripts, UART
 streams, streaming HTTP, the MQTT resource contract and SDK, snapshot/ring
 channels, timer ticks and resource shutdown that waits for native access to
-end. No host in this repository implements an `mqtt` node; pocket-m5 provides
-one on ESP-IDF. The PRD's triggered sample
+end. No host in this repository implements an `mqtt` node;
+pocket-nexus/pocket-shell provides one on ESP-IDF
+(`devices/m5stack/platforms/esp-idf/pocket_mqtt_esp`). The PRD's triggered sample
 executor, GPIO edges, command channels, remote worker replacement for
 `offload`, complete domain tape, TCP/UDP, generated board-node accessor
 types and UI fallback ownership tables remain unimplemented. UI-only hosts keep
@@ -341,5 +343,5 @@ The native suite exercises cancellation races, terminal reservation, bounded
 channels and producer/consumer interleavings. QuickJS tests cover realm
 isolation, event turns, the optional CPU share, the job bound and the
 interrupt. The Tab5 firmware and device validation commands live in
-`pocket-m5`; host tests and successful cross builds are distinct from physical
-device results.
+pocket-nexus/pocket-shell (`devices/m5stack`, `docs/WORKER.md`); host tests and
+successful cross builds are distinct from physical device results.

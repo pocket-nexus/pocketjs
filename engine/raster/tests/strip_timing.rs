@@ -13,7 +13,7 @@ use pocket_drivers::{
     TexView,
 };
 use pocket_raster::RasterRenderer;
-use pocket_spec::{draw_op, psm};
+use pocket_spec::{draw_op, tex_format};
 use std::time::Instant;
 
 const WIDTH: u32 = 466;
@@ -90,17 +90,18 @@ impl RenderResources for Resources {
     }
     fn texture(&self, handle: i32) -> Option<TexView<'_>> {
         let (pixels, format, linear) = match handle {
-            0 => (&self.rgba, psm::PSM_8888, false),
-            1 => (&self.rgba, psm::PSM_8888, true),
-            2 => (&self.rgb565, psm::PSM_5650, false),
-            3 => (&self.rgba4444, psm::PSM_4444, false),
+            0 => (&self.rgba, tex_format::RGBA8, false),
+            1 => (&self.rgba, tex_format::RGBA8, true),
+            2 => (&self.rgb565, tex_format::BGR565, false),
+            3 => (&self.rgba4444, tex_format::ABGR4444, false),
+            4 => (&self.rgb565, tex_format::RGB565, false),
             _ => return None,
         };
         Some(TexView {
             pixels,
             w: TEXTURE,
             h: TEXTURE,
-            psm: format,
+            format,
             palette: None,
             linear,
         })
@@ -175,6 +176,74 @@ fn rotated(words: &mut Vec<u32>, handle: u32, cx: f32, cy: f32, size: f32, degre
     }
 }
 
+/// Deformed `cols x rows` quad ArtMesh (`2 * cols * rows` triangles, e.g.
+/// `7 x 6 = 84` triangles covering ~300k physical pixels with Live2D-style
+/// wave/perspective warp) emitted as `TEX_TRI` operations.
+fn deformed_mesh(
+    words: &mut Vec<u32>,
+    handle: u32,
+    cols: usize,
+    rows: usize,
+    ox: f32,
+    oy: f32,
+    span_w: f32,
+    span_h: f32,
+    modulate: u32,
+) {
+    let vertex = |ci: usize, ri: usize| -> (u32, u32, u32) {
+        let u = ci as f32 / cols as f32;
+        let v = ri as f32 / rows as f32;
+        let sway = ((v * 3.1415927 * 2.0).sin()) * 14.0 + (u - 0.5) * v * 18.0;
+        let lift = ((u * 3.1415927).cos()) * 8.0;
+        let px = (ox + u * span_w + sway).round() as i32;
+        let py = (oy + v * span_h + lift).round() as i32;
+        (xy(px, py), u.to_bits(), v.to_bits())
+    };
+    for ri in 0..rows {
+        for ci in 0..cols {
+            let v00 = vertex(ci, ri);
+            let v10 = vertex(ci + 1, ri);
+            let v11 = vertex(ci + 1, ri + 1);
+            let v01 = vertex(ci, ri + 1);
+            for [a, b, c] in [[v00, v10, v11], [v00, v11, v01]] {
+                words.extend([
+                    draw_op::TEX_TRI,
+                    handle,
+                    a.0,
+                    a.1,
+                    a.2,
+                    b.0,
+                    b.1,
+                    b.2,
+                    c.0,
+                    c.1,
+                    c.2,
+                    modulate,
+                ]);
+            }
+        }
+    }
+}
+
+fn mesh_workloads() -> Vec<(&'static str, Vec<u32>)> {
+    let mut all = Vec::new();
+    // 2 layered 7x3 + 7x3 (84 triangles total, ~300k covered texels) modeling
+    // a Live2D character ArtMesh on a 466x466 RGB565 panel.
+    for (name, handle, modulate) in [
+        ("tex_tri 4444 mesh (84 tris)", 3, 0xffff_ffff),
+        ("tex_tri 4444 mesh modulated", 3, 0xb0ff_ffff),
+        ("tex_tri 8888 mesh (84 tris)", 0, 0xffff_ffff),
+        ("tex_tri 5650 mesh (84 tris)", 2, 0xffff_ffff),
+    ] {
+        let mut words = Vec::new();
+        background(&mut words);
+        deformed_mesh(&mut words, handle, 7, 3, 24.0, 20.0, 410.0, 380.0, modulate);
+        deformed_mesh(&mut words, handle, 7, 3, 32.0, 56.0, 396.0, 376.0, modulate);
+        all.push((name, words));
+    }
+    all
+}
+
 fn workloads() -> Vec<(&'static str, Vec<u32>)> {
     let mut rng = Rng(11);
     let mut all = Vec::new();
@@ -207,6 +276,7 @@ fn workloads() -> Vec<(&'static str, Vec<u32>)> {
         ("tex_quad 8888 1:1", 0, 0xffff_ffff),
         ("tex_quad 8888 1:1 modulated", 0, 0xc0ff_ffff),
         ("tex_quad 5650 1:1", 2, 0xffff_ffff),
+        ("tex_quad rgb565 1:1", 4, 0xffff_ffff),
         ("tex_quad 4444 1:1", 3, 0xffff_ffff),
     ] {
         let mut words = Vec::new();
@@ -227,6 +297,7 @@ fn workloads() -> Vec<(&'static str, Vec<u32>)> {
         ("tex_tri 8888 rotated", 0),
         ("tex_tri 8888 rotated linear", 1),
         ("tex_tri 5650 rotated", 2),
+        ("tex_tri rgb565 rotated", 4),
     ] {
         let mut words = Vec::new();
         background(&mut words);
@@ -390,4 +461,35 @@ fn strip_workload_times() {
         );
     }
     println!("checksum {checksum:#x}");
+    assert_eq!(checksum, 0x56c6_5263_f573_a8c8);
+
+    let mut mesh_checksum = 0u64;
+    for (name, words) in mesh_workloads() {
+        let mut list = DrawList::new();
+        list.words = words;
+        for _ in 0..3 {
+            frame(&resources, &list, &mut bytes);
+        }
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let mut frames = 0u32;
+            while started.elapsed().as_millis() < 120 {
+                frame(&resources, &list, &mut bytes);
+                frames += 1;
+            }
+            let per_frame = started.elapsed().as_secs_f64() * 1e6 / frames as f64;
+            best = best.min(per_frame);
+        }
+        mesh_checksum = mesh_checksum
+            .wrapping_mul(31)
+            .wrapping_add(bytes.iter().map(|&byte| byte as u64).sum::<u64>());
+        println!(
+            "{:<34} {:>12.1} {:>10.2}",
+            name,
+            best,
+            best * 1000.0 / (WIDTH * HEIGHT) as f64
+        );
+    }
+    println!("mesh_checksum {mesh_checksum:#x}");
 }

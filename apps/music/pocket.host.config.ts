@@ -2,7 +2,7 @@ import { defineHostConfig } from "@pocketjs/framework/host-config";
 import theme from "./theme.json" with { type: "json" };
 
 export default defineHostConfig({
-  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-embedded", "pocketbook"],
+  hosts: ["psp", "psp-runtime", "vita", "web-app", "macos-embedded"],
   app: {
     id: "dev.pocket-nexus.music",
     title: "PocketJS: Now Playing",

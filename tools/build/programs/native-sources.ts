@@ -14,7 +14,7 @@ const native = [
   ...runtime, ...crate("programs/sdk/archive"), ...crate("programs/native/runtime"), ...crate("engine/physics"),
   "platforms/linux/offload", "engine/modules/offload/include", "programs/native/runtime/include", "platforms/posix/svc-wire/include",
   "programs/native/quickjs", "engine/guest-quickjs/src", "engine/guest-quickjs/include",
-  ...["pocket-gles", "pocket-gles1", "pocket-gles2"].flatMap(name => crate(`devices/gles/${name}`)),
+  ...["pocket-gles", "pocket-gles1", "pocket-gles2"].flatMap(name => crate(`gfx/gles/${name}`)),
 ];
 const apple = [
   ...runtime, ...crate("programs/sdk/archive"), ...crate("engine/guest-rquickjs"),
@@ -22,10 +22,7 @@ const apple = [
 ];
 
 /** Absolute paths also work when a program imports a shared recipe. */
-export function nativeSources(kind: "native" | "apple" | "pocketbook", ...paths: string[]): string[] {
-  const sources = kind === "native" ? native : kind === "apple" ? apple : [
-    ...runtime, ...crate("engine/guest-rquickjs"), ...crate("engine/mod"),
-    ...crate("engine/ui-surface"), ...crate("engine/physics"),
-  ];
+export function nativeSources(kind: "native" | "apple", ...paths: string[]): string[] {
+  const sources = kind === "native" ? native : apple;
   return [...new Set([...sources, ...paths])].map(path => resolve(root, path));
 }

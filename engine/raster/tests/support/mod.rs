@@ -8,7 +8,7 @@
 extern crate std;
 
 use pocket_drivers::{FontView, RenderResources, TexView};
-use pocket_spec::{draw_op, psm};
+use pocket_spec::{draw_op, tex_format};
 use std::vec::Vec;
 
 pub struct Rng(pub u64);
@@ -43,7 +43,7 @@ pub struct Tex {
     palette_offset: usize,
     w: u32,
     h: u32,
-    psm: u32,
+    format: u32,
     palette: Option<Vec<u8>>,
     linear: bool,
 }
@@ -76,7 +76,7 @@ impl RenderResources for Fixture {
             pixels: &tex.pixels[tex.offset..],
             w: tex.w,
             h: tex.h,
-            psm: tex.psm,
+            format: tex.format,
             palette: tex
                 .palette
                 .as_deref()
@@ -97,8 +97,8 @@ impl RenderResources for Fixture {
 }
 
 /// Handles `VALID_TEXTURES..` are degenerate views every routine skips.
-const VALID_TEXTURES: i32 = 20;
-const TEXTURES: i32 = 24;
+const VALID_TEXTURES: i32 = 24;
+const TEXTURES: i32 = 28;
 const FONTS: u32 = 3;
 
 pub fn fixture(seed: u64, width: i32, height: i32) -> Fixture {
@@ -106,14 +106,14 @@ pub fn fixture(seed: u64, width: i32, height: i32) -> Fixture {
     let mut textures = Vec::new();
     let mut texture = |rng: &mut Rng, w: u32, h: u32, format: u32, linear: bool, palette: bool| {
         let bpp = match format {
-            psm::PSM_8888 => 4,
-            psm::PSM_T8 => 1,
+            tex_format::RGBA8 => 4,
+            tex_format::INDEXED8 => 1,
             _ => 2,
         };
         // Every other texture starts one to three bytes into its storage.
         let offset = [0, 1, 0, 2, 0, 3][textures.len() % 6];
         let mut pixels = rng.bytes(offset + (w * h) as usize * bpp);
-        if format == psm::PSM_8888 {
+        if format == tex_format::RGBA8 {
             // Opaque, transparent and translucent texels.
             for texel in pixels[offset..].as_chunks_mut::<4>().0.iter_mut() {
                 match rng.below(4) {
@@ -141,31 +141,35 @@ pub fn fixture(seed: u64, width: i32, height: i32) -> Fixture {
             palette_offset,
             w,
             h,
-            psm: format,
+            format,
             palette,
             linear,
         });
     };
-    texture(&mut rng, 5, 3, psm::PSM_8888, false, false);
-    texture(&mut rng, 8, 8, psm::PSM_8888, true, false);
-    texture(&mut rng, 7, 4, psm::PSM_5650, false, false);
-    texture(&mut rng, 16, 16, psm::PSM_5650, true, false);
-    texture(&mut rng, 6, 6, psm::PSM_4444, false, false);
-    texture(&mut rng, 3, 9, psm::PSM_4444, true, false);
-    texture(&mut rng, 8, 5, psm::PSM_T8, false, true);
-    texture(&mut rng, 4, 4, psm::PSM_T8, true, true);
-    texture(&mut rng, 1, 1, psm::PSM_8888, false, false);
-    texture(&mut rng, 1, 1, psm::PSM_8888, true, false);
-    texture(&mut rng, 64, 64, psm::PSM_8888, false, false);
-    texture(&mut rng, 32, 32, psm::PSM_5650, false, false);
-    texture(&mut rng, 31, 2, psm::PSM_4444, false, false);
-    texture(&mut rng, 2, 33, psm::PSM_T8, false, true);
-    texture(&mut rng, 9, 9, psm::PSM_8888, true, false);
-    texture(&mut rng, 12, 5, psm::PSM_5650, true, false);
-    texture(&mut rng, 5, 12, psm::PSM_4444, true, false);
-    texture(&mut rng, 6, 7, psm::PSM_T8, true, true);
-    texture(&mut rng, 10, 3, psm::PSM_5650, false, false);
-    texture(&mut rng, 3, 10, psm::PSM_4444, false, false);
+    texture(&mut rng, 5, 3, tex_format::RGBA8, false, false);
+    texture(&mut rng, 8, 8, tex_format::RGBA8, true, false);
+    texture(&mut rng, 7, 4, tex_format::BGR565, false, false);
+    texture(&mut rng, 16, 16, tex_format::BGR565, true, false);
+    texture(&mut rng, 6, 6, tex_format::ABGR4444, false, false);
+    texture(&mut rng, 3, 9, tex_format::ABGR4444, true, false);
+    texture(&mut rng, 8, 5, tex_format::INDEXED8, false, true);
+    texture(&mut rng, 4, 4, tex_format::INDEXED8, true, true);
+    texture(&mut rng, 1, 1, tex_format::RGBA8, false, false);
+    texture(&mut rng, 1, 1, tex_format::RGBA8, true, false);
+    texture(&mut rng, 64, 64, tex_format::RGBA8, false, false);
+    texture(&mut rng, 32, 32, tex_format::BGR565, false, false);
+    texture(&mut rng, 31, 2, tex_format::ABGR4444, false, false);
+    texture(&mut rng, 2, 33, tex_format::INDEXED8, false, true);
+    texture(&mut rng, 9, 9, tex_format::RGBA8, true, false);
+    texture(&mut rng, 12, 5, tex_format::BGR565, true, false);
+    texture(&mut rng, 5, 12, tex_format::ABGR4444, true, false);
+    texture(&mut rng, 6, 7, tex_format::INDEXED8, true, true);
+    texture(&mut rng, 10, 3, tex_format::BGR565, false, false);
+    texture(&mut rng, 3, 10, tex_format::ABGR4444, false, false);
+    texture(&mut rng, 7, 4, tex_format::RGB565, false, false);
+    texture(&mut rng, 16, 16, tex_format::RGB565, true, false);
+    texture(&mut rng, 32, 32, tex_format::RGB565, false, false);
+    texture(&mut rng, 12, 5, tex_format::RGB565, true, false);
     assert_eq!(textures.len() as i32, VALID_TEXTURES);
     // Degenerate views: an unknown format and T8 without its palette. (A
     // view without texels panics in the nearest clamp, in the oracle too.)
@@ -176,15 +180,15 @@ pub fn fixture(seed: u64, width: i32, height: i32) -> Fixture {
             palette_offset: 0,
             w,
             h,
-            psm: format,
+            format,
             palette: None,
             linear,
         });
     };
-    texture(&mut rng, 4, 4, 1, false);
-    texture(&mut rng, 4, 4, 1, true);
-    texture(&mut rng, 4, 4, psm::PSM_T8, false);
-    texture(&mut rng, 4, 4, psm::PSM_T8, true);
+    texture(&mut rng, 4, 4, 99, false);
+    texture(&mut rng, 4, 4, 99, true);
+    texture(&mut rng, 4, 4, tex_format::INDEXED8, false);
+    texture(&mut rng, 4, 4, tex_format::INDEXED8, true);
     assert_eq!(textures.len() as i32, TEXTURES);
 
     let mut fonts = Vec::new();

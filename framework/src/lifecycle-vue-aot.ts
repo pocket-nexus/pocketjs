@@ -1,5 +1,6 @@
 import { onScopeDispose } from "vue";
 import { createLifecycleScheduler } from "./aot-lifecycle.ts";
+import { cancelRootTasks } from "./guest-tasks.ts";
 import { flushVueUpdates } from "./vue-vapor-flush.ts";
 import { reactModelRegions, type ModelRegion } from "./model-reactive.ts";
 import { disposeModelTasks, drainModelCommands } from "./model-tasks.ts";
@@ -13,7 +14,7 @@ export function registerModelLifecycle(region: ModelRegion, root = false): () =>
   const dispose = () => { mount(); unmount(); };
   models.set(region, { root, dispose }); return dispose;
 }
-export function disposeRootModelRegions(): void { for (const entry of models.values()) if (entry.root) entry.dispose(); }
+export function disposeRootModelRegions(): void { for (const entry of models.values()) if (entry.root) entry.dispose(); cancelRootTasks(); }
 export function onMounted(callback: () => void): void { onScopeDispose(scheduler.register(callback, "mount")); }
 export function onUnmounted(callback: () => void): void { onScopeDispose(scheduler.register(callback, "unmount")); }
 export function flushLifecycleHooks(): void { scheduler.flush(); drainModelCommands(); }

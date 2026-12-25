@@ -239,9 +239,97 @@ fn core_resource_revision_invalidates_unchanged_drawlists() {
         .unwrap()
         .is_empty());
 
-    assert!(ui.upload_texture(&[0xff, 0xff, 0xff, 0xff], 1, 1, spec::psm::PSM_8888,) >= 0);
+    assert!(ui.upload_texture(&[0xff, 0xff, 0xff, 0xff], 1, 1, spec::tex_format::RGBA8,) >= 0);
     assert!(tracker
         .prepare(&ui, &[], target(4, 2, 1))
         .unwrap()
         .is_full_redraw());
+}
+
+#[test]
+fn local_insertions_and_trailing_deformed_meshes_keep_tight_damage() {
+    let mut ui = Ui::new();
+    ui.set_viewport(320.0, 240.0);
+    let tex = ui.upload_texture(&[0xff; 4 * 4 * 4], 4, 4, spec::tex_format::RGBA8);
+    assert!(tex >= 0);
+
+    let build_list = |with_badge: bool, deform: i16| -> Vec<u32> {
+        let mut words = vec![
+            spec::draw_op::RECT,
+            xy_word(0, 0),
+            wh_word(320, 240),
+            0xff10_1010,
+        ];
+        if with_badge {
+            words.extend_from_slice(&[
+                spec::draw_op::RECT,
+                xy_word(12, 16),
+                wh_word(20, 10),
+                0xff00_80ff,
+            ]);
+        }
+        // Unchanged chrome anchors after the inserted/deleted badge.
+        words.extend_from_slice(&[
+            spec::draw_op::RECT,
+            xy_word(0, 0),
+            wh_word(320, 8),
+            0xff30_3030,
+            spec::draw_op::RECT,
+            xy_word(0, 232),
+            wh_word(320, 8),
+            0xff30_3030,
+        ]);
+        // Trailing 84-triangle deformed TEX_TRI mesh inside [100..220, 60..180].
+        for row in 0..6i16 {
+            for col in 0..7i16 {
+                let x0 = 100 + col * 14 + (row & 1) * deform;
+                let y0 = 60 + row * 16 + (col & 1) * deform;
+                let x1 = x0 + 14;
+                let y1 = y0 + 16;
+                for tri in 0..2 {
+                    let (ax, ay, bx, by, cx, cy) = if tri == 0 {
+                        (x0, y0, x1, y0, x1, y1)
+                    } else {
+                        (x0, y0, x1, y1, x0, y1)
+                    };
+                    words.extend_from_slice(&[
+                        spec::draw_op::TEX_TRI,
+                        tex as u32,
+                        xy_word(ax, ay),
+                        0.0f32.to_bits(),
+                        0.0f32.to_bits(),
+                        xy_word(bx, by),
+                        1.0f32.to_bits(),
+                        0.0f32.to_bits(),
+                        xy_word(cx, cy),
+                        1.0f32.to_bits(),
+                        1.0f32.to_bits(),
+                        0xffff_ffff,
+                    ]);
+                }
+            }
+        }
+        words
+    };
+
+    let mut tracker = DamageTracker::<DEFAULT_DAMAGE_REGIONS>::new();
+    let f0 = build_list(false, 0);
+    tracker.commit(&ui, &f0, target(320, 240, 1));
+
+    // Inserting a local badge re-anchors onto the unchanged chrome without full redraw.
+    let f1 = build_list(true, 0);
+    let plan_insert = tracker.prepare(&ui, &f1, target(320, 240, 1)).unwrap();
+    assert!(!plan_insert.is_full_redraw());
+    assert_eq!(plan_insert.area(), 20 * 10);
+    tracker.commit(&ui, &f1, target(320, 240, 1));
+
+    // Deforming all 84 trailing TEX_TRI operations keeps damage strictly inside the mesh AABB.
+    let f2 = build_list(true, 2);
+    let plan_mesh = tracker.prepare(&ui, &f2, target(320, 240, 1)).unwrap();
+    assert!(!plan_mesh.is_full_redraw());
+    assert!(
+        plan_mesh.area() <= 130 * 130,
+        "deformed mesh damage should stay localized: got {}",
+        plan_mesh.area()
+    );
 }

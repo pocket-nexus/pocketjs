@@ -27,7 +27,7 @@ writes its own loop over the same blocks; `buildVitaProgram()` in
 **250 ms** of one frame turn. The PS Vita wired development loop is one such
 program, in [pocket-nexus/pocket-devkit](https://github.com/pocket-nexus/pocket-devkit).
 
-The host registers [`pocket-vita-render`](../../devices/vita/pocket-vita-render/README.md)
+The host registers [`pocket-vita-render`](../../gfx/vita/pocket-vita-render/README.md)
 with the canonical Runtime through the C ABI handle. **Each guest owns its
 CoreState, package, input encoder and generated QuickJS bindings.** The Vita
 provider supplies services, video and diagnostics (ops 30 to 38); native

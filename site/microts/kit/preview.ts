@@ -33,7 +33,7 @@ const BTN = {
   CROSS: 0x4000,
   SQUARE: 0x8000,
 } as const;
-// Same mapping as site/playground/host.js
+// Same mapping as site/live/host.js
 const KEYMAP: Record<string, number> = {
   ArrowUp: BTN.UP,
   ArrowRight: BTN.RIGHT,

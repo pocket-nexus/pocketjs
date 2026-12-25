@@ -23,6 +23,8 @@ typedef struct pocket_tick_schedule pocket_tick_schedule;
 typedef uint32_t pocket_renderer_id;
 #define POCKET_RENDERER_SOFTWARE 0U
 #define POCKET_RENDERER_INVALID 4294967295U
+#define POCKET_RASTER_EXACT 0U
+#define POCKET_RASTER_FAST 1U
 #define POCKET_ARG_INTEGER 1U
 #define POCKET_ARG_REAL 2U
 #define POCKET_ARG_BYTES 3U
@@ -300,7 +302,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_profile_facts, presentations_length
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_profile_facts, animation) == POCKET_LAYOUT_POCKET_PROFILE_FACTS_14_OFFSET, "pocket_profile_facts.animation");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_profile_facts, animation_length) == POCKET_LAYOUT_POCKET_PROFILE_FACTS_15_OFFSET, "pocket_profile_facts.animation_length");
 
-/* profile points at the exported facts; profile_hash is the SHA-256 identity of the same profile, computed by the exporter. Limits are bytes; tick_hz must equal the facts' tick_hz. No target or toolchain selection occurs here. */
+/* profile points at the exported facts; profile_hash is the SHA-256 identity of the same profile, computed by the exporter. Limits are bytes; tick_hz must equal the facts' tick_hz. raster_quality is how the software rasterizer rounds on RGB565 targets: POCKET_RASTER_EXACT per channel, POCKET_RASTER_FAST with fewer alpha levels, texture samples and ramp steps. pocket_runtime_create returns NULL for POCKET_RASTER_FAST in an archive built without the fast-raster feature. An archive without the rasterizer ignores the field. No target or toolchain selection occurs here. */
 struct pocket_runtime_config {
   size_t struct_size;
   uint8_t profile_hash[32];
@@ -309,6 +311,7 @@ struct pocket_runtime_config {
   size_t heap_limit;
   size_t frame_buffer_budget;
   const pocket_profile_facts * profile;
+  uint32_t raster_quality;
 };
 enum {
   POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_0_OFFSET = POCKET_ABI_ALIGN_UP(0, POCKET_ABI_ALIGNOF(size_t)),
@@ -325,10 +328,12 @@ enum {
   POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_5_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_4_ALIGN, POCKET_ABI_ALIGNOF(size_t)),
   POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_6_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_5_OFFSET + sizeof(size_t), POCKET_ABI_ALIGNOF(const pocket_profile_facts *)),
   POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_6_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_5_ALIGN, POCKET_ABI_ALIGNOF(const pocket_profile_facts *)),
-  POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_6_OFFSET + sizeof(const pocket_profile_facts *), POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_6_ALIGN)
+  POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_7_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_6_OFFSET + sizeof(const pocket_profile_facts *), POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_7_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_6_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_7_OFFSET + 4, POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_7_ALIGN)
 };
 POCKET_ABI_ASSERT(sizeof(pocket_runtime_config) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_SIZE, "pocket_runtime_config size");
-POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_runtime_config) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_6_ALIGN, "pocket_runtime_config alignment");
+POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_runtime_config) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_7_ALIGN, "pocket_runtime_config alignment");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_runtime_config, struct_size) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_0_OFFSET, "pocket_runtime_config.struct_size");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_runtime_config, profile_hash) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_1_OFFSET, "pocket_runtime_config.profile_hash");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_runtime_config, host_abi) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_2_OFFSET, "pocket_runtime_config.host_abi");
@@ -336,6 +341,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_runtime_config, tick_hz) == POCKET_
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_runtime_config, heap_limit) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_4_OFFSET, "pocket_runtime_config.heap_limit");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_runtime_config, frame_buffer_budget) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_5_OFFSET, "pocket_runtime_config.frame_buffer_budget");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_runtime_config, profile) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_6_OFFSET, "pocket_runtime_config.profile");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_runtime_config, raster_quality) == POCKET_LAYOUT_POCKET_RUNTIME_CONFIG_7_OFFSET, "pocket_runtime_config.raster_quality");
 
 /* One borrowed operation argument; tag selects integer, real, or bytes. runtime_op length is the total byte length of these extensible records, including per-record padding. */
 struct pocket_op_arg {

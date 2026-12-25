@@ -22,6 +22,8 @@ export interface RuntimeBuildOptions {
   /** The `app` section the bundle was compiled from, when `pocket build`
    *  compiled it from an application's host config. */
   readonly app?: AppConfig;
+  /** Path of the application's host config; defaults to the selected config. */
+  readonly appConfigPath?: string;
 }
 export interface RuntimeBuildResult {
   readonly outdir: string;
@@ -97,8 +99,11 @@ async function buildRuntimeUnlocked(selected: ResolvedProfile, outdir: string, o
   if (selected.hostAbi !== POCKET_BINDING_GENERATION) throw new Error("runtime build requires the current binding generation");
   if (options.bundle && options.aotDirectory) throw new Error("choose either --bundle or --aot-dir");
   outdir = resolve(outdir);
-  const recipe = config.value.build;
+  const recipe = selected.target?.build ?? config.value.build;
   if (!recipe) {
+    if (selected.target?.genericRuntime && (options.bundle || options.aotDirectory || options.deploy || options.args?.length)) {
+      throw new Error(`host target ${selected.profile.id} provides a prebuilt generic runtime without a native build recipe; use pocket pack instead`);
+    }
     if (options.bundle || options.aotDirectory || options.deploy || options.args?.length) throw new Error("this program exports a profile; its external build system owns native compilation and deployment");
     const exported = exportProfile(selected, outdir);
     console.log(`✓ Profile exported: ${exported.header}`);
@@ -114,7 +119,8 @@ async function buildRuntimeUnlocked(selected: ResolvedProfile, outdir: string, o
   const application = options.bundle ? prepareApplication(selected, options.bundle, outdir) : undefined;
   const aot = options.aotDirectory ? prepareAot(selected, options.aotDirectory, outdir) : undefined;
   const output = application?.plan.app.output ?? aot?.output ?? (/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(selected.profile.id) ? selected.profile.id : selected.profileHash.slice(7, 23));
-  const configDirectory = dirname(config.path);
+  const configDirectory = selected.target?.root ?? dirname(config.path);
+  const appConfigDirectory = dirname(options.appConfigPath ?? config.path);
   exportProfile(selected, outdir);
   const descriptor: TargetDescriptor = {
     id: recipe.toolchain?.target ?? selected.profile.id, title: selected.profile.id,
@@ -124,7 +130,7 @@ async function buildRuntimeUnlocked(selected: ResolvedProfile, outdir: string, o
   // Capture source identity before native tools can modify generated files.
   const source = pocketjsCommit();
   const sourceContext: RuntimeSourceContext = Object.freeze({
-    profile: selected.profile, profileHash: selected.profileHash, configDirectory, outdir,
+    profile: selected.profile, profileHash: selected.profileHash, configDirectory, appConfigDirectory, outdir,
     output, args: Object.freeze([...(options.args ?? [])]), application, aot,
     invocationDirectory: process.cwd(),
   });
@@ -204,7 +210,7 @@ async function buildRuntimeUnlocked(selected: ResolvedProfile, outdir: string, o
     };
     const commands: { command: string[]; cwd: string; status?: number; signal?: string | null }[] = [];
     const context: RuntimeBuildContext = {
-      profile: selected.profile, profileHash: selected.profileHash, configDirectory, outdir,
+      profile: selected.profile, profileHash: selected.profileHash, configDirectory, appConfigDirectory, outdir,
       output, args: sourceContext.args, application, aot, ...(options.app ? { app: options.app } : {}), env, toolchainPaths: paths,
       async run(command, runOptions = {}) {
         if (!command.length) throw new Error("runtime command must not be empty");

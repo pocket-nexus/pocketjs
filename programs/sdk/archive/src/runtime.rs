@@ -4,13 +4,16 @@ use core::ffi::c_void;
 use pocket_drivers::abi::*;
 use pocket_runtime::{abi, RuntimeError};
 
+pub(crate) fn log_error(message: &str) {
+    // SAFETY: the message bytes are live for the call.
+    unsafe { pocket_host_log(0, message.as_ptr().cast(), message.len()) };
+}
+
 /// A boot failure names its cause in the host log: the status alone does not
 /// tell package admission from guest evaluation or the first present, and
 /// the guest's error text covers evaluation only.
 fn report_boot_failure(error: &RuntimeError) {
-    let message = alloc::format!("boot failed: {error:?}");
-    // SAFETY: the message bytes are live for the call.
-    unsafe { pocket_host_log(0, message.as_ptr().cast(), message.len()) };
+    log_error(&alloc::format!("boot failed: {error:?}"));
 }
 
 /// # Safety
@@ -27,7 +30,12 @@ pub unsafe extern "C" fn pocket_runtime_create(
     // caller registers its own drivers.
     let composed = handle.with_runtime(|runtime| {
         #[cfg(feature = "software-renderer")]
-        crate::raster::install_software_renderer(runtime)?;
+        {
+            // SAFETY: create read the same record above.
+            let config = unsafe { PocketRuntimeConfig::read_prefix(config) };
+            let quality = config.map_or(POCKET_RASTER_EXACT, |config| config.raster_quality);
+            crate::raster::install_software_renderer(runtime, quality)?;
+        }
         let _ = runtime;
         Ok(())
     });

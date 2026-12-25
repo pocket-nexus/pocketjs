@@ -43,7 +43,7 @@ bool epic_rotation_from_quad(const pocket_epic_rect *src, const pocket_epic_poin
   for (unsigned i = 0; i < 4; ++i) {
     float x = (i >= 2 ? 0.5f : -0.5f) * w;
     float y = (i == 1 || i == 2 ? 0.5f : -0.5f) * h;
-    /* Reject transforms whose actual quantized HAL parameters move any
+    /* Reject transforms whose quantized parameters move any
      * supplied vertex by more than one physical pixel in either axis. */
     if (fabsf(cx + a * x - b * y - q[i].x) > 1.0f ||
         fabsf(cy + b * x + a * y - q[i].y) > 1.0f)
@@ -51,7 +51,7 @@ bool epic_rotation_from_quad(const pocket_epic_rect *src, const pocket_epic_poin
   }
   out->angle = (int16_t)angle;
   out->scale = scale;
-  /* DrawList vertices bound texel edges. HAL rotates texel centers. */
+  /* DrawList vertices bound texel edges. The engine rotates texel centers. */
   out->x_q16 = (int32_t)lroundf((cx - a * (w - 1) * 0.5f + b * (h - 1) * 0.5f - 0.5f) * 65536.0f);
   out->y_q16 = (int32_t)lroundf((cy - b * (w - 1) * 0.5f - a * (h - 1) * 0.5f - 0.5f) * 65536.0f);
   return true;

@@ -1,0 +1,52 @@
+menu "PocketJS Runtime"
+
+config POCKETJS
+    bool "Enable PocketJS runtime and drivers"
+    default n
+    help
+      Link the PocketJS Rust archive (programs/aic/archive) together with the
+      ArtInChip Luban-Lite C drivers in platforms/aic/.
+
+if POCKETJS
+
+config POCKETJS_RUST_FROM_SOURCE
+    bool "Build Rust runtime archive with cargo during scons"
+    default y
+    help
+      When enabled, SConscript runs cargo build for riscv32imafc-unknown-none-elf
+      on programs/aic/archive. When disabled, set POCKET_RUNTIME_ARCHIVE to a
+      prebuilt libpocket_aic_runtime.a.
+
+config POCKETJS_FAST_RASTER
+    bool "Build the software rasterizer's fast kernels"
+    default n
+    depends on POCKETJS_RUST_FROM_SOURCE
+    help
+      Links the kernels pocket_runtime_config.raster_quality =
+      POCKET_RASTER_FAST draws with: fewer alpha levels, texture samples and
+      color ramp steps on RGB565 targets. Without it
+      pocket_runtime_create returns NULL for that value.
+
+config POCKETJS_DISPLAY
+    bool "Framebuffer display driver over mpp_fb"
+    default y
+
+config POCKETJS_GE2D
+    bool "GE2D hardware 2D executor over mpp_ge"
+    default y
+
+config POCKETJS_INPUT_TOUCH
+    bool "Capacitive touch input driver over rt_touch"
+    default y
+
+config POCKETJS_GUEST_QUICKJS
+    bool "QuickJS-NG guest realm"
+    default y
+
+config POCKETJS_RUNNER
+    bool "RT-Thread frame runner"
+    default y
+
+endif
+
+endmenu

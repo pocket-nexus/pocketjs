@@ -44,15 +44,15 @@ test("the Vue stock demo selects its .ts mount and its config's framework", asyn
 
 test("external source paths preserve the project framework and compiler artifact basename", async () => {
   const directory = project("custom", {
-    "pocket.host.config.ts": config({ entry: "src/main.ts", framework: "octane" }),
+    "pocket.host.config.ts": config({ entry: "src/main.ts", framework: "vue-vapor" }),
     "src/main.ts": "export const answer = 42;\n",
   });
   const selection = await selected("src/main.ts", directory);
   expect(selection.mounted).toBe("src/main.ts");
   expect(selection.entry).toBe(join(directory, "src/main.ts"));
-  expect(selection.framework).toBe("octane");
-  expect(selection.output).toBe("main.octane");
-  expect((await selected("src/main.ts", directory, "vue-vapor")).framework).toBe("vue-vapor");
+  expect(selection.framework).toBe("vue-vapor");
+  expect(selection.output).toBe("main.vue-vapor");
+  expect((await selected("src/main.ts", directory, "solid")).framework).toBe("solid");
   // The wrapper passes this absolute path to a compiler started from the
   // framework checkout, so its working directory cannot select another file.
   expect(resolveSourceEntry(selection.entry, root, root)).toBe(selection.entry);
@@ -127,7 +127,7 @@ test("low-level worker builds resolve the worker entry against the config", () =
 
 test("compiler outputs match the wrapper selection for Vue and custom projects", async () => {
   const directory = project("compile-custom", {
-    "pocket.host.config.ts": config({ entry: "src/main.ts", framework: "octane" }),
+    "pocket.host.config.ts": config({ entry: "src/main.ts", framework: "solid" }),
     "src/main.ts": "globalThis.customSourceApp = 42;\n",
   });
   for (const [argument, projectRoot] of [["vue-sfc-lab", root], ["src/main.ts", directory]] as const) {
