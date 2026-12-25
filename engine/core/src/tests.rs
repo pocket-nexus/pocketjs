@@ -6346,3 +6346,170 @@ fn procedural_masks_use_t8_and_evict_when_unused_under_budget() {
         "evicting an unused mask bumps raster_revision so backend caches drop stale handles"
     );
 }
+
+#[test]
+fn draw_cache_replays_unchanged_subtrees_and_matches_uncached_draw() {
+    let mut ui = Ui::new();
+    let mut font = Vec::new();
+    font.extend_from_slice(&spec::font_atlas::MAGIC.to_le_bytes());
+    font.extend_from_slice(&spec::font_atlas::VERSION.to_le_bytes());
+    font.extend_from_slice(&2u16.to_le_bytes());
+    font.extend_from_slice(&[5, 8, 6, 9, 0, 0, 1, 0]);
+    for (gid, cp) in [b'A', b'B'].into_iter().enumerate() {
+        font.extend_from_slice(&(cp as u32).to_le_bytes());
+        font.extend_from_slice(&(gid as u16).to_le_bytes());
+        font.extend_from_slice(&[5, 0]);
+    }
+    font.extend_from_slice(&[255; 2 * 5 * 8]);
+    assert!(ui.load_font_atlas(&font));
+
+    let add_card = |ui: &mut Ui, w: f64, h: f64, r: f64, bg: u32, text: &str| {
+        let card = ui.create_node(0);
+        ui.set_prop(card, spec::prop::WIDTH, w);
+        ui.set_prop(card, spec::prop::HEIGHT, h);
+        ui.set_prop(card, spec::prop::RADIUS, r);
+        ui.set_prop(card, spec::prop::BG_COLOR, bg as f64);
+        ui.insert_before(spec::ROOT_ID, card, 0);
+        let label = ui.create_node(1);
+        ui.set_text(label, text);
+        ui.set_prop(label, spec::prop::TEXT_COLOR, abgr(255, 255, 255, 255) as f64);
+        ui.insert_before(card, label, 0);
+        (card, label)
+    };
+    let assert_exact = |ui: &mut Ui, step: &str| {
+        let cached = ui.draw().words.clone();
+        let uncached = ui.draw_uncached().words.clone();
+        assert_eq!(cached, uncached, "draw cache diverged at {step}");
+    };
+
+    let (card_a, label_a) = add_card(&mut ui, 120.0, 60.0, 10.0, abgr(30, 40, 50, 255), "AB");
+    let (card_b, label_b) = add_card(&mut ui, 120.0, 60.0, 10.0, abgr(60, 70, 80, 255), "BA");
+
+    ui.tick();
+    // Draw 1 observes versions (stability gate); Draw 2 caches the root and
+    // unlinks shadowed descendants so DrawList words are stored once.
+    let initial = ui.draw().words.clone();
+    assert_eq!(initial, ui.draw_uncached().words);
+    assert_eq!(ui.draw().words, initial);
+    let (active, cached_nodes, hits_before, words_before) = ui.draw_cache_info();
+    assert!(active && cached_nodes == 1 && words_before == initial.len());
+
+    // Mutate only card_b: root misses, unchanged sibling card_a hits.
+    for text in ["AA", "AB"] {
+        ui.set_text(label_b, text);
+        ui.tick();
+        assert_exact(&mut ui, "sibling text change");
+    }
+    assert!(ui.draw_cache_info().2 > hits_before, "unchanged sibling must hit cache");
+
+    // Paint prop mutation, animation step, and cancellation invalidate cached subtrees.
+    ui.set_prop(card_a, spec::prop::BG_COLOR, abgr(90, 20, 30, 255) as f64);
+    assert_exact(&mut ui, "bg color change");
+    let aid = ui.animate(card_b, spec::prop::OPACITY, 0.25, 200, spec::Easing::Linear as u8, 0);
+    assert!(aid > 0);
+    for _ in 0..2 {
+        ui.tick();
+        assert_exact(&mut ui, "anim step");
+    }
+    ui.cancel_anim(aid);
+    assert_exact(&mut ui, "cancel anim");
+
+    // Missing glyphs never suppress glyph_misses() accounting.
+    let miss_before = ui.glyph_misses();
+    ui.set_text(label_a, "A?B");
+    ui.tick();
+    let _ = ui.draw();
+    let miss_after_first = ui.glyph_misses();
+    assert!(miss_after_first > miss_before);
+    let _ = ui.draw();
+    assert!(ui.glyph_misses() > miss_after_first, "text with glyph misses must not be cached");
+
+    // Moving ancestor changes child context each frame: moving descendants stay uncached
+    // while stationary siblings keep hitting.
+    let (moving_wrap, moving_label) = add_card(&mut ui, 40.0, 20.0, 0.0, 0, "AB");
+    ui.tick();
+    for step in 0..4 {
+        ui.set_prop(moving_wrap, spec::prop::TRANSLATE_X, step as f64);
+        assert_exact(&mut ui, "moving ancestor warmup");
+    }
+    let (hits_before_move, cached_before_move) = (ui.draw_cache_info().2, ui.draw_cache_info().1);
+    for step in 4..7 {
+        ui.set_prop(moving_wrap, spec::prop::TRANSLATE_X, step as f64);
+        assert_exact(&mut ui, "moving ancestor steady");
+    }
+    assert!(ui.draw_cache_info().2 > hits_before_move, "stationary siblings must keep hitting");
+    assert_eq!(ui.draw_cache_info().1, cached_before_move, "moving descendants must not thrash cache");
+    ui.destroy_node(moving_label);
+    ui.destroy_node(moving_wrap);
+    ui.tick();
+
+    // Invalidation resets the stability gate; same-frame destroy + LIFO reuse as an
+    // uncacheable empty Text anchor unlinks the destroyed slot's cached entry.
+    ui.bump_raster_revision();
+    let _ = ui.draw();
+    assert_eq!(ui.draw_cache_info().1, 0, "invalidate resets stability gate");
+    ui.set_text(label_a, "AB");
+    for text in ["AA", "AB"] {
+        ui.set_text(label_b, text);
+        ui.tick();
+        let _ = ui.draw();
+    }
+    assert_eq!(ui.draw_cache_info().1, 1, "only card_a is cached");
+    ui.destroy_node(label_a);
+    ui.destroy_node(card_a);
+    let anchor = ui.create_node(1);
+    assert_eq!(anchor & 0xffff, card_a & 0xffff, "LIFO reuses card_a slot");
+    ui.insert_before(spec::ROOT_ID, anchor, 0);
+    ui.set_text(label_b, "BA");
+    ui.tick();
+    let _ = ui.draw();
+    assert_eq!(ui.draw_cache_info().1, 0, "stale entry on LIFO-reused slot must not stay pinned");
+    ui.destroy_node(anchor);
+    ui.tick();
+
+    // Budget saturation compacts and evicts oldest entries without wedging; disabling
+    // via native text measure releases retained buffers.
+    let cards: Vec<_> = (0..80)
+        .map(|_| add_card(&mut ui, 20.0, 10.0, 4.0, abgr(50, 60, 70, 255), "AB"))
+        .collect();
+    ui.tick();
+    let _ = ui.draw();
+    let _ = ui.draw();
+    let words_capped = ui.draw_cache_info().3;
+    assert!(words_capped > 0 && words_capped <= 4096);
+    for &(c, t) in &cards {
+        ui.destroy_node(t);
+        ui.destroy_node(c);
+    }
+    ui.tick();
+    assert_exact(&mut ui, "after budget churn");
+
+    ui.set_text_measure(Some(alloc::boxed::Box::new(|_, _, _, _| (8.0, 8.0))));
+    let _ = ui.draw();
+    let (active_after, cached_after, _, words_after) = ui.draw_cache_info();
+    assert!(!active_after && cached_after == 0 && words_after == 0);
+}
+
+#[test]
+fn destroying_absolute_text_leaf_in_contain_region_retires_measurement() {
+    let mut ui = Ui::new();
+    ui.set_viewport(160.0, 120.0);
+    let region = ui.create_node(0);
+    ui.set_prop(region, spec::prop::WIDTH, 80.0);
+    ui.set_prop(region, spec::prop::HEIGHT, 40.0);
+    ui.set_prop(region, spec::prop::CONTAIN, spec::Contain::Strict as u8 as f64);
+    ui.insert_before(spec::ROOT_ID, region, 0);
+    let leaf = ui.create_node(1);
+    ui.set_text(leaf, "hello");
+    ui.set_prop(leaf, spec::prop::POS_TYPE, spec::PosType::Absolute as u8 as f64);
+    ui.set_prop(leaf, spec::prop::INSET_L, 4.0);
+    ui.set_prop(leaf, spec::prop::INSET_T, 6.0);
+    ui.insert_before(region, leaf, 0);
+    ui.tick();
+    assert_eq!(ui.layout.absolute_leaf_count(), 1);
+
+    // Region-only update path must sweep destroyed absolute leaves.
+    ui.destroy_node(leaf);
+    ui.tick();
+    assert_eq!(ui.layout.absolute_leaf_count(), 0);
+}

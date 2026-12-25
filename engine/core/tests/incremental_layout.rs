@@ -570,3 +570,122 @@ fn seeded_mixed_mutations_match_a_fresh_solver_every_frame() {
         pair.check(&format!("step {step}, seed {seed:08x}"));
     }
 }
+
+#[test]
+fn absolute_leaves_skip_solver_nodes_and_match_fresh_taffy() {
+    let mut pair = Pair::new();
+    let abs = spec::PosType::Absolute as u8 as f64;
+    let rel = spec::PosType::Relative as u8 as f64;
+    let (container, box_leaf, right_leaf, text_leaf) = pair.edit(|ui| {
+        let container = view(ui, spec::ROOT_ID, Some(133.5), Some(91.25));
+        let box_leaf = view(ui, container, Some(24.25), Some(14.5));
+        set(ui, box_leaf, &[(POS_TYPE, abs), (INSET_L, 7.25), (INSET_T, 5.75)]);
+        let right_leaf = view(ui, container, Some(19.5), Some(11.25));
+        set(ui, right_leaf, &[(POS_TYPE, abs), (INSET_R, 6.5), (INSET_B, 4.25)]);
+        let text_leaf = text(ui, container, "ab");
+        set(ui, text_leaf, &[(POS_TYPE, abs), (INSET_L, 12.5), (INSET_T, 22.25)]);
+        (container, box_leaf, right_leaf, text_leaf)
+    });
+    pair.check("initial absolute leaves");
+    assert_eq!(pair.live.layout_counters().taffy_nodes, 2, "root and container only");
+
+    // Style and text updates on absolute leaves run zero Taffy passes.
+    pair.live.reset_counters();
+    pair.edit(|ui| {
+        set(ui, box_leaf, &[(INSET_L, 15.75), (WIDTH, 31.5)]);
+        set(ui, right_leaf, &[(INSET_R, 9.25), (HEIGHT, 16.5)]);
+        ui.set_text(text_leaf, "abab");
+    });
+    pair.check("in-place absolute leaf restyle");
+    let work = pair.live.layout_counters();
+    assert_eq!((work.structure_syncs, work.layout_passes), (0, 0));
+
+    // Parent resize, hidden toggle, and eligibility transitions match Taffy.
+    pair.edit(|ui| set(ui, container, &[(WIDTH, 111.75), (HEIGHT, 77.5)]));
+    pair.check("parent resize");
+    pair.edit(|ui| ui.set_prop(container, DISPLAY, spec::Display::None as u8 as f64));
+    pair.check("parent hidden");
+    pair.edit(|ui| ui.set_prop(container, DISPLAY, spec::Display::Flex as u8 as f64));
+    pair.check("parent shown");
+    pair.edit(|ui| ui.set_prop(box_leaf, POS_TYPE, rel));
+    pair.check("demoted to relative");
+    pair.edit(|ui| ui.set_prop(box_leaf, POS_TYPE, abs));
+    pair.check("promoted back to absolute");
+    pair.edit(|ui| ui.set_prop(text_leaf, TEXT_WRAP, 1.0));
+    pair.check("text wrap falls back to solver");
+    pair.edit(|ui| ui.set_prop(text_leaf, TEXT_WRAP, 0.0));
+    pair.check("text wrap disabled");
+    let child = pair.edit(|ui| view(ui, box_leaf, Some(4.0), Some(4.0)));
+    pair.check("gaining a child leaves fast path");
+    pair.edit(|ui| ui.destroy_node(child));
+    pair.check("child removed returns to fast path");
+}
+
+#[test]
+fn absolute_leaves_inside_contain_regions_match_full_tree_oracle() {
+    let mut ui = Ui::new();
+    ui.set_viewport(160.0, 120.0);
+    assert!(ui.load_font_atlas(&atlas(5)));
+    let aux_root = ui.create_auxiliary_surface(100.0, 80.0);
+    let abs = spec::PosType::Absolute as u8 as f64;
+    let strict = spec::Contain::Strict as u8 as f64;
+    let region = view(&mut ui, spec::ROOT_ID, Some(60.5), Some(30.25));
+    set(&mut ui, region, &[(CONTAIN, strict)]);
+    let region_leaf = text(&mut ui, region, "ba");
+    set(&mut ui, region_leaf, &[(POS_TYPE, abs), (INSET_R, 3.25), (INSET_T, 4.5)]);
+    ui.tick();
+    assert!(ui.layout_mismatches().is_empty());
+    assert_eq!(ui.layout_counters().taffy_nodes, 2, "root and region leaf only");
+
+    // In-place update inside region runs zero solver passes.
+    ui.reset_counters();
+    ui.set_text(region_leaf, "abab");
+    ui.tick();
+    assert_eq!(ui.layout_counters().layout_passes, 0);
+    assert!(ui.layout_mismatches().is_empty());
+
+    // Adding a new absolute leaf inside an existing clean region places it;
+    // hiding the region hides its absolute leaves too.
+    let added = view(&mut ui, region, Some(10.0), Some(8.0));
+    set(&mut ui, added, &[(POS_TYPE, abs), (INSET_L, 2.5), (INSET_B, 1.5)]);
+    ui.tick();
+    assert!(ui.layout_mismatches().is_empty());
+    assert_eq!(ui.layout_of(added).unwrap().2, 10.0);
+    ui.set_prop(region, DISPLAY, spec::Display::None as u8 as f64);
+    ui.tick();
+    assert_eq!(ui.layout_of(added), Some((0.0, 0.0, 0.0, 0.0)));
+    ui.set_prop(region, DISPLAY, spec::Display::Flex as u8 as f64);
+    ui.tick();
+    assert!(ui.layout_mismatches().is_empty());
+
+    // Detaching + editing a region leaf and moving a nested region to an
+    // auxiliary surface retire primary entries without stale placement.
+    let inner = view(&mut ui, region, Some(40.0), Some(20.0));
+    set(&mut ui, inner, &[(CONTAIN, strict)]);
+    let nested_leaf = view(&mut ui, inner, Some(8.0), Some(6.0));
+    set(&mut ui, nested_leaf, &[(POS_TYPE, abs), (INSET_L, 1.5), (INSET_T, 2.5)]);
+    ui.tick();
+    ui.remove_child(region, region_leaf);
+    ui.set_prop(region_leaf, INSET_L, 19.5);
+    ui.insert_before(aux_root, inner, 0);
+    ui.set_prop(nested_leaf, INSET_L, 9.5);
+    ui.tick();
+    let _ = ui.draw_auxiliary();
+    assert_eq!(ui.layout_unrounded_of(region_leaf), None);
+    assert_eq!(ui.layout_unrounded_of(nested_leaf), Some((9.5, 2.5, 8.0, 6.0)));
+    assert!(ui.layout_mismatches().is_empty());
+}
+
+#[test]
+fn unchanged_text_dimensions_skip_solver_pass() {
+    let mut pair = Pair::new();
+    let label = pair.edit(|ui| {
+        let parent = view(ui, spec::ROOT_ID, Some(100.0), None);
+        text(ui, parent, "ab")
+    });
+    pair.check("initial");
+    pair.live.reset_counters();
+    pair.edit(|ui| ui.set_text(label, "ba"));
+    pair.check("same-size text swap");
+    assert_eq!(pair.live.layout_counters().layout_passes, 0);
+}
