@@ -29,6 +29,7 @@
 //! with taffy's own algorithm (`taffy_round` on cumulative unrounded origins),
 //! so a region solved as its own root yields the bits the full tree would.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -158,6 +159,326 @@ fn float_key(value: f32) -> u32 {
     }
 }
 
+/// Compact measurement record for an unwrapped bitmap `AbsoluteLeaf` text node.
+struct AbsoluteText {
+    text: String,
+    slot: u8,
+    line_height: f32,
+    size: (f32, f32),
+    environment_epoch: u64,
+    misses: u32,
+}
+
+impl AbsoluteText {
+    fn matches(&self, text: &str, slot: u8, line_height: f32) -> bool {
+        self.text == text
+            && self.slot == slot
+            && float_key(self.line_height) == float_key(line_height)
+    }
+
+    fn replay_misses(&self, fonts: &Fonts) {
+        fonts
+            .misses
+            .set(fonts.misses.get().wrapping_add(self.misses));
+    }
+
+    fn shaped(
+        fonts: &Fonts,
+        text: String,
+        slot: u8,
+        line_height: f32,
+        environment_epoch: u64,
+    ) -> Self {
+        let before = fonts.misses.get();
+        let size = fonts.measure_run_provider(false, &text, slot, 0.0, line_height);
+        Self {
+            text,
+            slot,
+            line_height,
+            size,
+            environment_epoch,
+            misses: fonts.misses.get().wrapping_sub(before),
+        }
+    }
+}
+
+/// An absolutely positioned leaf solved directly from its parent box and
+/// cumulative origin instead of holding a node in `TaffyTree`.
+struct AbsoluteLeaf {
+    slot: u32,
+    id: i32,
+    scope_id: i32,
+    active: bool,
+    hidden: bool,
+    parent_hidden: bool,
+    width: f32,
+    height: f32,
+    inset: [f32; 4],
+    measure: Option<Box<AbsoluteText>>,
+    parent_size: (f32, f32),
+    origin: (f32, f32),
+    unrounded: (f32, f32, f32, f32),
+}
+
+/// Sparse pool of active `AbsoluteLeaf` entries; allocates nothing when no
+/// absolute leaves are present.
+#[derive(Default)]
+struct AbsoluteLeaves {
+    /// `slot -> items index + 1` (`0` = absent); released whenever `items` empties.
+    index: Vec<u32>,
+    items: Vec<AbsoluteLeaf>,
+}
+
+impl AbsoluteLeaves {
+    #[cfg(feature = "counters")]
+    fn clear(&mut self) {
+        self.index = Vec::new();
+        self.items.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[inline]
+    fn get(&self, slot: u32) -> Option<&AbsoluteLeaf> {
+        let idx = *self.index.get(slot as usize)? as usize;
+        (idx != 0).then(|| &self.items[idx - 1])
+    }
+
+    #[inline]
+    fn get_mut(&mut self, slot: u32) -> Option<&mut AbsoluteLeaf> {
+        let idx = *self.index.get(slot as usize)? as usize;
+        if idx == 0 {
+            None
+        } else {
+            Some(&mut self.items[idx - 1])
+        }
+    }
+
+    fn remove(&mut self, slot: u32) {
+        let Some(entry) = self.index.get_mut(slot as usize) else {
+            return;
+        };
+        let idx = *entry as usize;
+        if idx == 0 {
+            return;
+        }
+        *entry = 0;
+        let pos = idx - 1;
+        self.items.swap_remove(pos);
+        if let Some(moved) = self.items.get(pos) {
+            self.index[moved.slot as usize] = (pos + 1) as u32;
+        }
+        if self.items.is_empty() {
+            self.index = Vec::new();
+        }
+    }
+
+    fn upsert(&mut self, slot: u32, id: i32, scope_id: i32) -> &mut AbsoluteLeaf {
+        if let Some(&idx) = self.index.get(slot as usize) {
+            if idx != 0 {
+                let item = &mut self.items[idx as usize - 1];
+                if item.id != id {
+                    item.id = id;
+                    item.measure = None;
+                    item.parent_size = (0.0, 0.0);
+                    item.origin = (0.0, 0.0);
+                    item.parent_hidden = false;
+                    item.unrounded = (0.0, 0.0, 0.0, 0.0);
+                }
+                item.scope_id = scope_id;
+                item.active = true;
+                return item;
+            }
+        }
+        let slot_idx = slot as usize;
+        if self.index.len() <= slot_idx {
+            self.index.resize(slot_idx + 1, 0);
+        }
+        self.items.push(AbsoluteLeaf {
+            slot,
+            id,
+            scope_id,
+            active: true,
+            hidden: false,
+            parent_hidden: false,
+            width: 0.0,
+            height: 0.0,
+            inset: [f32::NAN; 4],
+            measure: None,
+            parent_size: (0.0, 0.0),
+            origin: (0.0, 0.0),
+            unrounded: (0.0, 0.0, 0.0, 0.0),
+        });
+        self.index[slot_idx] = self.items.len() as u32;
+        self.items.last_mut().unwrap()
+    }
+
+    fn deactivate_all(&mut self) {
+        for item in &mut self.items {
+            item.active = false;
+        }
+    }
+
+    fn deactivate_scope(&mut self, scope_id: i32) {
+        for item in &mut self.items {
+            if item.scope_id == scope_id {
+                item.active = false;
+            }
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&AbsoluteLeaf) -> bool) {
+        let mut i = 0;
+        while i < self.items.len() {
+            if !keep(&self.items[i]) {
+                let slot = self.items[i].slot;
+                self.remove(slot);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+fn absolute_leaf_supported(node: &crate::tree::Node, r: &Resolved, fonts: &Fonts) -> bool {
+    let text = node.node_type == spec::NodeType::Text as u8;
+    let pixels = |v: f32| v.is_finite() && (0.0..=32000.0).contains(&v);
+    node.layout_mode == LAYOUT_LIVE
+        && !node.region_root
+        && (text || node.children.is_empty())
+        && r.pos_type == spec::PosType::Absolute as u8
+        && (pixels(r.width) || (text && r.width.is_nan()))
+        && (pixels(r.height) || (text && r.height.is_nan()))
+        && r.padding == [0.0; 4]
+        && r.margin == [0.0; 4]
+        && [r.min_w, r.min_h, r.max_w, r.max_h]
+            .iter()
+            .all(|v| v.is_nan())
+        && r.inset
+            .iter()
+            .all(|v| v.is_nan() || (v.is_finite() && v.abs() <= 32000.0))
+        && (r.inset[3].is_finite() || r.inset[1].is_finite())
+        && (r.inset[0].is_finite() || r.inset[2].is_finite())
+        && (!text
+            || (r.tracking == 0.0
+                && r.text_wrap == 0
+                && (r.line_height.is_nan() || pixels(r.line_height))
+                && !fonts.native_active()
+                && fonts
+                    .atlas(r.font_slot as u8)
+                    .is_none_or(|a| a.stream.is_none())))
+}
+
+fn update_absolute(
+    tree: &mut Tree,
+    fonts: &Fonts,
+    eng: &mut LayoutEngine,
+    slot: u32,
+    scope_id: i32,
+    r: &Resolved,
+    run: String,
+    replay: bool,
+) {
+    let id = tree.slots[slot as usize].id(slot);
+    let is_text = tree.slots[slot as usize].node_type == spec::NodeType::Text as u8;
+    let env_epoch = eng.environment_epoch;
+    let mut shaped = false;
+    {
+        let item = eng.absolute.upsert(slot, id, scope_id);
+        item.width = r.width;
+        item.height = r.height;
+        item.inset = r.inset;
+        item.hidden = r.display == spec::Display::None as u8;
+        if is_text {
+            if let Some(ctx) = item.measure.as_ref().filter(|ctx| {
+                ctx.environment_epoch == env_epoch
+                    && ctx.matches(&run, r.font_slot as u8, r.line_height)
+            }) {
+                if replay {
+                    ctx.replay_misses(fonts);
+                }
+            } else {
+                item.measure = Some(Box::new(AbsoluteText::shaped(
+                    fonts,
+                    run,
+                    r.font_slot as u8,
+                    r.line_height,
+                    env_epoch,
+                )));
+                shaped = true;
+            }
+        } else {
+            item.measure = None;
+        }
+    }
+    #[cfg(feature = "counters")]
+    if shaped {
+        eng.counters.shaping_calls = eng.counters.shaping_calls.saturating_add(1);
+    }
+    #[cfg(not(feature = "counters"))]
+    let _ = shaped;
+    tree.slots[slot as usize].taffy = None;
+    if tree.slots[slot as usize].text_native {
+        tree.slots[slot as usize].text_native = false;
+        tree.mark_paint(slot);
+    }
+}
+
+fn place_absolute(tree: &mut Tree, slot: u32, item: &mut AbsoluteLeaf) {
+    let rect = if item.hidden || item.parent_hidden {
+        item.unrounded = (0.0, 0.0, 0.0, 0.0);
+        LayoutRect::default()
+    } else {
+        let measured = item.measure.as_ref().map_or((0.0, 0.0), |ctx| ctx.size);
+        let axis = |size: f32, start: f32, end: f32, parent: f32, measured: f32| {
+            let size = if size.is_nan() {
+                if start.is_finite() && end.is_finite() {
+                    (parent - start - end).max(0.0)
+                } else {
+                    measured.max(0.0)
+                }
+            } else {
+                size.max(0.0)
+            };
+            // Preserve Taffy's arithmetic order for fractional offsets.
+            let position = if start.is_finite() {
+                start + 0.0
+            } else {
+                parent - size - end - 0.0
+            };
+            (position, size)
+        };
+        let (x, w) = axis(
+            item.width,
+            item.inset[3],
+            item.inset[1],
+            item.parent_size.0,
+            measured.0,
+        );
+        let (y, h) = axis(
+            item.height,
+            item.inset[0],
+            item.inset[2],
+            item.parent_size.1,
+            measured.1,
+        );
+        item.unrounded = (x, y, w, h);
+        rounded_rect((x, y), (w, h), item.origin).0
+    };
+    if tree.slots[slot as usize].layout != rect {
+        tree.slots[slot as usize].layout = rect;
+        tree.mark_paint(slot);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct LayoutEntry {
     /// Includes the arena generation: a reused slot is a different node.
@@ -191,12 +512,17 @@ pub struct Region {
     /// Origin bits the region's rects were last read back at; a region that
     /// neither re-solved nor moved keeps its rects.
     read_origin: Option<(u32, u32)>,
+    /// Whether an ancestor above the region root has `display: none`.
+    parent_hidden: bool,
+    /// `parent_hidden` value when the region's rects were last read back.
+    read_hidden: Option<bool>,
 }
 
 /// The layout engine: one TaffyTree (primary root plus one root per region)
 /// and the dirty flags.
 pub struct LayoutEngine {
     pub taffy: TaffyTree<MeasureCtx>,
+    absolute: AbsoluteLeaves,
     /// Reconcile the projected structure and resolved styles before solving.
     pub dirty: bool,
     /// STYLE dirty slots: nodes whose resolved style changed but whose place
@@ -277,6 +603,7 @@ impl LayoutEngine {
     #[cfg(feature = "counters")]
     pub fn force_rebuild_for_validation(&mut self) {
         self.taffy = new_taffy();
+        self.absolute.clear();
         self.entries.clear();
         self.style_dirty.clear();
         for region in &mut self.regions {
@@ -284,6 +611,8 @@ impl LayoutEngine {
             region.dirty = true;
             region.style_dirty.clear();
             region.solved_box = None;
+            region.read_origin = None;
+            region.read_hidden = None;
         }
         self.root = None;
         self.built = false;
@@ -304,6 +633,11 @@ impl LayoutEngine {
             Some(index) => self.regions[index].style_dirty.push(slot),
             None => self.style_dirty.push(slot),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn absolute_leaf_count(&self) -> usize {
+        self.absolute.len()
     }
 
     pub fn region_index(&self, id: i32) -> Option<usize> {
@@ -327,13 +661,16 @@ impl LayoutEngine {
                 origin: (0.0, 0.0),
                 unrounded_box: (0.0, 0.0),
                 read_origin: None,
+                parent_hidden: false,
+                read_hidden: None,
             });
         }
     }
 
-    /// Drop region `id`; its children's entries survive until the projection
-    /// that takes them over syncs.
+    /// Drop region `id`; its solver root and any absolute-leaf entries scoped
+    /// to it are retired.
     pub fn unregister_region(&mut self, id: i32) {
+        self.absolute.retain(|item| item.scope_id != id);
         if let Some(index) = self.region_index(id) {
             let region = self.regions.remove(index);
             if let Some(root) = region.root {
@@ -356,6 +693,7 @@ impl LayoutEngine {
     pub fn new() -> LayoutEngine {
         LayoutEngine {
             taffy: new_taffy(),
+            absolute: AbsoluteLeaves::default(),
             dirty: true,
             style_dirty: Vec::new(),
             regions: Vec::new(),
@@ -749,12 +1087,25 @@ fn update_measure(
     {
         eng.counters.shaping_calls = eng.counters.shaping_calls.saturating_add(1);
     }
+    if let Some(old) = eng.taffy.get_node_context_mut(handle) {
+        if old.size.0.to_bits() == context.size.0.to_bits()
+            && old.size.1.to_bits() == context.size.1.to_bits()
+            && old.native == context.native
+            && !old.wrap
+            && !context.wrap
+        {
+            // Unwrapped text measure only exposes `size`; preserve Taffy's layout cache.
+            *old = context;
+            return;
+        }
+    }
     let _ = eng.taffy.set_node_context(handle, Some(context));
 }
 
 /// Taffy's remove() does not release its secondary context map or dirty the
 /// former parent. Do both explicitly before removing a destroyed generation.
 fn retire_dead(tree: &Tree, eng: &mut LayoutEngine) {
+    eng.absolute.retain(|item| tree.resolve(item.id).is_some());
     for slot in 0..eng.entries.len() {
         let Some(old) = eng.entries[slot] else {
             continue;
@@ -802,11 +1153,14 @@ fn sync_node(
     fonts: &Fonts,
     eng: &mut LayoutEngine,
     slot: u32,
+    root_id: i32,
+    scope_id: i32,
     in_transform: bool,
     replay_all_misses: bool,
     style_dirty: &[u32],
 ) -> Option<taffy::NodeId> {
     if tree.slots[slot as usize].layout_mode != LAYOUT_LIVE {
+        eng.absolute.remove(slot);
         return None; // externally placed: the subtree has no solver nodes
     }
     let resolved = style::resolve(&tree.slots[slot as usize], styles, true);
@@ -817,9 +1171,29 @@ fn sync_node(
     if is_text {
         tree.collect_run(slot, &mut run);
         if run.is_empty() {
+            eng.absolute.remove(slot);
             return None;
         }
     }
+    if tree.slots[slot as usize].id(slot) != root_id
+        && absolute_leaf_supported(&tree.slots[slot as usize], &resolved, fonts)
+    {
+        if let Some(old) = entry(eng, tree, slot) {
+            retire_entry(eng, slot as usize, old);
+        }
+        update_absolute(
+            tree,
+            fonts,
+            eng,
+            slot,
+            scope_id,
+            &resolved,
+            run,
+            replay_all_misses || style_dirty.binary_search(&slot).is_ok(),
+        );
+        return None;
+    }
+    eng.absolute.remove(slot);
     let native = is_text && fonts.native_active() && !in_transform;
     let old = entry(eng, tree, slot);
     let handle = if let Some(old) = old {
@@ -872,7 +1246,10 @@ fn sync_node(
         declares_transform,
     });
     if is_text {
-        tree.slots[slot as usize].text_native = native;
+        if tree.slots[slot as usize].text_native != native {
+            tree.slots[slot as usize].text_native = native;
+            tree.mark_paint(slot);
+        }
     } else if tree.slots[slot as usize].region_root {
         // A leaf in this projection: the region's own root holds the children
         // (`sync_region`).
@@ -891,6 +1268,8 @@ fn sync_node(
                     fonts,
                     eng,
                     child_slot,
+                    root_id,
+                    scope_id,
                     in_transform,
                     replay_all_misses,
                     style_dirty,
@@ -960,12 +1339,17 @@ fn assign_rect(
         None => (LayoutRect::default(), cum, (0.0, 0.0)),
     };
     let node = &mut tree.slots[slot as usize];
+    let changed = node.layout != rect;
+    let native_before = node.text_native;
     node.taffy = handle;
     node.layout = rect;
     if node.node_type == spec::NodeType::Text as u8 {
         node.text_native = handle
             .and_then(|handle| eng.taffy.get_node_context(handle))
             .is_some_and(|context| context.native);
+    }
+    if changed || native_before != node.text_native {
+        tree.mark_paint(slot);
     }
     (child_cum, size)
 }
@@ -980,11 +1364,26 @@ fn readback_scope(
     slot: u32,
     assign_root: bool,
     cum: (f32, f32),
+    parent_size: (f32, f32),
+    inherited_hidden: bool,
 ) {
-    let cum = if assign_root {
-        assign_rect(tree, eng, slot, cum).0
+    let (cum, size) = if assign_root {
+        assign_rect(tree, eng, slot, cum)
     } else {
-        cum
+        (cum, parent_size)
+    };
+    let has_absolute = !eng.absolute.is_empty();
+    let hidden = if has_absolute || !eng.regions.is_empty() {
+        inherited_hidden
+            || entry(eng, tree, slot)
+                .filter(|item| item.active)
+                .is_some_and(|item| {
+                    eng.taffy
+                        .style(item.handle)
+                        .is_ok_and(|style| style.display == taffy::Display::None)
+                })
+    } else {
+        false
     };
     let children = tree.slots[slot as usize].children.clone();
     for child in children {
@@ -994,15 +1393,46 @@ fn readback_scope(
         if tree.slots[child_slot as usize].layout_mode != LAYOUT_LIVE {
             continue;
         }
-        let (child_cum, size) = assign_rect(tree, eng, child_slot, cum);
+        if has_absolute {
+            if let Some(item) = eng
+                .absolute
+                .get_mut(child_slot)
+                .filter(|item| item.active && item.id == child)
+            {
+                item.parent_size = size;
+                item.origin = cum;
+                item.parent_hidden = hidden;
+                place_absolute(tree, child_slot, item);
+                // Inline children of text leaves hold no solver nodes; zero any
+                // stale layout left from reparenting without recursing or cloning.
+                if !tree.slots[child_slot as usize].children.is_empty() {
+                    let count = tree.slots[child_slot as usize].children.len();
+                    for idx in 0..count {
+                        let inline_id = tree.slots[child_slot as usize].children[idx];
+                        if let Some(inline_slot) = tree.resolve(inline_id) {
+                            let inline = &mut tree.slots[inline_slot as usize];
+                            if inline.layout_mode == LAYOUT_LIVE
+                                && inline.layout != LayoutRect::default()
+                            {
+                                inline.layout = LayoutRect::default();
+                                tree.mark_paint(inline_slot);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        let (child_cum, child_size) = assign_rect(tree, eng, child_slot, cum);
         if tree.slots[child_slot as usize].region_root {
             if let Some(index) = eng.region_index(child) {
                 eng.regions[index].origin = child_cum;
-                eng.regions[index].unrounded_box = size;
+                eng.regions[index].unrounded_box = child_size;
+                eng.regions[index].parent_hidden = hidden;
             }
             continue;
         }
-        readback_scope(tree, eng, child_slot, false, child_cum);
+        readback_scope(tree, eng, child_slot, false, child_cum, child_size, hidden);
     }
 }
 
@@ -1078,7 +1508,7 @@ fn compute(
     eng.solved_viewport = Some((eng.viewport.0.to_bits(), eng.viewport.1.to_bits()));
     // Rounding is cumulative: a cached child's pixel rounding can change when
     // an ancestor moves, so every owned node reads back.
-    readback_scope(tree, eng, root_slot, true, (0.0, 0.0));
+    readback_scope(tree, eng, root_slot, true, (0.0, 0.0), (0.0, 0.0), false);
     eng.root_read = true;
 }
 
@@ -1131,8 +1561,25 @@ pub fn relayout_root(
             })
         })
     };
+    let absolute_changed = |tree: &Tree, dirty: &[u32], eng: &LayoutEngine| {
+        dirty.iter().any(|&slot| {
+            let node = &tree.slots[slot as usize];
+            if !node.alive || node.id(slot) == root_id {
+                return false;
+            }
+            let fast = eng
+                .absolute
+                .get(slot)
+                .is_some_and(|item| item.id == node.id(slot) && item.active);
+            if !fast && !entry(eng, tree, slot).is_some_and(|item| item.active) {
+                return false;
+            }
+            fast != absolute_leaf_supported(node, &style::resolve(node, styles, true), fonts)
+        })
+    };
     let full = eng.dirty
         || !eng.built
+        || absolute_changed(tree, &dirty, eng)
         || transform_changed(&dirty, eng)
         || eng
             .regions
@@ -1155,6 +1602,7 @@ pub fn relayout_root(
         for item in eng.entries.iter_mut().flatten() {
             item.active = false;
         }
+        eng.absolute.deactivate_all();
         eng.root = tree.resolve(root_id).and_then(|slot| {
             sync_node(
                 tree,
@@ -1162,6 +1610,8 @@ pub fn relayout_root(
                 fonts,
                 eng,
                 slot,
+                root_id,
+                root_id,
                 false,
                 replay_all_misses,
                 &dirty,
@@ -1171,6 +1621,7 @@ pub fn relayout_root(
             sync_region(tree, styles, fonts, eng, index, root_id, replay_all_misses, &dirty);
         }
         retire_unprojected(tree, eng, root_id);
+        eng.absolute.retain(|item| item.active);
         if let Some(handle) = eng.root {
             if let Some(parent) = eng.taffy.parent(handle) {
                 let _ = eng.taffy.remove_child(parent, handle);
@@ -1182,18 +1633,24 @@ pub fn relayout_root(
     } else {
         dirty.sort_unstable();
         dirty.dedup();
-        restyle(tree, styles, fonts, eng, root_id, &dirty);
+        restyle(tree, styles, fonts, eng, root_id, root_id, &dirty);
         for index in 0..eng.regions.len() {
+            if !eng.regions[index].dirty
+                && absolute_changed(tree, &eng.regions[index].style_dirty, eng)
+            {
+                eng.regions[index].dirty = true;
+            }
             if eng.regions[index].dirty {
                 #[cfg(feature = "counters")]
                 {
                     eng.counters.structure_syncs = eng.counters.structure_syncs.saturating_add(1);
                 }
+                let region_id = eng.regions[index].id;
                 let mut region_dirty = core::mem::take(&mut eng.regions[index].style_dirty);
                 region_dirty.sort_unstable();
                 region_dirty.dedup();
                 retire_dead(tree, eng);
-                let Some(root_slot) = tree.resolve(eng.regions[index].id) else {
+                let Some(root_slot) = tree.resolve(region_id) else {
                     continue;
                 };
                 let mut owned = Vec::new();
@@ -1203,6 +1660,7 @@ pub fn relayout_root(
                         item.active = false;
                     }
                 }
+                eng.absolute.deactivate_scope(region_id);
                 sync_region(tree, styles, fonts, eng, index, root_id, replay_all_misses, &region_dirty);
                 for slot in owned {
                     if let Some(old) = eng.entries[slot as usize] {
@@ -1211,11 +1669,14 @@ pub fn relayout_root(
                         }
                     }
                 }
+                eng.absolute
+                    .retain(|item| item.scope_id != region_id || item.active);
             } else if !eng.regions[index].style_dirty.is_empty() {
+                let region_id = eng.regions[index].id;
                 let mut region_dirty = core::mem::take(&mut eng.regions[index].style_dirty);
                 region_dirty.sort_unstable();
                 region_dirty.dedup();
-                restyle(tree, styles, fonts, eng, root_id, &region_dirty);
+                restyle(tree, styles, fonts, eng, root_id, region_id, &region_dirty);
             }
         }
     }
@@ -1227,12 +1688,12 @@ pub fn relayout_root(
                 {
                     compute(tree, eng, fonts, root_slot, root);
                 } else if !eng.root_read {
-                    readback_scope(tree, eng, root_slot, true, (0.0, 0.0));
+                    readback_scope(tree, eng, root_slot, true, (0.0, 0.0), (0.0, 0.0), false);
                     eng.root_read = true;
                 }
             }
             None => {
-                readback_scope(tree, eng, root_slot, true, (0.0, 0.0));
+                readback_scope(tree, eng, root_slot, true, (0.0, 0.0), (0.0, 0.0), false);
                 eng.root_read = false;
             }
         }
@@ -1247,9 +1708,24 @@ fn restyle(
     fonts: &Fonts,
     eng: &mut LayoutEngine,
     root_id: i32,
+    scope_id: i32,
     dirty: &[u32],
 ) {
     for &slot in dirty {
+        if eng.absolute.get(slot).is_some_and(|item| {
+            item.active && item.id == tree.slots[slot as usize].id(slot) && item.scope_id == scope_id
+        }) {
+            let resolved = style::resolve(&tree.slots[slot as usize], styles, true);
+            let mut run = String::new();
+            if tree.slots[slot as usize].node_type == spec::NodeType::Text as u8 {
+                tree.collect_run(slot, &mut run);
+            }
+            update_absolute(tree, fonts, eng, slot, scope_id, &resolved, run, true);
+            if let Some(item) = eng.absolute.get_mut(slot) {
+                place_absolute(tree, slot, item);
+            }
+            continue;
+        }
         let Some(old) = entry(eng, tree, slot).filter(|entry| entry.active) else {
             continue;
         };
@@ -1342,6 +1818,8 @@ fn sync_region(
                 fonts,
                 eng,
                 child_slot,
+                root_id,
+                id,
                 in_transform,
                 replay_all_misses,
                 style_dirty,
@@ -1355,6 +1833,7 @@ fn sync_region(
         let _ = eng.taffy.mark_dirty(region_root);
     }
     eng.regions[index].dirty = false;
+    eng.regions[index].read_origin = None;
 }
 
 /// Solve every region whose box or structure changed, outer regions first,
@@ -1394,9 +1873,13 @@ fn solve_regions(tree: &mut Tree, eng: &mut LayoutEngine, fonts: &Fonts) {
             }
         }
         let origin = eng.regions[index].origin;
+        let parent_hidden = eng.regions[index].parent_hidden;
         let solve = box_changed || eng.taffy.dirty(region_root).unwrap_or(true);
         let origin_bits = (origin.0.to_bits(), origin.1.to_bits());
-        if !solve && eng.regions[index].read_origin == Some(origin_bits) {
+        if !solve
+            && eng.regions[index].read_origin == Some(origin_bits)
+            && eng.regions[index].read_hidden == Some(parent_hidden)
+        {
             continue;
         }
         if solve {
@@ -1426,8 +1909,14 @@ fn solve_regions(tree: &mut Tree, eng: &mut LayoutEngine, fonts: &Fonts) {
             }
             eng.regions[index].solved_box = Some(key);
         }
-        readback_scope(tree, eng, slot, false, origin);
+        let region_hidden = parent_hidden
+            || eng
+                .taffy
+                .style(region_root)
+                .is_ok_and(|style| style.display == taffy::Display::None);
+        readback_scope(tree, eng, slot, false, origin, size, region_hidden);
         eng.regions[index].read_origin = Some(origin_bits);
+        eng.regions[index].read_hidden = Some(parent_hidden);
     }
 }
 
@@ -1464,6 +1953,13 @@ fn depth(tree: &Tree, id: i32) -> usize {
 /// Unrounded solver output of a live node: (x, y, w, h) relative to its
 /// parent, or None for nodes without a solver node.
 pub fn unrounded_of(eng: &LayoutEngine, tree: &Tree, slot: u32) -> Option<(f32, f32, f32, f32)> {
+    if let Some(item) = eng
+        .absolute
+        .get(slot)
+        .filter(|item| item.active && item.id == tree.slots[slot as usize].id(slot))
+    {
+        return Some(item.unrounded);
+    }
     let entry = entry(eng, tree, slot).filter(|entry| entry.active)?;
     let layout = eng.taffy.unrounded_layout(entry.handle);
     Some((layout.location.x, layout.location.y, layout.size.width, layout.size.height))
