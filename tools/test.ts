@@ -159,6 +159,8 @@ const SUITE: readonly Stage[] = [
       "tests/ipodtouch4-resources.test.ts",
       "tests/ipodtouch4-native.test.ts",
       "tests/ipodtouch4-svcwire.test.ts",
+      "tests/ipad2-ios9-profile.test.ts",
+      "tests/ipad2-ios9-patches.test.ts",
       "tests/nativescript-bridge.test.ts",
       "tests/repack-ipod.test.ts",
       "tests/symbian-data.test.ts",

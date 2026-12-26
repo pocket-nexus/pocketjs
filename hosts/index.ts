@@ -14,6 +14,7 @@ import profileSymbianE7DevDocument from "./symbian-e7-dev/pocket.host.json" with
 import profileIosDevDocument from "./ios-dev/pocket.host.json" with { type: "json" };
 import profileIpodtouchDevDocument from "./ipodtouch-dev/pocket.host.json" with { type: "json" };
 import profileIpodtouch4DevDocument from "./ipodtouch4-dev/pocket.host.json" with { type: "json" };
+import profileIpad2Ios9DevDocument from "./ipad2-ios9-dev/pocket.host.json" with { type: "json" };
 
 export const POCKET_PROFILES = {
   "psp": builtinProfile(profilePspDocument),
@@ -30,6 +31,7 @@ export const POCKET_PROFILES = {
   "ios-dev": builtinProfile(profileIosDevDocument),
   "ipodtouch-dev": builtinProfile(profileIpodtouchDevDocument),
   "ipodtouch4-dev": builtinProfile(profileIpodtouch4DevDocument),
+  "ipad2-ios9-dev": builtinProfile(profileIpad2Ios9DevDocument),
 } as const satisfies Readonly<Record<string, PocketProfile>>;
 
 export type BuiltinProfileId = keyof typeof POCKET_PROFILES;
