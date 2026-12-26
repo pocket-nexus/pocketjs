@@ -112,6 +112,7 @@ const SUITE: readonly Stage[] = [
       "tests/worker-native.test.ts",
       "tests/contact-latch.test.ts",
       "tests/compiler-portability.test.ts",
+      "tests/solid-conditionals.test.ts",
       "tests/platform-runtime.test.ts",
       "tests/app-check.test.ts",
       "tests/runtime-packages.test.ts",

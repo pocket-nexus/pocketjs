@@ -1,6 +1,6 @@
 // Framework-aware pass-1 Babel transform + AST collection.
 
-import { transformAsync, type PluginObj } from "@babel/core";
+import { transformAsync, types as t, type PluginObj } from "@babel/core";
 import type { ParserOptions } from "@babel/parser";
 import solidPreset from "babel-preset-solid";
 import tsPreset from "@babel/preset-typescript"; // untyped - see framework/compiler/ambient.d.ts
@@ -246,6 +246,134 @@ function makeFeatureFolder(features: BuildFeatures): PluginObj {
             path.replaceWith({ type: "BooleanLiteral", value: features[argument.value] === true });
           },
         });
+      },
+    },
+  };
+}
+
+/**
+ * Drop redundant `memo(...)` wrappers that Solid's `transformCondition` emits
+ * around nested ternaries whose leaf branches are pure literals (e.g., nested
+ * `class={a ? "..." : b ? "..." : "..."}` or `<Text>{a ? "x" : b ? "y" : "z"}</Text>`).
+ * Runs in `Program.exit` after `babel-preset-solid`, preserving `/* @once *\/`
+ * markers, static folding, and memo gating on dynamic branches.
+ */
+function makeSolidLiteralConditionalPlugin(): PluginObj {
+  const isPureLiteral = (node: t.Node): boolean => {
+    if (
+      t.isStringLiteral(node) ||
+      t.isNumericLiteral(node) ||
+      t.isBooleanLiteral(node) ||
+      t.isNullLiteral(node)
+    ) {
+      return true;
+    }
+    if (t.isUnaryExpression(node, { operator: "-", prefix: true }) && t.isNumericLiteral(node.argument)) {
+      return true;
+    }
+    return t.isConditionalExpression(node) && isPureLiteral(node.consequent) && isPureLiteral(node.alternate);
+  };
+  const unwrapDoubleNeg = (expr: t.Expression): t.Expression =>
+    t.isUnaryExpression(expr, { operator: "!", prefix: true }) &&
+    t.isUnaryExpression(expr.argument, { operator: "!", prefix: true })
+      ? expr.argument.argument
+      : expr;
+  const memoArg = (node: t.Node | null | undefined, memoName: string): t.Expression | undefined => {
+    if (
+      !node ||
+      !t.isCallExpression(node) ||
+      !t.isIdentifier(node.callee, { name: memoName }) ||
+      node.arguments.length !== 1
+    ) {
+      return undefined;
+    }
+    const arg = node.arguments[0];
+    return t.isArrowFunctionExpression(arg) && arg.params.length === 0 && t.isExpression(arg.body)
+      ? unwrapDoubleNeg(arg.body)
+      : undefined;
+  };
+  return {
+    name: "pocketjs-solid-literal-conditionals",
+    visitor: {
+      Program: {
+        exit(program) {
+          let memoName: string | undefined;
+          let memoSpec: { remove: () => void } | undefined;
+          let memoDecl: { node: t.ImportDeclaration; remove: () => void } | undefined;
+          for (const stmt of program.get("body")) {
+            if (!stmt.isImportDeclaration() || stmt.node.source.value !== RENDERER_SOLID_PATH) continue;
+            for (const spec of stmt.get("specifiers")) {
+              if (spec.isImportSpecifier() && t.isIdentifier(spec.node.imported, { name: "memo" })) {
+                memoName = spec.node.local.name;
+                memoSpec = spec;
+                memoDecl = stmt;
+                break;
+              }
+            }
+            if (memoName) break;
+          }
+          if (!memoName) return;
+
+          let changed = false;
+          program.traverse({
+            // Hoisted intrinsic form: `(() => { var _c$ = _$memo(() => cond); return () => _c$() ? a : b; })()`.
+            CallExpression(path) {
+              if (path.node.arguments.length !== 0 || !t.isArrowFunctionExpression(path.node.callee)) return;
+              const callee = path.node.callee;
+              if (callee.params.length !== 0 || !t.isBlockStatement(callee.body) || callee.body.body.length !== 2) return;
+              const [decl, ret] = callee.body.body;
+              if (!t.isVariableDeclaration(decl) || decl.declarations.length !== 1) return;
+              const declarator = decl.declarations[0]!;
+              if (!t.isIdentifier(declarator.id)) return;
+              const cond = memoArg(declarator.init, memoName!);
+              if (!cond) return;
+              if (
+                !t.isReturnStatement(ret) ||
+                !t.isArrowFunctionExpression(ret.argument) ||
+                ret.argument.params.length !== 0 ||
+                !t.isConditionalExpression(ret.argument.body)
+              ) {
+                return;
+              }
+              const body = ret.argument.body;
+              if (
+                !t.isCallExpression(body.test) ||
+                body.test.arguments.length !== 0 ||
+                !t.isIdentifier(body.test.callee, { name: declarator.id.name }) ||
+                !isPureLiteral(body.consequent) ||
+                !isPureLiteral(body.alternate)
+              ) {
+                return;
+              }
+              body.test = cond;
+              path.replaceWith(ret.argument);
+              changed = true;
+            },
+            // Inline component-getter / nested-branch form: `_$memo(() => cond)() ? a : b`.
+            ConditionalExpression(path) {
+              if (
+                !t.isCallExpression(path.node.test) ||
+                path.node.test.arguments.length !== 0 ||
+                !isPureLiteral(path.node.consequent) ||
+                !isPureLiteral(path.node.alternate)
+              ) {
+                return;
+              }
+              const cond = memoArg(path.node.test.callee, memoName!);
+              if (!cond) return;
+              path.node.test = cond;
+              changed = true;
+            },
+          });
+
+          if (changed) {
+            program.scope.crawl();
+            if (program.scope.getBinding(memoName)?.references === 0) {
+              memoSpec?.remove();
+              if (memoDecl && memoDecl.node.specifiers.length === 0) memoDecl.remove();
+            }
+          }
+        },
       },
     },
   };
@@ -581,6 +709,7 @@ export async function transformFile(
   const plugins = [
     ...(options.features === undefined ? [] : [makeFeatureFolder(options.features)]),
     makeCollector(collected, framework),
+    ...(framework === "solid" ? [makeSolidLiteralConditionalPlugin()] : []),
   ];
   let res;
   if (framework === "vue-vapor") {
