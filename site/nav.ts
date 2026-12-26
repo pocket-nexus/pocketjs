@@ -72,6 +72,15 @@ export interface BlogPost {
 
 export const BLOG_POSTS: BlogPost[] = [
   {
+    slug: "composable-hardware-targets",
+    title:
+      "From Throwaway Forks to Composable Targets: Bridging PocketJS's Hardware Spectrum",
+    date: "2026-12-16",
+    description:
+      "From PSP, UEFI, and Symbian to ESP32 boards and M5Stack hardware, PocketJS's device spectrum grew too wide for one-off forks. How external host targets and @pocketjs/targets turn board bring-up into reusable packages under one unified application model — so neither humans nor coding agents waste work redoing hardware plumbing or redundant per-device verification.",
+    author: { name: "HalfSweet", url: "https://github.com/HalfSweet" },
+  },
+  {
     slug: "introducing-pocket3d",
     title: "Introducing Pocket3D",
     date: "2026-10-07",
