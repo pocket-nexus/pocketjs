@@ -36,29 +36,62 @@ fn bits(file: &File, kind: u8) -> io::Result<[u8; 96]> {
 fn has(bits: &[u8], bit: usize) -> bool {
     bits.get(bit / 8).is_some_and(|v| v & (1 << (bit % 8)) != 0)
 }
-fn range(file: &File, code: u8) -> Option<AxisRange> {
+fn absolute(file: &File, code: u8) -> Option<AbsInfo> {
     let mut value = AbsInfo::default();
-    if unsafe {
+    let status = unsafe {
         libc::ioctl(
             file.as_raw_fd(),
             request(0x40 + code, size_of::<AbsInfo>()),
             &mut value,
         )
-    } < 0
-        || value.maximum <= value.minimum
-    {
-        return None;
-    }
-    Some(AxisRange {
+    };
+    (status >= 0).then_some(value)
+}
+fn range(file: &File, code: u8) -> Option<AxisRange> {
+    let value = absolute(file, code)?;
+    (value.maximum > value.minimum).then_some(AxisRange {
         min: value.minimum,
         max: value.maximum,
     })
+}
+/// EVIOCGMTSLOTS: what the first 16 slots hold for one ABS_MT code.
+fn slots(file: &File, code: u32) -> Option<[i32; 16]> {
+    #[repr(C)]
+    struct Slots {
+        code: u32,
+        values: [i32; 16],
+    }
+    let mut state = Slots {
+        code,
+        values: [0; 16],
+    };
+    let status = unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            request(0x0a, size_of::<Slots>()),
+            &mut state,
+        )
+    };
+    (status >= 0).then_some(state.values)
+}
+/// Reads the positions the device holds into the decoder.
+fn seed(file: &File, multitouch: bool, decoder: &mut Decoder) {
+    let multi = multitouch
+        .then(|| Some((slots(file, 53)?, slots(file, 54)?, absolute(file, 47)?)))
+        .flatten();
+    if let Some((x, y, slot)) = multi {
+        let positions: [[i32; 2]; 16] = std::array::from_fn(|n| [x[n], y[n]]);
+        decoder.seed(slot.value.max(0) as usize, &positions);
+    } else if let (Some(x), Some(y)) = (absolute(file, 0), absolute(file, 1)) {
+        decoder.seed(0, &[[x.value, y.value]]);
+    }
 }
 pub struct Evdev {
     file: Option<File>,
     decoder: Decoder,
     bytes: EventBytes,
     classes: InputClasses,
+    multitouch: bool,
 }
 impl Evdev {
     pub fn open(
@@ -126,6 +159,7 @@ impl Evdev {
             decoder,
             bytes: EventBytes::new(size_of::<libc::c_long>())?,
             classes,
+            multitouch: type_b,
         })
     }
 }
@@ -170,6 +204,11 @@ impl InputSource for Evdev {
         // kernel; partial reports remain private until their SYN_REPORT arrives.
         let mut buffer = [0u8; 768];
         for _ in 0..8 {
+            if self.decoder.take_stale() {
+                if let Some(file) = &self.file {
+                    seed(file, self.multitouch, &mut self.decoder);
+                }
+            }
             let Some(file) = self.file.as_mut() else {
                 break;
             };

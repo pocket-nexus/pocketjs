@@ -75,6 +75,8 @@ pub struct Decoder {
     multitouch: bool,
     accept_multitouch: bool,
     dropping: bool,
+    /// Events were lost: the device's positions may differ from `current`.
+    stale: bool,
     retired: Vec<u32>,
     cancelled: Vec<CancelledContact>,
     pointer_enabled: bool,
@@ -115,6 +117,7 @@ impl Decoder {
             multitouch: false,
             accept_multitouch: true,
             dropping: false,
+            stale: true,
             retired: Vec::with_capacity(16),
             cancelled: Vec::with_capacity(16),
             pointer_enabled: false,
@@ -157,6 +160,7 @@ impl Decoder {
         if self.dropping {
             if kind == 0 && code == 0 {
                 self.dropping = false;
+                self.stale = true;
             }
             return;
         }
@@ -227,6 +231,20 @@ impl Decoder {
                 }
             }
             _ => {}
+        }
+    }
+    /// Whether the device's positions have to be read again (`seed`): at the
+    /// start, and after the kernel dropped events. Clears the mark.
+    pub fn take_stale(&mut self) -> bool {
+        std::mem::take(&mut self.stale)
+    }
+    /// The slot the device's next events belong to, and the position each slot
+    /// holds. **The kernel sends a coordinate or a slot number when it changes**,
+    /// so a contact that lands where the slot's last one was arrives without it.
+    pub fn seed(&mut self, slot: usize, positions: &[[i32; 2]]) {
+        self.slot = slot;
+        for (touch, &[x, y]) in self.current.touches.iter_mut().zip(positions) {
+            (touch.x, touch.y) = (x, y);
         }
     }
     /// Replaces the default key table for this device: each key code presses
@@ -556,6 +574,26 @@ mod tests {
         assert!(f.contacts.is_empty());
         assert_eq!(f.cancelled, [CancelledContact { surface: 0, id: 16 }]);
         assert!(report(&mut d).cancelled.is_empty());
+    }
+    #[test]
+    fn a_contact_where_the_last_one_was_keeps_the_devices_position() {
+        let mut d = Decoder::new([360, 640], [AxisRange { min: 0, max: 4096 }; 2], 0, 16).unwrap();
+        assert!(d.take_stale());
+        assert!(!d.take_stale());
+        // The device's slot 1 is selected and holds (3413, 2688).
+        d.seed(1, &[[682, 1280], [3413, 2688]]);
+        // The kernel leaves out the slot and both coordinates.
+        d.event(3, 57, 7);
+        d.event(0, 0, 0);
+        let mut frame = InputFrameBuilder::new();
+        d.append(&mut frame);
+        assert_eq!(frame.contacts.len(), 1);
+        assert!((frame.contacts[0].x - 299.1).abs() < 0.1);
+        assert!((frame.contacts[0].y - 419.3).abs() < 0.1);
+        d.event(0, 3, 0);
+        assert!(!d.take_stale());
+        d.event(0, 0, 0);
+        assert!(d.take_stale());
     }
     #[test]
     fn fragments_and_invalid_slots_do_not_corrupt_contacts() {
