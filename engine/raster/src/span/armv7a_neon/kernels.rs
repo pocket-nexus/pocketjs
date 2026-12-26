@@ -1,6 +1,7 @@
 //! AAPCS32 leaf functions. Rust supplies the target's symbol spelling, ARM or
 //! Thumb mode and object format. The fused Gouraud kernels save and restore
-//! r4-r7 and d8-d13. Other kernels use only caller-saved registers.
+//! r4-r7 and d8-d13. Nearest sampling saves r4-r5. Other kernels use only
+//! caller-saved registers.
 //!
 //! Callers supply a positive block count and eight pixels per block. Loads
 //! and stores use byte alignment, including on a clipped framebuffer row.
@@ -139,6 +140,98 @@ macro_rules! store_lane {
     };
 }
 
+// d0-d3 are in destination channel order, d4 marks transparent lanes.
+// Preserve their destination alpha and set every other alpha to 255.
+macro_rules! blend_mixed {
+    () => {
+        concat!(
+            "
+                vld4.8    {d16-d19}, [r0]
+                vmvn      d5, d3
+                vmull.u8  q11, d0, d3
+                vmull.u8  q12, d1, d3
+                vmull.u8  q13, d2, d3
+                vmlal.u8  q11, d16, d5
+                vmlal.u8  q12, d17, d5
+                vmlal.u8  q13, d18, d5
+                vorn      d3, d19, d4
+                vadd.i16  q11, q11, q15
+                vadd.i16  q12, q12, q15
+                vadd.i16  q13, q13, q15",
+            narrow_rgb!()
+        )
+    };
+}
+
+// Two four-pixel windows produce one block. Each repr(C) Window is a
+// byte offset followed by 16 lookup indices. Keep the samples in registers
+// through the channel shuffle, alpha classification and blend.
+macro_rules! nearest {
+    ($name:ident, $reorder:literal) => {
+        #[unsafe(naked)]
+        pub(super) unsafe extern "C" fn $name(
+            dst: *mut u8,
+            src: *const u8,
+            windows: *const u8,
+            blocks: usize,
+        ) {
+            naked_asm!(
+                "
+                push      {r4, r5}
+                vmov.i16  q15, #128
+            2:
+                ldr       ip, [r2], #4
+                add       ip, r1, ip
+                vld1.8    {d4-d5}, [r2]!
+                vld1.8    {d16-d19}, [ip]
+                ldr       ip, [r2], #4
+                add       ip, r1, ip
+                vld1.8    {d6-d7}, [r2]!
+                vld1.8    {d20-d23}, [ip]
+                vtbl.8    d0, {d16-d19}, d4
+                vtbl.8    d1, {d16-d19}, d5
+                vtbl.8    d2, {d20-d23}, d6
+                vtbl.8    d3, {d20-d23}, d7
+                vuzp.8    d0, d1
+                vuzp.8    d2, d3
+                vuzp.8    d1, d3
+                vuzp.8    d0, d2
+                vmov      r4, r5, d3
+                and       ip, r4, r5
+                cmn       ip, #1",
+                $reorder,
+                "
+                beq       3f
+                orrs      ip, r4, r5
+                beq       4f
+                // Only mixed blocks need destination reads. Hint at most
+                // the next two complete blocks within this band.
+                cmp       r3, #2
+                blo       9f
+                pld       [r0, #32]
+                beq       9f
+                pld       [r0, #64]
+            9:
+                vceq.i8   d4, d3, #0",
+                blend_mixed!(),
+                "
+            3:
+                vst4.8    {d0-d3}, [r0]
+            4:
+                add       r0, r0, #32
+                subs      r3, r3, #1
+                bne       2b
+                pop       {r4, r5}
+                bx        lr",
+                options(raw)
+            );
+        }
+    };
+}
+
+nearest!(nearest_rgba, "");
+nearest!(nearest_argb, "vswp d0, d2");
+
 // r0 = dst, r1 = packed RGBA source, r2 = remaining blocks including this one.
 macro_rules! blend {
     ($name:ident, $reorder:literal) => {
@@ -177,20 +270,8 @@ macro_rules! blend {
                 clz       ip, r3
                 lsl       r3, r3, ip
                 cmp       r3, #0xf0000000
-                beq       7f
-                vld4.8    {d16-d19}, [r0]
-                vmvn      d5, d3
-                vmull.u8  q11, d0, d3
-                vmull.u8  q12, d1, d3
-                vmull.u8  q13, d2, d3
-                vmlal.u8  q11, d16, d5
-                vmlal.u8  q12, d17, d5
-                vmlal.u8  q13, d18, d5
-                vorn      d3, d19, d4
-                vadd.i16  q11, q11, q15
-                vadd.i16  q12, q12, q15
-                vadd.i16  q13, q13, q15",
-                narrow_rgb!(),
+                beq       7f",
+                blend_mixed!(),
                 "
             4:
                 vst4.8    {d0-d3}, [r0]
