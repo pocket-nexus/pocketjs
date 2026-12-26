@@ -111,6 +111,7 @@ where
 trait ErasedDisplay {
     fn descriptor(&self) -> DisplayDescriptor;
     fn frame_identity(&mut self) -> Result<Option<BufferIdentity>, DisplayError>;
+    fn present_retained(&mut self, id: DisplayId) -> Result<bool, PresentError>;
     fn acquire(&mut self, region: Rect) -> Result<Target<'_>, DisplayError>;
     fn flush(&mut self, regions: &[Rect]) -> Result<ErasedValue, DisplayError>;
     fn wait(&mut self, token: ErasedValue) -> Result<(), DisplayError>;
@@ -129,6 +130,19 @@ where
     }
     fn frame_identity(&mut self) -> Result<Option<BufferIdentity>, DisplayError> {
         self.0.frame_identity()
+    }
+    fn present_retained(&mut self, id: DisplayId) -> Result<bool, PresentError> {
+        let Some(token) = self
+            .0
+            .present_retained()
+            .map_err(|error| PresentError::Flush(id, error))?
+        else {
+            return Ok(false);
+        };
+        self.0
+            .wait(token)
+            .map_err(|error| PresentError::DisplayWait(id, error))?;
+        Ok(true)
     }
     fn acquire(&mut self, region: Rect) -> Result<Target<'_>, DisplayError> {
         self.0.acquire(region)
@@ -215,13 +229,16 @@ struct RegisteredDisplay {
     acquired_damage: Option<Box<[Rect]>>,
     transfers: VecDeque<Pending>,
     histories: Vec<(BufferIdentity, DamageTracker)>,
+    /// Last published image between frames, selected target during a submit.
     history_slot: Option<usize>,
+    present_retained: bool,
     history_valid: bool,
 }
 
 impl RegisteredDisplay {
     fn invalidate(&mut self) {
         self.history_valid = false;
+        self.history_slot = None;
         for (_, tracker) in &mut self.histories {
             tracker.invalidate();
         }
@@ -498,6 +515,7 @@ impl Coordinator {
             transfers: VecDeque::new(),
             histories: Vec::new(),
             history_slot: None,
+            present_retained: false,
             history_valid: false,
         });
         for (display, plan) in self.displays.iter_mut().zip(plans) {
@@ -773,6 +791,12 @@ impl Coordinator {
                         && descriptor.width == primary_width
                         && descriptor.height == primary_height
             });
+            // An untracked frame can overwrite any retained buffer.
+            if identity.is_none() && !display.histories.is_empty() {
+                display.invalidate();
+            }
+            let mut published = display.history_slot;
+            display.present_retained = false;
             display.history_slot = identity.map(|identity| {
                 let slot = display
                     .histories
@@ -780,11 +804,15 @@ impl Coordinator {
                     .position(|(known, _)| known.buffer == identity.buffer);
                 if let Some(slot) = slot {
                     if display.histories[slot].0 != identity {
+                        published = None;
                         display.histories[slot].1.invalidate();
                         display.histories[slot].0 = identity;
                     }
                     slot
                 } else {
+                    // A new target needs its first paint. Eviction can also
+                    // change the index of the published snapshot.
+                    published = None;
                     let capacity = descriptor.effective_buffer_count();
                     if display.histories.len() == capacity {
                         display.histories.remove(0);
@@ -803,8 +831,25 @@ impl Coordinator {
                     self.scale,
                     descriptor.format as u64,
                 );
-                let tracker = &mut display.histories[slot].1;
                 let view = views.last().unwrap();
+                let driver = display.driver.as_mut().expect("validated display");
+                let mut extra = [Rect::new(0, 0, 0, 0); HOST_DAMAGE_RECTS];
+                let count = driver.host_damage(&mut extra).min(HOST_DAMAGE_RECTS);
+                let published = published.filter(|&previous| previous != slot);
+                if let Some(previous) = published {
+                    // A static frame must not repaint a stale back buffer or
+                    // commit the visible image into that untouched slot.
+                    if count == 0
+                        && display.histories[previous]
+                            .1
+                            .is_current(view, &list.words, target)
+                    {
+                        display.history_slot = Some(previous);
+                        display.next_y = descriptor.height;
+                        continue;
+                    }
+                }
+                let tracker = &mut display.histories[slot].1;
                 // A display that moves retained pixels reuses content that
                 // only moved: it moves those pixels before the first strip.
                 let mut plan = if descriptor.retained_move {
@@ -815,7 +860,6 @@ impl Coordinator {
                 .and_then(|plan| plan.with_policy(DamagePolicy::default()))
                 .map_err(|_| PresentError::InvalidFrame)?;
                 let scale = self.scale;
-                let driver = display.driver.as_mut().expect("validated display");
                 // Edges of moved pixels that a filtering scaler shows wrong.
                 let mut moved_edges: Option<(DamageRect, Vec<DamageRect>)> = None;
                 if let Some(motion) = plan.motion() {
@@ -849,9 +893,6 @@ impl Coordinator {
                         Err(error) => return Err(PresentError::Acquire(DisplayId(index), error)),
                     }
                 }
-                // Rows a host overlay needs besides the frame's own damage.
-                let mut extra = [Rect::new(0, 0, 0, 0); HOST_DAMAGE_RECTS];
-                let count = driver.host_damage(&mut extra).min(HOST_DAMAGE_RECTS);
                 for rect in &extra[..count] {
                     if rect.width == 0 || rect.height == 0 {
                         continue;
@@ -874,6 +915,20 @@ impl Coordinator {
                         // holds: repaint everything that moved instead.
                         plan.add_region(moved);
                         regions = plan.regions().to_vec();
+                    }
+                }
+                if regions.is_empty() {
+                    if let Some(previous) = published {
+                        // No writes are needed in this slot. Compare against
+                        // the last published image to decide if a swap is due.
+                        // Drivers without a retained swap redraw this delta.
+                        let visible = display.histories[previous]
+                            .1
+                            .prepare(view, &list.words, target)
+                            .and_then(|plan| plan.with_policy(DamagePolicy::default()))
+                            .map_err(|_| PresentError::InvalidFrame)?;
+                        regions.extend_from_slice(visible.regions());
+                        display.present_retained = !regions.is_empty();
                     }
                 }
                 physical_damage(&regions, &descriptor, self.scale, display.strip_height)?
@@ -1021,6 +1076,17 @@ impl FrameGuard<'_> {
         let renderer = &mut self.coordinator.renderers[display.renderer.0 as usize];
         let descriptor = display.descriptor;
         let id = DisplayId(index);
+        if core::mem::take(&mut display.present_retained) {
+            // No renderer submission owns this transfer. Drop the driver on
+            // unwind, since a panicking wait may have consumed its token.
+            let mut driver = display.driver.take().expect("validated display");
+            let result = driver.present_retained(id);
+            display.driver = Some(driver);
+            if result? {
+                display.next_y = descriptor.height;
+                return Ok(());
+            }
+        }
         let region = Rect::new(
             0,
             display.next_y,
