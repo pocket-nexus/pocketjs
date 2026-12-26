@@ -1,0 +1,32 @@
+!!VP2.0
+# PlayStation 3 RSX ThreeRT World-Space Lightmapped PBR Vertex Program (NV40 VP2.0).
+# v[0] = world_pos.xyz, v[2] = world_normal.xyz, v[8] = uv0.xy, v[9] = tangent.xyzw, v[10] = uv1.xy
+# c[0..3] = View-Projection matrix (row-major, uploaded once per frame!)
+# c[4]    = uBaseColor (r, g, b, opacity)
+# c[5]    = uEmissive (er, eg, eb, 0)
+# c[6]    = uMaterial (roughness, metalness, envIntensity, hasLightmap)
+
+DP4 R0.x, v[0], c[0];
+DP4 R0.y, v[0], c[1];
+DP4 R0.z, v[0], c[2];
+DP4 R0.w, v[0], c[3];
+MOV o[HPOS], R0;
+
+MOV o[TEX1], v[0];
+MOV o[TEX2], v[2];
+MOV o[TEX5], v[9];
+
+MUL R1.xyz, v[2].yzxw, v[9].zxyw;
+MAD R1.xyz, -v[2].zxyw, v[9].yzxw, R1;
+MUL R1.xyz, R1, v[9].w;
+MOV R1.w, v[0].w;
+MOV o[TEX6], R1;
+
+MOV R2.xy, v[8];
+MOV R2.zw, v[10].xyxy;
+MOV o[TEX0], R2;
+
+MOV o[COL0], c[4];
+MOV o[TEX3], c[5];
+MOV o[TEX4], c[6];
+END

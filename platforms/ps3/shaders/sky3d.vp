@@ -1,0 +1,15 @@
+!!VP2.0
+# PlayStation 3 RSX 3D Atmospheric Sky Dome Vertex Program.
+# Always assemble o[TEX0] in R1 before full-vec4 MOV (cgcomp ignores o[...] masks).
+# v[0] = NDC quad corner (x, y, 0.9999, 1.0)
+# c[0] = camera right * tanHalfFov * aspect (xyz, 0)
+# c[1] = camera up * tanHalfFov (xyz, 0)
+# c[2] = camera forward (xyz, 1.0)
+
+MOV o[HPOS], v[0];
+MUL R0.xyz, c[0], v[0].x;
+MAD R0.xyz, c[1], v[0].y, R0;
+ADD R1.xyz, c[2], R0;
+MOV R1.w, v[0].w;
+MOV o[TEX0], R1;
+END

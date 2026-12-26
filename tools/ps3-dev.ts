@@ -159,6 +159,25 @@ elif cmd == "log":
 elif cmd == "exit":
     ensure_xmb()
     print("Process:", get_proc())
+elif cmd == "upload-file":
+    remote = arg4
+    if not remote.startswith("/"):
+        remote = f"/dev_hdd0/game/{appid}/USRDIR/{remote}"
+    ftp = ftplib.FTP(ip, timeout=60)
+    ftp.login("anonymous", "")
+    # Ensure parent directories exist
+    parts = remote.strip("/").split("/")[:-1]
+    cur = ""
+    for p in parts:
+        cur += "/" + p
+        try:
+            ftp.mkd(cur)
+        except Exception:
+            pass
+    ftp.storbinary(f"STOR {remote}", sys.stdin.buffer, 65536)
+    size = ftp.size(remote)
+    ftp.quit()
+    print(f"Uploaded {remote} ({size} bytes)", flush=True)
 elif cmd == "deploy-eboot":
     ensure_xmb()
     remote = f"/dev_hdd0/game/{appid}/USRDIR/EBOOT.BIN"
@@ -414,6 +433,16 @@ commands:
     } catch {
       console.log((await runWebman(opts, "log")).trimEnd());
     }
+    return;
+  }
+
+  if (command === "upload") {
+    const localPath = resolve(process.cwd(), rest[0] ?? "");
+    const remotePath = rest[1] ?? "";
+    if (!localPath || !remotePath || !existsSync(localPath)) {
+      throw new Error("usage: ps3-dev.ts upload <local-file> <remote-path>");
+    }
+    console.log((await runWebman(opts, "upload-file", remotePath, localPath)).trim());
     return;
   }
 

@@ -1,0 +1,10 @@
+!!VP2.0
+# PlayStation 3 RSX Fullscreen Post-Process / Bloom Quad Vertex Program.
+# v[0] = (ndc_x, ndc_y, u, v), c[0] = (0.0, 1.0, 0.0, 0.0)
+MOV R0.xy, v[0].xyxy;
+MOV R0.zw, c[0].xyxy;
+MOV o[HPOS], R0;
+MOV R1.xy, v[0].zwzw;
+MOV R1.zw, c[0].xyxy;
+MOV o[TEX0], R1;
+END
