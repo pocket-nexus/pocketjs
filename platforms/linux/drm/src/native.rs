@@ -9,12 +9,12 @@ use drm::{
 };
 use pocket_drivers::{DisplayRole, Rect};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::{File, OpenOptions},
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd},
     path::Path,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 /// One opened card. Outputs on the same card share it: DRM master belongs to
@@ -22,7 +22,7 @@ use std::{
 struct Card {
     file: File,
     /// Flips completed for CRTCs whose output was not the one reading events.
-    completed: RefCell<Vec<crtc::Handle>>,
+    completed: RefCell<Vec<(crtc::Handle, FlipSample)>>,
 }
 impl AsFd for Card {
     fn as_fd(&self) -> BorrowedFd<'_> {
@@ -185,8 +185,114 @@ pub struct NativeScanout {
     old: crtc::Info,
     connectors: Vec<connector::Handle>,
     size: [u32; 2],
-    pending: bool,
+    queue: Option<Rc<FlipQueue>>,
 }
+/// A completed flip on this output, in the kernel's CLOCK_MONOTONIC domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlipSample {
+    pub sequence: u32,
+    pub timestamp: Duration,
+}
+
+/// Feedback from a successful submission, paired with the flip it replaced.
+#[derive(Clone, Copy, Debug)]
+pub struct FlipSubmission {
+    pub previous: Option<FlipSample>,
+    pub reuse_wait: Duration,
+}
+
+#[derive(Clone, Copy)]
+enum Status {
+    Idle,
+    Pending(Option<FlipSubmission>),
+    Stopped,
+}
+
+/// Host handle for one CRTC. At most one flip can own its private buffers.
+/// The handle does not keep the card or the display alive.
+pub struct FlipQueue {
+    card: Weak<Card>,
+    crtc: crtc::Handle,
+    status: Cell<Status>,
+}
+
+impl FlipQueue {
+    /// Complete the outstanding flip once, even before the staging token's
+    /// `wait`. This discards any unread submission feedback for that flip.
+    pub fn drain(&self) -> io::Result<Option<FlipSample>> {
+        match self.status.get() {
+            Status::Idle => return Ok(None),
+            Status::Stopped => return Err(io::Error::other("display stopped")),
+            Status::Pending(_) => {}
+        }
+        // Never retry a wait that might have consumed the event.
+        self.status.set(Status::Stopped);
+        let card = self
+            .card
+            .upgrade()
+            .ok_or_else(|| io::Error::other("display stopped"))?;
+        let sample = card.wait_for(self.crtc)?;
+        self.status.set(Status::Idle);
+        Ok(Some(sample))
+    }
+
+    /// Take the outstanding flip's submission data once without waiting for it.
+    pub fn take_submission(&self) -> Option<FlipSubmission> {
+        let Status::Pending(Some(submission)) = self.status.get() else {
+            return None;
+        };
+        self.status.set(Status::Pending(None));
+        Some(submission)
+    }
+}
+
+fn monotonic_timestamps(capability: io::Result<u64>) -> io::Result<bool> {
+    match capability {
+        Ok(value) => Ok(value != 0),
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EINVAL | libc::ENOTTY | libc::EOPNOTSUPP)
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+impl Display<NativeScanout> {
+    /// Enable before the first flush. `DisplayOutput::wait` then completes
+    /// CPU staging only. Runtime presentation can return before scanout.
+    /// Drain on idle ticks and before shutdown to observe final flip errors.
+    /// Returns `None` if the driver lacks monotonic timestamps.
+    pub fn enable_pipelined_flips(&mut self) -> io::Result<Option<Rc<FlipQueue>>> {
+        let scanout = &mut self.backend;
+        if let Some(queue) = &scanout.queue {
+            return Ok(Some(queue.clone()));
+        }
+        if self.pending.is_some() {
+            return Err(io::Error::other("outstanding staging token"));
+        }
+        let card = scanout
+            .card
+            .as_ref()
+            .ok_or_else(|| io::Error::other("display stopped"))?;
+        if !monotonic_timestamps(
+            card.get_driver_capability(drm::DriverCapability::MonotonicTimestamp),
+        )? {
+            return Ok(None);
+        }
+        let queue = Rc::new(FlipQueue {
+            card: Rc::downgrade(card),
+            crtc: scanout.old.handle(),
+            status: Cell::new(Status::Idle),
+        });
+        scanout.queue = Some(queue.clone());
+        Ok(Some(queue))
+    }
+}
+
 /// An output to open: the connector's name as the kernel spells it in
 /// /sys/class/drm (`DSI-1`, `HDMI-A-1`), or the first connected connector
 /// with a mode of `size`, and the surface it presents.
@@ -283,7 +389,7 @@ impl NativeScanout {
             old,
             connectors: old_connectors,
             size,
-            pending: false,
+            queue: None,
         };
         for _ in 0..2 {
             let card = output.card.as_ref().unwrap();
@@ -315,58 +421,20 @@ impl NativeScanout {
         )?;
         Ok(output)
     }
-    /// True once this output's flip completed, whichever output read it.
-    fn take_completed(&self, card: &Card) -> bool {
-        let mut completed = card.completed.borrow_mut();
-        match completed.iter().position(|c| *c == self.old.handle()) {
-            Some(index) => {
-                completed.swap_remove(index);
-                true
-            }
-            None => false,
-        }
-    }
 }
-impl Scanout for NativeScanout {
-    fn present(&mut self, slot: usize, pixels: &[u8], damage: &[Rect]) -> io::Result<()> {
-        if self.pending {
-            return Err(io::Error::other("page flip already pending"));
-        }
-        let card = self
-            .card
-            .as_ref()
-            .ok_or_else(|| io::Error::other("display stopped"))?;
-        let pair = self
-            .buffers
-            .get_mut(slot)
-            .ok_or_else(|| io::Error::other("unknown scanout slot"))?;
-        let pitch = pair.dumb.pitch() as usize;
-        let source_pitch = self.size[0] as usize * 4;
-        copy_damage_rects(
-            pair.map.as_mut_slice(),
-            pitch,
-            pixels,
-            source_pitch,
-            self.size[0],
-            damage,
-        );
-        card.page_flip(self.old.handle(), pair.fb, PageFlipFlags::EVENT, None)?;
-        self.pending = true;
-        Ok(())
-    }
-    fn wait(&mut self) -> io::Result<()> {
-        let card = self
-            .card
-            .clone()
-            .ok_or_else(|| io::Error::other("display stopped"))?;
-        if !self.pending {
-            return Err(io::Error::other("no pending page flip"));
-        }
+fn take_completed<T: PartialEq>(
+    completed: &mut Vec<(T, FlipSample)>,
+    crtc: T,
+) -> Option<FlipSample> {
+    let index = completed.iter().position(|(id, _)| *id == crtc)?;
+    Some(completed.swap_remove(index).1)
+}
+impl Card {
+    fn wait_for(&self, crtc: crtc::Handle) -> io::Result<FlipSample> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if self.take_completed(&card) {
-                self.pending = false;
-                return Ok(());
+            if let Some(sample) = take_completed(&mut self.completed.borrow_mut(), crtc) {
+                return Ok(sample);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -376,7 +444,7 @@ impl Scanout for NativeScanout {
                 ));
             }
             let mut descriptor = libc::pollfd {
-                fd: card.file.as_raw_fd(),
+                fd: self.file.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
@@ -400,17 +468,84 @@ impl Scanout for NativeScanout {
             if descriptor.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                 return Err(io::Error::other("DRM disconnected"));
             }
-            for event in card.receive_events()? {
+            for event in self.receive_events()? {
                 if let Event::PageFlip(event) = event {
-                    card.completed.borrow_mut().push(event.crtc);
+                    self.completed.borrow_mut().push((
+                        event.crtc,
+                        FlipSample {
+                            sequence: event.frame,
+                            timestamp: event.duration,
+                        },
+                    ));
                 }
             }
         }
+    }
+}
+impl Scanout for NativeScanout {
+    fn present(&mut self, slot: usize, pixels: &[u8], damage: &[Rect]) -> io::Result<()> {
+        let card = self
+            .card
+            .as_ref()
+            .ok_or_else(|| io::Error::other("display stopped"))?;
+        let pair = self
+            .buffers
+            .get_mut(slot)
+            .ok_or_else(|| io::Error::other("unknown scanout slot"))?;
+        // The old front buffer is writable only after the previous event.
+        let reuse = if let Some(queue) = &self.queue {
+            let start = Instant::now();
+            let previous = queue.drain()?;
+            let submission = FlipSubmission {
+                previous,
+                reuse_wait: start.elapsed(),
+            };
+            Some((queue, submission))
+        } else {
+            None
+        };
+        let pitch = pair.dumb.pitch() as usize;
+        let source_pitch = self.size[0] as usize * 4;
+        copy_damage_rects(
+            pair.map.as_mut_slice(),
+            pitch,
+            pixels,
+            source_pitch,
+            self.size[0],
+            damage,
+        );
+        card.page_flip(self.old.handle(), pair.fb, PageFlipFlags::EVENT, None)?;
+        if let Some((queue, submission)) = reuse {
+            queue.status.set(Status::Pending(Some(submission)));
+        }
+        Ok(())
+    }
+    fn wait(&mut self) -> io::Result<()> {
+        // Display owns and validates the staging token. The host may already
+        // have drained this flip between flush and wait.
+        if let Some(queue) = &self.queue {
+            if matches!(queue.status.get(), Status::Stopped) {
+                return Err(io::Error::other("display stopped"));
+            }
+        } else {
+            let card = self
+                .card
+                .as_ref()
+                .ok_or_else(|| io::Error::other("display stopped"))?;
+            card.wait_for(self.old.handle())?;
+        }
+        Ok(())
     }
     fn stop(&mut self) {
         let Some(card) = self.card.take() else {
             return;
         };
+        if let Some(queue) = self.queue.take() {
+            if !std::thread::panicking() {
+                let _ = queue.drain();
+            }
+            queue.status.set(Status::Stopped);
+        }
         // Restore or disable scanout before dropping our handles. If both fail
         // (e.g. unplug), KMS retains kernel references to any scanned-out BO.
         // Neither BO ever aliases the runtime's CPU staging allocations.
@@ -433,8 +568,7 @@ impl Scanout for NativeScanout {
         }
         card.completed
             .borrow_mut()
-            .retain(|c| *c != self.old.handle());
-        self.pending = false;
+            .retain(|(c, _)| *c != self.old.handle());
     }
 }
 impl Drop for NativeScanout {
@@ -479,6 +613,61 @@ pub fn open_outputs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_for_one_output_preserves_the_other_outputs_timestamp() {
+        let a = FlipSample {
+            sequence: 91,
+            timestamp: Duration::from_millis(72),
+        };
+        let b = FlipSample {
+            sequence: 8,
+            timestamp: Duration::from_millis(94),
+        };
+        let mut events = vec![(2, a), (1, b)];
+        assert_eq!(take_completed(&mut events, 1), Some(b));
+        assert_eq!(take_completed(&mut events, 1), None);
+        assert_eq!(take_completed(&mut events, 2), Some(a));
+    }
+
+    #[test]
+    fn draining_a_final_flip_consumes_one_event_and_disconnect_is_terminal() {
+        let crtc = drm::control::from_u32(1).unwrap();
+        let sample = FlipSample {
+            sequence: 12,
+            timestamp: Duration::from_millis(64),
+        };
+        let card = Rc::new(Card {
+            file: File::open("/dev/null").unwrap(),
+            completed: RefCell::new(vec![(crtc, sample)]),
+        });
+        let queue = FlipQueue {
+            card: Rc::downgrade(&card),
+            crtc,
+            status: Cell::new(Status::Pending(Some(FlipSubmission {
+                previous: None,
+                reuse_wait: Duration::ZERO,
+            }))),
+        };
+        assert_eq!(queue.drain().unwrap(), Some(sample));
+        assert!(queue.take_submission().is_none());
+        assert_eq!(queue.drain().unwrap(), None);
+        queue.status.set(Status::Pending(None));
+        drop(card);
+        assert!(queue.drain().is_err());
+        assert!(queue.drain().is_err());
+    }
+
+    #[test]
+    fn only_unsupported_timestamp_queries_fall_back_to_synchronous_flips() {
+        assert!(monotonic_timestamps(Ok(1)).unwrap());
+        assert!(!monotonic_timestamps(Ok(0)).unwrap());
+        for errno in [libc::EINVAL, libc::ENOTTY, libc::EOPNOTSUPP] {
+            assert!(!monotonic_timestamps(Err(io::Error::from_raw_os_error(errno))).unwrap());
+        }
+        let failed = monotonic_timestamps(Err(io::Error::from_raw_os_error(libc::EIO)));
+        assert_eq!(failed.unwrap_err().raw_os_error(), Some(libc::EIO));
+    }
 
     #[test]
     fn drm_mode_map_dumb_layout_matches_uapi() {
