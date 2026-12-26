@@ -6,6 +6,7 @@
 //! means "no node"); slot 1 is the pre-created root (`spec::ROOT_ID`), a
 //! full-screen flex column expressed through its dynamic overrides.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -38,6 +39,33 @@ pub const LAYOUT_STATIC: u8 = 1;
 /// `Node::layout_mode`: an absolutely positioned leaf whose rect follows its
 /// own resolved inset and size (`Ui::formula_layout`); no solver node.
 pub const LAYOUT_FORMULA: u8 = 2;
+
+/// Maximum vertices allowed in a single node's 2D textured triangle mesh.
+pub const MAX_MESH_VERTICES: usize = 2048;
+/// Maximum triangle indices allowed in a single node's 2D textured triangle mesh.
+pub const MAX_MESH_INDICES: usize = 6144;
+
+/// One vertex of a node's 2D textured triangle mesh (`OP.setMesh`).
+/// `(x, y)` is in node-local logical pixels; `(u, v)` is normalized texture UV.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshVertex {
+    pub x: f32,
+    pub y: f32,
+    pub u: f32,
+    pub v: f32,
+}
+
+/// Indexed 2D textured triangle mesh attached to a view or image node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeMesh {
+    pub tex: i32,
+    pub flags: u32,
+    /// Non-zero revision tag from the last `set_mesh_cage` call; reset to `0`
+    /// by `set_mesh` so static UV/index/cell validation runs only on spec change.
+    pub cage_spec_id: u32,
+    pub vertices: Vec<MeshVertex>,
+    pub indices: Vec<u16>,
+}
 
 /// Rounded layout output of the last relayout, relative to the parent node.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -90,6 +118,9 @@ pub struct Node {
     /// plays from frame 0 the moment the node is displayed, and is a pure
     /// function of (Ui.frame - sprite_start), so goldens stay byte-exact.
     pub sprite_start: u64,
+    /// Optional indexed 2D textured triangle mesh (`OP.setMesh`). Boxed so
+    /// non-mesh nodes pay only one pointer.
+    pub mesh: Option<Box<NodeMesh>>,
     pub focused: bool,
     pub active: bool,
     /// Under the pointer, or an ancestor of the node under it (`hover:`).
@@ -131,6 +162,7 @@ impl Node {
             sprite_cols: 0,
             sprite_step: 0,
             sprite_start: 0,
+            mesh: None,
             focused: false,
             active: false,
             hovered: false,

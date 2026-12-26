@@ -1714,6 +1714,7 @@ impl Ui {
         if node.node_type == spec::NodeType::Image as u8 {
             node.tex = if tex < 0 { -1 } else { tex };
             node.sprite_frames = 0; // set_image reverts a sprite to a static image
+            node.mesh = None;
         }
     }
 
@@ -1735,6 +1736,7 @@ impl Ui {
         if node.node_type != spec::NodeType::Image as u8 {
             return;
         }
+        node.mesh = None;
         if frames == 0 || atlas < 0 {
             node.sprite_frames = 0;
             node.tex = -1;
@@ -1745,6 +1747,354 @@ impl Ui {
         node.sprite_cols = cols.clamp(1, u16::MAX as u32) as u16;
         node.sprite_step = step.clamp(1, u16::MAX as u32) as u16;
         node.sprite_start = frame;
+    }
+
+    /// Bind or update an indexed 2D textured triangle mesh on a view or image
+    /// node (`spec::OP::setMesh`).
+    pub fn set_mesh(&mut self, id: i32, tex: i32, data: &[u8]) {
+        let Some(slot) = self.tree.resolve(id) else {
+            return;
+        };
+        if self.tree.slots[slot as usize].node_type == spec::NodeType::Text as u8 {
+            return;
+        }
+        if tex < 0 || data.is_empty() {
+            self.tree.slots[slot as usize].mesh = None;
+            return;
+        }
+        if tex_resolve(&self.textures, tex).is_none() {
+            return;
+        }
+        if data.len() < 8 {
+            return;
+        }
+        let vcount = u16::from_le_bytes([data[0], data[1]]) as usize;
+        let icount = u16::from_le_bytes([data[2], data[3]]) as usize;
+        let flags = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+        if vcount == 0 || icount == 0 {
+            self.tree.slots[slot as usize].mesh = None;
+            return;
+        }
+        if icount % 3 != 0
+            || vcount > tree::MAX_MESH_VERTICES
+            || icount > tree::MAX_MESH_INDICES
+        {
+            return;
+        }
+        let vert_bytes = vcount * 16;
+        let idx_bytes = icount * 2;
+        let expected_len = 8 + vert_bytes + idx_bytes;
+        if data.len() != expected_len {
+            return;
+        }
+        let vert_slice = &data[8..8 + vert_bytes];
+        let idx_slice = &data[8 + vert_bytes..expected_len];
+        for chunk in vert_slice.chunks_exact(4) {
+            let bits = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if (bits & 0x7f80_0000) == 0x7f80_0000 {
+                return;
+            }
+        }
+        let reuse_indices = self.tree.slots[slot as usize]
+            .mesh
+            .as_ref()
+            .is_some_and(|m| {
+                #[cfg(target_endian = "little")]
+                {
+                    if m.indices.len() == icount && vcount >= m.vertices.len() {
+                        let existing_bytes = unsafe {
+                            core::slice::from_raw_parts(
+                                m.indices.as_ptr().cast::<u8>(),
+                                m.indices.len() * 2,
+                            )
+                        };
+                        return existing_bytes == idx_slice;
+                    }
+                }
+                false
+            });
+        if !reuse_indices {
+            for chunk in idx_slice.chunks_exact(2) {
+                let idx = u16::from_le_bytes([chunk[0], chunk[1]]) as usize;
+                if idx >= vcount {
+                    return;
+                }
+            }
+        }
+        let node = &mut self.tree.slots[slot as usize];
+        let mesh = node.mesh.get_or_insert_with(|| {
+            alloc::boxed::Box::new(tree::NodeMesh {
+                tex,
+                flags,
+                cage_spec_id: 0,
+                vertices: Vec::with_capacity(vcount),
+                indices: Vec::with_capacity(icount),
+            })
+        });
+        mesh.tex = tex;
+        mesh.flags = flags;
+        mesh.cage_spec_id = 0;
+        mesh.vertices.clear();
+        mesh.vertices.reserve(vcount.saturating_sub(mesh.vertices.capacity()));
+        for chunk in vert_slice.chunks_exact(16) {
+            mesh.vertices.push(tree::MeshVertex {
+                x: f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                y: f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+                u: f32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]),
+                v: f32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]),
+            });
+        }
+        if !reuse_indices {
+            mesh.indices.clear();
+            mesh.indices.reserve(icount.saturating_sub(mesh.indices.capacity()));
+            for chunk in idx_slice.chunks_exact(2) {
+                mesh.indices.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+        }
+    }
+
+    /// Evaluate a generic 2D bilinear lattice cage + K-basis linear displacement
+    /// skinning (`spec::OP::setMeshCage`, K <= 5) directly into a node's
+    /// `NodeMesh`, eliminating per-vertex guest loops and duplicate wire copies.
+    pub fn set_mesh_cage(&mut self, id: i32, tex: i32, spec: &[u8], params: &[u8]) {
+        const MAX_GRID_DIM: usize = 16;
+        const MAX_GRID_PTS: usize = MAX_GRID_DIM * MAX_GRID_DIM;
+        const MAX_BASES: usize = 5;
+
+        let Some(slot) = self.tree.resolve(id) else {
+            return;
+        };
+        if self.tree.slots[slot as usize].node_type == spec::NodeType::Text as u8 {
+            return;
+        }
+        if tex < 0 || spec.is_empty() {
+            self.tree.slots[slot as usize].mesh = None;
+            return;
+        }
+        if tex_resolve(&self.textures, tex).is_none() {
+            return;
+        }
+        if spec.len() < 16 {
+            return;
+        }
+        let vcount = u16::from_le_bytes([spec[0], spec[1]]) as usize;
+        let icount = u16::from_le_bytes([spec[2], spec[3]]) as usize;
+        let grid_cols = spec[4] as usize;
+        let grid_rows = spec[5] as usize;
+        let basis_count = spec[6] as usize;
+        let cage_flags = spec[7];
+        let mesh_flags = u32::from_le_bytes([spec[8], spec[9], spec[10], spec[11]]);
+        let spec_id = u32::from_le_bytes([spec[12], spec[13], spec[14], spec[15]]);
+
+        if vcount == 0
+            || icount == 0
+            || icount % 3 != 0
+            || vcount > tree::MAX_MESH_VERTICES
+            || icount > tree::MAX_MESH_INDICES
+            || grid_cols < 2
+            || grid_rows < 2
+            || grid_cols > MAX_GRID_DIM
+            || grid_rows > MAX_GRID_DIM
+            || basis_count > MAX_BASES
+        {
+            return;
+        }
+
+        let grid_pts = grid_cols * grid_rows;
+        let vert_stride = 28 + basis_count * 4;
+        let vert_bytes = vcount * vert_stride;
+        let idx_bytes = icount * 2;
+        let expected_spec_len = 16 + vert_bytes + idx_bytes;
+        if spec.len() != expected_spec_len {
+            return;
+        }
+
+        let expected_param_floats = grid_pts * 2 + 2 + basis_count * 2 + 1;
+        if params.len() < expected_param_floats * 4 {
+            return;
+        }
+
+        let read_f32 = |buf: &[u8], off: usize| -> f32 {
+            f32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+        };
+        let mut gx = [0.0f32; MAX_GRID_PTS];
+        let mut gy = [0.0f32; MAX_GRID_PTS];
+        let mut p_off = 0usize;
+        for i in 0..grid_pts {
+            let x = read_f32(params, p_off);
+            let y = read_f32(params, p_off + 4);
+            if !x.is_finite() || !y.is_finite() {
+                return;
+            }
+            gx[i] = x;
+            gy[i] = y;
+            p_off += 8;
+        }
+        let off_x = read_f32(params, p_off);
+        let off_y = read_f32(params, p_off + 4);
+        if !off_x.is_finite() || !off_y.is_finite() {
+            return;
+        }
+        p_off += 8;
+        let mut bvx = [0.0f32; MAX_BASES];
+        let mut bvy = [0.0f32; MAX_BASES];
+        for k in 0..basis_count {
+            let vx = read_f32(params, p_off);
+            let vy = read_f32(params, p_off + 4);
+            if !vx.is_finite() || !vy.is_finite() {
+                return;
+            }
+            bvx[k] = vx;
+            bvy[k] = vy;
+            p_off += 8;
+        }
+        let clamp_y = (cage_flags & 1) != 0;
+        let clamp_max_y = read_f32(params, p_off);
+        if clamp_y && !clamp_max_y.is_finite() {
+            return;
+        }
+
+        let vert_slice = &spec[16..16 + vert_bytes];
+        let idx_slice = &spec[16 + vert_bytes..expected_spec_len];
+        let max_cell = grid_pts - grid_cols - 1;
+
+        let reuse_static = spec_id != 0
+            && self.tree.slots[slot as usize]
+                .mesh
+                .as_ref()
+                .is_some_and(|m| {
+                    m.cage_spec_id == spec_id
+                        && m.vertices.len() == vcount
+                        && m.indices.len() == icount
+                });
+
+        if !reuse_static {
+            for v in 0..vcount {
+                let base = v * vert_stride;
+                let u = read_f32(vert_slice, base);
+                let vv = read_f32(vert_slice, base + 4);
+                let cell = u16::from_le_bytes([vert_slice[base + 8], vert_slice[base + 9]]) as usize;
+                let w00 = read_f32(vert_slice, base + 12);
+                let w10 = read_f32(vert_slice, base + 16);
+                let w01 = read_f32(vert_slice, base + 20);
+                let w11 = read_f32(vert_slice, base + 24);
+                if cell >= max_cell
+                    || !u.is_finite()
+                    || !vv.is_finite()
+                    || !w00.is_finite()
+                    || !w10.is_finite()
+                    || !w01.is_finite()
+                    || !w11.is_finite()
+                {
+                    return;
+                }
+                for k in 0..basis_count {
+                    if !read_f32(vert_slice, base + 28 + k * 4).is_finite() {
+                        return;
+                    }
+                }
+            }
+            for chunk in idx_slice.chunks_exact(2) {
+                let idx = u16::from_le_bytes([chunk[0], chunk[1]]) as usize;
+                if idx >= vcount {
+                    return;
+                }
+            }
+        }
+
+        let node = &mut self.tree.slots[slot as usize];
+        let mesh = node.mesh.get_or_insert_with(|| {
+            alloc::boxed::Box::new(tree::NodeMesh {
+                tex,
+                flags: mesh_flags,
+                cage_spec_id: 0,
+                vertices: Vec::with_capacity(vcount),
+                indices: Vec::with_capacity(icount),
+            })
+        });
+        mesh.tex = tex;
+        mesh.flags = mesh_flags;
+        mesh.cage_spec_id = spec_id;
+
+        if !reuse_static {
+            mesh.vertices.clear();
+            mesh.vertices.reserve(vcount.saturating_sub(mesh.vertices.capacity()));
+            for v in 0..vcount {
+                let base = v * vert_stride;
+                mesh.vertices.push(tree::MeshVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    u: read_f32(vert_slice, base),
+                    v: read_f32(vert_slice, base + 4),
+                });
+            }
+            mesh.indices.clear();
+            mesh.indices.reserve(icount.saturating_sub(mesh.indices.capacity()));
+            for chunk in idx_slice.chunks_exact(2) {
+                mesh.indices.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+        }
+
+        let verts = &mut mesh.vertices;
+        for i in 0..vcount {
+            let base = i * vert_stride;
+            let c00 = u16::from_le_bytes([vert_slice[base + 8], vert_slice[base + 9]]) as usize;
+            let c01 = c00 + grid_cols;
+            if c00 >= max_cell {
+                return;
+            }
+            let w00 = read_f32(vert_slice, base + 12);
+            let w10 = read_f32(vert_slice, base + 16);
+            let w01 = read_f32(vert_slice, base + 20);
+            let w11 = read_f32(vert_slice, base + 24);
+            let mut x =
+                gx[c00] * w00 + gx[c00 + 1] * w10 + gx[c01] * w01 + gx[c01 + 1] * w11 + off_x;
+            let mut y =
+                gy[c00] * w00 + gy[c00 + 1] * w10 + gy[c01] * w01 + gy[c01 + 1] * w11 + off_y;
+            match basis_count {
+                0 => {}
+                1 => {
+                    let b0 = read_f32(vert_slice, base + 28);
+                    x += b0 * bvx[0];
+                    y += b0 * bvy[0];
+                }
+                2 => {
+                    let b0 = read_f32(vert_slice, base + 28);
+                    let b1 = read_f32(vert_slice, base + 32);
+                    x += b0 * bvx[0] + b1 * bvx[1];
+                    y += b0 * bvy[0] + b1 * bvy[1];
+                }
+                3 => {
+                    let b0 = read_f32(vert_slice, base + 28);
+                    let b1 = read_f32(vert_slice, base + 32);
+                    let b2 = read_f32(vert_slice, base + 36);
+                    x += b0 * bvx[0] + b1 * bvx[1] + b2 * bvx[2];
+                    y += b0 * bvy[0] + b1 * bvy[1] + b2 * bvy[2];
+                }
+                4 => {
+                    let b0 = read_f32(vert_slice, base + 28);
+                    let b1 = read_f32(vert_slice, base + 32);
+                    let b2 = read_f32(vert_slice, base + 36);
+                    let b3 = read_f32(vert_slice, base + 40);
+                    x += b0 * bvx[0] + b1 * bvx[1] + b2 * bvx[2] + b3 * bvx[3];
+                    y += b0 * bvy[0] + b1 * bvy[1] + b2 * bvy[2] + b3 * bvy[3];
+                }
+                _ => {
+                    let b0 = read_f32(vert_slice, base + 28);
+                    let b1 = read_f32(vert_slice, base + 32);
+                    let b2 = read_f32(vert_slice, base + 36);
+                    let b3 = read_f32(vert_slice, base + 40);
+                    let b4 = read_f32(vert_slice, base + 44);
+                    x += b0 * bvx[0] + b1 * bvx[1] + b2 * bvx[2] + b3 * bvx[3] + b4 * bvx[4];
+                    y += b0 * bvy[0] + b1 * bvy[1] + b2 * bvy[2] + b3 * bvy[3] + b4 * bvy[4];
+                }
+            }
+            if clamp_y && y > clamp_max_y {
+                y = clamp_max_y;
+            }
+            verts[i].x = x;
+            verts[i].y = y;
+        }
     }
 
     /// Parse a styles.bin blob (spec.ts STYLE TABLE format). Replaces the
