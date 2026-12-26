@@ -12,6 +12,10 @@
 //     atlas and loaded into the face's slot: once per frame at most, however
 //     many replies landed, and one signal moves, so the texts that were
 //     waiting lay out once;
+//   - a text is laid out and drawn from its first frame, whatever is here: a
+//     character on its way is a bar as wide as it will be, one that no font
+//     has a hollow box (core/glyphfont.ts). Nothing stands in for the text
+//     itself, so nothing moves when its glyphs arrive;
 //   - a glyph that is here stays. Scrolling a transcript up and down asks for
 //     nothing and loads nothing. The table holds `capacity` glyphs (4096: the
 //     everyday set of Chinese and Japanese together); past it the ones no
@@ -31,12 +35,12 @@
 import { createSignal } from "solid-js";
 import { getOps } from "../../host.ts";
 import { onFrame } from "../../lifecycle.ts";
-import { createRuntimeFaces, type GlyphTransport, type RuntimeTextStats } from "../core/runtimefaces.ts";
+import { createRuntimeFaces, type GlyphTransport, type RuntimeTextStats, type RuntimeTextStatus } from "../core/runtimefaces.ts";
 import { RICH_BOLD_FACE, RICH_FACE } from "../core/theme.ts";
 import { setTextSource, textCounters } from "./textview.ts";
 import type { Face } from "./theme.ts";
 
-export type { FaceStats, GlyphRequest, GlyphTransport, RuntimeTextStats } from "../core/runtimefaces.ts";
+export type { FaceStats, GlyphRequest, GlyphTransport, RuntimeTextStats, RuntimeTextStatus } from "../core/runtimefaces.ts";
 
 export interface RuntimeTextOptions {
   transport: GlyphTransport;
@@ -58,6 +62,8 @@ export interface RuntimeText {
   prefetch(texts: readonly string[], bold?: boolean): void;
   /** Whether nothing is asked for, on its way or waiting to load. */
   settled(): boolean;
+  /** a signal read: "ready" when every glyph drawn text names is here, "loading" while some are on their way, "unreachable" once requests have failed for two seconds. The bars in the text say that something is coming; what keeps it from coming is the application's to say, once, where it shows its connection. */
+  status(): RuntimeTextStatus;
   /** The faces' counts, with: `revision`, the loads that reached texts; `layouts`, paragraphs broken into lines since the realm began; `relayouts`, those of them broken again because their glyphs arrived. */
   stats(): RuntimeTextStats & { revision: number; layouts: number; relayouts: number };
   /** a signal read: bumps when glyphs load */
@@ -72,8 +78,9 @@ export function installRuntimeText(options: RuntimeTextOptions): RuntimeText {
   const ops = getOps();
   const [revision, setRevision] = createSignal(0);
   const [epoch, setEpoch] = createSignal(0);
+  const [status, setStatus] = createSignal<RuntimeTextStatus>("ready");
   if (!ops.loadFontAtlas) {
-    return { available: false, prefetch() {}, settled: () => true, stats: () => ({ ...EMPTY, revision: 0, ...textCounters }), revision, dispose() {} };
+    return { available: false, prefetch() {}, settled: () => true, status: () => "ready", stats: () => ({ ...EMPTY, revision: 0, ...textCounters }), revision, dispose() {} };
   }
   const faces = createRuntimeFaces({
     transport: options.transport,
@@ -85,6 +92,7 @@ export function installRuntimeText(options: RuntimeTextOptions): RuntimeText {
     load: (atlas) => void ops.loadFontAtlas!(atlas),
     onRevision: () => setRevision((value) => value + 1),
     onEpoch: () => setEpoch((value) => value + 1),
+    onStatus: setStatus,
   });
   let live = true;
   onFrame(() => {
@@ -95,6 +103,7 @@ export function installRuntimeText(options: RuntimeTextOptions): RuntimeText {
     available: true,
     prefetch: faces.prefetch,
     settled: faces.settled,
+    status,
     stats: () => ({ ...faces.stats(), revision: revision(), ...textCounters }),
     revision,
     dispose() {

@@ -39,15 +39,15 @@ export interface TextProps extends BoxProps {
 
 /** Where glyphs outside the baked faces come from (ui/runtimetext.ts). */
 export interface TextSource {
-  /** The run-time face in that weight, or null where there is none to be had (no companion that draws glyphs, a host that loads no atlas): such text then shows placeholders in the baked face. */
-  face(bold: boolean): Face | null;
+  /** The run-time face in that weight. It draws a character that is not here as a mark of the size the character will have, so text is laid out once and never rewritten. */
+  face(bold: boolean): Face;
   /** `text` is about to be drawn in that face. Returns whether every glyph of it is here; the rest are fetched. */
   want(text: string, bold: boolean): boolean;
   /** The width of text in `slot`, when it is one of this source's: from its own table, no call into the host. */
   measure(slot: number): Measure | null;
   /** a signal read: bumps when glyphs load. A text that waits for one reads it. */
   revision(): number;
-  /** a signal read: bumps when what a text resolved to may no longer hold though no glyph arrived (the service was lost or found; glyphs are about to be dropped, and every mounted text names its own again). Every text outside ASCII reads it. */
+  /** a signal read: bumps when what a text resolved to may no longer hold though no glyph arrived (glyphs are about to be dropped, and every mounted text names its own again). Every text outside ASCII reads it. */
   epoch(): number;
 }
 
@@ -124,13 +124,9 @@ function baked(text: string, face: Face): boolean {
   }
 }
 
-/** What stands for characters no face here can draw: a dot each, three for a longer run. */
-const placeheld = (text: string): string => text.replace(/[^\x20-\x7e\n]/g, "\u00b7").replace(/\u00b7+/g, (run) => (run.length > 3 ? "\u00b7\u00b7\u00b7" : run));
-
 /** The run-time face for text set in `face`: its weight's, on a line no shorter than the face's own. */
-function runtimeFace(face: Face): Face | null {
-  const made = source?.face(face.bold === true);
-  if (!made) return null;
+function runtimeFace(from: TextSource, face: Face): Face {
+  const made = from.face(face.bold === true);
   return made.line >= face.line ? made : { ...made, line: face.line };
 }
 
@@ -148,8 +144,7 @@ export function resolveFace(text: string, face: Face, exact = false): { face: Fa
   if (!exact && baked(plain, face)) return { face, text: plain, pending: false };
   if (source) {
     source.epoch();
-    const made = runtimeFace(face);
-    if (!made) return { face, text: placeheld(plain), pending: false };
+    const made = runtimeFace(source, face);
     return { face: made, text: spaced, pending: !source.want(spaced, face.bold === true) };
   }
   if (resolver) {
@@ -191,8 +186,7 @@ export function resolveRuns(text: string, face: Face): ResolvedText {
     return { runs: [{ text: whole.text, face: whole.face }], line: Math.max(face.line, whole.face.line), pending: whole.pending };
   }
   source.epoch();
-  const made = runtimeFace(face);
-  if (!made) return { runs: [{ text: placeheld(plain), face }], line: face.line, pending: false };
+  const made = runtimeFace(source, face);
   const bold = face.bold === true;
   const runs: TextRun[] = [];
   let pending = false;

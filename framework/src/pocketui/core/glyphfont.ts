@@ -14,6 +14,14 @@
 // away and returns, up to a capacity of some thousands of glyphs, past which
 // the ones wanted longest ago go first.
 //
+// A character that is not here keeps its place: the slot's atlas draws a mark
+// for it as wide as the face's size, and text is never rewritten to say that
+// something is missing. There are two marks. A character on its way is a bar
+// at a fifth of the text's strength, end to end with its neighbours, so a run
+// of them reads as a line of text to come and is as long as that line will
+// be. A character the service answered without, which no font there has, is a
+// hollow box and stays one.
+//
 // What this does not do, on purpose: bidirectional text, joining scripts,
 // ligatures, kerning, combining marks placed by the font. A glyph is a
 // codepoint, its advance is a whole number of points, and text runs left to
@@ -26,6 +34,11 @@ const CMAP_ENTRY = 8;
 const FLAG_BOLD = 1;
 /** The codepoint whose cell (gid 0) the core draws for a character the atlas lacks. */
 const TOFU = 0xfffd;
+/** The two marks for a character that is not here: how much of the text's colour they carry, of 255. */
+const BAR_COVERAGE = 48;
+const BOX_COVERAGE = 112;
+/** Characters no font has that keep a box each: a cell of the atlas apiece. */
+const MOST_BOXES = 64;
 
 export interface AtlasGlyph {
   cp: number;
@@ -90,10 +103,23 @@ export class GlyphTable {
   /** asked for and answered without: no font the companion has draws them */
   private readonly absent = new Set<number>();
   private tick = 0;
+  /** the geometry is `expect`'s, not a reply's */
+  private assumed = false;
   evictions = 0;
 
   /** `px`: the face's size, which is also what a character not yet here is taken to advance. `capacity`: glyphs kept. */
   constructor(readonly px: number, readonly capacity = 4096) {}
+
+  /** The geometry of an atlas made before any reply, for the bars alone. The first reply's replaces it. */
+  expect(density: number): void {
+    if (this.density !== 0) return;
+    this.density = density;
+    this.cellW = this.px;
+    this.cellH = Math.ceil(this.px * 1.4);
+    this.baseline = Math.round(this.px * 1.05);
+    this.lineHeight = this.cellH;
+    this.assumed = true;
+  }
 
   get size(): number {
     return this.held.size;
@@ -185,8 +211,11 @@ export class GlyphTable {
 
   /** Take a reply's glyphs. `asked`: the codepoints the request named; one the reply lacks exists in no font there. Returns how many were new, or -1 for a reply of another geometry than the face's. */
   add(atlas: ParsedAtlas, asked: readonly number[] = []): number {
-    if (this.density === 0) {
+    if (this.density === 0 || this.assumed) {
+      this.assumed = false;
       this.density = atlas.density;
+      // no narrower than the advance of a character not here, which the bar fills
+      this.cellW = Math.max(atlas.cellW, this.px);
       this.cellH = atlas.cellH;
       this.baseline = atlas.baseline;
       this.lineHeight = atlas.lineHeight;
@@ -226,11 +255,12 @@ export class GlyphTable {
     return drop;
   }
 
-  /** The atlas of everything held, for font slot `slot`. Its box for a missing character is empty and advances the face's size. Null while nothing is held. */
+  /** The atlas of everything held, for font slot `slot`. A character it lacks draws the bar; one known absent, the hollow box. Both advance the face's size. Null while the geometry is unknown. */
   build(slot: number, bold: boolean): Uint8Array | null {
     if (this.density === 0 || this.cellW === 0) return null;
     const cellBytes = this.cellW * this.density * this.cellH * this.density;
-    const cps = [...this.held.keys()].sort((a, b) => a - b);
+    const boxes = [...this.absent].slice(-MOST_BOXES);
+    const cps = [...this.held.keys(), ...boxes].sort((a, b) => a - b);
     const count = cps.length + 1;
     const cells = HEADER + count * CMAP_ENTRY;
     const out = new Uint8Array(cells + count * cellBytes);
@@ -245,30 +275,68 @@ export class GlyphTable {
     out[12] = slot;
     out[13] = bold ? FLAG_BOLD : 0;
     out[14] = this.density;
-    // the cmap, ascending; the empty box's entry sits where U+FFFD sorts
+    this.bar(out.subarray(cells, cells + cellBytes));
+    const hollow = boxes.length > 0 ? this.box() : null;
+    // the cmap, ascending; the bar's entry sits where U+FFFD sorts
     let entry = HEADER;
     let gid = 1;
-    let boxed = false;
-    const box = () => {
+    let barred = false;
+    const bar = () => {
       view.setUint32(entry, TOFU, true);
       view.setUint16(entry + 4, 0, true);
       out[entry + 6] = Math.min(255, this.px);
       entry += CMAP_ENTRY;
-      boxed = true;
+      barred = true;
     };
     for (const cp of cps) {
-      if (!boxed && cp > TOFU) box();
-      const glyph = this.held.get(cp)!;
+      if (!barred && cp > TOFU) bar();
+      const glyph = this.held.get(cp);
       view.setUint32(entry, cp, true);
       view.setUint16(entry + 4, gid, true);
-      out[entry + 6] = glyph.advance;
-      out[entry + 7] = glyph.xoff;
-      out.set(glyph.cell, cells + gid * cellBytes);
+      out[entry + 6] = glyph ? glyph.advance : Math.min(255, this.px);
+      out[entry + 7] = glyph ? glyph.xoff : 0;
+      out.set(glyph ? glyph.cell : hollow!, cells + gid * cellBytes);
       entry += CMAP_ENTRY;
       gid++;
     }
-    if (!boxed) box();
+    if (!barred) bar();
     return out;
+  }
+
+  /** A character on its way: the body of a line of text, from edge to edge of the advance. */
+  private bar(cell: Uint8Array): void {
+    const { top, bottom, right } = this.body(0.62, 0);
+    const width = this.cellW * this.density;
+    for (let y = top; y < bottom; y++) cell.fill(BAR_COVERAGE, y * width, y * width + right);
+  }
+
+  /** A character no font has: an outline a point thick. */
+  private box(): Uint8Array {
+    const width = this.cellW * this.density;
+    const cell = new Uint8Array(width * this.cellH * this.density);
+    const { top, bottom, right } = this.body(0.8, 0.04);
+    const left = this.density;
+    const end = right - this.density;
+    const line = this.density;
+    for (let y = top; y < bottom; y++) {
+      const edge = y < top + line || y >= bottom - line;
+      if (edge) cell.fill(BOX_COVERAGE, y * width + left, y * width + end);
+      else {
+        cell.fill(BOX_COVERAGE, y * width + left, y * width + left + line);
+        cell.fill(BOX_COVERAGE, y * width + end - line, y * width + end);
+      }
+    }
+    return cell;
+  }
+
+  /** The samples a mark `height` ems tall covers, its foot `below` ems under the baseline. */
+  private body(height: number, below: number): { top: number; bottom: number; right: number } {
+    const foot = Math.min(this.cellH, this.baseline + Math.round(this.px * below));
+    return {
+      top: Math.max(0, foot - Math.round(this.px * height)) * this.density,
+      bottom: foot * this.density,
+      right: Math.min(this.cellW, this.px) * this.density,
+    };
   }
 }
 

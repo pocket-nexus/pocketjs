@@ -93,7 +93,15 @@ describe("GlyphTable", () => {
     expect(first.slice(5).filter((cp) => table.has(cp)).length).toBe(0);
     expect(table.evictions).toBe(5);
   });
-  test("the box for a missing character is empty and one size wide", () => {
+  /** The cell of glyph `gid` of an atlas, as rows of its samples. */
+  const rows = (bytes: Uint8Array, gid: number): Uint8Array[] => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset);
+    const w = bytes[8]! * bytes[14]!;
+    const h = bytes[9]! * bytes[14]!;
+    const at = 16 + view.getUint16(6, true) * 8 + gid * w * h;
+    return Array.from({ length: h }, (_, y) => bytes.subarray(at + y * w, at + (y + 1) * w));
+  };
+  test("a character on its way is a bar, one size wide from edge to edge", () => {
     const table = new GlyphTable(13);
     table.add(parseAtlas(atlas(cps("你")))!);
     const bytes = table.build(21, true)!;
@@ -104,8 +112,39 @@ describe("GlyphTable", () => {
     expect(view.getUint32(24, true)).toBe(0xfffd);
     expect(view.getUint16(28, true)).toBe(0);
     expect(bytes[30]).toBe(13);
-    const cell = 26 * 36;
-    expect(bytes.subarray(32, 32 + cell).every((value) => value === 0)).toBe(true);
+    // one tone, over whole rows, so neighbours join; nothing above or below
+    const drawn = rows(bytes, 0).filter((row) => row.some((value) => value > 0));
+    expect(drawn.length).toBe(8 * 2);
+    const tones = new Set(drawn.flatMap((row) => [...row]));
+    expect(tones.size).toBe(1);
+    expect([...tones][0]!).toBeGreaterThan(24);
+    expect([...tones][0]!).toBeLessThan(96);
+  });
+  test("the bar is there before any reply, and the first reply's geometry replaces the assumed one", () => {
+    const table = new GlyphTable(13);
+    expect(table.build(21, false)).toBeNull();
+    table.expect(2);
+    const before = table.build(21, false)!;
+    expect(parseAtlas(before)!.glyphs.length).toBe(0);
+    expect([before[8], before[14]]).toEqual([13, 2]);
+    expect(rows(before, 0).some((row) => row.every((value) => value > 0))).toBe(true);
+    expect(table.measure("你好")).toBe(26);
+    expect(table.add(parseAtlas(atlas(cps("你")))!, cps("你"))).toBe(1);
+    expect(parseAtlas(table.build(21, false)!)!.baseline).toBe(parseAtlas(atlas(cps("你")))!.baseline);
+  });
+  test("a character no font has is a hollow box of its own, one size wide", () => {
+    const table = new GlyphTable(13);
+    table.add(parseAtlas(atlas(cps("你")))!, cps("你\u{2a6d6}"));
+    const bytes = table.build(21, false)!;
+    const box = parseAtlas(bytes)!.glyphs.find((glyph) => glyph.cp === 0x2a6d6)!;
+    expect(box.advance).toBe(13);
+    const lines = rows(bytes, 2);
+    const drawn = lines.filter((row) => row.some((value) => value > 0));
+    const filled = (row: Uint8Array) => row.filter((value) => value > 0).length;
+    // the top edge is a line, the middle is its two ends
+    expect(filled(drawn[0]!)).toBeGreaterThan(filled(drawn[drawn.length >> 1]!));
+    expect(drawn[drawn.length >> 1]![13]).toBe(0);
+    expect(table.measure("\u{2a6d6}")).toBe(13);
   });
 });
 

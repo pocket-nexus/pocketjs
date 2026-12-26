@@ -30,7 +30,7 @@ export { Badge, Bar, Bubble, Button, Callout, Card, confirm, Divider, Fact, Labe
 export { Markdown, type MarkdownProps } from "./ui/markdown.ts";
 export { present, type Presentation, type PresentOptions } from "./ui/present.ts";
 export { forgetMeasures, measureIn, resolveFace, resolveRuns, setFaceResolver, setTextSource, type FaceResolver, type ResolvedText, type TextRun, type TextSource } from "./ui/textview.ts";
-export { installRuntimeText, type FaceStats, type GlyphRequest, type GlyphTransport, type RuntimeText, type RuntimeTextOptions, type RuntimeTextStats } from "./ui/runtimetext.ts";
+export { installRuntimeText, type FaceStats, type GlyphRequest, type GlyphTransport, type RuntimeText, type RuntimeTextOptions, type RuntimeTextStats, type RuntimeTextStatus } from "./ui/runtimetext.ts";
 export { createRuntimeFaces, type RuntimeFaces, type RuntimeFacesOptions } from "./core/runtimefaces.ts";
 export { encodeAtlas, GlyphTable, needsRuntime, parseAtlas, planParts, splitRuns, type AtlasGlyph, type ParsedAtlas, type ScriptRun } from "./core/glyphfont.ts";
 export { RICH_BOLD_FACE, RICH_FACE, type Metrics } from "./core/theme.ts";

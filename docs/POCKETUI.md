@@ -101,7 +101,9 @@ Everything else is drawn from two **run-time faces** (slots 21 and 22) that an a
 
 - A paragraph is set **by run**: ASCII in the baked face of its role, a CJK character or a word with a letter outside ASCII in the run-time face, on one line.
 - **A run-time face only grows.** A text names its characters; those the face lacks are requested, a few hundred per request. A reply holds the new glyphs, and what arrived by a frame loads as one atlas. Scrolling back over text costs no request. Past `capacity` (4096 glyphs) the glyphs no mounted text named for longest are dropped.
-- Widths come from the face's table. A character on its way is an empty advance of the face's size, the width a CJK glyph arrives with, so a line does not move when it arrives.
+- **Text is never rewritten because a glyph is missing.** A character that is not here advances the face's size, the width a CJK glyph arrives with, so a line does not move when it arrives, and the atlas draws a mark in its place. A character on its way is a bar at a fifth of the text's strength; neighbours join, so a run of them is a bar as long as the text will be. A character the service answered without is a hollow box. The bars are there from the first frame, before any reply.
+- A failed request is sent again after 250 ms, then at twice the last wait up to 8 s, by the clock, on a device of any frame rate.
+- `RuntimeText.status()` is a signal: `"ready"`, `"loading"` while drawn text waits, `"unreachable"` once requests have failed for two seconds. An application shows the last one where it shows its connection; the bars do not say why a glyph is not here.
 
 A glyph is a codepoint and text runs left to right: no shaping, no joining, no right-to-left. `core/glyphfont.ts` and `core/runtimefaces.ts` run without a host; `ui/runtimetext.ts` binds them to it.
 

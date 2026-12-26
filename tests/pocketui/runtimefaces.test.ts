@@ -41,6 +41,8 @@ function setup(options: Parameters<typeof service>[0] & { capacity?: number; idl
   const glyphs = service(options);
   const loads: Uint8Array[] = [];
   const counts = { revision: 0, epoch: 0 };
+  const statuses: string[] = [];
+  const clock = { ms: 0 };
   let onEpoch = () => {};
   const faces = createRuntimeFaces({
     transport: glyphs.transport,
@@ -55,11 +57,14 @@ function setup(options: Parameters<typeof service>[0] & { capacity?: number; idl
       counts.epoch++;
       onEpoch();
     },
+    onStatus: (status) => void statuses.push(status),
+    now: () => clock.ms,
   });
-  /** a frame, the replies to what it sent, and the frame that loads them */
-  const turn = async () => {
+  /** a frame, and the replies to what it sent; `ms` later the next one is due */
+  const turn = async (ms = 16) => {
     faces.tick();
     await glyphs.flush();
+    clock.ms += ms;
   };
   /** frames until nothing is asked for or on its way */
   const settle = async () => {
@@ -67,7 +72,7 @@ function setup(options: Parameters<typeof service>[0] & { capacity?: number; idl
     faces.tick();
     expect(faces.settled()).toBe(true);
   };
-  return { glyphs, loads, counts, faces, turn, settle, mounted: (fn: () => void) => void (onEpoch = fn) };
+  return { glyphs, loads, counts, statuses, clock, faces, turn, settle, mounted: (fn: () => void) => void (onEpoch = fn) };
 }
 
 describe("run-time faces", () => {
@@ -192,21 +197,64 @@ describe("run-time faces", () => {
     expect(glyphs.requests.length).toBe(1);
   });
 
-  test("no service: the face is not offered, and it is tried again later", async () => {
-    const { glyphs, faces, turn, counts } = setup({ down: true });
+  test("a face can be drawn with from the first frame: its atlas is the bar until a reply comes", async () => {
+    const { faces, loads, turn, counts } = setup({ down: true });
     expect(faces.face(false)).toEqual(REGULAR);
     await turn();
-    expect(faces.face(false)).toBeNull();
-    expect(counts.epoch).toBe(1);
-    expect(faces.stats().regular.failures).toBe(1);
-    // nothing more for three seconds of frames
-    for (let i = 0; i < 100; i++) await turn();
-    expect(glyphs.requests.length).toBe(1);
-    glyphs.state.down = false;
-    for (let i = 0; i < 100; i++) await turn();
+    expect(loads.length).toBe(1);
+    expect(parseAtlas(loads[0]!)!.glyphs.length).toBe(0);
+    // the text keeps the width it will have, and no text is told to lay out again
+    expect(faces.measure(21)!("等待确认")).toBe(52);
+    expect(faces.want("等待确认", false)).toBe(false);
     expect(faces.face(false)).toEqual(REGULAR);
-    expect(counts.epoch).toBe(2);
+    expect(counts).toEqual({ revision: 0, epoch: 0 });
+    // bold has its own when bold text is first drawn
+    faces.want("标题", true);
+    await turn();
+    expect(loads.length).toBe(2);
+    expect(loads[1]![12]).toBe(22);
+  });
+
+  test("a request that failed is tried again soon, then less often, by the clock and not by frames", async () => {
+    const { glyphs, turn, clock, faces } = setup({ down: true });
+    const sent: number[] = [];
+    let seen = 0;
+    // a device at ten frames a second
+    while (clock.ms < 40_000) {
+      const at = clock.ms;
+      await turn(100);
+      if (glyphs.requests.length > seen) sent.push(at);
+      seen = glyphs.requests.length;
+    }
+    const gaps = sent.slice(1).map((at, index) => at - sent[index]!);
+    expect(gaps.slice(0, 5)).toEqual([300, 500, 1000, 2000, 4000]);
+    expect(Math.max(...gaps)).toBe(8000);
+    // the service comes: everything arrives, and a later failure starts from the short wait again
+    glyphs.state.down = false;
+    for (let i = 0; i < 90; i++) await turn(100);
     expect(faces.stats().regular.glyphs).toBe(95);
+    glyphs.state.down = true;
+    faces.want("你", false);
+    seen = glyphs.requests.length;
+    await turn(100);
+    for (let i = 0; i < 3; i++) await turn(100);
+    expect(glyphs.requests.length).toBe(seen + 2);
+  });
+
+  test("the status says loading while drawn text waits, and unreachable only once requests have failed for two seconds", async () => {
+    const { glyphs, faces, statuses, turn, settle } = setup({ down: true });
+    expect(faces.status()).toBe("ready");
+    faces.want("你好", false);
+    await turn();
+    expect(faces.status()).toBe("loading");
+    for (let i = 0; i < 18; i++) await turn(100);
+    expect(faces.status()).toBe("loading");
+    for (let i = 0; i < 5; i++) await turn(100);
+    expect(faces.status()).toBe("unreachable");
+    glyphs.state.down = false;
+    for (let i = 0; i < 90; i++) await turn(100);
+    await settle();
+    expect(statuses).toEqual(["loading", "unreachable", "loading", "ready"]);
   });
 
   test("a failure after the face has loaded keeps the face and what it holds", async () => {
@@ -219,7 +267,7 @@ describe("run-time faces", () => {
     expect(faces.face(false)).toEqual(REGULAR);
     expect(faces.want("你好", false)).toBe(true);
     glyphs.state.down = false;
-    for (let i = 0; i < 200; i++) await turn();
+    for (let i = 0; i < 20; i++) await turn();
     expect(faces.want("世界", false)).toBe(true);
   });
 

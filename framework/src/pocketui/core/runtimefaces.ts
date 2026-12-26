@@ -44,9 +44,18 @@ export interface RuntimeFacesOptions {
   load: (atlas: Uint8Array) => void;
   /** glyphs loaded: the texts that waited lay out again */
   onRevision: () => void;
-  /** what a text resolved to may no longer hold though no glyph arrived: every text outside ASCII resolves again, synchronously */
+  /** glyphs are about to be dropped: every mounted text outside ASCII names its own again, synchronously */
   onEpoch: () => void;
+  /** the status changed */
+  onStatus?: (status: RuntimeTextStatus) => void;
+  /** milliseconds that only go up (default performance.now) */
+  now?: () => number;
 }
+
+/** What the glyphs of drawn text are doing: all here; some on their way; or
+ *  on their way for two seconds and more while every request failed, which is
+ *  when an application says so, once, in words. */
+export type RuntimeTextStatus = "ready" | "loading" | "unreachable";
 
 export interface FaceStats {
   slot: number;
@@ -79,8 +88,8 @@ export interface RuntimeTextStats {
 }
 
 export interface RuntimeFaces {
-  /** The face in that weight, or null while the service has answered nothing and the last request failed. */
-  face(bold: boolean): Face | null;
+  /** The face in that weight. It can be drawn with from the first frame: a character not here yet is a bar (core/glyphfont.ts). */
+  face(bold: boolean): Face;
   /** `text` is about to be drawn in that weight. Whether every glyph of it is here; the rest are asked for. */
   want(text: string, bold: boolean): boolean;
   /** The width of text in `slot`, when it is one of the two. */
@@ -91,6 +100,7 @@ export interface RuntimeFaces {
   prefetch(texts: readonly string[], bold?: boolean): void;
   /** Whether nothing is asked for, on its way or waiting to load. */
   settled(): boolean;
+  status(): RuntimeTextStatus;
   stats(): RuntimeTextStats;
   dispose(): void;
 }
@@ -113,14 +123,20 @@ interface State {
   hurry: boolean;
   loadedAt: number;
   warmed: boolean;
+  /** the slot has an atlas: before the first reply, one of the bar alone */
+  marked: boolean;
   stats: FaceStats;
 }
 
-/** Frames before a failed request is tried again: three seconds at 60 Hz, doubling to a minute. */
-const RETRY_FRAMES = 180;
-const RETRY_MOST = 3600;
+/** Milliseconds before a failed request is tried again, doubling to the most.
+ *  The first try after a failure is soon: a transport that was busy, or a link
+ *  that came up a moment after the application did, answers it. */
+const RETRY_MS = 250;
+const RETRY_MOST_MS = 8000;
+/** How long requests fail before the status says so. */
+const UNREACHABLE_MS = 2000;
 
-const now = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
+const clock = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /** The two faces over a transport. */
 export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
@@ -129,6 +145,7 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
   const capacity = options.capacity ?? 4096;
   const idleLoadFrames = options.idleLoadFrames ?? 20;
   const load = options.load;
+  const now = options.now ?? clock;
 
   const state = (face: Face, bold: boolean): State => {
     const table = new GlyphTable(face.size, capacity);
@@ -145,6 +162,7 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
       hurry: false,
       loadedAt: 0,
       warmed: false,
+      marked: false,
       stats: { slot: face.slot, glyphs: 0, bytes: 0, waiting: 0, requests: 0, asked: 0, replyBytes: 0, loads: 0, loadMs: 0, lastLoadMs: 0, atlasBytes: 0, evictions: 0, failures: 0 },
     };
   };
@@ -163,10 +181,12 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
   let flyingWaited = false;
   /** the last request failed: none before `retryAt` */
   let lost = false;
+  let lostAt = 0;
+  let status: RuntimeTextStatus = "ready";
   /** a reply settled characters a text waited for without adding a glyph (no font has them) */
   let settledSome = false;
   let retryAt = 0;
-  let retryIn = RETRY_FRAMES;
+  let retryIn = RETRY_MS;
   let disposed = false;
   let waitingFrames = 0;
   const scratch: number[] = [];
@@ -238,12 +258,12 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
       if (waited && s.queued.get(cp) === true) s.urgent.push(cp);
       else s.later.unshift(cp);
     }
-    retryAt = frame + retryIn;
-    retryIn = Math.min(RETRY_MOST, retryIn * 2);
+    const at = now();
+    retryAt = at + retryIn;
+    retryIn = Math.min(RETRY_MOST_MS, retryIn * 2);
     if (!lost) {
       lost = true;
-      // a face that never loaded has nothing to draw with: its texts show placeholders
-      options.onEpoch();
+      lostAt = at;
     }
   };
 
@@ -301,11 +321,8 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
           if (added > 0) s.hurry = true;
           else settledSome = true;
         }
-        retryIn = RETRY_FRAMES;
-        if (lost) {
-          lost = false;
-          options.onEpoch();
-        }
+        retryIn = RETRY_MS;
+        lost = false;
       },
       () => {
         flying = false;
@@ -332,6 +349,7 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
       s.stats.lastLoadMs = now() - started;
       s.stats.loadMs += s.stats.lastLoadMs;
     }
+    s.marked = true;
     s.dirty = false;
     s.fresh.clear();
     s.hurry = false;
@@ -346,6 +364,11 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
     let waiting = flying && flyingWaited;
     for (const s of states) {
       if (s.urgent.length > 0 || s.hurry) waiting = true;
+      // drawn with before anything came: an atlas of the bar alone
+      if (s.warmed && !s.marked && !s.dirty) {
+        s.table.expect(density);
+        commit(s);
+      }
       if (s.dirty && (s.hurry || frame - s.loadedAt >= idleLoadFrames || (s.later.length === 0 && !flying))) {
         commit(s);
         loaded = true;
@@ -354,7 +377,13 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
     if (waiting) waitingFrames++;
     // one signal for everything that loaded this frame: the texts that waited lay out once
     if (loaded) options.onRevision();
-    if (!flying && frame >= retryAt) {
+    const at = now();
+    const next = !waiting ? "ready" : lost && at - lostAt >= UNREACHABLE_MS ? "unreachable" : "loading";
+    if (next !== status) {
+      status = next;
+      options.onStatus?.(status);
+    }
+    if (!flying && (!lost || at >= retryAt)) {
       // text on screen before anything asked ahead; regular before bold
       if (!(regular.urgent.length > 0 && send(regular)) && !(bold.urgent.length > 0 && send(bold)) && !send(regular)) send(bold);
     }
@@ -368,12 +397,12 @@ export function createRuntimeFaces(options: RuntimeFacesOptions): RuntimeFaces {
     return { ...s.stats };
   };
   return {
-    // nothing ever came and the last request failed: the service is not there, and the baked face's placeholders stand in
-    face: (isBold) => (lost && (isBold ? bold : regular).stats.loads === 0 ? null : (isBold ? bold : regular).face),
+    face: (isBold) => (isBold ? bold : regular).face,
     want,
     measure: (slot) => (slot === regular.face.slot ? regular.measure : slot === bold.face.slot ? bold.measure : null),
     tick,
     prefetch,
+    status: () => status,
     settled: () => !flying && states.every((s) => s.urgent.length === 0 && s.later.length === 0 && !s.dirty),
     stats: () => ({ regular: statsOf(regular), bold: statsOf(bold), waitingFrames }),
     dispose() {
