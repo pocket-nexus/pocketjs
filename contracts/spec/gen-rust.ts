@@ -69,7 +69,7 @@ import {
 } from "./physics.ts";
 import { APP_FONT_SLOT_FIRST } from "./app-config.ts";
 import { FONT_PACK_MODEL } from "./font-pack-model.ts";
-import { FONT_PACK, FONT_PACK_WIDE, SYSTEM_FONT_SLOT, SYSTEM_FONT_SLOTS } from "./font-pack.ts";
+import { FONT_PACK, FONT_PACK_UNSEEN, FONT_PACK_WIDE, SYSTEM_FONT_SLOT, SYSTEM_FONT_SLOTS } from "./font-pack.ts";
 import {
   ANALOG_CENTER,
   ANIMATABLE,
@@ -496,6 +496,10 @@ export function generateRust(): string {
   put("    /// Codepoints that advance one em, ascending.");
   put(`    pub const WIDE: [(u32, u32); ${FONT_PACK_WIDE.length}] = [`);
   for (const [from, to] of FONT_PACK_WIDE) put(`        (${hex(from, 0)}, ${hex(to, 0)}),`);
+  put("    ];");
+  put("    /// Codepoints that no font draws, inclusive, in order.");
+  put(`    pub const UNSEEN: [(u32, u32); ${FONT_PACK_UNSEEN.length}] = [`);
+  for (const [from, to] of FONT_PACK_UNSEEN) put(`        (${hex(from, 0)}, ${hex(to, 0)}),`);
   put("    ];");
   put("}");
   put("");

@@ -15,7 +15,7 @@ use core::cell::Cell;
 use core::ops::{Deref, DerefMut, Range};
 
 use crate::spec;
-use crate::system_font::{is_wide, FontPack, Found, SystemFonts};
+use crate::system_font::{is_unseen, is_wide, FontPack, Found, SystemFonts};
 
 /// The coverage cells of an atlas: the package's own bytes, read in place
 /// while the storage they came from lives, or a copy. A write (a streaming
@@ -580,8 +580,16 @@ impl Fonts {
         self.misses.set(self.misses.get().wrapping_add(1));
     }
 
+    /// A joiner, a selector or a control that `atlas` does not draw either.
+    fn is_nothing(atlas: &Atlas, cp: u32) -> bool {
+        is_unseen(cp) && atlas.lookup_entry(cp).is_none()
+    }
+
     /// A character's advance; one that no font has counts as a miss.
     fn advance(&self, atlas: &Atlas, cp: u32) -> f32 {
+        if Self::is_nothing(atlas, cp) {
+            return 0.0;
+        }
         let own = atlas.lookup_entry(cp);
         let Some(system) = self.fallback(atlas) else {
             return own.map_or_else(
@@ -911,6 +919,10 @@ impl Fonts {
             let mut pen = 0.0f32;
             let y = line_top + (lh - cell_h) * 0.5;
             for ch in line.chars() {
+                if Self::is_nothing(atlas, ch as u32) {
+                    pen += tracking;
+                    continue;
+                }
                 let (mut glyph, advance) = self.place(atlas, ch as u32);
                 glyph.x += pen;
                 glyph.y += y;

@@ -66,13 +66,20 @@ bun tools/font-pack.ts --out=system.pack \
 
 A strike is `px[:weight[:charsets]]`. The faces of a weight are tried in the
 order given. Charsets are `latin` (Latin, Greek, Cyrillic and common signs),
+`symbols` (technical and enclosed signs, dingbats, emoji of one codepoint),
 `gb2312` (6,763 ideographs with their signs and kana), `gb2312-1` (its 3,755
 most frequent ideographs), `big5`, `jis1`, `all`, or a text file whose
 characters it is.
 
 | Pack | Strikes | Size |
 | --- | --- | --- |
-| Tab5, `fonts` partition | 24 regular and bold with `gb2312`; 20 regular, 28 regular and bold, 32 bold with `gb2312-1` | 5.38 MB |
+| Tab5, `fonts` partition | 24 regular and bold with `gb2312`, 24 regular with `symbols`; 20 regular, 28 regular and bold, 32 bold with `gb2312-1` | 5.49 MB |
+
+A character that a strike lacks is drawn from the nearest strike that has it,
+so one strike of `symbols` serves every size. Emoji are in the text's colour.
+A sequence of emoji (a family, a flag) is drawn as its parts; joiners,
+variation selectors, skin tones and other codepoints no font draws take no
+room.
 
 Characters are looked up by code point: there is no shaping, so Arabic and the
 Indic scripts need a host with a native text backend.

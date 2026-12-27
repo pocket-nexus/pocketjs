@@ -2,7 +2,7 @@
 // (contracts/spec/font-pack.ts), the file a device's system font is.
 import type { Font } from "opentype.js";
 import type { PackGlyph } from "../../contracts/spec/font-pack.ts";
-import { isWide } from "../../contracts/spec/font-pack.ts";
+import { isUnseen, isWide } from "../../contracts/spec/font-pack.ts";
 import { type Contour, flatten, rasterize } from "./bake-font.ts";
 
 /** Vertical samples per pixel: a horizontal stroke of an ideograph is about
@@ -121,9 +121,16 @@ function* rows(from: number, to: number): Generator<readonly number[]> {
 export const CHARSETS: Readonly<Record<string, () => Iterable<number>>> = {
   latin: () => ranges([
     [0x20, 0x7e], [0xa0, 0x24f], [0x2b0, 0x36f], [0x370, 0x3ff], [0x400, 0x52f], [0x1e00, 0x1eff],
-    [0x2000, 0x206f], [0x2070, 0x20bf], [0x2100, 0x218f], [0x2190, 0x21ff], [0x2200, 0x22ff], [0x2300, 0x23ff],
-    [0x2460, 0x24ff], [0x2500, 0x259f], [0x25a0, 0x25ff], [0x2600, 0x26ff], [0x2700, 0x27bf],
+    [0x2000, 0x206f], [0x2070, 0x20bf], [0x2100, 0x218f], [0x2190, 0x21ff], [0x2200, 0x22ff],
+    [0x2500, 0x25ff],
   ]),
+  /** Signs that stand alone between words: technical and enclosed ones,
+   *  dingbats, emoji of one codepoint. One strike of them serves the others,
+   *  since no word mixes them with letters. */
+  symbols: () => [
+    ...ranges([[0x2300, 0x23ff], [0x2460, 0x24ff], [0x2600, 0x27bf], [0x2b00, 0x2b5f]]),
+    ...[...ranges([[0x1f000, 0x1faff]])].filter((cp) => /\p{Emoji}/u.test(String.fromCodePoint(cp))),
+  ],
   /** Simplified Chinese in everyday use (6,763 ideographs), kana, bopomofo,
    *  fullwidth forms. */
   gb2312: () => new Set([...decoded("gb2312", rows(0xa1, 0xf7)), ...ranges([[0x3000, 0x303f], [0x3041, 0x30ff], [0x3105, 0x312f], [0xff01, 0xffe6]])]),
@@ -146,11 +153,7 @@ function* ranges(list: readonly (readonly [number, number])[]): Generator<number
   for (const [from, to] of list) for (let cp = from; cp <= to; cp++) yield cp;
 }
 
-/** Codepoints that are never drawn on their own: controls, joiners, marks of
- *  direction and variation selectors. */
+/** Whether a font may have a glyph for `codepoint`. */
 export function isDrawable(codepoint: number): boolean {
-  return codepoint >= 0x20 && !(codepoint >= 0x7f && codepoint < 0xa0) && codepoint !== 0xad
-    && !(codepoint >= 0x200b && codepoint <= 0x200f) && !(codepoint >= 0x2028 && codepoint <= 0x202e)
-    && !(codepoint >= 0x2060 && codepoint <= 0x206f) && !(codepoint >= 0xfe00 && codepoint <= 0xfe0f)
-    && codepoint !== 0xfeff && codepoint !== 0xfffd;
+  return codepoint >= 0x20 && !isUnseen(codepoint) && codepoint !== 0xfffd;
 }

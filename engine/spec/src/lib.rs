@@ -652,6 +652,20 @@ pub mod font_pack {
         (0x1f300, 0x1faff),
         (0x20000, 0x3ffff),
     ];
+    /// Codepoints that no font draws, inclusive, in order.
+    pub const UNSEEN: [(u32, u32); 11] = [
+        (0x0, 0x8),
+        (0xa, 0x1f),
+        (0x7f, 0x9f),
+        (0xad, 0xad),
+        (0x200b, 0x200f),
+        (0x2028, 0x202e),
+        (0x2060, 0x206f),
+        (0xfe00, 0xfe0f),
+        (0xfeff, 0xfeff),
+        (0x1f3fb, 0x1f3ff),
+        (0xe0000, 0xe0fff),
+    ];
 }
 
 /// DrawList op codes (core -> backend `Vec<u32>` words; layout in spec.ts).

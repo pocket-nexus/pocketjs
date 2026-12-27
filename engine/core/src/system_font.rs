@@ -48,6 +48,15 @@ pub fn is_wide(codepoint: u32) -> bool {
             .any(|&(from, to)| (from..=to).contains(&codepoint))
 }
 
+/// Whether a character is one that no font draws.
+pub fn is_unseen(codepoint: u32) -> bool {
+    fp::UNSEEN
+        .iter()
+        .rev()
+        .find(|&&(from, _)| from <= codepoint)
+        .is_some_and(|&(_, to)| codepoint <= to)
+}
+
 /// One size and weight of a pack, in raster px.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Strike {
@@ -977,6 +986,16 @@ mod tests {
         assert_eq!(ui.measure_text("中", 30), 8.0);
         assert!(glyphs(&mut ui).iter().all(|g| g.0 != 2));
         assert_eq!(glyphs(&mut ui)[0].0, 30);
+    }
+
+    #[test]
+    fn joiners_and_selectors_take_no_room() {
+        let joined = "\u{e9}\u{fe0f}\u{ee}\u{200d}\u{1f3fb}\r";
+        let mut ui = ui(false);
+        assert_eq!(ui.measure_text(joined, 2), ui.measure_text("\u{e9}\u{ee}", 2));
+        text(&mut ui, joined);
+        ui.tick();
+        assert_eq!(glyphs(&mut ui).len(), 2);
     }
 
     #[test]

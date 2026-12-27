@@ -79,6 +79,28 @@ export function isWide(codepoint: number): boolean {
   return FONT_PACK_WIDE.some(([from, to]) => codepoint >= from && codepoint <= to);
 }
 
+/** Codepoints that no font draws: controls (without the tab), joiners, marks
+ *  of direction, variation selectors, tags, and the skin tones that one
+ *  colour cannot show. They take no room in a text whose own font has no
+ *  glyph for them. */
+export const FONT_PACK_UNSEEN: readonly (readonly [number, number])[] = Object.freeze([
+  [0x00, 0x08],
+  [0x0a, 0x1f],
+  [0x7f, 0x9f],
+  [0xad, 0xad],
+  [0x200b, 0x200f],
+  [0x2028, 0x202e],
+  [0x2060, 0x206f],
+  [0xfe00, 0xfe0f],
+  [0xfeff, 0xfeff],
+  [0x1f3fb, 0x1f3ff],
+  [0xe0000, 0xe0fff],
+] as const);
+
+export function isUnseen(codepoint: number): boolean {
+  return FONT_PACK_UNSEEN.some(([from, to]) => codepoint >= from && codepoint <= to);
+}
+
 /** The slot of the first system face in GLYPH_RUN, after the atlas slots
  *  (spec.ts MAX_FONT_SLOTS), and how many there are. */
 export const SYSTEM_FONT_SLOT = 64;
