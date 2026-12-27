@@ -8,6 +8,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use crate::spec;
 use crate::tree;
@@ -110,6 +111,42 @@ pub struct Node {
     /// provider per node per layout, never re-decided at paint time
     /// (docs/BACKENDS.md).
     pub text_native: bool,
+    /// Text nodes: what the last frame that drew the run whole drew of it
+    /// (docs/SYSTEM-FONT.md). Kept while a host reads a larger font pack.
+    pub shown: Cell<Shown>,
+}
+
+/// The run a text node has shown: a text that grew by a character whose glyph
+/// is on its way keeps showing this much of itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    bytes: u32,
+    hash: u32,
+}
+
+impl Shown {
+    pub fn of(run: &str) -> Shown {
+        Shown {
+            bytes: run.len() as u32,
+            hash: fnv1a(run.as_bytes()),
+        }
+    }
+
+    /// The bytes of `run` that were shown: all that was, when `run` starts
+    /// with it, and none when it is another text.
+    pub fn prefix(self, run: &str) -> usize {
+        let bytes = self.bytes as usize;
+        match run.as_bytes().get(..bytes) {
+            Some(start) if fnv1a(start) == self.hash && run.is_char_boundary(bytes) => bytes,
+            _ => 0,
+        }
+    }
+}
+
+fn fnv1a(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5, |hash, &byte| {
+        (hash ^ byte as u32).wrapping_mul(0x0100_0193)
+    })
 }
 
 impl Node {
@@ -139,6 +176,7 @@ impl Node {
             layout_mode: LAYOUT_LIVE,
             region_root: false,
             text_native: false,
+            shown: Cell::new(Shown::default()),
         }
     }
 

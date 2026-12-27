@@ -579,6 +579,11 @@ impl SystemFonts {
         self.faces.get(index).map(|face| face.revision)
     }
 
+    /// Whether a character can be on its way.
+    pub fn has_extension(&self) -> bool {
+        self.extension.present
+    }
+
     pub fn set_extension(&mut self, present: bool) {
         self.extension = Extension {
             present,
@@ -1027,6 +1032,150 @@ mod tests {
         assert_eq!(drawn[0], (2, 0));
         assert_eq!(drawn.len(), 2);
         assert!(ui.take_font_requests().is_empty());
+    }
+
+    #[test]
+    fn a_text_that_grows_keeps_what_it_has_shown() {
+        let mut ui = ui(true);
+        let node = text(&mut ui, "中文");
+        let shown = glyphs(&mut ui);
+        assert_eq!(shown.len(), 2);
+        ui.set_text(node, "中文a龘a");
+        assert_eq!(glyphs(&mut ui), shown, "the new end waits, whole");
+        for request in ui.take_font_requests() {
+            ui.answer_font_request(request, None);
+        }
+        assert_eq!(glyphs(&mut ui).len(), 5);
+        // Another text, even one that starts alike, has shown nothing.
+        ui.set_text(node, "中a鿿");
+        assert!(glyphs(&mut ui).is_empty());
+    }
+
+    /// A paragraph as a framework lays it out: a text node a line, in a view.
+    struct Paragraph {
+        group: i32,
+        nodes: Vec<i32>,
+        lines: Vec<String>,
+        /// What each line drew in the last frame that had the whole paragraph.
+        shown: Vec<String>,
+    }
+
+    impl Paragraph {
+        fn new(ui: &mut Ui) -> Paragraph {
+            let group = ui.create_node(spec::NodeType::View as u8);
+            ui.set_prop(group, spec::prop::TEXT_GROUP, 1.0);
+            ui.set_prop(group, spec::prop::WIDTH, 400.0);
+            ui.insert_before(spec::ROOT_ID, group, 0);
+            Paragraph {
+                group,
+                nodes: Vec::new(),
+                lines: Vec::new(),
+                shown: Vec::new(),
+            }
+        }
+
+        fn set(&mut self, ui: &mut Ui, line: usize, top: f64, text: String) {
+            if line == self.nodes.len() {
+                let node = ui.create_node(spec::NodeType::Text as u8);
+                let absolute = spec::PosType::Absolute as u32 as f64;
+                ui.set_prop(node, spec::prop::POS_TYPE, absolute);
+                ui.set_prop(node, spec::prop::INSET_L, 10.0);
+                ui.set_prop(node, spec::prop::INSET_T, top);
+                ui.set_prop(node, spec::prop::FONT_SLOT, 2.0);
+                ui.insert_before(self.group, node, 0);
+                self.nodes.push(node);
+                self.lines.push(String::new());
+                self.shown.push(String::new());
+            }
+            ui.set_text(self.nodes[line], &text);
+            self.lines[line] = text;
+        }
+    }
+
+    /// Paragraphs that stream in, are replaced and wait for rare characters,
+    /// with every frame looked at: a paragraph is whole, or it is what it was
+    /// when it was last whole.
+    #[test]
+    fn no_frame_shows_a_paragraph_with_a_character_missing() {
+        const COMMON: [char; 5] = ['a', '中', '文', 'é', ' '];
+        const LINES: usize = 3;
+        let mut seed = 7u32;
+        let mut random = |below: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % below
+        };
+        for _ in 0..40 {
+            let mut ui = ui(true);
+            let mut known = BTreeSet::new();
+            let mut waiting: Vec<FontRequest> = Vec::new();
+            let mut paragraphs: Vec<Paragraph> = (0..3).map(|_| Paragraph::new(&mut ui)).collect();
+            let (mut held, mut kept) = (0, 0);
+            for _ in 0..60 {
+                for (index, paragraph) in paragraphs.iter_mut().enumerate() {
+                    if random(3) == 0 {
+                        continue;
+                    }
+                    let replace = random(8) == 0;
+                    let line = if replace || paragraph.lines.is_empty() {
+                        random(paragraph.lines.len().max(1) as u32) as usize
+                    } else {
+                        let last = paragraph.lines.len() - 1;
+                        last + usize::from(last + 1 < LINES && random(4) == 0)
+                    };
+                    let mut text = match paragraph.lines.get(line) {
+                        // A line stays inside the screen.
+                        Some(text) if !replace && text.chars().count() < 20 => text.clone(),
+                        _ => String::new(),
+                    };
+                    for _ in 0..1 + random(3) {
+                        text.push(match random(9) {
+                            0 => char::from_u32(0x3400 + random(200)).unwrap(),
+                            other => COMMON[other as usize % COMMON.len()],
+                        });
+                    }
+                    let top = (index * LINES + line) as f64 * 24.0;
+                    paragraph.set(&mut ui, line, top, text);
+                }
+                let mut rows = BTreeMap::new();
+                for glyph in glyphs(&mut ui) {
+                    let atlas = ui.font_atlas(glyph.0).unwrap();
+                    let row = (glyph.3 + atlas.baseline as i32) / 24;
+                    *rows.entry(row as usize).or_insert(0) += 1;
+                }
+                for (index, paragraph) in paragraphs.iter_mut().enumerate() {
+                    let ready = |text: &String| {
+                        text.chars()
+                            .all(|c| COMMON.contains(&c) || known.contains(&(c as u32)))
+                    };
+                    let whole = paragraph.lines.iter().all(ready);
+                    for (line, text) in paragraph.lines.iter().enumerate() {
+                        let shown = &mut paragraph.shown[line];
+                        if whole {
+                            shown.clone_from(text);
+                        }
+                        let expected = if text.starts_with(shown.as_str()) {
+                            shown.chars().count()
+                        } else {
+                            0
+                        };
+                        let drawn = rows.get(&(index * LINES + line)).copied().unwrap_or(0);
+                        assert_eq!(drawn, expected, "{text:?}, shown before: {shown:?}");
+                        held += usize::from(!whole && expected == 0);
+                        kept += usize::from(!whole && expected > 0);
+                    }
+                }
+                waiting.extend(ui.take_font_requests());
+                for _ in 0..random(3) {
+                    if waiting.is_empty() {
+                        break;
+                    }
+                    let request = waiting.swap_remove(random(waiting.len() as u32) as usize);
+                    known.insert(request.codepoint);
+                    ui.answer_font_request(request, None);
+                }
+            }
+            assert!(held > 0 && kept > 0, "both cases were met");
+        }
     }
 
     #[test]

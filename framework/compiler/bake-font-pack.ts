@@ -127,6 +127,9 @@ export const CHARSETS: Readonly<Record<string, () => Iterable<number>>> = {
   /** Simplified Chinese in everyday use (6,763 ideographs), kana, bopomofo,
    *  fullwidth forms. */
   gb2312: () => new Set([...decoded("gb2312", rows(0xa1, 0xf7)), ...ranges([[0x3000, 0x303f], [0x3041, 0x30ff], [0x3105, 0x312f], [0xff01, 0xffe6]])]),
+  /** The 3,755 most frequent ideographs of gb2312 (its level 1), its marks,
+   *  kana and fullwidth forms. */
+  "gb2312-1": () => new Set([...decoded("gb2312", rows(0xa1, 0xa9)), ...decoded("gb2312", rows(0xb0, 0xd7)), ...ranges([[0x3000, 0x303f], [0x3041, 0x30ff], [0xff01, 0xffe6]])]),
   /** The Japanese ideographs of JIS X 0208 level 1. */
   jis1: () => decoded("euc-jp", rows(0xb0, 0xcf)),
   /** Traditional Chinese in everyday use: Big5 level 1. */

@@ -483,6 +483,12 @@ impl Fonts {
         self.system.as_ref().map_or(0, SystemFonts::pending)
     }
 
+    /// Whether a glyph can be on its way: the host reads a larger font pack.
+    pub(crate) fn can_wait(&self) -> bool {
+        let system = self.system.as_ref();
+        system.is_some_and(SystemFonts::has_extension)
+    }
+
     pub(crate) fn system_revision(&self, slot: u8) -> u64 {
         let system = self.system.as_ref();
         system.and_then(|system| system.revision(slot)).unwrap_or(0)

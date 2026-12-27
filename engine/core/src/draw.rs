@@ -32,7 +32,7 @@ use crate::layout::{floorf, roundf};
 use crate::spec;
 use crate::style::{self, StyleTable, NO_GRADIENT};
 use crate::text::Fonts;
-use crate::tree::Tree;
+use crate::tree::{Shown, Tree};
 
 pub use pocket_drivers::{DrawList, TextBox};
 
@@ -1270,6 +1270,13 @@ struct Walker<'a> {
     /// Set when transformed text met a system glyph without a decoded cell:
     /// its page can only be made after `Fonts::settle`.
     unsettled: bool,
+    /// Inside a text group with a glyph on its way: a text draws what it has
+    /// shown before of itself (`tree::Shown`).
+    waiting: bool,
+    /// Inside a text group: the texts drawn whole, which have been shown once
+    /// the whole group is.
+    whole: Vec<(u32, Shown)>,
+    in_group: bool,
     /// Core texture slots + free list (baked corner discs allocate lazily
     /// during the walk, through the same slot storage as uploads).
     textures: &'a mut Vec<crate::TexSlot>,
@@ -1397,6 +1404,9 @@ pub fn build_root(
         in_3d: false,
         provider_stale: false,
         unsettled: false,
+        waiting: false,
+        whole: Vec::new(),
+        in_group: false,
     };
     let Some(root_slot) = tree.resolve(root_id) else {
         return Built {
@@ -1792,16 +1802,84 @@ impl<'a> Walker<'a> {
             return;
         }
 
-        // Children in paint order — shared with hit_walk so pointer hits can
-        // never disagree with painted stacking.
-        let (tree, styles) = (self.tree, self.styles);
-        for_children_in_paint_order(tree, styles, slot, |cs| {
-            self.paint(cs, world, op, child_clip, in_transform, dl);
-        });
+        if r.text_group != 0 && !self.in_group && self.fonts.can_wait() {
+            self.paint_text_group(slot, world, op, child_clip, in_transform, dl);
+        } else {
+            self.paint_children(slot, world, op, child_clip, in_transform, dl);
+        }
 
         if scissored {
             dl.words.push(spec::draw_op::SCISSOR_POP);
         }
+    }
+
+    /// Children in paint order — shared with hit_walk so pointer hits can
+    /// never disagree with painted stacking.
+    fn paint_children(
+        &mut self,
+        slot: u32,
+        world: Affine,
+        opacity: f32,
+        clip: Clip,
+        in_transform: bool,
+        dl: &mut DrawList,
+    ) {
+        let (tree, styles) = (self.tree, self.styles);
+        for_children_in_paint_order(tree, styles, slot, |cs| {
+            self.paint(cs, world, opacity, clip, in_transform, dl);
+        });
+    }
+
+    /// The children of a text group (PROP textGroup). When a glyph of one of
+    /// its texts is on its way, what they drew is taken back: a group that
+    /// has shown nothing yet stays empty, and one that has shows that much.
+    fn paint_text_group(
+        &mut self,
+        slot: u32,
+        world: Affine,
+        opacity: f32,
+        clip: Clip,
+        in_transform: bool,
+        dl: &mut DrawList,
+    ) {
+        let pending = self.fonts.pending();
+        let words = dl.words.len();
+        let texts = self.texts.as_ref().map_or(0, Vec::len);
+        self.in_group = true;
+        self.paint_children(slot, world, opacity, clip, in_transform, dl);
+        let whole = core::mem::take(&mut self.whole);
+        if self.fonts.pending() == pending {
+            for (slot, shown) in whole {
+                self.tree.slots[slot as usize].shown.set(shown);
+            }
+        } else {
+            dl.words.truncate(words);
+            if let Some(captured) = self.texts.as_mut() {
+                captured.truncate(texts);
+            }
+            // Placed now, but not shown: the next frame meets them again.
+            for (slot, _) in whole {
+                self.paint_cache.layouts.remove(&slot);
+            }
+            if self.has_shown(slot) {
+                self.waiting = true;
+                self.paint_children(slot, world, opacity, clip, in_transform, dl);
+                self.waiting = false;
+            }
+        }
+        self.in_group = false;
+    }
+
+    /// Whether a text under `slot` starts with what it showed before.
+    fn has_shown(&self, slot: u32) -> bool {
+        let node = &self.tree.slots[slot as usize];
+        if node.node_type == spec::NodeType::Text as u8 {
+            let mut run = alloc::string::String::new();
+            collect_run_of(self.tree, node, &mut run);
+            return node.shown.get().prefix(&run) > 0;
+        }
+        let mut children = node.children.iter().filter_map(|&id| self.tree.resolve(id));
+        children.any(|child| self.has_shown(child))
     }
 
     // ---- 3D context ---------------------------------------------------------
@@ -3908,6 +3986,9 @@ impl<'a> Walker<'a> {
         // paint() gives us the node ref; re-walk its subtree for the run.
         // (node.children ids resolve through self.tree.)
         collect_run_of(self.tree, node, &mut run);
+        if self.waiting {
+            run.truncate(node.shown.get().prefix(&run));
+        }
         if run.is_empty() {
             return;
         }
@@ -4018,10 +4099,28 @@ impl<'a> Walker<'a> {
             );
             if self.fonts.pending() != pending {
                 // A glyph is being read from the larger font pack: the text
-                // keeps its room and appears whole when it is here.
+                // keeps its room and appears whole when it is here. One that
+                // grew keeps what it has shown; a group decides for its own.
                 self.glyph_scratch = scratch;
                 self.paint_cache.layouts = layouts;
+                if !self.in_group {
+                    self.in_group = true;
+                    self.waiting = true;
+                    self.emit_text(dl, node_slot, node, r, world, op, clip, box_w, in_transform);
+                    self.waiting = false;
+                    self.in_group = false;
+                }
                 return;
+            }
+            if self.fonts.can_wait() && !self.waiting {
+                let mut source = alloc::string::String::new();
+                collect_run_of(self.tree, node, &mut source);
+                let shown = Shown::of(&source);
+                if self.in_group {
+                    self.whole.push((node_slot, shown));
+                } else {
+                    node.shown.set(shown);
+                }
             }
             if scratch.len() <= 256 && scratch.capacity() > 256 {
                 scratch.shrink_to_fit();

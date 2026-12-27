@@ -399,6 +399,10 @@ export const PROP = {
   //                    and paint (CSS white-space: normal): breaks come from
   //                    wrapText over the provider that measures the node;
   //                    '\n' still breaks. 0 = break at '\n' only.
+  textGroup: 102, //    0|1. 1 = the texts under this node are one piece of
+  //                    writing, such as the runs of a paragraph: none is drawn
+  //                    until every glyph of them all is here
+  //                    (docs/SYSTEM-FONT.md). Paint-only.
 
   // -- transform (128..159) — paint-only, never relayouts ---------------------
   translateX: 128, //   f32 px
@@ -559,7 +563,7 @@ export const PROP_VALUE_KIND: Record<PropName, number> = {
   gradVia: VALUE_KIND.color, gradViaPos: VALUE_KIND.f32, cursor: VALUE_KIND.int,
   textColor: VALUE_KIND.color, fontSlot: VALUE_KIND.int,
   textAlign: VALUE_KIND.int, lineHeight: VALUE_KIND.f32, tracking: VALUE_KIND.f32,
-  textWrap: VALUE_KIND.int,
+  textWrap: VALUE_KIND.int, textGroup: VALUE_KIND.int,
   translateX: VALUE_KIND.f32, translateY: VALUE_KIND.f32,
   scale: VALUE_KIND.f32, rotate: VALUE_KIND.f32,
   scaleX: VALUE_KIND.f32, scaleY: VALUE_KIND.f32,

@@ -69,6 +69,6 @@ static const pocket_ui_op_descriptor pocket_ui_ops[] = {
   { 61, "capturedTexts", 1, PJS_RESULT_STRING, 0, { { PJS_ARG_U32, 0 } } },
   { 62, "setHover", 1, PJS_RESULT_NONE, 0, { { PJS_ARG_I32, 0 } } },
   { 63, "layoutOf", 1, PJS_RESULT_BYTES, 0, { { PJS_ARG_I32, 0 } } },
-  { 64, "hasSystemFont", 0, PJS_RESULT_BOOLEAN, 0, { { 0, 0 } } },
+  { 64, "hasSystemFont", 0, PJS_RESULT_BOOLEAN, 1, { { 0, 0 } } },
 };
 #define POCKET_UI_OP_COUNT (sizeof(pocket_ui_ops)/sizeof(pocket_ui_ops[0]))

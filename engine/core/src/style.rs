@@ -296,6 +296,8 @@ pub struct Resolved {
     pub tracking: f32,
     /// 1 = soft-wrap the run to the box width (PROP textWrap).
     pub text_wrap: u8,
+    /// 1 = the texts under the node appear together (PROP textGroup).
+    pub text_group: u8,
     pub translate_x: f32,
     pub translate_y: f32,
     pub scale: f32,
@@ -370,6 +372,7 @@ impl Default for Resolved {
             line_height: f32::NAN,
             tracking: 0.0,
             text_wrap: 0,
+            text_group: 0,
             translate_x: 0.0,
             translate_y: 0.0,
             scale: 1.0,
@@ -461,6 +464,7 @@ impl Resolved {
             p::LINE_HEIGHT => self.line_height = f,
             p::TRACKING => self.tracking = f,
             p::TEXT_WRAP => self.text_wrap = (bits != 0) as u8,
+            p::TEXT_GROUP => self.text_group = (bits != 0) as u8,
             p::TRANSLATE_X => self.translate_x = f,
             p::TRANSLATE_Y => self.translate_y = f,
             p::SCALE => self.scale = f,
@@ -541,6 +545,7 @@ impl Resolved {
             p::LINE_HEIGHT => self.line_height.to_bits(),
             p::TRACKING => self.tracking.to_bits(),
             p::TEXT_WRAP => self.text_wrap as u32,
+            p::TEXT_GROUP => self.text_group as u32,
             p::TRANSLATE_X => self.translate_x.to_bits(),
             p::TRANSLATE_Y => self.translate_y.to_bits(),
             p::SCALE => self.scale.to_bits(),

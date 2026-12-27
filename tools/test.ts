@@ -127,6 +127,7 @@ const SUITE: readonly Stage[] = [
       "tests/class-diagnostics.test.ts",
       "tests/vue-sfc.test.ts",
       "tests/font-bake.test.ts",
+      "tests/font-pack.test.ts",
       "tests/build-font-flags.test.ts",
       "tests/indexed-image.test.ts",
       "tests/image-codec.test.ts",

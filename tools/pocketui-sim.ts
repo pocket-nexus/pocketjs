@@ -82,6 +82,8 @@ export interface SimOptions {
   globals?: Record<string, unknown>;
   /** requests still being answered in real time: each frame waits for them */
   busy?: () => number;
+  /** the device's system font, a font pack (docs/SYSTEM-FONT.md); without one text has the faces of its build alone */
+  systemFont?: Uint8Array;
 }
 
 export interface Sim {
@@ -114,7 +116,7 @@ const settle = () => new Promise<void>((done) => setTimeout(done, 5));
 /** Boot a built application and hand back a simulator to drive it. */
 export async function bootSim(app: BuiltApp, options: SimOptions = {}): Promise<Sim> {
   for (const [key, value] of Object.entries(options.globals ?? {})) (globalThis as Record<string, unknown>)[key] = value;
-  const world = await bootBundle({ js: app.js, pak: app.pak, viewport: app.viewport });
+  const world = await bootBundle({ js: app.js, pak: app.pak, viewport: { ...app.viewport, systemFont: options.systemFont } });
   const surface = app.surface;
   let seen = 0;
   const step = async (input: StepInput = {}) => {

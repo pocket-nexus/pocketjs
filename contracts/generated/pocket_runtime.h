@@ -20,6 +20,7 @@ extern "C" {
 #endif
 typedef struct pocket_runtime pocket_runtime;
 typedef struct pocket_tick_schedule pocket_tick_schedule;
+typedef struct pocket_font_pack pocket_font_pack;
 typedef uint32_t pocket_renderer_id;
 #define POCKET_RENDERER_SOFTWARE 0U
 #define POCKET_RENDERER_INVALID 4294967295U

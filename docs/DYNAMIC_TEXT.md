@@ -5,6 +5,9 @@ ready.** Music metadata and book chapters can arrive after the app was built.
 The app chooses a resident common-character set and a budget; it holds a lease
 for each title, chapter or prefetched page that must remain renderable.
 
+A device with a [system font](SYSTEM-FONT.md) draws such text from its own
+flash, and an application there needs none of this.
+
 ## Configure residency
 
 ```ts

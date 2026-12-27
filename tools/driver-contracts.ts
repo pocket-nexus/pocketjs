@@ -102,7 +102,7 @@ function cHeader(component: "drivers" | "runtime"): string {
   result += component === "runtime" ? '#include "pocket_drivers.h"\n' : '#include "pocket_spec.h"\n';
   result += "\n" + rules.map(cDoc).join("") + "\n";
   result += '#ifdef __cplusplus\nextern "C" {\n#endif\n';
-  if (component === "runtime") result += "typedef struct pocket_runtime pocket_runtime;\ntypedef struct pocket_tick_schedule pocket_tick_schedule;\ntypedef uint32_t pocket_renderer_id;\n";
+  if (component === "runtime") result += "typedef struct pocket_runtime pocket_runtime;\ntypedef struct pocket_tick_schedule pocket_tick_schedule;\ntypedef struct pocket_font_pack pocket_font_pack;\ntypedef uint32_t pocket_renderer_id;\n";
   result += Object.entries(constants).filter(([name]) => name !== "POCKET_ANALOG_CENTER" && name !== "POCKET_DRAW_LIST_VERSION").map(([name, value]) => `#define ${name} ${value < 0 || name.startsWith("POCKET_STATUS_") ? `(${value})` : `${value}U`}\n`).join("");
   if (component === "runtime") result += cDoc(PACKAGE_OPEN_STATUS_DOC) + Object.entries(PACKAGE_OPEN_STATUS).map(([name, value]) => `#define ${name} (${value})\n`).join("");
   if (component === "drivers") {
