@@ -38,9 +38,16 @@ pub struct Pcm {
     handle: NonNull<c_void>,
     format: Format,
     failed: bool,
+    underruns: u64,
 }
 impl Pcm {
+    /// Opens `device` with a 50 ms buffer.
     pub fn open(device: &str, format: Format) -> io::Result<Self> {
+        Self::open_latency(device, format, Duration::from_millis(50))
+    }
+    /// Opens `device` with a buffer of about `latency`: longer absorbs longer
+    /// stalls of the writing thread, and delays sound by as much.
+    pub fn open_latency(device: &str, format: Format, latency: Duration) -> io::Result<Self> {
         format.validate()?;
         if cfg!(target_endian = "big") {
             return Err(io::Error::new(
@@ -60,6 +67,7 @@ impl Pcm {
                 .ok_or_else(|| io::Error::other("ALSA returned no handle"))?,
             format,
             failed: false,
+            underruns: 0,
         };
         let result = unsafe {
             snd_pcm_set_params(
@@ -69,7 +77,7 @@ impl Pcm {
                 format.channels,
                 format.sample_rate,
                 1,
-                50_000,
+                latency.as_micros().min(c_uint::MAX as u128) as c_uint,
             )
         };
         if result < 0 {
@@ -122,12 +130,19 @@ impl Pcm {
                 }
                 continue;
             }
+            if result == -(libc::EPIPE as c_long) {
+                self.underruns += 1;
+            }
             let recovered = unsafe { snd_pcm_recover(self.pointer(), result as c_int, 1) };
             if recovered < 0 {
                 return Err(self.fail(error(recovered)));
             }
         }
         Ok(frames)
+    }
+    /// Underruns recovered so far: the buffer ran empty before a write.
+    pub fn underruns(&self) -> u64 {
+        self.underruns
     }
     pub fn drain(&mut self) -> io::Result<()> {
         if self.failed {
@@ -175,6 +190,16 @@ mod tests {
         .unwrap();
         assert_eq!(pcm.write(&[0; 1024]).unwrap(), 512);
         pcm.drain().unwrap();
+    }
+    #[test]
+    fn a_chosen_buffer_latency_opens_and_counts_no_underruns() {
+        let format = Format {
+            sample_rate: 44100,
+            channels: 2,
+        };
+        let mut pcm = Pcm::open_latency("null", format, Duration::from_millis(100)).unwrap();
+        assert_eq!(pcm.write(&[0; 1024]).unwrap(), 512);
+        assert_eq!(pcm.underruns(), 0);
     }
     #[test]
     fn malformed_device_and_pcm_are_rejected() {
