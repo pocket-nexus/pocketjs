@@ -72,6 +72,40 @@ impl<const CLASS: bool> GrayTarget<'_, CLASS> {
             Self::classify(pixel, PixelClass::Edge);
         }
     }
+
+    /// Blend a text color of opacity `a` through `coverage`, which is not
+    /// zero.
+    #[inline(always)]
+    fn ink(pixel: &mut [u8], y: u32, a: u32, coverage: u32) {
+        let (below, class) = (pixel[0] as u32, pixel[1]);
+        if a == 255 && coverage == 255 && y.abs_diff(below) >= MIN_INK_CONTRAST {
+            // Inside a stroke.
+            let class = if y < below {
+                PixelClass::DarkInk
+            } else {
+                PixelClass::LightInk
+            };
+            pixel.copy_from_slice(&[y as u8, class as u8]);
+            return;
+        }
+        Self::cover(pixel, y, a, coverage);
+        if coverage < HALF {
+            return;
+        }
+        if div255(y.abs_diff(below) * a) >= MIN_INK_CONTRAST {
+            Self::classify(
+                pixel,
+                if y < below {
+                    PixelClass::DarkInk
+                } else {
+                    PixelClass::LightInk
+                },
+            );
+        } else if class == PixelClass::DarkInk as u8 || class == PixelClass::LightInk as u8 {
+            // The strokes of one text overlap: the pixel stays ink.
+            pixel[1] = class;
+        }
+    }
 }
 
 impl<const CLASS: bool> RenderTarget for GrayTarget<'_, CLASS> {
@@ -94,6 +128,9 @@ impl<const CLASS: bool> RenderTarget for GrayTarget<'_, CLASS> {
             return span.fill(y);
         }
         let pixel = [y, PixelClass::Tone as u8];
+        if let Some(words) = aligned_words_mut::<u32>(span) {
+            return words.fill(u32::from_ne_bytes([pixel[0], pixel[1], pixel[0], pixel[1]]));
+        }
         if let Some(words) = aligned_words_mut::<u16>(span) {
             return words.fill(u16::from_ne_bytes(pixel));
         }
@@ -139,27 +176,23 @@ impl<const CLASS: bool> RenderTarget for GrayTarget<'_, CLASS> {
             return self.blend_coverage(start, coverages, r, g, b, a);
         }
         let y = luma(r, g, b);
-        for (pixel, &coverage) in self.pixels(start, coverages.len()).zip(coverages) {
-            if coverage == 0 {
+        // Most of a glyph's cell is empty: skip it four pixels at a time.
+        let (fours, rest) = coverages.as_chunks::<4>();
+        let mut pixels = self.pixels(start, coverages.len());
+        for four in fours {
+            if u32::from_ne_bytes(*four) == 0 {
+                pixels.nth(3);
                 continue;
             }
-            let (below, class) = (pixel[0] as u32, pixel[1]);
-            Self::cover(pixel, y, a, coverage as u32);
-            if (coverage as u32) < HALF {
-                continue;
+            for (&coverage, pixel) in four.iter().zip(&mut pixels) {
+                if coverage != 0 {
+                    Self::ink(pixel, y, a, coverage as u32);
+                }
             }
-            if div255(y.abs_diff(below) * a) >= MIN_INK_CONTRAST {
-                Self::classify(
-                    pixel,
-                    if y < below {
-                        PixelClass::DarkInk
-                    } else {
-                        PixelClass::LightInk
-                    },
-                );
-            } else if class == PixelClass::DarkInk as u8 || class == PixelClass::LightInk as u8 {
-                // The strokes of one text overlap: the pixel stays ink.
-                pixel[1] = class;
+        }
+        for (&coverage, pixel) in rest.iter().zip(&mut pixels) {
+            if coverage != 0 {
+                Self::ink(pixel, y, a, coverage as u32);
             }
         }
     }
@@ -198,6 +231,7 @@ impl<const CLASS: bool> RenderTarget for GrayTarget<'_, CLASS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     const TONE: u8 = PixelClass::Tone as u8;
     const EDGE: u8 = PixelClass::Edge as u8;
@@ -238,6 +272,32 @@ mod tests {
         let mut bytes = [255, EDGE];
         target(&mut bytes).blend_text(0, &[255], 0, 0, 0, 24);
         assert_eq!(bytes, [231, EDGE]);
+    }
+
+    #[test]
+    fn text_draws_the_same_pixels_in_groups_and_one_at_a_time() {
+        // Runs of empty and full coverage of every length, at every start.
+        let coverages: Vec<u8> = (0..400u32)
+            .map(|i| match i * i / 7 % 5 {
+                0 | 1 => 0,
+                2 => 255,
+                _ => (i * 37 % 256) as u8,
+            })
+            .collect();
+        for (start, len) in (0..8).flat_map(|start| (0..40).map(move |len| (start, len))) {
+            for (y, a) in [(0, 255), (255, 255), (90, 200), (240, 20)] {
+                let mut at_once: Vec<u8> = (0..96u32)
+                    .flat_map(|i| [(i * 91 % 256) as u8, (i % 4) as u8])
+                    .collect();
+                let mut one = at_once.clone();
+                let row = &coverages[start * len..][..len];
+                target(&mut at_once).blend_text(start, row, y, y, y, a);
+                for (i, &coverage) in row.iter().enumerate() {
+                    target(&mut one).blend_text(start + i, &[coverage], y, y, y, a);
+                }
+                assert_eq!(at_once, one);
+            }
+        }
     }
 
     #[test]
