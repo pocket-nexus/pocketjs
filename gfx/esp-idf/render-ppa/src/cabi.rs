@@ -404,6 +404,7 @@ unsafe fn render_inner(
     } = &mut *instance;
     unsafe { collect_damage(frame.damage, frame.damage_count, damage) }?;
     let requested = damage_clip(damage.iter().copied(), region, painter.config().scale);
+    painter.set_frame(frame.frame);
     painter
         .render_clipped(&resources, words, &mut surface, requested, device)
         .map_err(|e| match e {

@@ -119,6 +119,7 @@ pub const POCKET_DISPLAY_PIPELINED_ACQUIRE: u32 = 64;
 pub const POCKET_DISPLAY_QUEUED_FLUSH: u32 = 128;
 pub const POCKET_DISPLAY_RETAINED_MOVE: u32 = 256;
 pub const POCKET_DISPLAY_FILTERED_SCALING: u32 = 512;
+pub const POCKET_DISPLAY_SHOWN_COPY: u32 = 1024;
 pub const POCKET_STATUS_OK: i32 = 0;
 pub const POCKET_STATUS_UNSUPPORTED: i32 = -1;
 pub const POCKET_STATUS_INVALID: i32 = -2;
@@ -188,7 +189,7 @@ pub type PocketDisplayWaitFn = unsafe extern "C" fn(context: *mut c_void, token:
 
 pub type PocketDisplayVsyncFn = unsafe extern "C" fn(context: *mut c_void) -> u32;
 
-/// RETAINED_MOVE displays only. Called after frame_identity and before the frame's first acquire: every retained pixel of destination takes the value of the pixel at (-dx, -dy) from it. The display completes the move before any later flush writes. UNSUPPORTED declines this move: the pixels stay and the runtime repaints destination. Any other error leaves destination undefined; the runtime repaints the whole target next frame.
+/// RETAINED_MOVE displays only. Called after frame_identity and before the frame's first acquire: every retained pixel of destination takes the value of the pixel at (-dx, -dy) from it. The display completes the move before any later flush writes the pixels it covers. A SHOWN_COPY display takes the pixel from the frame it presented last, not from the buffer frame_identity named, and may get several calls for one frame, with dx = dy = 0 for pixels that frame already holds. UNSUPPORTED declines this move: the pixels stay and the runtime repaints destination. Any other error leaves destination undefined; the runtime repaints the whole target next frame.
 pub type PocketDisplayMoveFn = unsafe extern "C" fn(context: *mut c_void, destination: *const PocketRect, dx: i32, dy: i32) -> i32;
 
 /// Optional. Called once per frame after frame_identity and the frame's move, before its first acquire: up to capacity physical rectangles the display needs repainted besides the frame's own damage, such as a host overlay whose face changed or whose pixels a move carried along. The runtime repaints them this frame.
@@ -410,6 +411,7 @@ abi_record! {
 }
 
 abi_record! {
+    /// frame: calls with the same nonzero value and the same list pointer and length pass the same words and the same resource contents, so a renderer may keep what it derived from them. Zero, or a struct_size that ends before it, states nothing about other calls.
     pub struct PocketFrameInput {
         pub struct_size: usize,
         pub list: *const PocketDrawList,
@@ -417,6 +419,7 @@ abi_record! {
         pub damage: *const PocketRect,
         pub damage_count: usize,
         pub target: *const PocketTarget,
+        pub frame: u64,
     }
 }
 

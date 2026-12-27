@@ -126,6 +126,7 @@ impl CRenderer {
             damage: damage.as_ptr(),
             damage_count: damage.len(),
             target: &target,
+            frame: frame.frame,
             ..PocketFrameInput::empty()
         };
         let callback = if zero_copy {

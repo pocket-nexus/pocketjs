@@ -123,6 +123,12 @@ struct MoveDisplay {
     log: Rc<RefCell<Log>>,
     host: Rc<RefCell<Vec<Rect>>>,
     decline_moves: bool,
+    /// The buffer the panel shows, on a display that copies from it into the
+    /// one `screen` names.
+    shown: Option<Rc<RefCell<Vec<u8>>>>,
+    /// Which of the two buffers `screen` is, and whether the frame wrote it.
+    target: u64,
+    written: bool,
 }
 
 impl MoveDisplay {
@@ -148,7 +154,29 @@ impl MoveDisplay {
             log: Rc::default(),
             host: Rc::default(),
             decline_moves: false,
+            shown: None,
+            target: 1,
+            written: false,
         }
+    }
+
+    /// Two buffers: a frame draws the hidden one, which the display shows when
+    /// the next frame starts.
+    fn copying(scale: u32, strip_rows: u32) -> Self {
+        let mut display = Self::new(scale, strip_rows);
+        display.descriptor.double_buffered = true;
+        display.descriptor.shown_copy = true;
+        let bytes = display.screen.borrow().len();
+        display.shown = Some(Rc::new(RefCell::new(vec![UNPAINTED; bytes])));
+        display
+    }
+
+    fn flip(&mut self) {
+        if let Some(shown) = self.shown.as_ref().filter(|_| self.written) {
+            shown.swap(&self.screen);
+            self.target ^= 3;
+        }
+        self.written = false;
     }
 }
 
@@ -158,8 +186,9 @@ impl DisplayOutput for MoveDisplay {
         self.descriptor
     }
     fn frame_identity(&mut self) -> Result<Option<BufferIdentity>, DisplayError> {
+        self.flip();
         Ok(Some(BufferIdentity {
-            buffer: 1,
+            buffer: self.target,
             generation: 1,
         }))
     }
@@ -185,6 +214,7 @@ impl DisplayOutput for MoveDisplay {
             );
         }
         self.log.borrow_mut().flushed.extend_from_slice(regions);
+        self.written = true;
         Ok(regions.to_vec())
     }
     fn wait(&mut self, regions: Vec<Rect>) -> Result<(), DisplayError> {
@@ -210,8 +240,9 @@ impl DisplayOutput for MoveDisplay {
             return Err(DisplayError::Unsupported);
         }
         let stride = self.descriptor.stride_bytes;
+        self.written = true;
         let mut screen = self.screen.borrow_mut();
-        let before = screen.clone();
+        let before = self.shown.as_ref().map_or_else(|| screen.clone(), |shown| shown.borrow().clone());
         for y in destination.y..destination.y + destination.height {
             for x in destination.x..destination.x + destination.width {
                 let from = (y as i32 - dy) as usize * stride + (x as i32 - dx) as usize * 2;
@@ -278,6 +309,63 @@ fn scrolled_rows_move_on_the_display_and_the_frame_equals_a_full_render() {
             "only rows the move did not supply are repainted: {:?}",
             log.flushed
         );
+    }
+}
+
+/// Rows under a control that floats over them and a mark that comes and goes.
+fn scene(scroll: i32, control: i32, mark: bool) -> DrawList {
+    let mut list = rows(scroll);
+    list.words.extend(clipped(spec::draw_op::RECT, 40, control, 10, 8, &[0x80ff_0000]));
+    if mark {
+        list.words.extend(clipped(spec::draw_op::RECT, 2, 40, 5, 5, &[0xff00_ff00]));
+    }
+    list
+}
+
+/// A display that copies from the frame it shows: every frame equals a full
+/// render, whether content scrolls, rests, or changes in one place.
+#[test]
+fn a_display_that_copies_the_shown_frame_repaints_what_changed_since_it() {
+    for (scale, decline) in [(1, false), (2, false), (2, true)] {
+        let mut display = MoveDisplay::copying(scale, 8 * scale);
+        display.decline_moves = decline;
+        let (screen, log) = (display.screen.clone(), display.log.clone());
+        let budget = display.descriptor.stride_bytes * 16 * scale as usize;
+        let mut coordinator = software(scale, budget);
+        coordinator.add_display(display, RendererId::SOFTWARE).unwrap();
+        let full = u64::from(W as u32 * scale) * u64::from(H as u32 * scale);
+        let frames = [
+            (0, 20, false),
+            (3, 20, false),
+            (6, 20, false),
+            (9, 20, true),
+            (9, 20, true),
+            (9, 20, true),
+            (9, 21, true),
+            (9, 21, false),
+            (9, 21, false),
+            (4, 21, false),
+            (0, 21, true),
+            (0, 21, true),
+            (0, 30, false),
+        ];
+        let mut previous = None;
+        for (index, frame) in frames.into_iter().enumerate() {
+            *log.borrow_mut() = Log::default();
+            let list = scene(frame.0, frame.1, frame.2);
+            coordinator.present(&list, None, &Resources).unwrap();
+            let log = log.borrow();
+            if previous == Some(frame) {
+                assert!(log.flushed.is_empty() && log.moves.is_empty(), "frame {index}");
+            } else {
+                // The buffer the frame drew, shown when the next one starts.
+                assert!(*screen.borrow() == full_render(&list, scale), "frame {index} at {scale}");
+                if index > 0 && !decline {
+                    assert!(area(&log.flushed) < full / 2, "frame {index}: {:?}", log.flushed);
+                }
+            }
+            previous = Some(frame);
+        }
     }
 }
 

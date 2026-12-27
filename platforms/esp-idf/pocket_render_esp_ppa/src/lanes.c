@@ -13,9 +13,7 @@
 
 typedef struct {
   pocket_render_esp_ppa *renderer;
-  uint64_t submission;
   int32_t status;
-  bool used;
 } lane_t;
 
 struct pocketjs_esp32p4_ppa_lanes {
@@ -37,15 +35,27 @@ static const pocket_renderer_v1 *ppa(void) {
   return pocket_render_esp_ppa_vtable();
 }
 
+/* Render `frame` on one lane and release its submission. The renderer's pixels
+ * are complete when render returns, and the runtime retires a strip after it
+ * rendered the next one: a submission held until then would outlive the lane's
+ * record of it. */
+static int32_t render_lane(lane_t *lane, const pocket_frame_input *frame) {
+  uint64_t submission = 0;
+  int32_t status = ppa()->render(lane->renderer, frame, &submission);
+  if (status != POCKET_STATUS_OK)
+    return status;
+  status = ppa()->wait(lane->renderer, submission);
+  ppa()->retire(lane->renderer, submission);
+  return status;
+}
+
 static void helper_task(void *context) {
   pocketjs_esp32p4_ppa_lanes_t *lanes = context;
   for (;;) {
     xSemaphoreTake(lanes->start, portMAX_DELAY);
     if (lanes->stopping)
       break;
-    lane_t *lane = &lanes->lanes[1];
-    lane->status = ppa()->render(lane->renderer, &lanes->frame,
-                                 &lane->submission);
+    lanes->lanes[1].status = render_lane(&lanes->lanes[1], &lanes->frame);
     xSemaphoreGive(lanes->done);
   }
   xSemaphoreGive(lanes->done);
@@ -139,9 +149,6 @@ static int32_t render(void *context, const pocket_frame_input *frame,
       lanes->next == UINT64_MAX)
     return POCKET_STATUS_INVALID;
   lane_t *upper = &lanes->lanes[0];
-  lane_t *lower = &lanes->lanes[1];
-  upper->used = false;
-  lower->used = false;
   const pocket_rect *region = frame->target->region;
   const pocket_surface *surface = frame->target->surface;
   uint32_t top = 0;
@@ -156,15 +163,10 @@ static int32_t render(void *context, const pocket_frame_input *frame,
       split = 0;
   }
   if (!split) {
-    upper->used = true;
-    const int32_t status =
-        ppa()->render(upper->renderer, frame, &upper->submission);
-    if (status != POCKET_STATUS_OK) {
-      upper->used = false;
-      return status;
-    }
-    *submission = ++lanes->next;
-    return POCKET_STATUS_OK;
+    const int32_t status = render_lane(upper, frame);
+    if (status == POCKET_STATUS_OK)
+      *submission = ++lanes->next;
+    return status;
   }
   const uint32_t upper_rows = split - region->y;
   const size_t upper_bytes = (size_t)upper_rows * surface->stride_bytes;
@@ -194,49 +196,27 @@ static int32_t render(void *context, const pocket_frame_input *frame,
   upper_target.surface = &upper_surface;
   pocket_frame_input upper_frame = *frame;
   upper_frame.target = &upper_target;
-  const int32_t status =
-      ppa()->render(upper->renderer, &upper_frame, &upper->submission);
+  int32_t status = render_lane(upper, &upper_frame);
   xSemaphoreTake(lanes->done, portMAX_DELAY);
-  upper->used = status == POCKET_STATUS_OK;
-  lower->used = lower->status == POCKET_STATUS_OK;
-  if (status != POCKET_STATUS_OK || lower->status != POCKET_STATUS_OK) {
-    for (size_t i = 0; i < 2U; i++) {
-      if (lanes->lanes[i].used)
-        ppa()->retire(lanes->lanes[i].renderer, lanes->lanes[i].submission);
-      lanes->lanes[i].used = false;
-    }
-    return status != POCKET_STATUS_OK ? status : lower->status;
-  }
-  *submission = ++lanes->next;
-  return POCKET_STATUS_OK;
+  if (status == POCKET_STATUS_OK)
+    status = lanes->lanes[1].status;
+  if (status == POCKET_STATUS_OK)
+    *submission = ++lanes->next;
+  return status;
 }
 
-/* Both renderers finish before render returns: waits only check the token. */
+/* Both renderers finish before render returns: wait only checks the token,
+ * and a later strip may have been rendered since. */
 static int32_t wait(void *context, uint64_t submission) {
-  pocketjs_esp32p4_ppa_lanes_t *lanes = context;
-  if (!lanes || submission != lanes->next)
-    return POCKET_STATUS_INVALID;
-  for (size_t i = 0; i < 2U; i++) {
-    lane_t *lane = &lanes->lanes[i];
-    if (lane->used) {
-      const int32_t status = ppa()->wait(lane->renderer, lane->submission);
-      if (status != POCKET_STATUS_OK)
-        return status;
-    }
-  }
-  return POCKET_STATUS_OK;
+  const pocketjs_esp32p4_ppa_lanes_t *lanes = context;
+  return lanes && submission && submission <= lanes->next
+             ? POCKET_STATUS_OK
+             : POCKET_STATUS_INVALID;
 }
 
 static void retire(void *context, uint64_t submission) {
-  pocketjs_esp32p4_ppa_lanes_t *lanes = context;
-  if (!lanes || submission != lanes->next)
-    return;
-  for (size_t i = 0; i < 2U; i++) {
-    lane_t *lane = &lanes->lanes[i];
-    if (lane->used)
-      ppa()->retire(lane->renderer, lane->submission);
-    lane->used = false;
-  }
+  (void)context;
+  (void)submission;
 }
 
 static const pocket_renderer_v1 LANES = {.struct_size = sizeof(LANES),

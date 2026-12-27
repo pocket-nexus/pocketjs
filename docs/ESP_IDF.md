@@ -27,7 +27,8 @@ of the installed `@pocketjs/framework` version or the checkout `POCKETJS_ROOT`
 names. On the Tab5 (`targets/m5stack-tab5/host/main.c`) the DPI display turns
 a landscape picture 90 degrees onto a portrait panel with the PPA and moves
 retained pixels for content that only scrolled
-(`POCKET_DISPLAY_RETAINED_MOVE`); two PPA renderers, one per core, split every
+(`POCKET_DISPLAY_RETAINED_MOVE`), from the shown framebuffer when it has two
+(`POCKET_DISPLAY_SHOWN_COPY`); two PPA renderers, one per core, split every
 strip (`pocketjs_esp32p4_ppa_lanes`).
 
 ## Native archive identity

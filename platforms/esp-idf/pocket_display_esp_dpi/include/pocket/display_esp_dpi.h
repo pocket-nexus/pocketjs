@@ -26,15 +26,18 @@ typedef struct pocket_display_esp_dpi pocket_display_esp_dpi;
  * declares POCKET_DISPLAY_FILTERED_SCALING, and the runtime flushes damage
  * grown by one raster pixel on every side.
  *
- * With `move`, the display moves retained pixels for a frame's motion: whole
- * panel rows through `move_copy` (a GDMA channel of its own), other blocks in
- * bands through a staging buffer with the PPA. Presents wait for the move.
+ * With `move_copy` (a GDMA channel of its own) and one framebuffer, the
+ * display moves retained pixels for a frame's motion: whole panel rows
+ * through that channel, other blocks in bands through the staging buffers
+ * with the DMA2D (ESP-IDF 6.2 and later; an earlier one repaints them).
+ * Presents wait for the move.
  *
  * With `back_framebuffer` the panel has two framebuffers and the display
  * flips between them: a frame's moves and presents write the framebuffer
  * the panel does not scan, and the display reports one buffer identity for
- * each, so the runtime repaints in a framebuffer what changed since the frame
- * it last held. When the frame's last present has landed the display calls
+ * each. With ESP-IDF 6.2 and later moves copy from the shown framebuffer
+ * (POCKET_DISPLAY_SHOWN_COPY) on a task of the display, which needs no
+ * `move_copy`; a present waits for the copies it overlaps. When the frame's last present has landed the display calls
  * `flip.show` with that framebuffer; before it writes the other one it calls
  * `flip.wait_shown`. One scan of the panel then reads the rows of one frame.
  * A frame that moved pixels and presented nothing is shown when the next

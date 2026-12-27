@@ -329,6 +329,10 @@ pub struct Painter {
     spans: Vec<OpSpan>,
     spans_key: Option<(usize, u64)>,
     spans_valid: bool,
+    /// The frame `set_frame` stated, and the frame, list address and word
+    /// count that were checked and indexed last.
+    frame: u64,
+    list: (u64, usize, usize),
     /// Opaque covers of the region being painted (see `collect_covers`).
     covers: Vec<(u32, Clip)>,
 }
@@ -351,6 +355,8 @@ impl Painter {
             raster_revision: 0,
             spans: Vec::new(),
             spans_key: None,
+            frame: 0,
+            list: (0, 0, 0),
             spans_valid: false,
             covers: Vec::new(),
         })
@@ -379,6 +385,7 @@ impl Painter {
         self.alpha_texture_cache.clear();
         self.raster_revision = 0;
         self.spans_key = None;
+        self.list = (0, 0, 0);
     }
     fn sync_resources(&mut self, resources: &(impl RenderResources + ?Sized)) {
         if self.raster_revision != resources.raster_revision() {
@@ -419,6 +426,13 @@ impl Painter {
     ) -> Result<RenderStats, RenderError> {
         self.render_clipped(resources, words, target, None, ppa)
     }
+    /// The frame the next calls draw parts of, as
+    /// [`FrameInput::frame`](pocket_drivers::FrameInput::frame) states it:
+    /// the calls with one nonzero number and one list pointer check and index
+    /// the list once. Zero checks it on every call.
+    pub fn set_frame(&mut self, frame: u64) {
+        self.frame = frame;
+    }
     /// `requested` is the logical dirty rectangle, normally the frame's damage
     /// bounds from [`damage_clip`]. Pixels outside it keep their contents;
     /// `None` repaints the whole acquired region.
@@ -444,7 +458,10 @@ impl Painter {
             return Err(RenderError::InvalidFrame);
         }
         let viewport = Clip::new(0, 0, vw as i32, vh as i32);
-        pocket_render::validate(words, viewport).map_err(|_| RenderError::InvalidFrame)?;
+        let list = (self.frame, words.as_ptr() as usize, words.len());
+        if self.frame == 0 || self.list != list {
+            pocket_render::validate(words, viewport).map_err(|_| RenderError::InvalidFrame)?;
+        }
         // A no-draw operation applies raster's checked surface/viewport bounds.
         let noop = Operation {
             opcode: spec::draw_op::SCISSOR_POP,
@@ -507,12 +524,15 @@ impl Painter {
         if draw_clip.is_empty() || physical.is_empty() {
             return Ok(stats);
         }
-        // Every strip of a frame, on either lane, sees the same list: its
-        // length and word hash key the index.
-        let key = (words.len(), words_signature(words));
-        if self.spans_key != Some(key) {
-            self.spans_valid = self.index_ops(resources, words);
-            self.spans_key = Some(key);
+        // Every strip of a frame, on either lane, sees the same list. Without
+        // a frame number its length and word hash key the index.
+        if self.frame == 0 || self.list != list {
+            let key = (words.len(), words_signature(words));
+            if self.spans_key != Some(key) {
+                self.spans_valid = self.index_ops(resources, words);
+                self.spans_key = Some(key);
+            }
+            self.list = list;
         }
         let spans = core::mem::take(&mut self.spans);
         let span_view = self.spans_valid.then_some(&spans[..]);
@@ -2373,6 +2393,7 @@ impl<O: PpaOps> pocket_drivers::Renderer for PpaRenderer<O> {
             surface.region(),
             self.painter.config().scale,
         );
+        self.painter.set_frame(frame.frame);
         self.last_stats = self.painter.render_clipped(
             frame.resources,
             &frame.list.words,

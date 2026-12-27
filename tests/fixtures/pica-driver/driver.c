@@ -94,7 +94,7 @@ static uint64_t submit(pocket_pica_renderer *r, pocket_pica_display *d,
   assert(acquire(d, &region, &target) == 0);
   pocket_draw_list list = {sizeof list, words, n, POCKET_DRAW_LIST_VERSION};
   pocket_render_resources res = resources();
-  pocket_frame_input frame = {sizeof frame, &list, &res, &region, 1, &target};
+  pocket_frame_input frame = {.struct_size = sizeof frame, .list = &list, .resources = &res, .damage = &region, .damage_count = 1, .target = &target};
   uint64_t id = 0;
   assert(render(r, &frame, &id) == expected);
   return id;
@@ -259,7 +259,7 @@ static void prefixes_targets_and_stereo(void) {
   assert(!acquire(top, &region, &target));
   pocket_draw_list list = {sizeof list, words, 9, POCKET_DRAW_LIST_VERSION};
   pocket_render_resources res = resources();
-  pocket_frame_input frame = {sizeof frame, &list, &res, &region, 1, &target};
+  pocket_frame_input frame = {.struct_size = sizeof frame, .list = &list, .resources = &res, .damage = &region, .damage_count = 1, .target = &target};
   uint64_t id = 0;
   assert(render(foreign, &frame, &id) == POCKET_STATUS_INVALID);
   assert(render(r, &(pocket_frame_input){.struct_size = sizeof(size_t)}, &id) ==
