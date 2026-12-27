@@ -9,8 +9,8 @@ companion computer, network request or per-application font is involved, and a
 character that is in the pack is drawn in the first frame that shows it.
 
 A program opts in with one call before boot. Without it, text resolves as
-before: a character missing from an atlas is a box, or comes from an
-application's own run-time faces ([Dynamic text](DYNAMIC_TEXT.md)).
+before: a character missing from an atlas is a box, or comes from a font
+archive the application opens ([Dynamic text](DYNAMIC_TEXT.md)).
 
 ## What draws a character
 
@@ -140,7 +140,7 @@ PocketUI application, `bootSim(app, { systemFont })`.
 Nothing changes: a `Text` in any font slot draws any character. The operation
 `hasSystemFont` (`HostOps.hasSystemFont?.()`) tells a framework whether a font
 slot draws any script. PocketUI asks it once and then sets the whole of a text
-in its own face, without run-time faces or a glyph service.
+in its own face.
 
 ## Tests
 

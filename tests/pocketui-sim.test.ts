@@ -245,11 +245,11 @@ describe("text no build saw", () => {
     }
   });
 
-  test("without one it is not drawn as other characters", async () => {
+  test("without one a character the pack lacks is a question mark", async () => {
     const sim = await bootSim(builds.get("system-font")!);
     await sim.run(10);
     show();
     await sim.run(2);
-    expect(lines(sim).some((text) => text.includes("\u4e2d"))).toBe(false);
+    expect(lines(sim)).toEqual(["?? text", "?? plain ", "??", " ??"]);
   });
 });
