@@ -35,7 +35,7 @@
 //     press of the classic model are suppressed; onButtonPress hooks are
 //     untouched (they run in frame.ts before this module).
 
-import { BTN, IMG_FLAG_RLE, SCREEN_H, SCREEN_W, TEX_FORMAT } from "../../contracts/spec/spec.ts";
+import { BTN, IMG_FLAG_QOI, IMG_FLAG_RLE, SCREEN_H, SCREEN_W, TEX_FORMAT } from "../../contracts/spec/spec.ts";
 import { ticksPerFrame, TICKS_PER_SECOND } from "./clock.ts";
 import { analogX, analogY } from "./frame.ts";
 import { getHost, getOps, hostViewport, type HostOps } from "./host.ts";
@@ -712,7 +712,7 @@ function cursorInitSprite(c: CursorState, ops: HostOps): void {
   if (blob) {
     tex = ops.uploadImgEntry ? ops.uploadImgEntry(blob) : uploadImgFallback(ops, blob);
     if (tex < 0 && getHost().strict) {
-      throw new Error("enableCursor: cursor image rejected (malformed or RLE-only IMG entry)");
+      throw new Error("enableCursor: cursor image rejected (malformed or compressed IMG entry)");
     }
   }
   if (tex < 0) {
@@ -724,12 +724,12 @@ function cursorInitSprite(c: CursorState, ops: HostOps): void {
 }
 
 /** Hosts without spec op 25: decode the 8-byte IMG header and upload the
- *  raw payload (index.ts's pak-image path). RLE payloads need the host-side
- *  decoder — report failure so the caller falls back to the arrow. */
+ *  raw payload (index.ts's pak-image path). Compressed payloads need the
+ *  host-side decoder — report failure so the caller falls back to the arrow. */
 function uploadImgFallback(ops: HostOps, blob: Uint8Array): number {
   if (blob.length < 8) return -1;
   const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
-  if (blob[5] & IMG_FLAG_RLE) return -1;
+  if (blob[5] & (IMG_FLAG_RLE | IMG_FLAG_QOI)) return -1;
   return ops.uploadTexture(blob.subarray(8), dv.getUint16(0, true), dv.getUint16(2, true), blob[4]);
 }
 

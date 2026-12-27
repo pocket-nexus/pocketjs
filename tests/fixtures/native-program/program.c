@@ -192,6 +192,7 @@ void glGetIntegerv(uint32_t a,int*p) {(void)a;++gl_calls;*p=2048;}
 void glPixelStorei(uint32_t a,int b) {(void)a;(void)b;}
 void glScissor(int a,int b,int c,int d) {(void)a;(void)b;(void)c;(void)d;}
 void glTexImage2D(uint32_t a,int b,int c,int d,int e,int f,uint32_t g,uint32_t h,const void*i) {(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;}
+void glTexSubImage2D(uint32_t a,int b,int c,int d,int e,int f,uint32_t g,uint32_t h,const void*i) {(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;}
 void glTexParameteri(uint32_t a,uint32_t b,int c) {(void)a;(void)b;(void)c;}
 void glViewport(int a,int b,int c,int d) {viewport[0]=a;viewport[1]=b;viewport[2]=c;viewport[3]=d;}
 void glActiveTexture(uint32_t a) {(void)a;}

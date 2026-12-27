@@ -48,6 +48,10 @@
 #define POCKET_TEX_FORMAT_INDEXED8 3U
 #define POCKET_TEX_FORMAT_RGB565 4U
 
+/* The first of the font slots after the applications', whose atlases are the
+ * faces of the system font (docs/SYSTEM-FONT.md). */
+#define POCKET_SYSTEM_FONT_SLOT 64U
+
 /* Portable operation numbers (contracts/spec/ui-ops.ts): what a program's
  * operation provider serves and pocket_runtime_op dispatches. */
 #define POCKET_OP_createNode 1U
@@ -112,5 +116,6 @@
 #define POCKET_OP_capturedTexts 61U
 #define POCKET_OP_setHover 62U
 #define POCKET_OP_layoutOf 63U
+#define POCKET_OP_hasSystemFont 64U
 
 #endif

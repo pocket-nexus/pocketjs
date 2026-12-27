@@ -20,6 +20,7 @@ extern "C" {
 #endif
 typedef struct pocket_runtime pocket_runtime;
 typedef struct pocket_tick_schedule pocket_tick_schedule;
+typedef struct pocket_font_pack pocket_font_pack;
 typedef uint32_t pocket_renderer_id;
 #define POCKET_RENDERER_SOFTWARE 0U
 #define POCKET_RENDERER_INVALID 4294967295U
@@ -69,6 +70,7 @@ typedef struct pocket_op_arg pocket_op_arg;
 typedef struct pocket_named_texture pocket_named_texture;
 typedef struct pocket_named_sprite pocket_named_sprite;
 typedef struct pocket_guest_environment pocket_guest_environment;
+typedef struct pocket_font_request pocket_font_request;
 typedef struct pocket_runtime_timing pocket_runtime_timing;
 typedef struct pocket_result pocket_result;
 typedef struct pocket_guest_frame pocket_guest_frame;
@@ -79,6 +81,12 @@ typedef int32_t (*pocket_op_provider_dispatch_fn)(void * context, uint16_t op, c
 
 /* Synchronous visitor. Operation, clip and words borrow until callback return; do not retain them or mutate the DrawList. Return POCKET_STATUS_OK to continue or an error to stop. */
 typedef int32_t (*pocket_draw_op_visit_fn)(void * context, const pocket_draw_op * operation);
+
+/* A text needs a character the system font lacks. Runs on the runtime's thread, inside a present; request is borrowed until return. It hands the request to a task that reads the larger pack, and may not call the runtime. Each character is asked for once until it is answered. */
+typedef void (*pocket_font_request_fn)(void * context, const pocket_font_request * request);
+
+/* Fill bytes from a font pack in storage at offset; anything but POCKET_STATUS_OK is a failed read. */
+typedef int32_t (*pocket_font_read_fn)(void * context, uint32_t offset, uint8_t * bytes, size_t length);
 
 typedef int32_t (*pocket_guest_initialize_fn)(void * context, pocket_runtime * runtime, const pocket_guest_environment * environment);
 
@@ -525,6 +533,31 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_guest_environment, sprite_count) ==
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_guest_environment, assets_present) == POCKET_LAYOUT_POCKET_GUEST_ENVIRONMENT_18_OFFSET, "pocket_guest_environment.assets_present");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_guest_environment, sim_hz) == POCKET_LAYOUT_POCKET_GUEST_ENVIRONMENT_19_OFFSET, "pocket_guest_environment.sim_hz");
 
+/* A character the system font lacks, and the strike it is wanted from: raster px of the em, and 1 for bold. */
+struct pocket_font_request {
+  size_t struct_size;
+  uint32_t codepoint;
+  uint32_t px;
+  uint32_t bold;
+};
+enum {
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_0_OFFSET = POCKET_ABI_ALIGN_UP(0, POCKET_ABI_ALIGNOF(size_t)),
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_0_ALIGN = POCKET_ABI_MAX(1, POCKET_ABI_ALIGNOF(size_t)),
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_1_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_FONT_REQUEST_0_OFFSET + sizeof(size_t), POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_1_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_FONT_REQUEST_0_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_2_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_FONT_REQUEST_1_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_2_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_FONT_REQUEST_1_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_3_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_FONT_REQUEST_2_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_3_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_FONT_REQUEST_2_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_FONT_REQUEST_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_FONT_REQUEST_3_OFFSET + 4, POCKET_LAYOUT_POCKET_FONT_REQUEST_3_ALIGN)
+};
+POCKET_ABI_ASSERT(sizeof(pocket_font_request) == POCKET_LAYOUT_POCKET_FONT_REQUEST_SIZE, "pocket_font_request size");
+POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_font_request) == POCKET_LAYOUT_POCKET_FONT_REQUEST_3_ALIGN, "pocket_font_request alignment");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_font_request, struct_size) == POCKET_LAYOUT_POCKET_FONT_REQUEST_0_OFFSET, "pocket_font_request.struct_size");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_font_request, codepoint) == POCKET_LAYOUT_POCKET_FONT_REQUEST_1_OFFSET, "pocket_font_request.codepoint");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_font_request, px) == POCKET_LAYOUT_POCKET_FONT_REQUEST_2_OFFSET, "pocket_font_request.px");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_font_request, bold) == POCKET_LAYOUT_POCKET_FONT_REQUEST_3_OFFSET, "pocket_font_request.bold");
+
 /* The booted package's rate, the host cadence it is presented at, and the core ticks each pocket_runtime_tick advances (tick_hz / cadence_hz). */
 struct pocket_runtime_timing {
   size_t struct_size;
@@ -731,6 +764,23 @@ int32_t pocket_runtime_set_guest(pocket_runtime * runtime, const pocket_guest_v1
 
 /* Decoded bytes of package textures the runtime keeps past a frame; zero, the default, keeps every texture. Beyond it, when a frame is drawn, textures the previous frame did not draw are released, least recently drawn first, and decoded from the package again by the next frame that draws them. Textures a deferred submission still reads stay. */
 int32_t pocket_runtime_set_texture_budget(pocket_runtime * runtime, size_t bytes);
+
+/* Draw every character an application's own fonts lack from this font pack (contracts/spec/font-pack.ts). The bytes are read in place, from mapped flash or memory, and stay valid until destroy. INVALID for bytes that are not a whole pack. */
+int32_t pocket_runtime_set_system_font(pocket_runtime * runtime, const uint8_t * pack, size_t length);
+
+/* After set_system_font: the program reads a larger pack for the characters the system font lacks. A text with such a character keeps its room and is drawn whole once pocket_runtime_answer_font_request has answered for each of them. A null callback, the default, means there is no larger pack: the character is a box from the first frame. */
+int32_t pocket_runtime_set_font_request(pocket_runtime * runtime, pocket_font_request_fn callback, void * context);
+
+/* Answer a request with the record pocket_font_pack_read gave for it, copied by the call, or with a null record for a character the larger pack lacks too. An answer nothing waits for is ignored. */
+int32_t pocket_runtime_answer_font_request(pocket_runtime * runtime, const pocket_font_request * request, const uint8_t * record, size_t length);
+
+/* Open a font pack in slow storage for a task that answers font requests. The strikes are read now, each record by pocket_font_pack_read. Null when the storage does not start with a pack. The handle belongs to one task and holds no runtime state; context outlives it. */
+pocket_font_pack * pocket_font_pack_open(pocket_font_read_fn read, void * context);
+
+/* Read a character's record into out and its length into length, which is zero when the pack has no such glyph. POCKET_STATUS_FAILED when the storage could not be read, INVALID when the record is longer than capacity. */
+int32_t pocket_font_pack_read(pocket_font_pack * pack, const pocket_font_request * request, uint8_t * out, size_t capacity, size_t * length);
+
+void pocket_font_pack_close(pocket_font_pack * pack);
 
 pocket_renderer_id pocket_runtime_add_renderer(pocket_runtime * runtime, const pocket_renderer_v1 * renderer, void * context);
 

@@ -89,12 +89,12 @@ export interface BakeOptions {
 // ---------------------------------------------------------------------------
 
 type Pt = { x: number; y: number };
-type Contour = Pt[];
+export type Contour = Pt[];
 
 const CURVE_STEPS = 8;
 
 /** Flatten an opentype path (already in y-down px space) into closed contours. */
-function flatten(path: Path, curveSteps = CURVE_STEPS): Contour[] {
+export function flatten(path: Path, curveSteps = CURVE_STEPS): Contour[] {
   const contours: Contour[] = [];
   let cur: Contour = [];
   let sx = 0;
@@ -174,13 +174,14 @@ const SS_Y = 3; // vertical samples per pixel
 /**
  * Rasterize contours into a grayscale coverage cell. Horizontal sampling is
  * intentionally denser than vertical sampling so thin glyph stems can land on
- * subpixel boundaries without collapsing to a hard 1-bit edge.
+ * subpixel boundaries without collapsing to a hard 1-bit edge. `rows` is the
+ * vertical samples per pixel.
  */
-function rasterize(contours: Contour[], cellW: number, cellH: number): Uint8Array {
+export function rasterize(contours: Contour[], cellW: number, cellH: number, rows = SS_Y): Uint8Array {
   const out = new Uint8Array(cellH * cellW);
   if (contours.length === 0) return out;
   const sw = cellW * SS_X;
-  const samplesPerPixel = SS_X * SS_Y;
+  const samplesPerPixel = SS_X * rows;
   const counts = new Uint16Array(cellW); // covered subsamples per pixel column, one row at a time
   // Crossings for one scanline: x position + winding direction (+1 downward,
   // -1 upward in y-down space). Nonzero winding — pairing sorted crossings
@@ -190,8 +191,8 @@ function rasterize(contours: Contour[], cellW: number, cellH: number): Uint8Arra
   const edges: { x: number; w: number }[] = [];
   for (let row = 0; row < cellH; row++) {
     counts.fill(0);
-    for (let sub = 0; sub < SS_Y; sub++) {
-      const y = row + (sub + 0.5) / SS_Y;
+    for (let sub = 0; sub < rows; sub++) {
+      const y = row + (sub + 0.5) / rows;
       edges.length = 0;
       for (const c of contours) {
         for (let i = 0; i < c.length - 1; i++) {
@@ -270,7 +271,7 @@ function tofu(
 // Atlas baking
 // ---------------------------------------------------------------------------
 
-async function loadFont(path: string): Promise<Font> {
+export async function loadFont(path: string): Promise<Font> {
   const buf = await Bun.file(path).arrayBuffer();
   try {
     return parseFont(buf);
@@ -426,7 +427,7 @@ export function bakeSlot(
   out[12] = slot;
   out[13] = bold ? FONT_FLAG_BOLD : 0;
   out[14] = rasterDensity;
-  // 15 reserved
+  out[15] = px;
 
   // cmap sorted ascending by codepoint (glyphs are sorted; tofu's U+FFFD
   // entry is spliced into position).

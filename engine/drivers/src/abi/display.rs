@@ -85,6 +85,12 @@ impl CDisplay {
         {
             return Err(AdapterError::Invalid);
         }
+        descriptor.shown_copy = raw.flags & POCKET_DISPLAY_SHOWN_COPY != 0;
+        if descriptor.shown_copy
+            && (!descriptor.retained_move || descriptor.effective_buffer_count() != 2)
+        {
+            return Err(AdapterError::Invalid);
+        }
         if descriptor.pipelined_acquire
             && (descriptor.effective_buffer_count() < 2
                 || !descriptor.device_frame_storage

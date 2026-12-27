@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use pocket_drivers::FontView;
 
 /// Validated font storage plus the width the GPU needs. FontView itself keeps
@@ -63,6 +64,9 @@ pub struct GlyphPageLayout {
     page: u32,
     first: u32,
     count: u32,
+    /// Cells before the first glyph's: 1 on a growing page, whose first cell
+    /// is opaque, and 0 on every other page.
+    reserved: u32,
     columns: u32,
     stride_x: u32,
     stride_y: u32,
@@ -104,10 +108,47 @@ impl GlyphPageLayout {
             page,
             first,
             count,
+            reserved: 0,
             columns,
             stride_x,
             stride_y,
             width,
+            height,
+        })
+    }
+    /// A page of a face whose cells are only appended (a system font's,
+    /// `SYSTEM_FONT_SLOT` and up). A glyph has the same texels for as long as
+    /// the page has its height, so a texture of this page takes the cells it
+    /// lacks from [`expand_cells`](Self::expand_cells). The page is as wide as
+    /// `max_dimension` allows and its height doubles as the face grows. The
+    /// first cell is opaque, for solid fills.
+    pub fn growing(font: FontView<'_>, gid: u16, max_dimension: u32) -> Option<Self> {
+        let source = GlyphSource::from_font(font, 0)?;
+        if gid >= font.glyph_count || max_dimension == 0 {
+            return None;
+        }
+        let limit = 1 << max_dimension.ilog2();
+        let stride_x = u32::try_from(source.stride).ok()?.checked_add(2)?;
+        let stride_y = source.height.checked_add(2)?;
+        let columns = limit / stride_x;
+        let cells = columns.checked_mul(limit / stride_y)?;
+        let capacity = cells.checked_sub(1).filter(|&capacity| capacity > 0)?;
+        let page = gid as u32 / capacity;
+        let first = page.checked_mul(capacity)?;
+        let count = (font.glyph_count as u32 - first).min(capacity);
+        let height = (count + 1)
+            .div_ceil(columns)
+            .checked_mul(stride_y)?
+            .checked_next_power_of_two()?;
+        Some(Self {
+            page,
+            first,
+            count,
+            reserved: 1,
+            columns,
+            stride_x,
+            stride_y,
+            width: limit,
             height,
         })
     }
@@ -134,6 +175,7 @@ impl GlyphPageLayout {
             handle,
             first: self.first,
             end: self.first + self.count,
+            reserved: self.reserved,
             columns: self.columns,
             stride_x: self.stride_x,
             stride_y: self.stride_y,
@@ -156,16 +198,21 @@ impl GlyphPageLayout {
         }
         let bytes = &mut output[..self.coverage_bytes()];
         bytes.fill(0);
-        for n in 0..self.count {
-            let source_rows = source.glyph_rows((self.first + n) as u16).unwrap();
-            let x = n % self.columns * self.stride_x + 1;
-            let y = n / self.columns * self.stride_y + 1;
-            for row in 0..source.height {
-                let from = row as usize * source.stride;
-                let to = (y + row) as usize * self.width as usize + x as usize;
-                bytes[to..to + source.stride]
-                    .copy_from_slice(&source_rows[from..from + source.stride]);
+        if self.reserved > 0 {
+            for y in 1..self.stride_y - 1 {
+                let start = (y * self.width + 1) as usize;
+                bytes[start..start + source.stride].fill(255);
             }
+        }
+        for n in 0..self.count {
+            let cell = n + self.reserved;
+            let x = cell % self.columns * self.stride_x;
+            let y = cell / self.columns * self.stride_y;
+            let start = y as usize * self.width as usize + x as usize;
+            self.write_cell(&source, n, &mut bytes[start..], self.width as usize);
+        }
+        if self.reserved > 0 {
+            return true;
         }
         let used_rows = self.count.div_ceil(self.columns) * self.stride_y;
         if self.height >= used_rows + 6 && self.width >= 6 {
@@ -188,6 +235,64 @@ impl GlyphPageLayout {
         }
         true
     }
+    /// The `n`th glyph's coverage inside its cell's border; `output` starts at
+    /// the cell's first texel.
+    fn write_cell(&self, source: &GlyphSource<'_>, n: u32, output: &mut [u8], pitch: usize) {
+        let rows = source.glyph_rows((self.first + n) as u16).unwrap();
+        for (row, coverage) in rows.chunks_exact(source.stride).enumerate() {
+            let to = (row + 1) * pitch + 1;
+            output[to..to + source.stride].copy_from_slice(coverage);
+        }
+    }
+    /// The opaque cell's centre on a growing page, or `None` where the cell
+    /// has no room for linear sampling around it.
+    pub fn white_uv(&self) -> Option<[f32; 2]> {
+        (self.reserved > 0 && self.stride_x >= 6 && self.stride_y >= 6).then(|| {
+            [
+                self.stride_x as f32 / 2.0 / self.width as f32,
+                self.stride_y as f32 / 2.0 / self.height as f32,
+            ]
+        })
+    }
+    /// The page's glyphs from its `from`th up to at most the end of their row
+    /// of cells, with their borders: writes tightly packed A8 to `output`,
+    /// which it resizes, and returns the texels' place in the page and the
+    /// first glyph it left out. `None` when the page has no such glyph or the
+    /// font is not the layout's.
+    pub fn expand_cells(
+        &self,
+        font: FontView<'_>,
+        from: u32,
+        output: &mut Vec<u8>,
+    ) -> Option<([u32; 4], u32)> {
+        let source = GlyphSource::from_font(font, 0)?;
+        if from >= self.count
+            || source.stride + 2 != self.stride_x as usize
+            || source.height + 2 != self.stride_y
+            || self.first + self.count > font.glyph_count as u32
+        {
+            return None;
+        }
+        let cell = from + self.reserved;
+        let column = cell % self.columns;
+        let glyphs = (self.columns - column).min(self.count - from);
+        let width = glyphs * self.stride_x;
+        output.clear();
+        output.resize(width as usize * self.stride_y as usize, 0);
+        for n in 0..glyphs {
+            let start = (n * self.stride_x) as usize;
+            self.write_cell(&source, from + n, &mut output[start..], width as usize);
+        }
+        Some((
+            [
+                column * self.stride_x,
+                cell / self.columns * self.stride_y,
+                width,
+                self.stride_y,
+            ],
+            from + glyphs,
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -195,6 +300,7 @@ pub struct GlyphSampler {
     pub handle: u32,
     first: u32,
     end: u32,
+    reserved: u32,
     columns: u32,
     stride_x: u32,
     stride_y: u32,
@@ -207,7 +313,7 @@ impl GlyphSampler {
     }
     pub fn uv(&self, gid: u16) -> [f32; 4] {
         assert!(self.contains(gid), "glyph does not belong to this page");
-        let n = gid as u32 - self.first;
+        let n = gid as u32 - self.first + self.reserved;
         let x = n % self.columns * self.stride_x + 1;
         let y = n / self.columns * self.stride_y + 1;
         [

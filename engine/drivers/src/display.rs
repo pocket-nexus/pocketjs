@@ -151,6 +151,12 @@ pub struct DisplayDescriptor {
     /// that only moved. Only valid with device frame storage and partial
     /// refresh.
     pub retained_move: bool,
+    /// [`DisplayOutput::move_pixels`] takes the pixels from the frame the
+    /// device presented last and writes them into the buffer this frame
+    /// draws. Presentation then repaints what changed since that frame, not
+    /// since the older one the buffer still holds, and copies the rest. Only
+    /// valid with `retained_move` and two buffers.
+    pub shown_copy: bool,
     pub vsync: VsyncSource,
 }
 
@@ -182,6 +188,7 @@ impl DisplayDescriptor {
             device_scaling: false,
             filtered_scaling: false,
             retained_move: false,
+            shown_copy: false,
             vsync: VsyncSource::None,
         }
     }
@@ -358,7 +365,10 @@ pub trait DisplayOutput {
     /// `destination` takes the value of the pixel at `(-dx, -dy)` from it.
     /// Called after [`frame_identity`](Self::frame_identity) and before the
     /// frame's first acquire; the move completes before any later flush
-    /// writes. `Unsupported` declines this move: the pixels stay and
+    /// writes the pixels it covers. A `shown_copy` display reads the frame it
+    /// presented last instead of the buffer `frame_identity` named, and may
+    /// get several calls for one frame, with a zero offset for pixels that
+    /// frame already holds. `Unsupported` declines this move: the pixels stay and
     /// presentation repaints `destination`. Any other error leaves
     /// `destination` undefined.
     fn move_pixels(&mut self, destination: Rect, dx: i32, dy: i32) -> Result<(), DisplayError> {

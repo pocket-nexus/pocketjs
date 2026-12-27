@@ -27,11 +27,12 @@
 // so the command needs a network; the outputs are committed.
 
 import { mkdirSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { HeadlessChrome } from "./headless-chrome.ts";
 import { medianCut } from "./median-cut.ts";
 import { decodePNG, encodePNG } from "./png.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PAGE = `${ROOT}site/pocket3d/title-card.html`;
 const CRATE = `${ROOT}engine/pocket3d/crates/pocket3d-title/`;
 const GROUND = [0x17, 0x12, 0x26];

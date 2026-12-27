@@ -12,6 +12,8 @@
 #define PICA_TEX_MAX 1024u
 #define MAX_VERTICES 32768u
 #define MAX_COMMANDS 2048u
+/* Texels along a side of a page of a face. */
+#define FACE_PAGE 512u
 /* Host overlays carry flat geometry only: a scrim and an indicator. */
 #define OVERLAY_VERTICES 4096u
 #define OVERLAY_COMMANDS 256u
@@ -52,6 +54,8 @@ struct Cache {
   int32_t handle;
   uint64_t revision, stamp;
   uint32_t page;
+  /* The cells written so far of a page of a face. */
+  uint32_t cells;
   bool font;
   size_t bytes, refs;
   float us, vs;
@@ -503,6 +507,104 @@ static int32_t font_texture(Build *b, uint8_t slot, uint32_t gid,
   *out = &entry->texture;
   return 0;
 }
+
+/* Write the cells [from, to) of a page of a face, whose cell 0 is the glyph
+ * `first`, and hand them to the GPU. The flip is upload_tiled's. */
+static void write_cells(C3D_Tex *texture, const pocket_font_view *font,
+                        uint32_t first, uint32_t columns, uint32_t from,
+                        uint32_t to) {
+  uint32_t width = font->cell_width * font->raster_density;
+  uint32_t height = font->cell_height * font->raster_density;
+  uint8_t *tiled = texture->data;
+  for (uint32_t n = from; n < to; n++) {
+    const uint8_t *source =
+        font->bitmap + (size_t)(first + n) * width * height;
+    uint32_t left = n % columns * (width + 2) + 1;
+    uint32_t top = n / columns * (height + 2) + 1;
+    for (uint32_t y = 0; y < height; y++) {
+      uint32_t row = FACE_PAGE - 1 - (top + y);
+      for (uint32_t x = left; x < left + width; x++) {
+        uint32_t tile = row / 8 * (FACE_PAGE / 8) + x / 8;
+        tiled[(tile * 64 + morton_offset(x & 7, row & 7)) * 2] = *source++;
+      }
+    }
+  }
+  /* A band of tiles is contiguous: the ones the new rows are in. */
+  uint32_t low = FACE_PAGE - 1 - ((to - 1) / columns + 1) * (height + 2) + 1;
+  uint32_t high = FACE_PAGE - 1 - from / columns * (height + 2);
+  size_t band = FACE_PAGE * 8 * 2;
+  GSPGPU_FlushDataCache(tiled + low / 8 * band,
+                        (high / 8 - low / 8 + 1) * band);
+}
+
+/*
+ * The texture of a glyph of the system font. A face gains cells after the ones
+ * it has, in most frames that scroll text no frame has shown, and its revision
+ * tells that from starting over (docs/SYSTEM-FONT.md). Its page is a texture
+ * of one size with a fixed place for every cell, and gains the new ones:
+ * writing a page takes milliseconds on an Old 3DS (upload_coverage). The cells
+ * a queued frame samples are never written again.
+ */
+static int32_t face_texture(Build *b, uint8_t slot, uint32_t gid,
+                            const pocket_font_view *font, C3D_Tex **out,
+                            float *uv) {
+  uint32_t width = font->cell_width * font->raster_density;
+  uint32_t height = font->cell_height * font->raster_density;
+  uint64_t revision;
+  if (!width || !height || width > FACE_PAGE - 2 || height > FACE_PAGE - 2 ||
+      font->byte_length / width / height < font->glyph_count ||
+      !b->resources.font_revision ||
+      b->resources.font_revision(b->resources.context, slot, &revision))
+    return POCKET_STATUS_INVALID;
+  uint32_t columns = FACE_PAGE / (width + 2);
+  uint32_t capacity = columns * (FACE_PAGE / (height + 2));
+  uint32_t page = gid / capacity, first = page * capacity;
+  uint32_t cells = font->glyph_count - first;
+  if (cells > capacity)
+    cells = capacity;
+  Cache *entry = find_cache(b, slot, revision >> 32, true, page);
+  if (!entry) {
+    size_t bytes = FACE_PAGE * FACE_PAGE * 2;
+    if (!reserve_cache(b->renderer, bytes) ||
+        !(entry = calloc(1, sizeof *entry)))
+      return POCKET_STATUS_FAILED;
+    if (!pocket_pica_texture_init(&entry->texture, FACE_PAGE, FACE_PAGE, 1,
+                                  GPU_LA8, bytes)) {
+      free(entry);
+      return POCKET_STATUS_FAILED;
+    }
+    /* White ink without coverage, for the guard around every cell. */
+    uint16_t *texels = entry->texture.data;
+    for (size_t i = 0; i < FACE_PAGE * FACE_PAGE; i++)
+      texels[i] = 0xff00;
+    if (!pocket_pica_texture_publish(&entry->texture, bytes)) {
+      pocket_pica_texture_destroy(&entry->texture);
+      free(entry);
+      return POCKET_STATUS_FAILED;
+    }
+    C3D_TexSetFilter(&entry->texture, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(&entry->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    entry->font = true;
+    entry->handle = slot;
+    entry->page = page;
+    entry->revision = revision >> 32;
+    entry->bytes = bytes;
+    if (!publish_cache(b, entry))
+      return POCKET_STATUS_FAILED;
+  }
+  if (entry->cells < cells) {
+    write_cells(&entry->texture, font, first, columns, entry->cells, cells);
+    entry->cells = cells;
+  }
+  uint32_t x = (gid - first) % columns * (width + 2) + 1;
+  uint32_t y = (gid - first) / columns * (height + 2) + 1;
+  uv[0] = (float)x / FACE_PAGE;
+  uv[1] = (float)y / FACE_PAGE;
+  uv[2] = (float)(x + width) / FACE_PAGE;
+  uv[3] = (float)(y + height) / FACE_PAGE;
+  *out = &entry->texture;
+  return 0;
+}
 static void vertex(Submission *s, float x, float y, float u, float v,
                    uint32_t rgba) {
   Vertex *p = &s->vertices[s->vertex_count++];
@@ -587,7 +689,10 @@ static int32_t visit(void *context, const pocket_draw_op *raw) {
       uint32_t gid = w[4 + 2 * i] & 65535u;
       if (gid >= font.glyph_count)
         continue;
-      int32_t status = font_texture(b, slot, gid, &font, &texture, uv);
+      int32_t status =
+          slot >= POCKET_SYSTEM_FONT_SLOT
+              ? face_texture(b, slot, gid, &font, &texture, uv)
+              : font_texture(b, slot, gid, &font, &texture, uv);
       if (status)
         return status;
       if (!command(s, texture, clip, 6))

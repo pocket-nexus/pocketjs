@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   BUNDLE_SECTION,
   encodeBytecodeEnvelope,
@@ -21,7 +22,7 @@ import {
 import { quickJsEngineAbiByName, type QuickJsEngineAbi } from "../contracts/spec/quickjs-bytecode.ts";
 import { mustRunCommand, runCommand } from "./native-source.ts";
 
-const ROOT = resolve(new URL("..", import.meta.url).pathname);
+const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const COMPILER_SOURCE = join(ROOT, "tools/quickjs-bytecode-compiler.c");
 /** The translation units of a QuickJS-NG checkout the compiler links. */
 const ENGINE_SOURCES = ["quickjs.c", "dtoa.c", "libregexp.c", "libunicode.c"];

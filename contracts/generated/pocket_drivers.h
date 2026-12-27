@@ -107,6 +107,7 @@ extern "C" {
 #define POCKET_DISPLAY_QUEUED_FLUSH 128U
 #define POCKET_DISPLAY_RETAINED_MOVE 256U
 #define POCKET_DISPLAY_FILTERED_SCALING 512U
+#define POCKET_DISPLAY_SHOWN_COPY 1024U
 #define POCKET_STATUS_OK (0)
 #define POCKET_STATUS_UNSUPPORTED (-1)
 #define POCKET_STATUS_INVALID (-2)
@@ -180,7 +181,7 @@ typedef int32_t (*pocket_display_wait_fn)(void * context, uint64_t token);
 
 typedef uint32_t (*pocket_display_vsync_fn)(void * context);
 
-/* RETAINED_MOVE displays only. Called after frame_identity and before the frame's first acquire: every retained pixel of destination takes the value of the pixel at (-dx, -dy) from it. The display completes the move before any later flush writes. UNSUPPORTED declines this move: the pixels stay and the runtime repaints destination. Any other error leaves destination undefined; the runtime repaints the whole target next frame. */
+/* RETAINED_MOVE displays only. Called after frame_identity and before the frame's first acquire: every retained pixel of destination takes the value of the pixel at (-dx, -dy) from it. The display completes the move before any later flush writes the pixels it covers. A SHOWN_COPY display takes the pixel from the frame it presented last, not from the buffer frame_identity named, and may get several calls for one frame, with dx = dy = 0 for pixels that frame already holds. UNSUPPORTED declines this move: the pixels stay and the runtime repaints destination. Any other error leaves destination undefined; the runtime repaints the whole target next frame. */
 typedef int32_t (*pocket_display_move_fn)(void * context, const pocket_rect * destination, int32_t dx, int32_t dy);
 
 /* Optional. Called once per frame after frame_identity and the frame's move, before its first acquire: up to capacity physical rectangles the display needs repainted besides the frame's own damage, such as a host overlay whose face changed or whose pixels a move carried along. The runtime repaints them this frame. */
@@ -683,6 +684,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_render_resources, texture_revision)
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_render_resources, font_revision) == POCKET_LAYOUT_POCKET_RENDER_RESOURCES_8_OFFSET, "pocket_render_resources.font_revision");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_render_resources, font_texture_width) == POCKET_LAYOUT_POCKET_RENDER_RESOURCES_9_OFFSET, "pocket_render_resources.font_texture_width");
 
+/* frame: calls with the same nonzero value and the same list pointer and length pass the same words and the same resource contents, so a renderer may keep what it derived from them. Zero, or a struct_size that ends before it, states nothing about other calls. */
 struct pocket_frame_input {
   size_t struct_size;
   const pocket_draw_list * list;
@@ -690,6 +692,7 @@ struct pocket_frame_input {
   const pocket_rect * damage;
   size_t damage_count;
   const pocket_target * target;
+  uint64_t frame;
 };
 enum {
   POCKET_LAYOUT_POCKET_FRAME_INPUT_0_OFFSET = POCKET_ABI_ALIGN_UP(0, POCKET_ABI_ALIGNOF(size_t)),
@@ -704,16 +707,19 @@ enum {
   POCKET_LAYOUT_POCKET_FRAME_INPUT_4_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_FRAME_INPUT_3_ALIGN, POCKET_ABI_ALIGNOF(size_t)),
   POCKET_LAYOUT_POCKET_FRAME_INPUT_5_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_FRAME_INPUT_4_OFFSET + sizeof(size_t), POCKET_ABI_ALIGNOF(const pocket_target *)),
   POCKET_LAYOUT_POCKET_FRAME_INPUT_5_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_FRAME_INPUT_4_ALIGN, POCKET_ABI_ALIGNOF(const pocket_target *)),
-  POCKET_LAYOUT_POCKET_FRAME_INPUT_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_FRAME_INPUT_5_OFFSET + sizeof(const pocket_target *), POCKET_LAYOUT_POCKET_FRAME_INPUT_5_ALIGN)
+  POCKET_LAYOUT_POCKET_FRAME_INPUT_6_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_FRAME_INPUT_5_OFFSET + sizeof(const pocket_target *), POCKET_ABI_OFFSETOF(pocket_abi_u64_alignment, value)),
+  POCKET_LAYOUT_POCKET_FRAME_INPUT_6_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_FRAME_INPUT_5_ALIGN, POCKET_ABI_OFFSETOF(pocket_abi_u64_alignment, value)),
+  POCKET_LAYOUT_POCKET_FRAME_INPUT_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_FRAME_INPUT_6_OFFSET + 8, POCKET_LAYOUT_POCKET_FRAME_INPUT_6_ALIGN)
 };
 POCKET_ABI_ASSERT(sizeof(pocket_frame_input) == POCKET_LAYOUT_POCKET_FRAME_INPUT_SIZE, "pocket_frame_input size");
-POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_frame_input) == POCKET_LAYOUT_POCKET_FRAME_INPUT_5_ALIGN, "pocket_frame_input alignment");
+POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_frame_input) == POCKET_LAYOUT_POCKET_FRAME_INPUT_6_ALIGN, "pocket_frame_input alignment");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_frame_input, struct_size) == POCKET_LAYOUT_POCKET_FRAME_INPUT_0_OFFSET, "pocket_frame_input.struct_size");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_frame_input, list) == POCKET_LAYOUT_POCKET_FRAME_INPUT_1_OFFSET, "pocket_frame_input.list");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_frame_input, resources) == POCKET_LAYOUT_POCKET_FRAME_INPUT_2_OFFSET, "pocket_frame_input.resources");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_frame_input, damage) == POCKET_LAYOUT_POCKET_FRAME_INPUT_3_OFFSET, "pocket_frame_input.damage");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_frame_input, damage_count) == POCKET_LAYOUT_POCKET_FRAME_INPUT_4_OFFSET, "pocket_frame_input.damage_count");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_frame_input, target) == POCKET_LAYOUT_POCKET_FRAME_INPUT_5_OFFSET, "pocket_frame_input.target");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_frame_input, frame) == POCKET_LAYOUT_POCKET_FRAME_INPUT_6_OFFSET, "pocket_frame_input.frame");
 
 struct pocket_axis_sample {
   size_t struct_size;

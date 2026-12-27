@@ -5,6 +5,7 @@ import { applicationBundle, prepareCompiledApplication, runProgramBuild } from "
 // arrives in a compiled bundle (`.pkb`); this file builds only the native shell.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { resolveProfile } from "../tools/profile-resolver.ts";
 import {
   IOS_DEV_DEFAULT_DENSITY,
@@ -12,7 +13,7 @@ import {
   IOS_DEV_TARGET_ID,
 } from "./ios-profile.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DEFAULT_SHELL = resolve(ROOT, "programs/ios-simulator/shell");
 const XCFRAMEWORK_SCRIPT = resolve(ROOT, "tools/build-xcframework.sh");
 const XCFRAMEWORK_DIST = resolve(ROOT, ".pocket-build/ios/xcframework/PocketApple.xcframework");

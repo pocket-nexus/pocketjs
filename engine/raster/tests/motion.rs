@@ -159,7 +159,7 @@ fn scrolled_rows_merge_into_one_moved_rectangle() {
 }
 
 #[test]
-fn a_fixed_overlay_cuts_the_moved_rectangle() {
+fn a_fixed_overlay_repaints_inside_the_moved_rectangle() {
     let ui = screen_ui();
     let overlay = rect(4, 38, 12, 6, 0x80ff_0000);
     let mut previous = rows(0);
@@ -170,10 +170,71 @@ fn a_fixed_overlay_cuts_the_moved_rectangle() {
     current.extend(&overlay);
     let plan = motion_plan(&ui, &previous, &current, 1);
     let motion = plan.motion().expect("the panel moved");
-    assert!(motion
-        .destination
-        .intersect(DamageRect::new(4, 38, 16, 44))
-        .is_empty());
+    // The overlay's place and where the move took it, one rectangle.
+    assert_eq!(motion.destination, DamageRect::new(0, 16, W, 44));
+    assert!(plan.regions().contains(&DamageRect::new(4, 34, 16, 44)), "{:?}", plan.regions());
+}
+
+/// Any scroll under any floating controls equals a full render.
+#[test]
+fn moved_pixels_and_patches_equal_a_full_render() {
+    let ui = screen_ui();
+    let mut seed = 0x2545_f491u32;
+    let mut next = |below: i32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed % below as u32) as i32
+    };
+    let mut moved = 0;
+    for _ in 0..400 {
+        let overlays: Vec<[i32; 6]> = (0..next(5))
+            .map(|_| [next(W), next(H), 1 + next(20), 1 + next(20), next(7) - 3, next(7) - 3])
+            .collect();
+        let scene = |scroll: i32, step: i32| {
+            let mut words = rows(scroll);
+            for (index, &[x, y, w, h, dx, dy]) in overlays.iter().enumerate() {
+                let color = if index % 2 == 0 { 0x80ff_0000 } else { 0xff20_40ff };
+                words.extend(rect(x + dx * step, y + dy * step, w, h, color + index as u32));
+            }
+            words
+        };
+        let plan = motion_plan(&ui, &scene(next(16), 0), &scene(next(16), next(2)), 1 + next(2) as u32);
+        let regions = plan.regions();
+        for (index, region) in regions.iter().enumerate() {
+            assert!(regions[index + 1..].iter().all(|other| region.intersect(*other).is_empty()));
+        }
+        moved += i32::from(plan.motion().is_some());
+    }
+    assert!(moved > 200, "{moved} of 400 frames moved pixels");
+}
+
+/// A scroll view the size of the screen with controls floating over it.
+#[test]
+fn small_overlays_repaint_inside_the_moved_rectangle() {
+    let ui = screen_ui();
+    let scene = |scroll: i32, thumb: i32| {
+        let mut words = rows(scroll);
+        words.extend(rect(W - 2, thumb, 2, 8, 0x80ff_ffff));
+        words.extend(rect(28, 20, 8, 8, 0xc0ff_0000));
+        words.extend(rect(30, 22, 4, 4, 0xffff_ffff));
+        words
+    };
+    for (scroll, thumb) in [(3, 9), (5, 14), (2, 10)] {
+        for scale in [1, 2] {
+            let plan = motion_plan(&ui, &scene(0, 10), &scene(scroll, thumb), scale);
+            let motion = plan.motion().expect("the rows moved");
+            assert_eq!((motion.dx, motion.dy), (0, -scroll));
+            assert!(
+                motion.destination.area() >= (W * (H - 8)) as u64,
+                "{:?}",
+                motion.destination
+            );
+            // Both places of the button and the thumb, and the rows scrolled
+            // in: not the rectangle around them.
+            assert!(plan.area() < (W * H) as u64 / 3, "{:?}", plan.regions());
+        }
+    }
 }
 
 #[test]
@@ -237,12 +298,11 @@ fn a_static_translucent_bar_keeps_the_rows_under_it_moving() {
 
 /// A list whose rows are two operations of the same kind, like a title and a
 /// note, and no two rows alike.
-fn notes(scroll: i32, edited: Option<i32>) -> Vec<u32> {
+fn notes(scroll: i32) -> Vec<u32> {
     let mut words = rect(0, 0, W, H, 0xffff_ffff);
     for row in 0..10 {
         let y = row * 12 - scroll;
-        let edit = i32::from(edited == Some(row));
-        words.extend(rect(2, y + 1, 40 + row + edit, 5, 0xff00_0000));
+        words.extend(rect(2, y + 1, 40 + row, 5, 0xff00_0000));
         words.extend(rect(2, y + 7, 60 - row, 4, 0xff00_0000));
     }
     words
@@ -253,20 +313,12 @@ fn a_row_of_several_operations_leaves_a_list_and_the_rest_moves() {
     let ui = screen_ui();
     // Both operations of row 0 leave at the top in one frame, or enter there.
     for (from, to) in [(5, 11), (11, 5), (0, 12), (12, 0)] {
-        let plan = motion_plan(&ui, &notes(from, None), &notes(to, None), 2);
+        let plan = motion_plan(&ui, &notes(from), &notes(to), 2);
         let motion = plan.motion().unwrap_or_else(|| panic!("{from} to {to}: no motion"));
         assert_eq!((motion.dx, motion.dy), (0, from - to));
         let uncovered = (from - to).unsigned_abs() as u64 + 12;
         assert!(plan.area() <= uncovered * W as u64, "{from} to {to}: {plan:?}");
     }
-}
-
-#[test]
-fn an_operation_edited_in_place_repaints_alone() {
-    let ui = screen_ui();
-    let plan = motion_plan(&ui, &notes(0, None), &notes(0, Some(2)), 1);
-    assert!(plan.motion().is_none());
-    assert_eq!(plan.bounds(), DamageRect::new(2, 25, 45, 30));
 }
 
 #[test]

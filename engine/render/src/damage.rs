@@ -177,8 +177,67 @@ impl<const MAX_REGIONS: usize> DamagePlan<MAX_REGIONS> {
     /// Repaint `rect` (logical pixels) as well: a region the display asks
     /// for, or a declined move's destination.
     pub fn add_region(&mut self, rect: DamageRect) {
-        let screen = self.screen;
-        self.add(rect, screen);
+        if self.motion.is_some() {
+            self.add_apart(rect);
+        } else {
+            let screen = self.screen;
+            self.add(rect, screen);
+        }
+    }
+
+    /// `add` for a plan that moves pixels: the bounding rectangle of two
+    /// regions at different edges of the moved content would repaint most of
+    /// it, so a region joins another one only when their bounds hold little
+    /// else, and gives up the pixels it shares with the others.
+    fn add_apart(&mut self, rect: DamageRect) {
+        let mut rect = rect.intersect(self.screen);
+        if rect.is_empty() {
+            return;
+        }
+        let mut index = 0usize;
+        while index < self.len {
+            let region = self.rects[index];
+            let bounds = rect.union(region);
+            let held = rect.area() + region.area() - rect.intersect(region).area();
+            if rect.touches(region) && bounds.area() <= held + held / 4 {
+                rect = bounds;
+                self.remove(index);
+                index = 0;
+            } else {
+                index += 1;
+            }
+        }
+        let mut pieces = [DamageRect::empty(); MAX_PATCHES];
+        pieces[0] = rect;
+        let mut count = 1usize;
+        for region in &self.rects[..self.len] {
+            let mut at = 0usize;
+            while at < count {
+                if pieces[at].intersect(*region).is_empty() {
+                    at += 1;
+                    continue;
+                }
+                let split = pieces[at].subtract(*region);
+                count -= 1;
+                pieces[at] = pieces[count];
+                for piece in split.into_iter().filter(|piece| !piece.is_empty()) {
+                    if count == MAX_PATCHES {
+                        let screen = self.screen;
+                        return self.add(rect, screen);
+                    }
+                    pieces[count] = piece;
+                    count += 1;
+                }
+            }
+        }
+        if self.len + count > MAX_REGIONS {
+            let screen = self.screen;
+            return self.add(rect, screen);
+        }
+        for &piece in &pieces[..count] {
+            self.rects[self.len] = piece;
+            self.len += 1;
+        }
     }
 
     /// Drop the plan's move: its destination is repainted instead.
@@ -301,6 +360,7 @@ pub struct DamageTracker<const MAX_REGIONS: usize = DEFAULT_DAMAGE_REGIONS> {
 /// Buffers the motion planner refills every frame.
 struct MotionScratch {
     pairs: Vec<OpPair>,
+    align: AlignScratch,
     covers: Vec<(u32, DamageRect)>,
     obstacles: Vec<(u32, DamageRect)>,
 }
@@ -390,6 +450,7 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
             pending: false,
             scratch: MotionScratch {
                 pairs: Vec::new(),
+                align: AlignScratch::new(),
                 covers: Vec::new(),
                 obstacles: Vec::new(),
             },
@@ -553,6 +614,7 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
             self.scratch.covers.clear();
             self.scratch.obstacles.clear();
             trim_excess(&mut self.scratch.pairs, 32);
+            self.scratch.align.trim();
             trim_excess(&mut self.scratch.covers, 16);
             trim_excess(&mut self.scratch.obstacles, 32);
             self.ops_valid = true;
@@ -1242,12 +1304,14 @@ fn same_words(a: &[u32], b: &[u32]) -> bool {
             .all(|(x, y)| x.iter().zip(y).fold(0, |diff, (p, q)| diff | (p ^ q)) == 0)
 }
 
-/// Compact 16-byte decoded operation of a DrawList: its word range and clipped
-/// logical bounds (`0..=65535` inside `screen`). Opcode lives at `words[start]`.
+/// Compact 20-byte decoded operation of a DrawList: its word range, a hash of
+/// everything but its position, and clipped logical bounds (`0..=65535` inside
+/// `screen`). Opcode lives at `words[start]`.
 #[derive(Clone, Copy)]
 struct MotionOp {
     start: u32,
     end: u32,
+    shape: u32,
     x0: u16,
     y0: u16,
     x1: u16,
@@ -1256,11 +1320,12 @@ struct MotionOp {
 
 impl MotionOp {
     #[inline]
-    fn new(start: u32, end: u32, bounds: DamageRect) -> Self {
+    fn new(start: u32, end: u32, shape: u32, bounds: DamageRect) -> Self {
         if bounds.is_empty() {
             Self {
                 start,
                 end,
+                shape,
                 x0: 0,
                 y0: 0,
                 x1: 0,
@@ -1270,6 +1335,7 @@ impl MotionOp {
             Self {
                 start,
                 end,
+                shape,
                 x0: bounds.x0.clamp(0, u16::MAX as i32) as u16,
                 y0: bounds.y0.clamp(0, u16::MAX as i32) as u16,
                 x1: bounds.x1.clamp(0, u16::MAX as i32) as u16,
@@ -1340,15 +1406,15 @@ impl OpPair {
     }
 }
 
-/// Operations searched ahead for a match after an insertion or removal.
-const RESYNC_WINDOW: usize = 128;
-/// The same where both lists go on with the same kind of operation: the rows
-/// that enter or leave a list in one frame.
-const RESYNC_ROWS: usize = 16;
 /// Smallest destination worth a move, in logical pixels.
 const MIN_MOTION_AREA: u64 = 1024;
 /// Opaque covers evaluated per candidate offset, largest first.
 const MAX_COVERS: usize = 16;
+/// Rectangles repainted inside the moved one, and the pieces a region added to
+/// a plan that moves pixels may fall into.
+const MAX_PATCHES: usize = 6;
+/// Groups of operations painted over a moved rectangle.
+const MAX_GROUPS: usize = 8;
 
 /// Decode `words` into `ops`, reusing its allocation.
 fn decode_ops_into(
@@ -1365,7 +1431,7 @@ fn decode_ops_into(
     for op in crate::DrawOps::new(words, screen) {
         let op = op.map_err(|_| DamageError::MalformedDrawList)?;
         let end = start + op.words.len() as u32;
-        ops.push(MotionOp::new(start, end, op_bounds(ui, &op)));
+        ops.push(MotionOp::new(start, end, shape(op.words), op_bounds(ui, &op)));
         start = end;
     }
     Ok(())
@@ -1427,111 +1493,263 @@ fn relate(previous: &[u32], old: &MotionOp, current: &[u32], new: &MotionOp) -> 
     }
 }
 
-/// Whether a pair's relation continues the latest motion: unchanged, or
-/// moved by the same offset (any offset before the first move).
-fn continues(relation: Relation, offset: Option<(i16, i16)>) -> bool {
-    match relation {
-        Relation::Same => true,
-        Relation::Moved(dx, dy) => offset.is_none_or(|offset| offset == (dx, dy)),
-        Relation::Changed => false,
+/// Word index of the position that [`translation`] measures an operation's
+/// offset by. None for an operation whose words hold no movable position.
+#[inline]
+fn position_index(words: &[u32]) -> Option<usize> {
+    match words[0] {
+        spec::draw_op::RECT | spec::draw_op::GRAD_RECT | spec::draw_op::TRI => Some(1),
+        spec::draw_op::TEX_QUAD => Some(2),
+        spec::draw_op::GLYPH_RUN if words.len() >= 5 => Some(3),
+        _ => None,
     }
 }
 
-/// Pair operations in painter order, resynchronizing across operations that
-/// appear or disappear (content entering or leaving a clip). Repeated
-/// content (a row of identical keys) also matches its neighbor moved by one
-/// item, so a pair that breaks the latest offset first looks for a resync
-/// that keeps it.
-fn align_into(previous: &[u32], old: &[MotionOp], current: &[u32], new: &[MotionOp], pairs: &mut Vec<OpPair>) {
-    pairs.clear();
-    let (mut i, mut j) = (0usize, 0usize);
-    let mut offset = None;
-    while i < old.len() || j < new.len() {
-        if i == old.len() {
-            pairs.push(OpPair::new(None, Some(j), Relation::Changed));
-            j += 1;
-            continue;
+#[inline]
+fn position(words: &[u32]) -> u32 {
+    position_index(words).map_or(0, |at| words[at])
+}
+
+/// The position `offset` before `at`.
+#[inline]
+fn before(at: u32, (dx, dy): (i16, i16)) -> u32 {
+    (at as u16).wrapping_sub(dx as u16) as u32 | (((at >> 16) as u16).wrapping_sub(dy as u16) as u32) << 16
+}
+
+/// Hash of an operation that two operations share when one is the other
+/// moved: positions count relative to [`position`].
+fn shape(words: &[u32]) -> u32 {
+    let mix = |hash: u32, word: u32| (hash ^ word).wrapping_mul(0x9e37_79b1).rotate_left(15);
+    let mut hash = mix(words.len() as u32, words[0]);
+    let Some(at) = position_index(words) else {
+        return words[1..].iter().fold(hash, |hash, &word| mix(hash, word));
+    };
+    let origin = words[at];
+    let relative = |word: u32| before(word, (origin as i16, (origin >> 16) as i16));
+    match words[0] {
+        spec::draw_op::GLYPH_RUN => {
+            hash = mix(mix(hash, words[1]), words[2]);
+            for glyph in words[3..].as_chunks::<2>().0 {
+                hash = mix(mix(hash, relative(glyph[0])), glyph[1]);
+            }
         }
-        if j == new.len() {
-            pairs.push(OpPair::new(Some(i), None, Relation::Changed));
-            i += 1;
-            continue;
+        spec::draw_op::TRI => {
+            hash = mix(mix(hash, relative(words[2])), relative(words[3]));
+            hash = words[4..].iter().fold(hash, |hash, &word| mix(hash, word));
         }
-        let same_code = old[i].code(previous) == new[j].code(current);
-        let relation = if same_code {
-            relate(previous, &old[i], current, &new[j])
-        } else {
-            Relation::Changed
-        };
-        if continues(relation, offset) {
-            if let Relation::Moved(dx, dy) = relation {
-                offset = Some((dx, dy));
-            }
-            pairs.push(OpPair::new(Some(i), Some(j), relation));
-            i += 1;
-            j += 1;
-            continue;
-        }
-        let after = |i: usize, j: usize, offset: Option<(i16, i16)>| {
-            if i >= old.len() || j >= new.len() || old[i].code(previous) != new[j].code(current) {
-                return None;
-            }
-            let relation = relate(previous, &old[i], current, &new[j]);
-            continues(relation, offset).then_some(match relation {
-                Relation::Moved(dx, dy) => Some((dx, dy)),
-                _ => offset,
-            })
-        };
-        // Code mismatches and moves by another offset search the whole window.
-        // An operation of the same kind was edited in place when the next pair
-        // matches. Otherwise a row may have left or entered: past the nearest
-        // operation, that takes two matches in a row.
-        let edit = same_code && relation == Relation::Changed;
-        let window = if !edit {
-            RESYNC_WINDOW
-        } else if after(i + 1, j + 1, offset).is_some() {
-            1
-        } else {
-            RESYNC_ROWS
-        };
-        let strong = |i: usize, j: usize, k: usize| {
-            after(i, j, offset)
-                .is_some_and(|offset| !edit || k == 1 || after(i + 1, j + 1, offset).is_some())
-        };
-        // The nearest resync wins; an insertion wins a tie.
-        let resync = (1..=window).find_map(|k| {
-            if strong(i, j + k, k) {
-                Some((0, k))
-            } else if strong(i + k, j, k) {
-                Some((k, 0))
-            } else {
-                None
-            }
-        });
-        match resync {
-            Some((0, k)) => {
-                for t in j..j + k {
-                    pairs.push(OpPair::new(None, Some(t), Relation::Changed));
+        _ => {
+            for (index, &word) in words.iter().enumerate().skip(1) {
+                if index != at {
+                    hash = mix(hash, word);
                 }
-                j += k;
-            }
-            Some((k, _)) => {
-                for t in i..i + k {
-                    pairs.push(OpPair::new(Some(t), None, Relation::Changed));
-                }
-                i += k;
-            }
-            None => {
-                // A move by another offset starts a new motion.
-                if let Relation::Moved(dx, dy) = relation {
-                    offset = Some((dx, dy));
-                }
-                pairs.push(OpPair::new(Some(i), Some(j), relation));
-                i += 1;
-                j += 1;
             }
         }
     }
+    hash
+}
+
+/// Distinct offsets counted while looking for the frame's motion, and the
+/// previous operations of one shape tried for each current one.
+const MAX_OFFSETS: usize = 24;
+const MAX_TWINS: usize = 6;
+
+/// Working storage of [`align_into`].
+struct AlignScratch {
+    /// Previous operations between the unchanged ends, by shape and position.
+    keys: Vec<(u32, u32, u32)>,
+    /// Matches of the sequences found so far: previous and current index, and
+    /// the match before it.
+    matches: Vec<(u32, u32, u32)>,
+    /// The match that ends the best sequence of each length.
+    tails: Vec<u32>,
+    chain: Vec<(u32, u32)>,
+}
+
+impl AlignScratch {
+    const fn new() -> Self {
+        Self { keys: Vec::new(), matches: Vec::new(), tails: Vec::new(), chain: Vec::new() }
+    }
+
+    fn trim(&mut self) {
+        self.keys.clear();
+        self.matches.clear();
+        self.tails.clear();
+        self.chain.clear();
+        trim_excess(&mut self.keys, 32);
+        trim_excess(&mut self.matches, 32);
+        trim_excess(&mut self.tails, 32);
+        trim_excess(&mut self.chain, 32);
+    }
+}
+
+/// The offset most of the painted area between the lists' unchanged ends moved
+/// by. A shape that repeats (a row of identical keys) weighs less for each of
+/// its operations.
+fn dominant_offset(
+    current: &[u32],
+    new: &[MotionOp],
+    keys: &[(u32, u32, u32)],
+) -> Option<(i16, i16)> {
+    let mut offsets = [((0i16, 0i16), 0u64); MAX_OFFSETS];
+    let mut count = 0usize;
+    for op in new.iter().filter(|op| !op.is_empty()) {
+        let words = &current[op.range()];
+        if position_index(words).is_none() {
+            continue;
+        }
+        let first = keys.partition_point(|key| key.0 < op.shape);
+        let twins = keys[first..].iter().take(MAX_TWINS).take_while(|key| key.0 == op.shape);
+        let weight = op.bounds().area() / twins.clone().count().max(1) as u64;
+        for key in twins {
+            let (dx, dy) = shift(key.1, position(words));
+            let (Ok(dx), Ok(dy)) = (i16::try_from(dx), i16::try_from(dy)) else { continue };
+            if (dx, dy) == (0, 0) {
+                continue;
+            }
+            match offsets[..count].iter_mut().find(|(d, _)| *d == (dx, dy)) {
+                Some((_, total)) => *total += weight,
+                None if count < MAX_OFFSETS => {
+                    offsets[count] = ((dx, dy), weight);
+                    count += 1;
+                }
+                None => {}
+            }
+        }
+    }
+    offsets[..count].iter().max_by_key(|&&(_, weight)| weight).map(|&(d, _)| d)
+}
+
+/// Pair operations in painter order: the longest common sequence of
+/// operations that stayed in place or moved by the frame's dominant offset.
+/// Between two matches, operations of one opcode pair up in order and the
+/// others stand alone (content entering or leaving a clip, a control that
+/// appeared). Scissors paint nothing and are left out.
+fn align_into(
+    previous: &[u32],
+    old: &[MotionOp],
+    current: &[u32],
+    new: &[MotionOp],
+    pairs: &mut Vec<OpPair>,
+    scratch: &mut AlignScratch,
+) {
+    pairs.clear();
+    let same = |o: usize, n: usize| {
+        old[o].shape == new[n].shape && same_words(&previous[old[o].range()], &current[new[n].range()])
+    };
+    let shorter = old.len().min(new.len());
+    let head = (0..shorter).take_while(|&k| same(k, k)).count();
+    let tail = (0..shorter - head)
+        .take_while(|&k| same(old.len() - 1 - k, new.len() - 1 - k))
+        .count();
+    for k in 0..head {
+        if painted(current, &new[k]) {
+            pairs.push(OpPair::new(Some(k), Some(k), Relation::Same));
+        }
+    }
+    let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+    let AlignScratch { keys, matches, tails, chain } = scratch;
+    keys.clear();
+    keys.extend(
+        old[..old_end]
+            .iter()
+            .enumerate()
+            .skip(head)
+            .filter(|(_, op)| painted(previous, op))
+            .map(|(index, op)| (op.shape, position(&previous[op.range()]), index as u32)),
+    );
+    keys.sort_unstable();
+    let offset = dominant_offset(current, &new[head..new_end], keys);
+    // Hunt and Szymanski: the match that ends a sequence of each length at the
+    // lowest previous index, taking the candidates of one operation from the
+    // highest index down.
+    matches.clear();
+    tails.clear();
+    for (n, op) in new[..new_end].iter().enumerate().skip(head) {
+        if !painted(current, op) {
+            continue;
+        }
+        let at = position(&current[op.range()]);
+        let mut candidates = [0u32; MAX_TWINS * 2];
+        let mut count = 0usize;
+        let places = [Some(at), offset.map(|d| before(at, d))];
+        for place in places.into_iter().flatten() {
+            let first = keys.partition_point(|key| (key.0, key.1) < (op.shape, place));
+            for key in keys[first..].iter().take(MAX_TWINS).take_while(|key| (key.0, key.1) == (op.shape, place)) {
+                candidates[count] = key.2;
+                count += 1;
+            }
+        }
+        let candidates = &mut candidates[..count];
+        candidates.sort_unstable_by(|a, b| b.cmp(a));
+        for &mut o in candidates {
+            let length = tails.partition_point(|&end| matches[end as usize].0 < o);
+            if tails.get(length).is_some_and(|&end| matches[end as usize].0 == o) {
+                continue;
+            }
+            let earlier = if length == 0 { NO_OP } else { tails[length - 1] };
+            matches.push((o, n as u32, earlier));
+            let end = matches.len() as u32 - 1;
+            match tails.get_mut(length) {
+                Some(tail) => *tail = end,
+                None => tails.push(end),
+            }
+        }
+    }
+    chain.clear();
+    let mut at = tails.last().copied().unwrap_or(NO_OP);
+    while at != NO_OP {
+        let (o, n, earlier) = matches[at as usize];
+        chain.push((o, n));
+        at = earlier;
+    }
+    let (mut o, mut n) = (head, head);
+    let last = core::iter::once((old_end as u32, new_end as u32));
+    for (to_old, to_new) in chain.iter().rev().copied().chain(last) {
+        let (to_old, to_new) = (to_old as usize, to_new as usize);
+        loop {
+            while o < to_old && !painted(previous, &old[o]) {
+                o += 1;
+            }
+            while n < to_new && !painted(current, &new[n]) {
+                n += 1;
+            }
+            match (o < to_old, n < to_new) {
+                (true, true) if old[o].code(previous) == new[n].code(current) => {
+                    pairs.push(OpPair::new(Some(o), Some(n), relate(previous, &old[o], current, &new[n])));
+                    o += 1;
+                    n += 1;
+                }
+                (false, false) => break,
+                // The list with more operations left has the extra one.
+                (true, more) if !more || to_old - o >= to_new - n => {
+                    pairs.push(OpPair::new(Some(o), None, Relation::Changed));
+                    o += 1;
+                }
+                _ => {
+                    pairs.push(OpPair::new(None, Some(n), Relation::Changed));
+                    n += 1;
+                }
+            }
+        }
+        if to_old < old_end && to_new < new_end {
+            pairs.push(OpPair::new(Some(to_old), Some(to_new), relate(previous, &old[to_old], current, &new[to_new])));
+            (o, n) = (to_old + 1, to_new + 1);
+        }
+    }
+    for k in 0..tail {
+        if painted(current, &new[new_end + k]) {
+            pairs.push(OpPair::new(Some(old_end + k), Some(new_end + k), Relation::Same));
+        }
+    }
+}
+
+/// Whether both operations are RECTs of one color, whose pixels do not depend
+/// on their position: a pixel under both kept the color it was blended with.
+#[inline]
+fn same_flat(previous: &[u32], old: &MotionOp, current: &[u32], new: &MotionOp) -> bool {
+    old.code(previous) == spec::draw_op::RECT
+        && new.code(current) == spec::draw_op::RECT
+        && previous[old.start as usize + 3] == current[new.start as usize + 3]
 }
 
 /// The largest part of `rect` outside `obstacle`.
@@ -1550,6 +1768,31 @@ fn cut(rect: DamageRect, obstacle: DamageRect) -> DamageRect {
     .unwrap_or(DamageRect::empty())
 }
 
+/// Add `rect` to the groups, joining every one whose bounds with it hold
+/// little else for the smaller of the two: a button joins its shadow, not the
+/// band of rows beside it.
+fn group(groups: &mut [DamageRect; MAX_GROUPS], count: &mut usize, mut rect: DamageRect) {
+    let waste = |a: DamageRect, b: DamageRect| a.union(b).area().saturating_sub(a.area() + b.area());
+    let mut at = 0usize;
+    while at < *count {
+        if waste(groups[at], rect) <= rect.area().min(groups[at].area()) * 2 {
+            rect = rect.union(groups[at]);
+            *count -= 1;
+            groups[at] = groups[*count];
+            at = 0;
+        } else {
+            at += 1;
+        }
+    }
+    if *count == MAX_GROUPS {
+        let nearest = (0..*count).min_by_key(|&k| waste(groups[k], rect)).unwrap_or(0);
+        rect = rect.union(groups[nearest]);
+        *count -= 1;
+        groups[nearest] = groups[*count];
+    }
+    groups[*count] = rect;
+    *count += 1;
+}
 
 /// RECT or GRAD_RECT that paints every pixel of its bounds opaquely.
 fn opaque_cover(words: &[u32], op: &MotionOp) -> bool {
@@ -1569,11 +1812,14 @@ fn painted(words: &[u32], op: &MotionOp) -> bool {
     code != spec::draw_op::SCISSOR && code != spec::draw_op::SCISSOR_POP
 }
 
-/// The largest rectangle whose pixels all moved by `(dx, dy)`: covered by an
-/// opaque operation that follows the offset, and painted over only by
+/// The largest rectangle in `changed` whose pixels moved by `(dx, dy)`, and the rectangles
+/// inside it that did not and repaint after the move. Its pixels are covered
+/// by an opaque operation that follows the offset, and painted over only by
 /// operations that follow it. An operation follows the offset where both
 /// frames paint it when it moved by the offset, or when it is a flat RECT
-/// of one color, whose pixels do not depend on position.
+/// of one color, whose pixels do not depend on position. Any other operation
+/// over the cover (a floating button, a scroll bar) cuts it at its edge, or
+/// becomes a patch where the cut would lose more than twice its pixels.
 #[allow(clippy::too_many_arguments)]
 fn safe_rect(
     previous: &[u32],
@@ -1582,16 +1828,13 @@ fn safe_rect(
     new: &[MotionOp],
     pairs: &[OpPair],
     (dx, dy): (i16, i16),
+    changed: DamageRect,
     covers: &mut Vec<(u32, DamageRect)>,
     obstacles: &mut Vec<(u32, DamageRect)>,
-) -> DamageRect {
+) -> (DamageRect, Vec<DamageRect>) {
     let moved = Relation::Moved(dx, dy);
     let (dx, dy) = (dx as i32, dy as i32);
-    let flat = |o: usize, n: usize| {
-        old[o].code(previous) == spec::draw_op::RECT
-            && new[n].code(current) == spec::draw_op::RECT
-            && previous[old[o].start as usize + 3] == current[new[n].start as usize + 3]
-    };
+    let flat = |o: usize, n: usize| same_flat(previous, &old[o], current, &new[n]);
     covers.clear();
     // Rectangles whose pixels may differ from the moved ones, in painter
     // order of the pair that paints them.
@@ -1605,7 +1848,7 @@ fn safe_rect(
                 }
                 let before = old[o].bounds().offset(dx, dy);
                 let new_bounds = new[n].bounds();
-                let both = new_bounds.intersect(before);
+                let both = new_bounds.intersect(before).intersect(changed);
                 if opaque_cover(current, &new[n]) && !both.is_empty() {
                     covers.push((index, both));
                 }
@@ -1634,16 +1877,37 @@ fn safe_rect(
     covers.sort_by_key(|(_, cover)| core::cmp::Reverse(cover.area()));
     covers.truncate(MAX_COVERS);
     let mut safe: Vec<DamageRect> = Vec::with_capacity(covers.len());
+    let mut patches: Vec<DamageRect> = Vec::new();
     for &(index, mut cover) in covers.iter() {
+        // The larger ones are done: a panel inside one of them adds nothing.
+        if safe.iter().any(|safe| safe.intersect(cover) == cover) {
+            continue;
+        }
         let later = obstacles.partition_point(|&(at, _)| at <= index);
+        // One control paints many operations (corners, edges, shadow, label):
+        // group them before deciding how to keep clear of it.
+        let mut groups = [DamageRect::empty(); MAX_GROUPS];
+        let mut count = 0usize;
         for &(_, obstacle) in &obstacles[later..] {
-            if cover.is_empty() {
-                break;
+            let hit = cover.intersect(obstacle);
+            if !hit.is_empty() {
+                group(&mut groups, &mut count, hit);
             }
-            cover = cut(cover, obstacle);
+        }
+        let mut groups = &mut groups[..count];
+        while let Some(at) = groups.iter().position(|group| {
+            let hit = group.intersect(cover);
+            let lost = cover.area() - cut(cover, hit).area();
+            hit.is_empty() || lost <= hit.area() * 2
+        }) {
+            cover = cut(cover, groups[at].intersect(cover));
+            let last = groups.len() - 1;
+            groups.swap(at, last);
+            groups = &mut groups[..last];
         }
         if !cover.is_empty() {
             safe.push(cover);
+            patches.extend(groups.iter().map(|group| group.intersect(cover)));
         }
     }
     // Safety holds per pixel, so rectangles that share a full edge merge.
@@ -1662,7 +1926,11 @@ fn safe_rect(
             best = merged;
         }
     }
-    best
+    patches.retain_mut(|patch| {
+        *patch = patch.intersect(best);
+        !patch.is_empty()
+    });
+    (best, patches)
 }
 
 fn motion_damage<const MAX_REGIONS: usize>(
@@ -1673,8 +1941,8 @@ fn motion_damage<const MAX_REGIONS: usize>(
     screen: DamageRect,
     scratch: &mut MotionScratch,
 ) -> DamagePlan<MAX_REGIONS> {
-    let MotionScratch { pairs, covers, obstacles } = scratch;
-    align_into(previous, old, current, new, pairs);
+    let MotionScratch { pairs, align, covers, obstacles } = scratch;
+    align_into(previous, old, current, new, pairs, align);
     let mut damage = DamagePlan::empty(screen);
     let mut offsets: Vec<((i16, i16), u64)> = Vec::new();
     for pair in pairs.iter() {
@@ -1689,12 +1957,23 @@ fn motion_damage<const MAX_REGIONS: usize>(
             }
             continue;
         }
-        if let Some(o) = pair.old().filter(|&o| painted(previous, &old[o])) {
-            damage.add(old[o].bounds(), screen);
+        let kept = match (pair.old(), pair.new_op()) {
+            (Some(o), Some(n)) if same_flat(previous, &old[o], current, &new[n]) => {
+                old[o].bounds().intersect(new[n].bounds())
+            }
+            _ => DamageRect::empty(),
+        };
+        let mut changed = |bounds: DamageRect| {
+            for piece in bounds.subtract(kept) {
+                damage.add(piece, screen);
+            }
+        };
+        if let Some(o) = pair.old() {
+            changed(old[o].bounds());
         }
-        if let Some(n) = pair.new_op().filter(|&n| painted(current, &new[n])) {
+        if let Some(n) = pair.new_op() {
             let new_b = new[n].bounds();
-            damage.add(new_b, screen);
+            changed(new_b);
             if let Relation::Moved(dx, dy) = pair.relation {
                 let area = new_b.area();
                 match offsets.iter_mut().find(|(d, _)| *d == (dx, dy)) {
@@ -1712,21 +1991,30 @@ fn motion_damage<const MAX_REGIONS: usize>(
             .iter()
             .fold(DamageRect::empty(), |bounds, &region| bounds.union(region.intersect(safe)))
     };
-    let motion = offsets
-        .iter()
-        .take(3)
-        .filter(|&&(_, area)| area >= MIN_MOTION_AREA)
-        .map(|&(d, _)| (d, useful(safe_rect(previous, current, old, new, pairs, d, covers, obstacles).intersect(screen))))
-        .max_by_key(|(_, rect)| rect.area())
-        .filter(|(_, rect)| rect.area() >= MIN_MOTION_AREA);
-    let Some(((dx, dy), destination)) = motion else {
+    let mut motion: Option<((i16, i16), DamageRect, Vec<DamageRect>, u64)> = None;
+    for &(d, area) in offsets.iter().take(3) {
+        if area < MIN_MOTION_AREA {
+            continue;
+        }
+        let (safe, patches) = safe_rect(previous, current, old, new, pairs, d, damage.bounds(), covers, obstacles);
+        let destination = useful(safe.intersect(screen));
+        let repainted: u64 = patches.iter().map(|patch| patch.intersect(destination).area()).sum();
+        let saved = destination.area().saturating_sub(repainted);
+        if saved >= MIN_MOTION_AREA && motion.as_ref().is_none_or(|(_, _, _, most)| saved > *most) {
+            motion = Some((d, destination, patches, saved));
+        }
+    }
+    let Some(((dx, dy), destination, patches, _)) = motion else {
         return damage;
     };
     let mut remaining = DamagePlan::empty(screen);
     for &region in damage.regions() {
         for piece in region.subtract(destination) {
-            remaining.add(piece, screen);
+            remaining.add_apart(piece);
         }
+    }
+    for patch in patches {
+        remaining.add_apart(patch.intersect(destination));
     }
     remaining.motion = Some(DamageMotion { destination, dx: dx as i32, dy: dy as i32 });
     remaining

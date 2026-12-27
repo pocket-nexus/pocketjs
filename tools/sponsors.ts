@@ -12,8 +12,9 @@
 // with the scope this query needs.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DATA = `${ROOT}site/sponsors.json`;
 const AVATARS = `${ROOT}site/assets/sponsors/`;
 const AVATAR_PX = 144; // rendered at 48-56 css px, so 2x-3x on the page

@@ -15,6 +15,7 @@ use core::cell::Cell;
 use core::ops::{Deref, DerefMut, Range};
 
 use crate::spec;
+use crate::system_font::{is_unseen, is_wide, FontPack, Found, SystemFonts};
 
 /// The coverage cells of an atlas: the package's own bytes, read in place
 /// while the storage they came from lives, or a copy. A write (a streaming
@@ -163,6 +164,8 @@ pub struct Atlas {
     pub raster_density: u8,
     pub slot: u8,
     pub flags: u8,
+    /// Logical px of the em the atlas was baked at.
+    pub em_px: u8,
     pub glyph_count: u16,
     pub(crate) cmap: Vec<CmapEntry>,
     pub(crate) stream: Option<crate::font_stream::Stream>,
@@ -172,6 +175,43 @@ pub struct Atlas {
 }
 
 impl Atlas {
+    /// An atlas without a cmap, for the glyphs `system_font` decodes. Glyph 0
+    /// is a blank cell.
+    pub(crate) fn empty(
+        slot: u8,
+        flags: u8,
+        cell_w: u32,
+        cell_h: u32,
+        baseline: u32,
+        raster_density: u8,
+        em_px: u8,
+    ) -> Atlas {
+        let mut atlas = Atlas {
+            cell_w,
+            cell_h,
+            texture_cell_w: cell_w,
+            baseline,
+            line_height: cell_h,
+            raster_density,
+            slot,
+            flags,
+            em_px,
+            glyph_count: 0,
+            cmap: Vec::new(),
+            stream: None,
+            bitmap: Coverage::default(),
+        };
+        atlas.clear();
+        atlas
+    }
+
+    /// Drop every glyph but the blank one.
+    pub(crate) fn clear(&mut self) {
+        let cell = self.coverage_height() as usize * self.bytes_per_row();
+        self.bitmap = alloc::vec![0u8; cell].into();
+        self.glyph_count = 1;
+    }
+
     /// Parse a font-atlas blob (copies the bytes it keeps). `None` on bad
     /// magic/version/slot or truncation.
     pub fn parse(bytes: &[u8]) -> Option<Atlas> {
@@ -225,6 +265,12 @@ impl Atlas {
         if slot as usize >= spec::MAX_FONT_SLOTS || glyph_count == 0 || cell_w == 0 || cell_h == 0 {
             return None;
         }
+        let em_px = match *bytes.get(15)? {
+            px if px > 0 && version == fa::VERSION => px,
+            // An atlas from before the field: its baseline is at the face's
+            // ascender, 0.97 em in Inter.
+            _ => ((baseline * 100 + 48) / 97).clamp(1, 255) as u8,
+        };
         let cmap_off = fa::HEADER_SIZE;
         let bitmap_off = (glyph_count as usize)
             .checked_mul(fa::CMAP_ENTRY_SIZE)?
@@ -261,6 +307,7 @@ impl Atlas {
                 raster_density,
                 slot,
                 flags,
+                em_px,
                 glyph_count,
                 cmap,
                 stream: None,
@@ -341,6 +388,8 @@ impl Atlas {
 /// origin.
 #[derive(Clone, Copy, Debug)]
 pub struct GlyphPos {
+    /// The slot whose atlas holds the glyph: the run's, or a system face's.
+    pub slot: u8,
     pub gid: u16,
     pub codepoint: u32,
     pub x: f32,
@@ -377,6 +426,8 @@ pub struct Fonts {
     native: Option<MeasureFn>,
     /// Native line wrapper (OP wrapText); absent = greedy over `measure_run`.
     wrap_native: Option<WrapFn>,
+    /// The device's glyphs for what an atlas lacks.
+    system: Option<SystemFonts>,
 }
 
 impl Default for Fonts {
@@ -390,6 +441,9 @@ impl Fonts {
         for (destination, source) in self.slots.iter_mut().zip(staged.slots.iter_mut()) {
             if source.is_some() {
                 *destination = source.take();
+                if let (Some(system), Some(atlas)) = (&mut self.system, destination.as_ref()) {
+                    system.bind(atlas);
+                }
             }
         }
     }
@@ -400,7 +454,48 @@ impl Fonts {
             misses: Cell::new(0),
             native: None,
             wrap_native: None,
+            system: None,
         }
+    }
+
+    /// Take every character an atlas lacks from `pack`, or stop doing so.
+    pub fn set_system(&mut self, pack: Option<FontPack>) {
+        self.system = pack.map(|pack| {
+            let mut system = SystemFonts::new(pack);
+            for atlas in self.slots.iter().flatten() {
+                system.bind(atlas);
+            }
+            system
+        });
+    }
+
+    pub(crate) fn has_system(&self) -> bool {
+        self.system.is_some()
+    }
+
+    /// Moves when a placement made before may be wrong.
+    pub(crate) fn system_epoch(&self) -> u64 {
+        self.system.as_ref().map_or(0, SystemFonts::epoch)
+    }
+
+    /// Counts the characters met whose glyphs are on their way.
+    pub(crate) fn pending(&self) -> u32 {
+        self.system.as_ref().map_or(0, SystemFonts::pending)
+    }
+
+    /// Whether a glyph can be on its way: the host reads a larger font pack.
+    pub(crate) fn can_wait(&self) -> bool {
+        let system = self.system.as_ref();
+        system.is_some_and(SystemFonts::has_extension)
+    }
+
+    pub(crate) fn system_revision(&self, slot: u8) -> u64 {
+        let system = self.system.as_ref();
+        system.and_then(|system| system.revision(slot)).unwrap_or(0)
+    }
+
+    pub(crate) fn system_mut(&mut self) -> Option<&mut SystemFonts> {
+        self.system.as_mut()
     }
 
     /// Install (or clear) the native measurer. Callers relayout afterwards —
@@ -416,6 +511,19 @@ impl Fonts {
 
     /// True when a native measurer is installed.
     #[inline]
+    /// At least the height a row of `slot` paints in: its line, or the cell of
+    /// its glyphs where that is taller.
+    pub(crate) fn row_extent(&self, slot: u8, line_height: f32) -> f32 {
+        // A host's own text has the metrics of a face that is not here.
+        let face = self.atlas(slot).filter(|_| self.native.is_none());
+        let cell = face.map_or(64, |atlas| atlas.line_height.max(atlas.cell_h));
+        if line_height.is_nan() {
+            cell as f32
+        } else {
+            line_height.max(cell as f32)
+        }
+    }
+
     pub fn native_active(&self) -> bool {
         self.native.is_some()
     }
@@ -434,6 +542,9 @@ impl Fonts {
         match parsed {
             Some(a) => {
                 let slot = a.slot as usize;
+                if let Some(system) = &mut self.system {
+                    system.bind(&a);
+                }
                 self.slots[slot] = Some(a);
                 true
             }
@@ -443,27 +554,116 @@ impl Fonts {
 
     #[inline]
     pub fn atlas(&self, slot: u8) -> Option<&Atlas> {
-        self.slots.get(slot as usize)?.as_ref()
+        match self.slots.get(slot as usize) {
+            Some(atlas) => atlas.as_ref(),
+            None => self.system.as_ref()?.atlas(slot),
+        }
     }
 
     pub(crate) fn atlas_mut(&mut self, slot: u8) -> Option<&mut Atlas> {
         self.slots.get_mut(slot as usize)?.as_mut()
     }
 
-    /// (gid, advance, xoff) for a codepoint; a miss resolves to gid 0 (tofu,
-    /// cell width advance) and bumps the miss counter.
-    fn glyph(&self, atlas: &Atlas, cp: u32) -> (u16, f32, f32) {
-        match atlas.lookup_entry(cp) {
-            Some(e) => (e.gid, e.advance as f32, e.xoff as f32),
+    /// The system font for the characters `atlas` lacks. A streamed atlas
+    /// brings its own.
+    fn fallback(&self, atlas: &Atlas) -> Option<&SystemFonts> {
+        self.system.as_ref().filter(|_| atlas.stream.is_none())
+    }
+
+    /// True when a character comes from the system font even though `atlas`
+    /// has it: ideographs, kana and hangul in the framework's own slots, so
+    /// that a word a package baked and one that arrives at run time are in
+    /// one face. An application's own slots name their face.
+    fn prefers_system(atlas: &Atlas, cp: u32) -> bool {
+        (atlas.slot as usize) < spec::APP_FONT_SLOT_FIRST && is_wide(cp)
+    }
+
+    /// The advance of the box drawn for a character no font has.
+    fn missing_advance(atlas: &Atlas, cp: u32, system: bool) -> f32 {
+        if system && is_wide(cp) {
+            return atlas.em_px as f32;
+        }
+        atlas
+            .stream
+            .as_ref()
+            .map_or(atlas.cell_w as f32, |s| s.advance as f32)
+    }
+
+    fn miss(&self) {
+        self.misses.set(self.misses.get().wrapping_add(1));
+    }
+
+    /// A joiner, a selector or a control that `atlas` does not draw either.
+    fn is_nothing(atlas: &Atlas, cp: u32) -> bool {
+        is_unseen(cp) && atlas.lookup_entry(cp).is_none()
+    }
+
+    /// A character's advance; one that no font has counts as a miss.
+    fn advance(&self, atlas: &Atlas, cp: u32) -> f32 {
+        if Self::is_nothing(atlas, cp) {
+            return 0.0;
+        }
+        let own = atlas.lookup_entry(cp);
+        let Some(system) = self.fallback(atlas) else {
+            return own.map_or_else(
+                || {
+                    self.miss();
+                    Self::missing_advance(atlas, cp, false)
+                },
+                |entry| entry.advance as f32,
+            );
+        };
+        match own {
+            Some(_) if Self::prefers_system(atlas, cp) => atlas.em_px as f32,
+            Some(entry) => entry.advance as f32,
+            None => system.advance(atlas.slot, cp).unwrap_or_else(|| {
+                self.miss();
+                Self::missing_advance(atlas, cp, true)
+            }),
+        }
+    }
+
+    /// Where a character is drawn from, relative to the pen and the top of
+    /// `atlas`'s cell, and its advance.
+    fn place(&self, atlas: &Atlas, cp: u32) -> (GlyphPos, f32) {
+        let own = atlas.lookup_entry(cp);
+        let system = self.fallback(atlas);
+        let at = |gid: u16, x: f32| GlyphPos {
+            slot: atlas.slot,
+            gid,
+            codepoint: cp,
+            x,
+            y: 0.0,
+        };
+        let prefers = system.is_some() && Self::prefers_system(atlas, cp);
+        if let (Some(system), true) = (system, own.is_none() || prefers) {
+            match system.place(atlas.slot, cp, own.is_none()) {
+                Found::Glyph(glyph) => {
+                    let placed = GlyphPos {
+                        slot: glyph.slot,
+                        gid: glyph.gid,
+                        codepoint: cp,
+                        x: -glyph.pen,
+                        y: atlas.baseline as f32 - glyph.baseline,
+                    };
+                    return (placed, glyph.advance);
+                }
+                Found::Pending { advance } => return (at(0, 0.0), advance),
+                Found::Absent => {}
+            }
+        }
+        match own {
+            // The cell holds the outline shifted right by xoff (negative LSB
+            // accents): place it at pen - xoff so the ink lands at the pen.
+            Some(entry) => {
+                let advance = if prefers { atlas.em_px } else { entry.advance };
+                (at(entry.gid, -(entry.xoff as f32)), advance as f32)
+            }
             None => {
-                self.misses.set(self.misses.get().wrapping_add(1));
+                self.miss();
                 (
-                    0,
-                    atlas
-                        .stream
-                        .as_ref()
-                        .map_or(atlas.cell_w as f32, |s| s.advance as f32),
-                    0.0,
+                    at(0, 0.0),
+                    Self::missing_advance(atlas, cp, system.is_some()),
                 )
             }
         }
@@ -528,8 +728,7 @@ impl Fonts {
                 lines += 1;
                 continue;
             }
-            let (_, adv, _) = self.glyph(atlas, ch as u32);
-            line_w += adv + tracking;
+            line_w += self.advance(atlas, ch as u32) + tracking;
         }
         max_w = max_w.max(line_w);
         (max_w, lines as f32 * lh)
@@ -733,16 +932,15 @@ impl Fonts {
             let mut pen = 0.0f32;
             let y = line_top + (lh - cell_h) * 0.5;
             for ch in line.chars() {
-                let (gid, adv, xoff) = self.glyph(atlas, ch as u32);
-                // The cell holds the outline shifted right by xoff (negative
-                // LSB accents) — place it at pen - xoff so ink lands at pen.
-                out.push(GlyphPos {
-                    gid,
-                    codepoint: ch as u32,
-                    x: pen - xoff,
-                    y,
-                });
-                pen += adv + tracking;
+                if Self::is_nothing(atlas, ch as u32) {
+                    pen += tracking;
+                    continue;
+                }
+                let (mut glyph, advance) = self.place(atlas, ch as u32);
+                glyph.x += pen;
+                glyph.y += y;
+                out.push(glyph);
+                pen += advance + tracking;
             }
             let offset = match align {
                 a if a == spec::TextAlign::Center as u8 => (box_w - pen) * 0.5,

@@ -30,6 +30,8 @@ pub struct WasmHost {
     provider_ops: RefCell<Vec<u16>>,
     provider_result: RefCell<Option<OpResult>>,
     capture: RefCell<Capture>,
+    /// The font pack every core of this host starts with (web_system_font).
+    system_font: RefCell<Option<Rc<Vec<u8>>>>,
 }
 #[derive(Default)]
 struct Capture {
@@ -38,11 +40,19 @@ struct Capture {
     auxiliary: Vec<u8>,
     damage: pocket_render::damage::DamageTracker<{ pocket_render::damage::DEFAULT_DAMAGE_REGIONS }>,
 }
-fn core_context(size: [u32; 2], density: u32, auxiliary: Option<[u32; 2]>) -> OpContext {
+fn core_context(
+    size: [u32; 2],
+    density: u32,
+    auxiliary: Option<[u32; 2]>,
+    system_font: Option<Rc<Vec<u8>>>,
+) -> OpContext {
     let mut ui = Ui::new_with_raster_density(density);
     ui.set_viewport(size[0] as f32, size[1] as f32);
     if let Some([w, h]) = auxiliary {
         ui.create_auxiliary_surface(w as f32, h as f32);
+    }
+    if let Some(pack) = system_font {
+        ui.set_system_font(pack);
     }
     ui.set_physics(Box::new(pocket_physics::Physics::new()));
     let ops = OpContext::from_ui(ui);
@@ -110,7 +120,7 @@ pub extern "C" fn web_create(w: u32, h: u32, density: u32, aw: u32, ah: u32) -> 
         return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(WasmHost {
-        ops: RefCell::new(core_context([w, h], density, aux)),
+        ops: RefCell::new(core_context([w, h], density, aux, None)),
         runtime: RefCell::new(None),
         logical: Cell::new([w, h]),
         physical: Rc::new(Cell::new([w, h])),
@@ -123,6 +133,7 @@ pub extern "C" fn web_create(w: u32, h: u32, density: u32, aw: u32, ah: u32) -> 
         provider_ops: RefCell::new(Vec::new()),
         provider_result: RefCell::new(None),
         capture: RefCell::new(Capture::default()),
+        system_font: RefCell::new(None),
     }))
 }
 /// The JS owner invalidates guest references before releasing this handle.
@@ -164,9 +175,30 @@ pub unsafe extern "C" fn web_reset(h: &WasmHost, density: u32) -> i32 {
             runtime.take();
             h.provider_ops.borrow_mut().clear();
             h.density.set(density);
-            *h.ops.borrow_mut() = core_context(h.logical.get(), density, h.auxiliary.get());
+            *h.ops.borrow_mut() = core_context(
+                h.logical.get(),
+                density,
+                h.auxiliary.get(),
+                h.system_font.borrow().clone(),
+            );
             *h.capture.borrow_mut() = Capture::default();
             h.snapshot.set(Snapshot::default());
+            Ok(())
+        })(),
+    )
+}
+/// Draw what an application's fonts lack from this font pack
+/// (contracts/spec/font-pack.ts), now and in every guest booted after.
+#[no_mangle]
+pub unsafe extern "C" fn web_system_font(h: &WasmHost, pack: *const u8, len: usize) -> i32 {
+    let pack = Rc::new(bytes(pack, len).to_vec());
+    status(
+        h,
+        (|| {
+            if !h.ops.borrow().core_mut()?.ui.set_system_font(pack.clone()) {
+                return Err(RuntimeError::InvalidArgument);
+            }
+            *h.system_font.borrow_mut() = Some(pack);
             Ok(())
         })(),
     )

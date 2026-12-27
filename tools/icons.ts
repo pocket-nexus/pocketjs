@@ -42,9 +42,10 @@
 // anywhere Bun and Chrome exist.
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { HeadlessChrome } from "./headless-chrome.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const BACKING = "#171226"; // the backing the mark is drawn on, matching favicon.svg
 
 type Job = { file: string; size: number; bleed: boolean };

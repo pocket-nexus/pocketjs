@@ -95,15 +95,11 @@ A command is declared once and every surface offers it: a free button by intent 
 
 ## Text
 
-`Text` wraps one style; `RichText` wraps several, breaking at spaces, on either side of a CJK character and never before closing punctuation. The type ramp is five baked slots. A character is drawn in the baked face when the pack's atlas for that slot holds it (`font-coverage.ts`).
+`Text` wraps one style; `RichText` wraps several, breaking at spaces, on either side of a CJK character and never before closing punctuation. The type ramp is five font slots.
 
-Everything else is drawn from two **run-time faces** (slots 21 and 22) that an application turns on with `installRuntimeText({ density, transport })`. The transport is the host product's way to a glyph service: it takes `{ px, bold, slot, density, text, ascii: false }` and returns a FONT ATLAS of those characters, which PocketUI loads with `loadFontAtlas`.
+**On a device with a [system font](SYSTEM-FONT.md) a text is set whole in the face of its role, in any script.** A device without one draws what the build baked into the pack: what the application's literals and the device's button marks name (`font-coverage.ts`). There, curly quotes, dashes and ellipses are folded to ASCII, and another character the pack lacks is a question mark.
 
-- A paragraph is set **by run**: ASCII in the baked face of its role, a CJK character or a word with a letter outside ASCII in the run-time face, on one line.
-- **A run-time face only grows.** A text names its characters; those the face lacks are requested, a few hundred per request. A reply holds the new glyphs, and what arrived by a frame loads as one atlas. Scrolling back over text costs no request. Past `capacity` (4096 glyphs) the glyphs no mounted text named for longest are dropped.
-- Widths come from the face's table. A character on its way is an empty advance of the face's size, the width a CJK glyph arrives with, so a line does not move when it arrives.
-
-A glyph is a codepoint and text runs left to right: no shaping, no joining, no right-to-left. `core/glyphfont.ts` and `core/runtimefaces.ts` run without a host; `ui/runtimetext.ts` binds them to it.
+A paragraph is one text node, broken into lines here and drawn whole by the core. A glyph is a codepoint and text runs left to right: no shaping, no joining, no right-to-left.
 
 `Markdown` maps a parsed document (`core/markdown.ts`) to elements. A block that only grew keeps its element, so a streamed answer lays out its last block.
 
@@ -167,7 +163,7 @@ On the PSP (the v0.17.0 `psp-runtime` in PPSSPPHeadless, frame intervals read fr
 
 | Path | Contents |
 | --- | --- |
-| `framework/src/pocketui/core/` | No host imports: line breaking, the feed model, focus picking, Environment and idioms, commands, the editor model, Markdown, run-time faces, the theme contract |
+| `framework/src/pocketui/core/` | No host imports: line breaking, the feed model, focus picking, Environment and idioms, commands, the editor model, Markdown, the theme contract |
 | `framework/src/pocketui/themes/` | `pocket` `classic` `luna` `aqua`, `THEMES`, `themeById` |
 | `framework/src/pocketui/ui/` | The engine (elements, instances, layout, hit testing), input, text views, scroll, feed, panes, editor, presentations, transfer, commands, the kit, mounting |
 | `tests/pocketui/` | Unit tests of `core`, the themes and joined groups |

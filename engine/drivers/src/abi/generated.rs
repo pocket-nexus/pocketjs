@@ -35,6 +35,8 @@ pub type PocketRendererId = u32;
 pub struct PocketRuntime { _private: [u8; 0] }
 #[repr(C)]
 pub struct PocketTickSchedule { _private: [u8; 0] }
+#[repr(C)]
+pub struct PocketFontPack { _private: [u8; 0] }
 pub const POCKET_INPUT_CLASS_BUTTONS: u32 = 1;
 pub const POCKET_INPUT_CLASS_AXIS_ABSOLUTE: u32 = 2;
 pub const POCKET_INPUT_CLASS_AXIS_RELATIVE: u32 = 4;
@@ -122,6 +124,7 @@ pub const POCKET_DISPLAY_PIPELINED_ACQUIRE: u32 = 64;
 pub const POCKET_DISPLAY_QUEUED_FLUSH: u32 = 128;
 pub const POCKET_DISPLAY_RETAINED_MOVE: u32 = 256;
 pub const POCKET_DISPLAY_FILTERED_SCALING: u32 = 512;
+pub const POCKET_DISPLAY_SHOWN_COPY: u32 = 1024;
 pub const POCKET_STATUS_OK: i32 = 0;
 pub const POCKET_STATUS_UNSUPPORTED: i32 = -1;
 pub const POCKET_STATUS_INVALID: i32 = -2;
@@ -191,7 +194,7 @@ pub type PocketDisplayWaitFn = unsafe extern "C" fn(context: *mut c_void, token:
 
 pub type PocketDisplayVsyncFn = unsafe extern "C" fn(context: *mut c_void) -> u32;
 
-/// RETAINED_MOVE displays only. Called after frame_identity and before the frame's first acquire: every retained pixel of destination takes the value of the pixel at (-dx, -dy) from it. The display completes the move before any later flush writes. UNSUPPORTED declines this move: the pixels stay and the runtime repaints destination. Any other error leaves destination undefined; the runtime repaints the whole target next frame.
+/// RETAINED_MOVE displays only. Called after frame_identity and before the frame's first acquire: every retained pixel of destination takes the value of the pixel at (-dx, -dy) from it. The display completes the move before any later flush writes the pixels it covers. A SHOWN_COPY display takes the pixel from the frame it presented last, not from the buffer frame_identity named, and may get several calls for one frame, with dx = dy = 0 for pixels that frame already holds. UNSUPPORTED declines this move: the pixels stay and the runtime repaints destination. Any other error leaves destination undefined; the runtime repaints the whole target next frame.
 pub type PocketDisplayMoveFn = unsafe extern "C" fn(context: *mut c_void, destination: *const PocketRect, dx: i32, dy: i32) -> i32;
 
 /// Optional. Called once per frame after frame_identity and the frame's move, before its first acquire: up to capacity physical rectangles the display needs repainted besides the frame's own damage, such as a host overlay whose face changed or whose pixels a move carried along. The runtime repaints them this frame.
@@ -241,6 +244,12 @@ pub type PocketOpProviderDispatchFn = unsafe extern "C" fn(context: *mut c_void,
 
 /// Synchronous visitor. Operation, clip and words borrow until callback return; do not retain them or mutate the DrawList. Return POCKET_STATUS_OK to continue or an error to stop.
 pub type PocketDrawOpVisitFn = unsafe extern "C" fn(context: *mut c_void, operation: *const PocketDrawOp) -> i32;
+
+/// A text needs a character the system font lacks. Runs on the runtime's thread, inside a present; request is borrowed until return. It hands the request to a task that reads the larger pack, and may not call the runtime. Each character is asked for once until it is answered.
+pub type PocketFontRequestFn = unsafe extern "C" fn(context: *mut c_void, request: *const PocketFontRequest) -> ();
+
+/// Fill bytes from a font pack in storage at offset; anything but POCKET_STATUS_OK is a failed read.
+pub type PocketFontReadFn = unsafe extern "C" fn(context: *mut c_void, offset: u32, bytes: *mut u8, length: usize) -> i32;
 
 pub type PocketGuestInitializeFn = unsafe extern "C" fn(context: *mut c_void, runtime: *mut PocketRuntime, environment: *const PocketGuestEnvironment) -> i32;
 
@@ -407,6 +416,7 @@ abi_record! {
 }
 
 abi_record! {
+    /// frame: calls with the same nonzero value and the same list pointer and length pass the same words and the same resource contents, so a renderer may keep what it derived from them. Zero, or a struct_size that ends before it, states nothing about other calls.
     pub struct PocketFrameInput {
         pub struct_size: usize,
         pub list: *const PocketDrawList,
@@ -414,6 +424,7 @@ abi_record! {
         pub damage: *const PocketRect,
         pub damage_count: usize,
         pub target: *const PocketTarget,
+        pub frame: u64,
     }
 }
 
@@ -824,6 +835,16 @@ abi_record! {
 }
 
 abi_record! {
+    /// A character the system font lacks, and the strike it is wanted from: raster px of the em, and 1 for bold.
+    pub struct PocketFontRequest {
+        pub struct_size: usize,
+        pub codepoint: u32,
+        pub px: u32,
+        pub bold: u32,
+    }
+}
+
+abi_record! {
     /// The booted package's rate, the host cadence it is presented at, and the core ticks each pocket_runtime_tick advances (tick_hz / cadence_hz).
     pub struct PocketRuntimeTiming {
         pub struct_size: usize,
@@ -902,6 +923,17 @@ pub fn pocket_tick_schedule_poll(schedule: *mut PocketTickSchedule, now: u64, ou
     pub fn pocket_runtime_set_guest(runtime: *mut PocketRuntime, guest: *const PocketGuestV1, context: *mut c_void) -> i32;
     /// Decoded bytes of package textures the runtime keeps past a frame; zero, the default, keeps every texture. Beyond it, when a frame is drawn, textures the previous frame did not draw are released, least recently drawn first, and decoded from the package again by the next frame that draws them. Textures a deferred submission still reads stay.
 pub fn pocket_runtime_set_texture_budget(runtime: *mut PocketRuntime, bytes: usize) -> i32;
+    /// Draw every character an application's own fonts lack from this font pack (contracts/spec/font-pack.ts). The bytes are read in place, from mapped flash or memory, and stay valid until destroy. INVALID for bytes that are not a whole pack.
+pub fn pocket_runtime_set_system_font(runtime: *mut PocketRuntime, pack: *const u8, length: usize) -> i32;
+    /// After set_system_font: the program reads a larger pack for the characters the system font lacks. A text with such a character keeps its room and is drawn whole once pocket_runtime_answer_font_request has answered for each of them. A null callback, the default, means there is no larger pack: the character is a box from the first frame.
+pub fn pocket_runtime_set_font_request(runtime: *mut PocketRuntime, callback: Option<PocketFontRequestFn>, context: *mut c_void) -> i32;
+    /// Answer a request with the record pocket_font_pack_read gave for it, copied by the call, or with a null record for a character the larger pack lacks too. An answer nothing waits for is ignored.
+pub fn pocket_runtime_answer_font_request(runtime: *mut PocketRuntime, request: *const PocketFontRequest, record: *const u8, length: usize) -> i32;
+    /// Open a font pack in slow storage for a task that answers font requests. The strikes are read now, each record by pocket_font_pack_read. Null when the storage does not start with a pack. The handle belongs to one task and holds no runtime state; context outlives it.
+pub fn pocket_font_pack_open(read: Option<PocketFontReadFn>, context: *mut c_void) -> *mut PocketFontPack;
+    /// Read a character's record into out and its length into length, which is zero when the pack has no such glyph. POCKET_STATUS_FAILED when the storage could not be read, INVALID when the record is longer than capacity.
+pub fn pocket_font_pack_read(pack: *mut PocketFontPack, request: *const PocketFontRequest, out: *mut u8, capacity: usize, length: *mut usize) -> i32;
+    pub fn pocket_font_pack_close(pack: *mut PocketFontPack) -> ();
     pub fn pocket_runtime_add_renderer(runtime: *mut PocketRuntime, renderer: *const PocketRendererV1, context: *mut c_void) -> PocketRendererId;
     pub fn pocket_runtime_add_display(runtime: *mut PocketRuntime, display: *const PocketDisplayOutputV1, context: *mut c_void, renderer: PocketRendererId) -> i32;
     pub fn pocket_runtime_add_input_source(runtime: *mut PocketRuntime, source: *const PocketInputSourceV1, context: *mut c_void) -> i32;

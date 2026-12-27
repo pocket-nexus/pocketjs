@@ -19,6 +19,14 @@ Native resolver callbacks must pin their allocation until the release callback.
 Geometry has a per-submission limit of 32,768 vertices and 2,048 commands; overflow
 fails the submission. Geometry allocations are separate for simultaneous screens.
 
+**A page of the system font gains cells in place.** A face of the system font
+(slot 64 and up) grows by the glyphs a frame shows for the first time. Its
+pages are 512x512 LA8 textures, 512 KiB each, with a fixed place for every
+cell; a frame with new glyphs writes their cells and flushes the bands of tiles
+they are in. A queued frame samples none of those cells, so the page needs no
+second version. A face that started over (`docs/SYSTEM-FONT.md`) gets new
+textures.
+
 The renderer declares `POCKET_SYNC_IMMEDIATE`: render records into an open
 citro3d frame that the renderer wait ends, so each frame completes inside the
 present call. A renderer wait closes the frame and calls blocking
@@ -45,7 +53,8 @@ bun tools/pocket.ts build --target 3ds --generic --out .pocket-build/3ds-runtime
 The driver test links the real no_std runtime archive for DrawList validation and
 glyph expansion, with instrumented citro3d/libctru calls. It covers two screens,
 version changes before retirement, pinned-capacity failures, native leases,
-short ABI prefixes, foreign target identities, stereo copies and pending teardown.
+short ABI prefixes, foreign target identities, stereo copies, pending teardown and
+the texels and flushed ranges of a growing face.
 The native build uses the digest-pinned devkitARM image and pinned QuickJS source.
 Host tests and native linking do not establish GPU rendering or performance; final
 device validation supplies those results.

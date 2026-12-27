@@ -94,6 +94,7 @@ export function createWasmUiSync(wasm, options = {}) {
   if (!ex.web_create) throw new Error("Rebuild pocketjs.wasm: bun tools/wasm.ts");
   handle=ex.web_create(width,height,density,...(auxiliary ?? [0,0]));
   if (!handle) throw new Error("Invalid Wasm viewport or memory budget");
+  if (options.systemFont) withBytes(bytesOf(options.systemFont),(p,n)=>check(ex.web_system_font(handle,p,n)));
   const a=Array.from({length:19},(_,i)=>ex.web_abi(i));
   const transport={ supportsOp(id){assertLive();return !!ex.web_supports(handle,id);}, dispatch(id,args) {
     assertLive();
@@ -202,22 +203,16 @@ export function contactFacts(touches, surfaces) {
 }
 
 /**
- * Upload every `ui:img.*` pak entry through ops.uploadTexture and return a
+ * Upload every `ui:img.*` pak entry through ops.uploadImgEntry and return a
  * Map of image name (the JSX `src` key) -> texture handle. Blob layout is the
- * framework/compiler/pak.ts IMG entry: 8-byte header {u16 w, u16 h, u8 format, 3B pad} +
- * raw pixels. `getEntry(key)` / `listEntries(prefix)` come from the runtime's
+ * framework/compiler/pak.ts IMG entry. `getEntry(key)` / `listEntries(prefix)` come from the runtime's
  * pak reader (or any equivalent).
  */
 export function uploadPackImages(ops, listEntries, getEntry) {
   const IMG_PREFIX = "ui:img.";
   const handles = new Map();
   for (const key of listEntries(IMG_PREFIX)) {
-    const blob = getEntry(key);
-    const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
-    const w = dv.getUint16(0, true);
-    const h = dv.getUint16(2, true);
-    const format = blob[4];
-    const handle = ops.uploadTexture(blob.subarray(8), w, h, format);
+    const handle = ops.uploadImgEntry(getEntry(key));
     if (handle >= 0) handles.set(key.slice(IMG_PREFIX.length), handle);
   }
   return handles;

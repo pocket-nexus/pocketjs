@@ -448,10 +448,13 @@ fn config() -> TargetConfig<()> {
         clear: ClearMode::OpaqueBlack,
     }
 }
+const SYSTEM_FONT: u8 = spec::SYSTEM_FONT_SLOT as u8;
 struct Resources {
     pixels: Vec<u8>,
     font: Vec<u8>,
     revision: u64,
+    system_starts: u64,
+    system_glyphs: u16,
     queried: core::cell::Cell<u32>,
 }
 impl Resources {
@@ -460,6 +463,8 @@ impl Resources {
             pixels: vec![255; 16],
             font: vec![127; 50 * 64 * 64],
             revision: 1,
+            system_starts: 1,
+            system_glyphs: 3,
             queried: core::cell::Cell::new(0),
         }
     }
@@ -479,16 +484,24 @@ impl RenderResources for Resources {
         Some(self.revision)
     }
     fn font_atlas(&self, slot: u8) -> Option<FontView<'_>> {
-        (slot == 0).then_some(FontView {
+        let glyph_count = match slot {
+            0 => 50,
+            SYSTEM_FONT => self.system_glyphs,
+            _ => return None,
+        };
+        Some(FontView {
             bitmap: &self.font,
             cell_w: 64,
             cell_h: 64,
             raster_density: 1,
-            glyph_count: 50,
+            glyph_count,
         })
     }
-    fn font_revision(&self, _: u8) -> Option<u64> {
-        Some(self.revision)
+    fn font_revision(&self, slot: u8) -> Option<u64> {
+        Some(match slot {
+            SYSTEM_FONT => self.system_starts << 32 | self.system_glyphs as u64,
+            _ => self.revision,
+        })
     }
 }
 fn image_list() -> DrawList {
@@ -796,4 +809,106 @@ fn an_external_texture_draws_in_place_of_the_core_texture() {
         "unbound, the core's texture draws again"
     );
     assert_eq!(mock::with(|gl| gl.uploads.len()), white + 1);
+}
+#[test]
+fn a_system_font_page_gains_only_its_new_glyphs() {
+    let mut renderer = fresh();
+    let handle = renderer.register_target(config()).unwrap();
+    let mut resources = Resources::new();
+    let glyph = |gid: u32| {
+        let mut list = DrawList::new();
+        list.words = vec![
+            spec::draw_op::GLYPH_RUN,
+            1 << 16 | SYSTEM_FONT as u32,
+            u32::MAX,
+            pack_xy(0, 0),
+            gid,
+        ];
+        list
+    };
+    let uploads = || {
+        mock::calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::TexImage2D { .. } | Call::TexSubImage2D(_)))
+            .collect::<Vec<_>>()
+    };
+    let whole = |height| Call::TexImage2D {
+        width: 512,
+        height,
+        format: GL_LUMINANCE_ALPHA,
+    };
+    mock::with(|gl| gl.calls.clear());
+
+    // Seven cells of 66 texels are a row; the first of the page is opaque.
+    let first = submit(&mut renderer, handle, &glyph(2), &resources).unwrap();
+    assert_eq!(uploads(), [whole(128)]);
+    let page = renderer.commands[0].texture;
+    let uv = renderer.vertices[0].uv;
+
+    // The first submission still holds the page when it gains two glyphs.
+    resources.system_glyphs = 5;
+    let second = submit(&mut renderer, handle, &glyph(4), &resources).unwrap();
+    assert_eq!(
+        uploads()[1..],
+        [Call::TexSubImage2D([4 * 66, 0, 2 * 66, 66])]
+    );
+    assert_eq!(renderer.commands[0].texture, page);
+    let cells = mock::with(|gl| gl.uploads.last().unwrap().clone());
+    assert_eq!(cells[..2], [255, 0], "the border");
+    assert_eq!(cells[(66 * 2 + 1) * 2..][..2], [255, 127], "the glyph");
+    let third = submit(&mut renderer, handle, &glyph(2), &resources).unwrap();
+    assert_eq!(uploads().len(), 2, "no new glyph, no write");
+    assert_eq!(renderer.vertices[0].uv, uv);
+    assert_eq!(renderer.cache_usage().glyph_pages, 1);
+
+    // A second row of cells doubles the page, and a face that starts over
+    // has other glyphs at the same places.
+    resources.system_glyphs = 8;
+    let fourth = submit(&mut renderer, handle, &glyph(7), &resources).unwrap();
+    assert_eq!(uploads()[2..], [whole(256)]);
+    resources.system_starts += 1;
+    let fifth = submit(&mut renderer, handle, &glyph(7), &resources).unwrap();
+    assert_eq!(uploads()[3..], [whole(256)]);
+
+    // Glyphs the texture could not take are written by the next frame.
+    resources.system_glyphs = 9;
+    mock::with(|gl| gl.fail_upload = true);
+    assert_eq!(
+        submit(&mut renderer, handle, &glyph(8), &resources),
+        Err(RenderError::Failed)
+    );
+    mock::with(|gl| gl.fail_upload = false);
+    let sixth = submit(&mut renderer, handle, &glyph(8), &resources).unwrap();
+    let cell = Call::TexSubImage2D([2 * 66, 66, 66, 66]);
+    assert_eq!(uploads()[4..], [cell.clone(), cell]);
+    for submission in [sixth, fifth, fourth, third, second, first] {
+        renderer.wait(&submission).unwrap();
+        renderer.retire(submission);
+    }
+    assert_eq!(renderer.cache_usage().glyph_pages, 1);
+}
+#[test]
+fn a_fill_beside_system_font_text_samples_the_page() {
+    let mut renderer = fresh();
+    let handle = renderer.register_target(config()).unwrap();
+    let mut list = DrawList::new();
+    list.words = vec![
+        spec::draw_op::GLYPH_RUN,
+        1 << 16 | SYSTEM_FONT as u32,
+        u32::MAX,
+        pack_xy(0, 0),
+        0,
+        spec::draw_op::RECT,
+        pack_xy(0, 0),
+        pack_wh(10, 10),
+        u32::MAX,
+    ];
+    let submission = submit(&mut renderer, handle, &list, &Resources::new()).unwrap();
+    assert_eq!(renderer.commands.len(), 1, "one texture serves both");
+    assert_eq!(
+        renderer.vertices[6].uv,
+        [33.0 / 512.0, 33.0 / 128.0],
+        "the opaque cell's centre"
+    );
+    renderer.retire(submission);
 }

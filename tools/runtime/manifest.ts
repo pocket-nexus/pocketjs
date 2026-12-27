@@ -3,13 +3,14 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { RUNTIME_MANIFEST, sha256Hex, type RuntimeManifest } from "../repack/shared/runtime.ts";
 import { POCKET_BINDING_GENERATION } from "../../contracts/spec/binding-generation.ts";
 import { POCKET_PROFILE_FILE, type PocketProfile } from "../../contracts/spec/profile.ts";
 import { hashPocketProfile } from "../../framework/src/profile.ts";
 import { releasedProfileDocument } from "../profile-export.ts";
 
-const repository = resolvePath(new URL("../..", import.meta.url).pathname);
+const repository = resolvePath(fileURLToPath(new URL("../..", import.meta.url)));
 
 /** HEAD of this checkout, "-dirty" when tracked files differ from it. */
 export function pocketjsCommit(): string {

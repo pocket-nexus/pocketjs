@@ -3,6 +3,7 @@
 //! panic handler and `pocket_host_*` implementations a link unit needs.
 #![cfg_attr(not(feature = "std"), no_std)]
 extern crate alloc;
+mod font;
 mod glyph;
 mod hooks;
 #[cfg(feature = "physics")]

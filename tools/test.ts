@@ -14,6 +14,7 @@
 // `--conditions=browser` (stages that eval wasm-host bundles); `env` is
 // added to every process of the stage. On failure the exact repro command
 // is printed before exiting 1.
+import { fileURLToPath } from "node:url";
 
 interface Stage {
   readonly name: string;
@@ -55,6 +56,7 @@ const SUITE: readonly Stage[] = [
       "tests/source-app.test.ts",
       "tests/driver-contracts.test.ts",
       "tests/generated-contracts.test.ts",
+      "tests/checkout-paths.test.ts",
       "tests/driver-kit-c.test.ts",
       "tests/driver-kit.test.ts",
       "tests/guest-web-bindings.test.ts",
@@ -127,8 +129,10 @@ const SUITE: readonly Stage[] = [
       "tests/class-diagnostics.test.ts",
       "tests/vue-sfc.test.ts",
       "tests/font-bake.test.ts",
+      "tests/font-pack.test.ts",
       "tests/build-font-flags.test.ts",
       "tests/indexed-image.test.ts",
+      "tests/image-codec.test.ts",
       "tests/svg-texture-size.test.ts",
       "tests/touch.test.ts",
       "tests/desktop-pointer.test.ts",
@@ -225,10 +229,8 @@ const SUITE: readonly Stage[] = [
       "tests/pocketui/env.test.ts",
       "tests/pocketui/feed.test.ts",
       "tests/pocketui/focus.test.ts",
-      "tests/pocketui/glyphfont.test.ts",
       "tests/pocketui/markdown.test.ts",
       "tests/pocketui/rich.test.ts",
-      "tests/pocketui/runtimefaces.test.ts",
       "tests/pocketui/text.test.ts",
       "tests/pocketui/theme.test.ts",
     ],
@@ -391,7 +393,7 @@ if (skipFilter && !SUITE.some((s) => s.name.includes(skipFilter))) {
   process.exit(1);
 }
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 function fail(stage: string, cmd: readonly string[], captured?: string): never {
   if (captured) process.stderr.write(captured);

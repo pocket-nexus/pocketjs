@@ -9,6 +9,8 @@
 // the committed header, so the C constants can never drift from spec.ts. Keep
 // this generator free of anything non-deterministic.
 
+import { fileURLToPath } from "node:url";
+import { SYSTEM_FONT_SLOT } from "./font-pack.ts";
 import { ANALOG_CENTER, BTN, DRAW_LIST_VERSION, DRAW_OP, OP, POCKET_BINDING_GENERATION, TEX_FORMAT } from "./spec.ts";
 
 function hex(n: number, pad = 4): string {
@@ -50,6 +52,10 @@ export function generateC(): string {
     put(`#define POCKET_TEX_FORMAT_${name} ${value}U`);
   }
   put();
+  put("/* The first of the font slots after the applications', whose atlases are the");
+  put(" * faces of the system font (docs/SYSTEM-FONT.md). */");
+  put(`#define POCKET_SYSTEM_FONT_SLOT ${SYSTEM_FONT_SLOT}U`);
+  put();
   put("/* Portable operation numbers (contracts/spec/ui-ops.ts): what a program's");
   put(" * operation provider serves and pocket_runtime_op dispatches. */");
   for (const [name, value] of Object.entries(OP)) {
@@ -61,7 +67,7 @@ export function generateC(): string {
 }
 
 if (import.meta.main) {
-  const out = new URL("../generated/pocket_spec.h", import.meta.url).pathname;
+  const out = fileURLToPath(new URL("../generated/pocket_spec.h", import.meta.url));
   await Bun.write(out, generateC());
   console.log(`wrote ${out}`);
 }
