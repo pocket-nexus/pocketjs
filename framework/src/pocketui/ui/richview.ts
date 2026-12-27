@@ -80,6 +80,8 @@ class RichTextInstance extends Instance {
 
   constructor(private readonly richProps: RichTextProps, parent: Instance | null, root: UIRoot) {
     super(richProps, parent, root);
+    // the segments are one paragraph: the core draws them together or not at all
+    this.style({ textGroup: 1 });
     createRenderEffect(() => {
       const props = this.richProps;
       const theme = root.theme;

@@ -67,6 +67,9 @@ import {
   PHYSICS_SQUASH_AXIS,
   PHYSICS_SURFACE,
 } from "./physics.ts";
+import { APP_FONT_SLOT_FIRST } from "./app-config.ts";
+import { FONT_PACK_MODEL } from "./font-pack-model.ts";
+import { FONT_PACK, FONT_PACK_UNSEEN, FONT_PACK_WIDE, SYSTEM_FONT_SLOT, SYSTEM_FONT_SLOTS } from "./font-pack.ts";
 import {
   ANALOG_CENTER,
   ANIMATABLE,
@@ -77,6 +80,7 @@ import {
   ANIM_SEGMENT_SIZE,
   BTN,
   IMG_FLAG_LINEAR,
+  IMG_FLAG_QOI,
   IMG_FLAG_RLE,
   PAK_ALIGN,
   PAK_DTYPE,
@@ -249,6 +253,12 @@ export function generateRust(): string {
   put(`pub const TEX_SLOT_MASK: u32 = ${hex(TEX_SLOT_MASK, 5)};`);
   put("/// Max baked font-atlas slots.");
   put(`pub const MAX_FONT_SLOTS: usize = ${MAX_FONT_SLOTS};`);
+  put("/// The first slot an application binds; the ones before are the framework's.");
+  put(`pub const APP_FONT_SLOT_FIRST: usize = ${APP_FONT_SLOT_FIRST};`);
+  if (SYSTEM_FONT_SLOT !== MAX_FONT_SLOTS) throw new Error("font-pack.ts SYSTEM_FONT_SLOT must follow MAX_FONT_SLOTS");
+  put("/// The slot of the first system face in GLYPH_RUN, and how many there are.");
+  put(`pub const SYSTEM_FONT_SLOT: usize = ${SYSTEM_FONT_SLOT};`);
+  put(`pub const SYSTEM_FONT_SLOTS: usize = ${SYSTEM_FONT_SLOTS};`);
   put("/// Transition mask value meaning \"every animatable prop\".");
   put(`pub const TRANSITION_MASK_ALL: u32 = ${hex(TRANSITION_MASK_ALL)};`);
   put("/// Core tick timestep: exactly 1/60 s (fixed — enables byte-exact goldens).");
@@ -331,7 +341,7 @@ export function generateRust(): string {
     PosType: "position type.",
     Display: "display (None removes from layout AND paint).",
     Overflow: "overflow (Hidden => scissor in draw).",
-    Contain: "layout containment (Strict: own layout root; Baked: Strict plus build-time rects).",
+    Contain: "layout containment (Strict: own layout root; Baked: Strict plus build-time rects; Placed: rects from each node's own insets and size).",
     TextAlign: "text alignment within the node box.",
     GradDir: "gradient direction (`bg-gradient-to-t|b|l|r`).",
     Easing:
@@ -366,6 +376,7 @@ export function generateRust(): string {
   put("pub mod img {");
   put(`    pub const FLAG_RLE: u8 = ${IMG_FLAG_RLE}; // pixel stream is PackBits-RLE`);
   put(`    pub const FLAG_LINEAR: u8 = ${IMG_FLAG_LINEAR}; // bilinear sampling`);
+  put(`    pub const FLAG_QOI: u8 = ${IMG_FLAG_QOI}; // RGBA8 pixel stream is a QOI chunk stream`);
   put("}");
   put("");
 
@@ -457,6 +468,39 @@ export function generateRust(): string {
   put(`    pub const HEADER_SIZE: usize = ${FONT_HEADER_SIZE};`);
   put(`    pub const CMAP_ENTRY_SIZE: usize = ${FONT_CMAP_ENTRY_SIZE};`);
   put(`    pub const FLAG_BOLD: u8 = ${FONT_FLAG_BOLD};`);
+  put("}");
+  put("");
+
+  // --- font pack ----------------------------------------------------------------
+  put("/// Font pack (the system font's glyphs): full layout in font-pack.ts.");
+  put("pub mod font_pack {");
+  put(`    pub const MAGIC: u32 = ${hex(FONT_PACK.magic)}; // 'PFPK' LE`);
+  put(`    pub const VERSION: u16 = ${FONT_PACK.version};`);
+  put(`    pub const HEADER_SIZE: usize = ${FONT_PACK.headerBytes};`);
+  put(`    pub const STRIKE_SIZE: usize = ${FONT_PACK.strikeBytes};`);
+  put(`    pub const FLAG_BOLD: u8 = ${FONT_PACK.flagBold};`);
+  put(`    pub const PAGE_COUNT: usize = ${FONT_PACK.pageCount};`);
+  put(`    pub const BLOCK_BYTES: usize = ${FONT_PACK.blockBytes};`);
+  put(`    pub const RECORD_HEAD: usize = ${FONT_PACK.recordHead};`);
+  put(`    pub const RECORD_ALIGN: usize = ${FONT_PACK.recordAlign};`);
+  put(`    pub const MAX_STRIKES: usize = ${FONT_PACK.maxStrikes};`);
+  put(`    pub const STATE_LOW: u32 = ${FONT_PACK.stateLow};`);
+  put(`    pub const MODEL_TOTAL: u32 = ${FONT_PACK.modelTotal};`);
+  put("    /// The share of MODEL_TOTAL below each level, by context.");
+  put(`    pub static MODEL: [[u16; 16]; ${FONT_PACK_MODEL.length}] = [`);
+  for (const shares of FONT_PACK_MODEL) {
+    let below = 0;
+    put(`        [${shares.map((share) => (below += share) - share).join(", ")}],`);
+  }
+  put("    ];");
+  put("    /// Codepoints that advance one em, ascending.");
+  put(`    pub const WIDE: [(u32, u32); ${FONT_PACK_WIDE.length}] = [`);
+  for (const [from, to] of FONT_PACK_WIDE) put(`        (${hex(from, 0)}, ${hex(to, 0)}),`);
+  put("    ];");
+  put("    /// Codepoints that no font draws, inclusive, in order.");
+  put(`    pub const UNSEEN: [(u32, u32); ${FONT_PACK_UNSEEN.length}] = [`);
+  for (const [from, to] of FONT_PACK_UNSEEN) put(`        (${hex(from, 0)}, ${hex(to, 0)}),`);
+  put("    ];");
   put("}");
   put("");
 

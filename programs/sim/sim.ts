@@ -215,6 +215,8 @@ export interface SimViewportOptions {
   renderScale?: number;
   /** Optional auxiliary surface dimensions, created before the guest mounts. */
   auxiliary?: [number, number];
+  /** The device's system font, a font pack (docs/SYSTEM-FONT.md). */
+  systemFont?: Uint8Array;
 }
 
 /**

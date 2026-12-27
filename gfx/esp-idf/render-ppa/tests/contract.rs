@@ -6,7 +6,7 @@ use pocket_drivers::{
     RenderResources, Renderer, Surface, Target, TexView,
 };
 use pocket_render_esp_ppa::{
-    damage_clip, Painter, PpaError, PpaOps, PpaRenderer, Rect, RendererConfig, SrmTransform,
+    damage_clips, Painter, PpaError, PpaOps, PpaRenderer, Rect, RendererConfig, SrmTransform,
 };
 use pocket_spec::draw_op;
 
@@ -263,25 +263,100 @@ fn frame_damage_bounds_limit_writes_to_dirty_pixels() {
         }
     }
 }
+/// The parts of `strip` that `damage` repaints, or None for all of it.
+fn parts(damage: &[Region], strip: Region, scale: u32) -> Option<Vec<DamageRect>> {
+    damage_clips(damage.iter().copied(), strip, scale).map(|clips| clips.to_vec())
+}
 #[test]
-fn damage_clip_unions_records_and_keeps_covered_strips_unclipped() {
+fn damage_joins_near_records_and_keeps_covered_strips_unclipped() {
     let strip = Region::new(0, 4, 8, 2);
-    assert_eq!(damage_clip(std::iter::empty(), strip, 1), None);
-    assert_eq!(damage_clip([Region::new(0, 0, 8, 6)], strip, 1), None);
+    assert_eq!(parts(&[], strip, 1), None);
+    assert_eq!(parts(&[Region::new(0, 0, 8, 6)], strip, 1), None);
     assert_eq!(
-        damage_clip([Region::new(0, 4, 8, 1), Region::new(0, 5, 8, 1)], strip, 1),
+        parts(&[Region::new(0, 4, 8, 1), Region::new(0, 5, 8, 1)], strip, 1),
         None
     );
-    assert_eq!(damage_clip([Region::new(0, 0, 8, 4)], strip, 1), None);
+    assert_eq!(parts(&[Region::new(0, 0, 8, 4)], strip, 1), None);
     assert_eq!(
-        damage_clip([Region::new(2, 5, 3, 3), Region::new(6, 4, 1, 1)], strip, 1),
-        Some(DamageRect::new(2, 4, 7, 6))
+        parts(&[Region::new(2, 5, 3, 3), Region::new(6, 4, 1, 1)], strip, 1),
+        Some(vec![DamageRect::new(2, 4, 7, 6)])
     );
     // Physical damage widens to whole logical pixels at scale 2.
     assert_eq!(
-        damage_clip([Region::new(1, 5, 2, 1)], strip, 2),
-        Some(DamageRect::new(0, 2, 2, 3))
+        parts(&[Region::new(1, 5, 2, 1)], strip, 2),
+        Some(vec![DamageRect::new(0, 2, 2, 3)])
     );
+}
+#[test]
+fn damage_far_apart_repaints_in_parts() {
+    let strip = Region::new(0, 0, 1280, 28);
+    let bar = Region::new(1268, 0, 8, 28);
+    let dots = Region::new(20, 4, 16, 16);
+    let button = Region::new(1152, 0, 112, 28);
+    // The bar beside the button repaints with it; the dots on their own.
+    assert_eq!(
+        parts(&[bar, dots, button], strip, 1),
+        Some(vec![
+            DamageRect::new(20, 4, 36, 20),
+            DamageRect::new(1152, 0, 1276, 28)
+        ])
+    );
+    // More parts than a strip repaints one by one: the cheapest pair joins.
+    let columns: Vec<_> = (0..5).map(|i| Region::new(i * 200 + i * i * 20, 0, 4, 28)).collect();
+    let found = parts(&columns, strip, 1).unwrap();
+    assert_eq!(found.len(), 4);
+    for column in &columns {
+        assert!(found.iter().any(|part| part.x0 <= column.x as i32
+            && part.x1 >= (column.x + column.width) as i32));
+    }
+}
+#[test]
+fn a_repaint_in_parts_equals_the_whole_and_leaves_the_rest() {
+    struct Wide;
+    impl RenderResources for Wide {
+        fn viewport(&self) -> (f32, f32) {
+            (400.0, 8.0)
+        }
+        fn raster_revision(&self) -> u64 {
+            0
+        }
+        fn texture(&self, _: i32) -> Option<TexView<'_>> {
+            None
+        }
+        fn font_atlas(&self, _: u8) -> Option<FontView<'_>> {
+            None
+        }
+    }
+    let mut words = vec![draw_op::RECT, 0, wh(400, 8), 0xff20_4060];
+    // A translucent box across both parts, and one in each.
+    for (x, w, color) in [(10, 380, 0x8010_f020u32), (4, 12, 0xff00_00ff), (384, 10, 0x40ff_ffff)] {
+        words.extend([draw_op::RECT, wh(x, 1), wh(w, 6), color]);
+    }
+    let region = Region::new(0, 0, 400, 8);
+    let draw = |pixels: &mut Vec<u16>, damage: &[Region]| {
+        // A device that takes no operation: every pixel comes from the rasterizer.
+        let mut device = Device {
+            unsupported: true,
+            ..Default::default()
+        };
+        let mut painter = Painter::new(config(), 400 * 8).unwrap();
+        let mut surface = Surface::new(bytes(pixels), region, 800, PixelFormat::Rgb565).unwrap();
+        let clips = damage_clips(damage.iter().copied(), region, 1);
+        painter
+            .render_damage(&Wide, &words, &mut surface, clips.as_ref(), &mut device)
+            .unwrap()
+    };
+    let mut whole = vec![0u16; 400 * 8];
+    assert!(draw(&mut whole, &[]).full_redraw);
+    let mut partly = vec![0xffffu16; 400 * 8];
+    let stats = draw(&mut partly, &[Region::new(0, 0, 20, 8), Region::new(380, 0, 20, 8)]);
+    assert_eq!((stats.damage_regions, stats.damage_pixels), (2, 320));
+    assert_eq!(stats.damage_bounds, Rect { x: 0, y: 0, w: 400, h: 8 });
+    for (i, (&got, &want)) in partly.iter().zip(&whole).enumerate() {
+        let x = i % 400;
+        let want = if !(20..380).contains(&x) { want } else { 0xffff };
+        assert_eq!(got, want, "pixel {x},{}", i / 400);
+    }
 }
 #[test]
 fn supported_and_unsupported_operations_follow_the_device_contract() {

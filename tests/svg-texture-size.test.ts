@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { bakeSvg } from "../framework/compiler/bake-svg.ts";
 import { encodeImageEntry } from "../framework/compiler/pak.ts";
+import { IMG_FLAG_QOI, qoiDecode } from "../contracts/spec/spec.ts";
 
 const coverageSvg = `<svg width="32" height="16" viewBox="0 0 32 16"><rect width="32" height="16" fill="#125689"/><circle cx="10.25" cy="8.125" r="6.25" fill="#fe9022"/><path d="M19 2 L30 3 Q23 9 30 14 L18 13 Z" fill="#89baef"/><circle cx="10" cy="8" r="2.5" fill="hole"/></svg>`;
 
@@ -14,7 +15,8 @@ describe("SVG texture storage dimensions", () => {
     const entry = encodeImageEntry(three);
     const header = new DataView(entry.buffer, entry.byteOffset, entry.byteLength);
     expect([header.getUint16(0, true), header.getUint16(2, true)]).toEqual([128, 64]);
-    expect(entry.subarray(8)).toEqual(three.rgba);
+    expect(header.getUint8(5) & IMG_FLAG_QOI).toBe(IMG_FLAG_QOI);
+    expect(qoiDecode(entry.subarray(8), three.width * three.height)).toEqual(three.rgba);
   });
 
   test("different axis rounding preserves full content and a circle in logical coordinates", () => {

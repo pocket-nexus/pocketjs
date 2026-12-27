@@ -28,6 +28,7 @@ use pocket_drivers::{
 };
 use pocket_package::source::LoadedPackage;
 use coordinator::{Coordinator, PresentError};
+pub use pocketjs_core::system_font::FontRequest;
 use pocketjs_core::Ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,7 +324,10 @@ pub struct Runtime {
     pending_frame: bool,
     embedded_viewport: bool,
     timing: Option<Timing>,
+    font_request: Option<FontRequestFn>,
 }
+/// Takes a character the system font lacks to whatever reads the larger pack.
+pub type FontRequestFn = Box<dyn FnMut(FontRequest)>;
 impl Runtime {
     pub fn new(config: RuntimeConfig) -> Result<Self, RuntimeError> {
         config.validate()?;
@@ -361,6 +365,7 @@ impl Runtime {
             pending_frame: false,
             embedded_viewport: false,
             timing: None,
+            font_request: None,
         })
     }
     /// The booted package's tick rate and the cadence it is presented at;
@@ -420,6 +425,32 @@ impl Runtime {
     /// (`Ui::set_texture_budget`); zero keeps every texture.
     pub fn set_texture_budget(&mut self, bytes: usize) -> Result<(), RuntimeError> {
         self.ops.core_mut()?.ui.set_texture_budget(bytes);
+        Ok(())
+    }
+    /// Draw every character an application's own fonts lack from this font
+    /// pack, read in place (`Ui::set_system_font`).
+    pub fn set_system_font(&mut self, pack: Rc<dyn AsRef<[u8]>>) -> Result<(), RuntimeError> {
+        if !self.ops.core_mut()?.ui.set_system_font(pack) {
+            return Err(RuntimeError::InvalidArgument);
+        }
+        self.font_request = None;
+        Ok(())
+    }
+    /// Have `request` called, inside a present, for each character of a drawn
+    /// text that the system font lacks; `answer_font_request` answers it.
+    /// `None`: there is no larger pack to read.
+    pub fn set_font_request(&mut self, request: Option<FontRequestFn>) -> Result<(), RuntimeError> {
+        let mut core = self.ops.core_mut()?;
+        core.ui.set_system_font_extension(request.is_some());
+        self.font_request = request;
+        Ok(())
+    }
+    pub fn answer_font_request(
+        &mut self,
+        request: FontRequest,
+        record: Option<&[u8]>,
+    ) -> Result<(), RuntimeError> {
+        self.ops.core_mut()?.ui.answer_font_request(request, record);
         Ok(())
     }
     /// Let an embedding program manage its presentation target dimensions.
@@ -902,6 +933,9 @@ impl Runtime {
         self.pending_frame = false;
         state.ui.draw();
         state.ui.draw_auxiliary();
+        if let Some(request) = &mut self.font_request {
+            state.ui.take_font_requests().into_iter().for_each(request);
+        }
         let presented = self.presenter.present(
             state.ui.current_draw_list(),
             state.ui.current_auxiliary_draw_list(),
@@ -944,6 +978,9 @@ impl Runtime {
         self.pending_frame = false;
         state.ui.draw();
         state.ui.draw_auxiliary();
+        if let Some(request) = &mut self.font_request {
+            state.ui.take_font_requests().into_iter().for_each(request);
+        }
         let presented = self.presenter.present_with_overlay(
             state.ui.current_draw_list(),
             state.ui.current_auxiliary_draw_list(),

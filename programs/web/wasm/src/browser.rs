@@ -337,6 +337,9 @@ pub unsafe extern "C" fn web_boot(
                 profile,
             })?;
             runtime.set_physics(Box::new(pocket_physics::Physics::new()))?;
+            if let Some(pack) = h.system_font.borrow().clone() {
+                runtime.set_system_font(pack)?;
+            }
             runtime.allow_embedded_viewport_changes()?;
             runtime.set_native_asset_loading(false)?;
             runtime.set_package_source(Box::new(MemorySource(package)))?;

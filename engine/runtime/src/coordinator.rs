@@ -208,7 +208,11 @@ struct RegisteredDisplay {
     renderer: RendererId,
     strip_height: u32,
     reserved_bytes: usize,
-    next_y: u32,
+    /// The tops of the strips the frame still has to visit, the next one last.
+    strips: Vec<u32>,
+    /// Physical pixels the display brings into the frame by itself: it may
+    /// still be moving them when the first strip arrives.
+    moving: Vec<Rect>,
     damage: Vec<Rect>,
     pending: Option<Pending>,
     deferred: Option<Deferred>,
@@ -217,6 +221,14 @@ struct RegisteredDisplay {
     histories: Vec<(BufferIdentity, DamageTracker)>,
     history_slot: Option<usize>,
     history_valid: bool,
+    /// `shown_copy` displays: what the buffer this frame draws lacks, namely
+    /// the rectangles in which the presented frame differs from the one
+    /// before it.
+    behind: Vec<Rect>,
+    /// The rectangles this frame changes, `behind` for the next one, and the
+    /// buffer it draws.
+    changed: Vec<Rect>,
+    drawing: Option<BufferIdentity>,
 }
 
 impl RegisteredDisplay {
@@ -490,7 +502,8 @@ impl Coordinator {
             renderer,
             strip_height: 0,
             reserved_bytes: 0,
-            next_y: 0,
+            strips: Vec::new(),
+            moving: Vec::new(),
             damage: Vec::new(),
             pending: None,
             deferred: None,
@@ -499,6 +512,9 @@ impl Coordinator {
             histories: Vec::new(),
             history_slot: None,
             history_valid: false,
+            behind: Vec::new(),
+            changed: Vec::new(),
+            drawing: None,
         });
         for (display, plan) in self.displays.iter_mut().zip(plans) {
             display.strip_height = plan.rows;
@@ -757,7 +773,7 @@ impl Coordinator {
                 viewport,
                 log,
             });
-            display.next_y = 0;
+            display.moving.clear();
             let identity = display
                 .driver
                 .as_mut()
@@ -773,7 +789,26 @@ impl Coordinator {
                         && descriptor.width == primary_width
                         && descriptor.height == primary_height
             });
+            // The buffer that holds the presented frame has the only history of
+            // a display that copies from it: this frame compares with it, and
+            // replaces it in the other buffer.
+            let mut copies = false;
+            display.drawing = identity;
             display.history_slot = identity.map(|identity| {
+                if descriptor.shown_copy {
+                    match display.histories.first_mut() {
+                        None => display.histories.push((identity, DamageTracker::new())),
+                        Some((shown, tracker)) => {
+                            copies = shown.buffer != identity.buffer
+                                && shown.generation == identity.generation;
+                            if !copies {
+                                tracker.invalidate();
+                                *shown = identity;
+                            }
+                        }
+                    }
+                    return 0;
+                }
                 let slot = display
                     .histories
                     .iter()
@@ -818,6 +853,7 @@ impl Coordinator {
                 let driver = display.driver.as_mut().expect("validated display");
                 // Edges of moved pixels that a filtering scaler shows wrong.
                 let mut moved_edges: Option<(DamageRect, Vec<DamageRect>)> = None;
+                let mut supplied: Option<DamageRect> = None;
                 if let Some(motion) = plan.motion() {
                     let moved = motion.destination;
                     let destination = Rect::new(
@@ -841,9 +877,10 @@ impl Coordinator {
                                 (descriptor.width / scale) as i32,
                                 (descriptor.height / scale) as i32,
                             );
+                            supplied = Some(moved);
                             moved_edges = Some((moved, inner_edges(moved, screen)));
                         }
-                        Ok(()) => {}
+                        Ok(()) => supplied = Some(moved),
                         // The display left the pixels alone: repaint them.
                         Err(DisplayError::Unsupported) => plan.repaint_motion(),
                         Err(error) => return Err(PresentError::Acquire(DisplayId(index), error)),
@@ -876,10 +913,42 @@ impl Coordinator {
                         regions = plan.regions().to_vec();
                     }
                 }
-                physical_damage(&regions, &descriptor, self.scale, display.strip_height)?
+                let mut damage =
+                    physical_damage(&regions, &descriptor, self.scale, display.strip_height)?;
+                if descriptor.shown_copy && (supplied.is_some() || !damage.is_empty()) {
+                    if copies {
+                        copy_behind(
+                            driver,
+                            &display.behind,
+                            supplied,
+                            scale,
+                            &mut damage,
+                            &mut display.moving,
+                        )
+                        .map_err(|error| PresentError::Acquire(DisplayId(index), error))?;
+                    }
+                    display.changed.clear();
+                    if let Some(moved) = supplied {
+                        let moved = physical_damage(
+                            &[moved],
+                            &descriptor,
+                            self.scale,
+                            display.strip_height,
+                        )?;
+                        display.moving.extend_from_slice(&moved);
+                        display.changed.extend(moved);
+                    }
+                    display.changed.extend_from_slice(&damage);
+                }
+                damage
             } else {
+                if descriptor.shown_copy {
+                    display.changed.clear();
+                    display.changed.push(Rect::new(0, 0, descriptor.width, descriptor.height));
+                }
                 alloc::vec![Rect::new(0, 0, descriptor.width, descriptor.height)]
             };
+            order_strips(display);
         }
         // Drop this guard before `views` on either return or unwinding. In
         // particular, zero-copy renderers may retain the resource wrapper.
@@ -892,9 +961,7 @@ impl Coordinator {
             let mut submitted = false;
             let mut failure = None;
             for (index, view) in views.iter().enumerate() {
-                if frame.coordinator.displays[index].next_y
-                    == frame.coordinator.displays[index].descriptor.height
-                {
+                if frame.coordinator.displays[index].strips.is_empty() {
                     continue;
                 }
                 let list = match frame.coordinator.displays[index].descriptor.role {
@@ -942,6 +1009,15 @@ impl Coordinator {
                     display.descriptor.format as u64,
                 );
                 display.histories[slot].1.commit(view, &list.words, target);
+                // A frame that changed nothing leaves the presented one up and
+                // the other buffer as far behind as it was.
+                if display.descriptor.shown_copy && !display.changed.is_empty() {
+                    core::mem::swap(&mut display.behind, &mut display.changed);
+                    display.changed.clear();
+                    if let Some(identity) = display.drawing {
+                        display.histories[slot].0 = identity;
+                    }
+                }
             }
             display.history_valid = true;
         }
@@ -1021,18 +1097,20 @@ impl FrameGuard<'_> {
         let renderer = &mut self.coordinator.renderers[display.renderer.0 as usize];
         let descriptor = display.descriptor;
         let id = DisplayId(index);
+        let Some(top) = display.strips.pop() else {
+            return Ok(());
+        };
         let region = Rect::new(
             0,
-            display.next_y,
+            top,
             descriptor.width,
-            display.strip_height.min(descriptor.height - display.next_y),
+            display.strip_height.min(descriptor.height - top),
         );
         let damage: Box<[Rect]> = display
             .damage
             .iter()
             .filter_map(|damage| intersect(*damage, region))
             .collect();
-        display.next_y += region.height;
         if damage.is_empty() {
             return Ok(());
         }
@@ -1345,6 +1423,88 @@ fn physical_damage(
     .map(disjoint)
 }
 
+/// Bring the buffer a `shown_copy` display draws up to the presented frame
+/// where neither the moved rectangle nor this frame's damage does: copies of
+/// `behind`, or damage where the display declines one.
+fn copy_behind(
+    driver: &mut Box<dyn ErasedDisplay>,
+    behind: &[Rect],
+    moved: Option<DamageRect>,
+    scale: u32,
+    damage: &mut Vec<Rect>,
+    moving: &mut Vec<Rect>,
+) -> Result<(), DisplayError> {
+    let edges = |r: &Rect| {
+        DamageRect::new(r.x as i32, r.y as i32, (r.x + r.width) as i32, (r.y + r.height) as i32)
+    };
+    let scale = scale as i32;
+    let moved = moved.map_or(DamageRect::empty(), |r| {
+        DamageRect::new(r.x0 * scale, r.y0 * scale, r.x1 * scale, r.y1 * scale)
+    });
+    let painted = damage.len();
+    for rect in behind {
+        for piece in edges(rect).subtract(moved) {
+            if piece.is_empty()
+                || damage[..painted].iter().any(|d| edges(d).intersect(piece) == piece)
+            {
+                continue;
+            }
+            let copy = Rect::new(
+                piece.x0 as u32,
+                piece.y0 as u32,
+                (piece.x1 - piece.x0) as u32,
+                (piece.y1 - piece.y0) as u32,
+            );
+            match driver.move_pixels(copy, 0, 0) {
+                Ok(()) => moving.push(copy),
+                Err(DisplayError::Unsupported) => {
+                    damage.push(*rect);
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    if damage.len() > painted {
+        *damage = disjoint(core::mem::take(damage));
+        // One flush takes as many rectangles as a plan holds.
+        if damage.len() > DEFAULT_DAMAGE_REGIONS {
+            let bounds = damage.iter().fold(DamageRect::empty(), |all, r| all.union(edges(r)));
+            *damage = alloc::vec![Rect::new(
+                bounds.x0 as u32,
+                bounds.y0 as u32,
+                (bounds.x1 - bounds.x0) as u32,
+                (bounds.y1 - bounds.y0) as u32,
+            )];
+        }
+    }
+    Ok(())
+}
+
+/// The order in which a frame visits a display's strips: from the top down.
+/// While a display brings pixels into the frame by itself, a strip that
+/// repaints some of them waits until they are there. Those strips go last,
+/// the ones that repaint the fewest first, and the wait is spent on the rest.
+fn order_strips(display: &mut RegisteredDisplay) {
+    let RegisteredDisplay { strips, moving, damage, descriptor, strip_height, .. } = display;
+    strips.clear();
+    strips.extend((0..descriptor.height).step_by((*strip_height).max(1) as usize).rev());
+    if moving.is_empty() {
+        return;
+    }
+    let area = |r: Rect| r.width as u64 * r.height as u64;
+    let waits = |top: u32| -> u64 {
+        let strip = Rect::new(0, top, descriptor.width, (*strip_height).min(descriptor.height - top));
+        damage
+            .iter()
+            .filter_map(|r| intersect(*r, strip))
+            .flat_map(|r| moving.iter().filter_map(move |m| intersect(*m, r)))
+            .map(area)
+            .sum()
+    };
+    strips.sort_by_cached_key(|top| core::cmp::Reverse(waits(*top)));
+}
+
 /// Rectangles that cover the same pixels as `rects`, without overlap, ordered
 /// by row, then column. Alignment makes distinct changes cover the same
 /// pixels: on a display whose window spans its width, two changes side by
@@ -1413,6 +1573,7 @@ fn validate_display(display: &DisplayDescriptor, scale: u32) -> Result<(), Prese
                 || display.target_ownership != TargetOwnership::CpuVisible)
         || display.queued_flush && display.target_ownership != TargetOwnership::DeviceOwned
         || display.retained_move && (!display.device_frame_storage || !display.partial_refresh)
+        || display.shown_copy && (!display.retained_move || display.effective_buffer_count() != 2)
         || display.filtered_scaling && !display.device_scaling
     {
         return Err(PresentError::InvalidDisplayDescriptor);

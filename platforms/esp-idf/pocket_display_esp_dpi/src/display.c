@@ -1,4 +1,11 @@
 #include "driver/ppa.h"
+#if __has_include("esp_async_color_convert.h")
+/* ESP-IDF 6.2 and later: a 2D copy by the DMA2D without the PPA. */
+#include "esp_async_color_convert.h"
+#define HAVE_BLOCK_COPY 1
+#else
+#define HAVE_BLOCK_COPY 0
+#endif
 #include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
@@ -29,6 +36,20 @@ static const char *TAG = "pocket_display_esp_dpi";
 /* Rectangles one host_damage call may report (pocket_display_host_damage_fn
  * capacity): the overlay's old and new place, and where a move carried it. */
 #define PENDING_RECTS 4U
+/* Copies from the shown framebuffer one frame may have on their way, and the
+ * panel rows of one copy: a present waits for the copies it overlaps, so a
+ * short copy lets a control at the picture's edge present early. */
+#define MAX_COPIES 48U
+#define COPY_ROWS 128U
+#define COPIER_STACK_BYTES 3072U
+#define COPIER_PRIORITY 6U
+typedef struct {
+  /* The panel rectangle written, and where its pixels come from: (x - dx,
+   * y - dy) of the shown framebuffer. */
+  uint32_t x0, y0, x1, y1;
+  int32_t dx, dy;
+  atomic_bool done;
+} shown_copy;
 typedef struct {
   uint16_t *pixels;
   bool pending, timed_out;
@@ -53,7 +74,18 @@ struct pocket_display_esp_dpi {
    * flip. */
   bool unshown, settling;
   ppa_client_handle_t present;
-  ppa_client_handle_t mover;
+#if HAVE_BLOCK_COPY
+  async_color_convert_handle_t mover;
+  /* Two framebuffers: a task of its own runs the frame's copies one after the
+   * other, so that a present waits for one copy and not for the queue. */
+  /* A ring: the frame's copies are copy_count slots from copy_first on. */
+  shown_copy copies[MAX_COPIES];
+  uint32_t copy_first, copy_count;
+  atomic_bool copy_failed, copier_stopping;
+  TaskHandle_t copier;
+  SemaphoreHandle_t copy_queued;
+  SemaphoreHandle_t copy_done;
+#endif
   SemaphoreHandle_t moved;
   SemaphoreHandle_t written;
   buffer buffers[2];
@@ -133,17 +165,17 @@ static void blend_overlay(const pocket_display_esp_dpi *d, buffer *b,
     const uint32_t *face = d->overlay.argb + (size_t)(y - d->overlay.y) * d->overlay.size;
     for (uint32_t x = x0; x < x1; x++) {
       const uint32_t texel = face[x - d->overlay.x];
-      const uint32_t a = texel >> 24;
+      /* Both colors spread as 0gggggg00000rrrrr000000bbbbb, blended at 32
+       * levels of alpha in one multiplication each. */
+      const uint32_t a = ((texel >> 24) * 33U) >> 8;
       if (a == 0U)
         continue;
-      const uint16_t under = row[x];
-      const uint32_t ur = (under >> 11) << 3;
-      const uint32_t ug = ((under >> 5) & 0x3fU) << 2;
-      const uint32_t ub = (under & 0x1fU) << 3;
-      const uint32_t r = (((texel >> 16) & 0xffU) * a + ur * (255U - a)) / 255U;
-      const uint32_t g = (((texel >> 8) & 0xffU) * a + ug * (255U - a)) / 255U;
-      const uint32_t bl = ((texel & 0xffU) * a + ub * (255U - a)) / 255U;
-      row[x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3));
+      const uint32_t under = (row[x] | (uint32_t)row[x] << 16) & 0x07e0f81fU;
+      const uint32_t over = ((texel << 11) & 0x07e00000U) |
+                            ((texel >> 8) & 0xf800U) | ((texel >> 3) & 0x1fU);
+      const uint32_t mixed =
+          ((over * a + under * (32U - a)) >> 5) & 0x07e0f81fU;
+      row[x] = (uint16_t)(mixed | mixed >> 16);
     }
   }
 }
@@ -162,6 +194,85 @@ static bool IRAM_ATTR on_copied(async_memcpy_handle_t copy,
   BaseType_t woken = pdFALSE;
   xSemaphoreGiveFromISR(context, &woken);
   return woken == pdTRUE;
+}
+#if HAVE_BLOCK_COPY
+static bool IRAM_ATTR on_block(async_color_convert_handle_t mover,
+                               async_color_convert_event_data_t *event,
+                               void *context) {
+  (void)mover;
+  (void)event;
+  BaseType_t woken = pdFALSE;
+  xSemaphoreGiveFromISR(context, &woken);
+  return woken == pdTRUE;
+}
+#endif
+/* Quarter turns counter-clockwise from the screen to the panel. */
+static uint32_t quarter_turns(const pocket_display_esp_dpi_config *c) {
+  return (c->turned ? 1U : 0U) + (c->half_turn ? 2U : 0U);
+}
+#if HAVE_BLOCK_COPY
+static esp_err_t copy_shown(pocket_display_esp_dpi *d, const shown_copy *copy) {
+  const pocket_display_esp_dpi_config *c = &d->config;
+  const async_color_convert_request_t request = {
+      .src_buffer = d->framebuffers[d->target ^ 1U],
+      .src_stride = c->panel_width,
+      .src_height = c->panel_height,
+      .src_x = copy->x0 - copy->dx,
+      .src_y = copy->y0 - copy->dy,
+      .dst_buffer = d->framebuffers[d->target],
+      .dst_stride = c->panel_width,
+      .dst_height = c->panel_height,
+      .dst_x = copy->x0,
+      .dst_y = copy->y0,
+      .copy_width = copy->x1 - copy->x0,
+      .copy_height = copy->y1 - copy->y0,
+      .src_color_format = ESP_COLOR_FOURCC_RGB16,
+      .dst_color_format = ESP_COLOR_FOURCC_RGB16,
+  };
+  const esp_err_t result =
+      esp_async_color_convert(d->mover, &request, on_block, d->moved);
+  if (result == ESP_OK)
+    xSemaphoreTake(d->moved, portMAX_DELAY);
+  return result;
+}
+static void copier_task(void *context) {
+  pocket_display_esp_dpi *d = context;
+  uint32_t next = 0;
+  for (;;) {
+    xSemaphoreTake(d->copy_queued, portMAX_DELAY);
+    if (atomic_load(&d->copier_stopping))
+      break;
+    shown_copy *copy = &d->copies[next];
+    next = (next + 1U) % MAX_COPIES;
+    const esp_err_t result = copy_shown(d, copy);
+    if (result != ESP_OK) {
+      ESP_LOGE(TAG, "copy of the shown frame: %s", esp_err_to_name(result));
+      atomic_store(&d->copy_failed, true);
+    }
+    atomic_store(&copy->done, true);
+    xSemaphoreGive(d->copy_done);
+  }
+  xSemaphoreGive(d->copy_done);
+  vTaskDelete(NULL);
+}
+#endif
+/* Wait for the frame's copies that write panel pixels [x0, x1) x [y0, y1).
+ * False when a copy failed. */
+static bool settle_copies(pocket_display_esp_dpi *d, uint32_t x0, uint32_t y0,
+                          uint32_t x1, uint32_t y1) {
+#if HAVE_BLOCK_COPY
+  for (uint32_t i = 0; i < d->copy_count; i++) {
+    shown_copy *copy = &d->copies[(d->copy_first + i) % MAX_COPIES];
+    if (copy->x0 >= x1 || copy->x1 <= x0 || copy->y0 >= y1 || copy->y1 <= y0)
+      continue;
+    while (!atomic_load(&copy->done))
+      xSemaphoreTake(d->copy_done, portMAX_DELAY);
+  }
+  return !atomic_load(&d->copy_failed);
+#else
+  (void)d, (void)x0, (void)y0, (void)x1, (void)y1;
+  return true;
+#endif
 }
 /* Collect a buffer's completions. A timeout leaves the rest outstanding. */
 static bool drain(buffer *b, TickType_t timeout) {
@@ -186,6 +297,46 @@ static void new_generation(pocket_display_esp_dpi *d) {
     abort();
   d->generation++;
 }
+/* Wait for all copies of the frame and forget them. */
+static bool finish_copies(pocket_display_esp_dpi *d) {
+  const bool copied = settle_copies(d, 0U, 0U, UINT32_MAX, UINT32_MAX);
+#if HAVE_BLOCK_COPY
+  d->copy_first = (d->copy_first + d->copy_count) % MAX_COPIES;
+  d->copy_count = 0;
+  atomic_store(&d->copy_failed, false);
+#endif
+  return copied;
+}
+#if HAVE_BLOCK_COPY
+/* Queue the copy of panel pixels [x0, x1) x [y0, y1) from (-dx, -dy) of the
+ * shown framebuffer, COPY_ROWS panel rows at a time. The rows at the right
+ * edge of the screen go first: scroll bars and floating controls, which
+ * repaint on top of the copy, sit there. */
+static void queue_copies(pocket_display_esp_dpi *d, uint32_t x0, uint32_t y0,
+                         uint32_t x1, uint32_t y1, int32_t dx, int32_t dy) {
+  const bool last_first = quarter_turns(&d->config) == 3U;
+  for (uint32_t done = 0; done < y1 - y0;) {
+    const uint32_t rows = y1 - y0 - done < COPY_ROWS ? y1 - y0 - done : COPY_ROWS;
+    const uint32_t top = last_first ? y1 - done - rows : y0 + done;
+    if (d->copy_count == MAX_COPIES) {
+      /* Give up the oldest slot; its rectangle holds its pixels. */
+      const shown_copy *oldest = &d->copies[d->copy_first];
+      while (!atomic_load(&oldest->done))
+        xSemaphoreTake(d->copy_done, portMAX_DELAY);
+      d->copy_first = (d->copy_first + 1U) % MAX_COPIES;
+      --d->copy_count;
+    }
+    shown_copy *copy =
+        &d->copies[(d->copy_first + d->copy_count) % MAX_COPIES];
+    copy->x0 = x0, copy->x1 = x1, copy->y0 = top, copy->y1 = top + rows;
+    copy->dx = dx, copy->dy = dy;
+    atomic_store(&copy->done, false);
+    ++d->copy_count;
+    xSemaphoreGive(d->copy_queued);
+    done += rows;
+  }
+}
+#endif
 /* Two framebuffers: show the panel the target, which holds a whole frame,
  * and make the framebuffer the panel scanned the target. The panel reads
  * that one until its next refresh; settle waits for it. */
@@ -193,6 +344,10 @@ static bool publish(pocket_display_esp_dpi *d) {
   if (!d->unshown)
     return true;
   d->unshown = false;
+  if (!finish_copies(d)) {
+    new_generation(d);
+    return false;
+  }
   const pocket_display_esp_dpi_flip *flip = &d->config.flip;
   if (!flip->show(flip->context, d->framebuffers[d->target])) {
     ESP_LOGE(TAG, "the panel refused framebuffer %" PRIu32, d->target);
@@ -255,18 +410,36 @@ pocket_display_esp_dpi_create(const pocket_display_esp_dpi_config *c) {
       /* Both buffers can have a flush on its way. */
       .max_pending_trans_num = 2U * MAX_PENDING_PRESENTS,
   };
-  const ppa_client_config_t mover = {
-      .oper_type = PPA_OPERATION_SRM,
-      .max_pending_trans_num = 1,
+#if HAVE_BLOCK_COPY
+  /* A read of one band and the write of the band before it. */
+  const async_color_convert_config_t mover = {
+      .backlog = 2,
+      .dma_burst_size = 128,
   };
+#endif
   const ppa_event_callbacks_t callbacks = {.on_trans_done = on_present};
   if (!d->moved || !d->written ||
       ppa_register_client(&present, &d->present) != ESP_OK ||
-      ppa_client_register_event_callbacks(d->present, &callbacks) != ESP_OK ||
-      ppa_register_client(&mover, &d->mover) != ESP_OK) {
+      ppa_client_register_event_callbacks(d->present, &callbacks) != ESP_OK) {
     pocket_display_esp_dpi_destroy(d);
     return NULL;
   }
+#if HAVE_BLOCK_COPY
+  bool copies = true;
+  if (c->move_copy || c->back_framebuffer)
+    copies = esp_async_color_convert_install_dma2d(&mover, &d->mover) == ESP_OK;
+  if (copies && c->back_framebuffer) {
+    d->copy_queued = xSemaphoreCreateCounting(MAX_COPIES, 0);
+    d->copy_done = xSemaphoreCreateBinary();
+    copies = d->copy_queued && d->copy_done &&
+             xTaskCreate(copier_task, "pocketjs_copy", COPIER_STACK_BYTES, d,
+                         COPIER_PRIORITY, &d->copier) == pdPASS;
+  }
+  if (!copies) {
+    pocket_display_esp_dpi_destroy(d);
+    return NULL;
+  }
+#endif
   for (uint32_t i = 0; i < 2U; i++) {
     buffer *b = &d->buffers[i];
     b->pixels = heap_caps_aligned_alloc(128, capacity,
@@ -309,8 +482,21 @@ void pocket_display_esp_dpi_destroy(pocket_display_esp_dpi *d) {
   (void)settle(d);
   if (d->present)
     ppa_unregister_client(d->present);
+#if HAVE_BLOCK_COPY
+  if (d->copier) {
+    (void)finish_copies(d);
+    atomic_store(&d->copier_stopping, true);
+    xSemaphoreTake(d->copy_done, 0);
+    xSemaphoreGive(d->copy_queued);
+    xSemaphoreTake(d->copy_done, portMAX_DELAY);
+  }
   if (d->mover)
-    ppa_unregister_client(d->mover);
+    esp_async_color_convert_uninstall(d->mover);
+  if (d->copy_queued)
+    vSemaphoreDelete(d->copy_queued);
+  if (d->copy_done)
+    vSemaphoreDelete(d->copy_done);
+#endif
   for (uint32_t i = 0; i < 2U; i++) {
     heap_caps_free(d->buffers[i].pixels);
     if (d->buffers[i].done)
@@ -346,7 +532,13 @@ static int32_t descriptor(void *context, pocket_display_descriptor *out) {
                (d->config.scale > 1U ? POCKET_DISPLAY_DEVICE_SCALING |
                                            POCKET_DISPLAY_FILTERED_SCALING
                                      : 0U) |
-               (d->config.move_copy ? POCKET_DISPLAY_RETAINED_MOVE : 0U),
+               (d->config.move_copy ? POCKET_DISPLAY_RETAINED_MOVE : 0U)
+#if HAVE_BLOCK_COPY
+               | (d->config.back_framebuffer
+                      ? POCKET_DISPLAY_RETAINED_MOVE | POCKET_DISPLAY_SHOWN_COPY
+                      : 0U)
+#endif
+      ,
       .refresh_width = 1,
       .refresh_height = 1,
       .window_x_alignment = 1,
@@ -390,10 +582,6 @@ static int32_t acquire(void *context, const pocket_rect *region,
   }
   return POCKET_STATUS_FAILED;
 }
-/* Quarter turns counter-clockwise from the screen to the panel. */
-static uint32_t quarter_turns(const pocket_display_esp_dpi_config *c) {
-  return (c->turned ? 1U : 0U) + (c->half_turn ? 2U : 0U);
-}
 
 /* The panel rectangle of screen pixels [x0, x1) x [y0, y1). Screen (x, y)
  * lands on panel (x, y), (y, ph - 1 - x), (pw - 1 - x, ph - 1 - y) or
@@ -417,6 +605,16 @@ static void panel_rect(const pocket_display_esp_dpi_config *c, uint32_t x0,
     *px0 = x0, *px1 = x1, *py0 = y0, *py1 = y1;
     break;
   }
+}
+
+/* The panel rectangle of raster rectangle `r` of the picture. */
+static void screen_to_panel(const pocket_display_esp_dpi_config *c,
+                            const pocket_rect *r, uint32_t *px0, uint32_t *py0,
+                            uint32_t *px1, uint32_t *py1) {
+  const uint32_t x0 = c->origin_x + r->x * c->scale;
+  const uint32_t y0 = c->origin_y + r->y * c->scale;
+  panel_rect(c, x0, y0, x0 + r->width * c->scale, y0 + r->height * c->scale,
+             px0, py0, px1, py1);
 }
 
 /* Copy one damaged rectangle of the strip in `b` to its place on the panel
@@ -463,11 +661,8 @@ static esp_err_t present(pocket_display_esp_dpi *d, buffer *b,
       PPA_SRM_ROTATION_ANGLE_180, PPA_SRM_ROTATION_ANGLE_270};
   const uint32_t turns = quarter_turns(c);
   if (turns != 0U) {
-    const uint32_t x0 = c->origin_x + r->x * c->scale;
-    const uint32_t y0 = c->origin_y + r->y * c->scale;
     uint32_t px0, py0, px1, py1;
-    panel_rect(c, x0, y0, x0 + r->width * c->scale, y0 + r->height * c->scale,
-               &px0, &py0, &px1, &py1);
+    screen_to_panel(c, r, &px0, &py0, &px1, &py1);
     operation.out.block_offset_x = px0;
     operation.out.block_offset_y = py0;
     operation.rotation_angle = angles[turns];
@@ -513,7 +708,11 @@ static int32_t flush(void *context, const pocket_rect *regions, size_t count,
   }
   r = regions;
   for (size_t i = 0; i < count; i++) {
-    const esp_err_t presented = present(d, b, r);
+    /* Copies the rectangle repaints a part of have to land first. */
+    uint32_t px0, py0, px1, py1;
+    screen_to_panel(&d->config, r, &px0, &py0, &px1, &py1);
+    const esp_err_t presented =
+        settle_copies(d, px0, py0, px1, py1) ? present(d, b, r) : ESP_FAIL;
     if (presented != ESP_OK) {
       ESP_LOGE(TAG, "present of %" PRIu32 "x%" PRIu32 " at %" PRIu32 ",%" PRIu32 ": %s",
                r->width, r->height, r->x, r->y, esp_err_to_name(presented));
@@ -574,6 +773,7 @@ static int32_t identity(void *context, pocket_buffer_identity *out) {
     /* The frame before this one acquired a strip and did not flush it: it
      * failed, and the target holds part of it. */
     d->unshown = false;
+    (void)finish_copies(d);
   } else if (!reserved(&d->buffers[0]) && !reserved(&d->buffers[1])) {
     /* It moved pixels and presented nothing: no wait showed the target. */
     (void)publish(d);
@@ -659,37 +859,95 @@ static esp_err_t copy_rows_down(pocket_display_esp_dpi *d, uint32_t y0,
     xSemaphoreTake(d->written, portMAX_DELAY);
   return result;
 }
-/* Synchronous 2D copy between the framebuffer and a staging buffer. */
-static esp_err_t copy_block(pocket_display_esp_dpi *d, void *to,
-                            uint32_t to_width, uint32_t to_height,
-                            size_t to_bytes, uint32_t to_x, uint32_t to_y,
-                            const void *from, uint32_t from_width,
-                            uint32_t from_height, uint32_t from_x,
-                            uint32_t from_y, uint32_t w, uint32_t h) {
-  const ppa_srm_oper_config_t operation = {
-      .in = {.buffer = from, .pic_w = from_width, .pic_h = from_height,
-             .block_w = w, .block_h = h, .block_offset_x = from_x,
-             .block_offset_y = from_y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-      .out = {.buffer = to, .buffer_size = to_bytes, .pic_w = to_width,
-              .pic_h = to_height, .block_offset_x = to_x,
-              .block_offset_y = to_y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-      .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
-      .scale_x = 1.0f,
-      .scale_y = 1.0f,
-      .mode = PPA_TRANS_MODE_BLOCKING,
-  };
-  return ppa_do_scale_rotate_mirror(d->mover, &operation);
+#if HAVE_BLOCK_COPY
+/* Move the panel block [x0, x1) x [y0, y1) from its place (-dx, -dy) away,
+ * in bands through the staging buffers: the DMA2D reads the next band while
+ * it writes this one. Bands run in the order in which no write lands on a
+ * source row that is still to be read. */
+static esp_err_t copy_block(pocket_display_esp_dpi *d, uint32_t x0,
+                            uint32_t y0, uint32_t x1, uint32_t y1, int32_t dx,
+                            int32_t dy) {
+  const pocket_display_esp_dpi_config *c = &d->config;
+  const uint32_t w = x1 - x0;
+  const uint32_t band_rows = d->capacity / (w * sizeof(uint16_t));
+  uint32_t reads = 0;
+  uint32_t writes = 0;
+  esp_err_t result = ESP_OK;
+  for (uint32_t done = 0; done < y1 - y0 && result == ESP_OK;) {
+    const uint32_t rows =
+        y1 - y0 - done < band_rows ? y1 - y0 - done : band_rows;
+    const uint32_t y = dy > 0 ? y1 - done - rows : y0 + done;
+    uint16_t *band = d->buffers[reads & 1U].pixels;
+    /* The buffer is free once the band two before it was written. */
+    for (; writes + 2U <= reads; ++writes)
+      xSemaphoreTake(d->written, portMAX_DELAY);
+    async_color_convert_request_t copy = {
+        .src_buffer = d->framebuffers[d->target],
+        .src_stride = c->panel_width,
+        .src_height = c->panel_height,
+        .src_x = x0 - dx,
+        .src_y = y - dy,
+        .dst_buffer = band,
+        .dst_stride = w,
+        .dst_height = rows,
+        .copy_width = w,
+        .copy_height = rows,
+        .src_color_format = ESP_COLOR_FOURCC_RGB16,
+        .dst_color_format = ESP_COLOR_FOURCC_RGB16,
+    };
+    result = esp_async_color_convert(d->mover, &copy, on_block, d->moved);
+    if (result != ESP_OK)
+      break;
+    xSemaphoreTake(d->moved, portMAX_DELAY);
+    copy.src_buffer = band;
+    copy.src_stride = w;
+    copy.src_height = rows;
+    copy.src_x = copy.src_y = 0;
+    copy.dst_buffer = d->framebuffers[d->target];
+    copy.dst_stride = c->panel_width;
+    copy.dst_height = c->panel_height;
+    copy.dst_x = x0;
+    copy.dst_y = y;
+    result = esp_async_color_convert(d->mover, &copy, on_block, d->written);
+    if (result != ESP_OK)
+      break;
+    ++reads;
+    done += rows;
+  }
+  for (; writes < reads; ++writes)
+    xSemaphoreTake(d->written, portMAX_DELAY);
+  return result;
+}
+#endif
+/* A move carried the overlay's pixels along: repaint where they were and
+ * where they landed. */
+static void move_overlay(pocket_display_esp_dpi *d,
+                         const pocket_rect *destination, int32_t dx,
+                         int32_t dy) {
+  if (d->overlay_set) {
+    const uint32_t ox1 = d->overlay.x + d->overlay.size;
+    const uint32_t oy1 = d->overlay.y + d->overlay.size;
+    const uint32_t sx0 = (uint32_t)((int64_t)destination->x - dx);
+    const uint32_t sy0 = (uint32_t)((int64_t)destination->y - dy);
+    const bool in_destination =
+        destination->x < ox1 && d->overlay.x < destination->x + destination->width &&
+        destination->y < oy1 && d->overlay.y < destination->y + destination->height;
+    const bool in_source = sx0 < ox1 && d->overlay.x < sx0 + destination->width &&
+                           sy0 < oy1 && d->overlay.y < sy0 + destination->height;
+    if (in_destination || in_source) {
+      add_overlay_rect(d, d->target, 0, 0);
+      add_overlay_rect(d, d->target, dx, dy);
+    }
+  }
 }
 /* Move the picture pixels that land on `destination` from `destination`
  * offset by (-dx, -dy), in raster pixels. Whole panel rows moved up or down
- * go through the move channel; other blocks bounce through a staging buffer,
- * reading each band before writing it, in the order that keeps unread
- * source rows. */
+ * go through the move channel, other blocks through the DMA2D. */
 static int32_t move(void *context, const pocket_rect *destination, int32_t dx,
                     int32_t dy) {
   pocket_display_esp_dpi *d = context;
   if (!d || !destination || destination->struct_size < sizeof(*destination) ||
-      !d->config.move_copy || !destination->width || !destination->height ||
+      (!d->config.move_copy && d->framebuffer_count < 2U) || !destination->width || !destination->height ||
       destination->x > d->config.width - destination->width ||
       destination->y > d->config.height - destination->height ||
       (int64_t)destination->x - dx < 0 ||
@@ -699,11 +957,8 @@ static int32_t move(void *context, const pocket_rect *destination, int32_t dx,
     return POCKET_STATUS_INVALID;
   const pocket_display_esp_dpi_config *c = &d->config;
   const uint32_t unit = c->scale;
-  const uint32_t sx0 = c->origin_x + destination->x * unit;
-  const uint32_t sy0 = c->origin_y + destination->y * unit;
   uint32_t x0, y0, x1, y1;
-  panel_rect(c, sx0, sy0, sx0 + destination->width * unit,
-             sy0 + destination->height * unit, &x0, &y0, &x1, &y1);
+  screen_to_panel(c, destination, &x0, &y0, &x1, &y1);
   const int32_t screen_dx = dx * (int32_t)unit;
   const int32_t screen_dy = dy * (int32_t)unit;
   int32_t panel_dx = screen_dx;
@@ -722,65 +977,40 @@ static int32_t move(void *context, const pocket_rect *destination, int32_t dx,
     break;
   }
   const bool panel_rows = x0 == 0U && x1 == c->panel_width && panel_dx == 0;
-  /* A turned move that is not along panel rows (a vertical scroll of a
-   * landscape picture) would bounce every band through a staging buffer
-   * twice; repainting it costs less. */
-  if (c->turned && !panel_rows)
+#if !HAVE_BLOCK_COPY
+  if (!panel_rows)
     return POCKET_STATUS_UNSUPPORTED;
+#endif
   if (!settle(d)) {
     d->unshown = false;
     new_generation(d);
     return POCKET_STATUS_FAILED;
   }
-  uint16_t *framebuffer = d->framebuffers[d->target];
-  esp_err_t result;
-  if (panel_rows) {
+#if HAVE_BLOCK_COPY
+  if (d->framebuffer_count == 2U) {
+    queue_copies(d, x0, y0, x1, y1, panel_dx, panel_dy);
+    d->unshown = true;
+    if (dx || dy)
+      move_overlay(d, destination, dx, dy);
+    return POCKET_STATUS_OK;
+  }
+#endif
+  esp_err_t result = ESP_ERR_NOT_SUPPORTED;
+  if (panel_rows)
     result = panel_dy < 0 || (uint32_t)panel_dy >= MIN_DIRECT_ROWS
                  ? copy_rows(d, y0, y1, panel_dy)
                  : copy_rows_down(d, y0, y1, (uint32_t)panel_dy);
-  } else {
-    uint16_t *band = d->buffers[0].pixels;
-    const uint32_t w = x1 - x0;
-    const uint32_t band_rows = d->capacity / (w * sizeof(uint16_t));
-    const size_t frame_bytes =
-        (size_t)c->panel_width * c->panel_height * sizeof(uint16_t);
-    result = ESP_OK;
-    for (uint32_t done = 0; done < y1 - y0 && result == ESP_OK;) {
-      const uint32_t rows =
-          y1 - y0 - done < band_rows ? y1 - y0 - done : band_rows;
-      const uint32_t y = panel_dy > 0 ? y1 - done - rows : y0 + done;
-      result = copy_block(d, band, w, rows, d->capacity, 0, 0, framebuffer,
-                          c->panel_width, c->panel_height, x0 - panel_dx,
-                          y - panel_dy, w, rows);
-      if (result == ESP_OK)
-        result = copy_block(d, framebuffer, c->panel_width, c->panel_height,
-                            frame_bytes, x0, y, band, w, rows, 0, 0, w, rows);
-      done += rows;
-    }
-  }
+#if HAVE_BLOCK_COPY
+  else
+    result = copy_block(d, x0, y0, x1, y1, panel_dx, panel_dy);
+#endif
   if (result != ESP_OK) {
     d->unshown = false;
     new_generation(d);
     return POCKET_STATUS_FAILED;
   }
   d->unshown = d->framebuffer_count == 2U;
-  /* The move carried the overlay's pixels along: repaint where they were
-   * and where they landed. */
-  if (d->overlay_set) {
-    const uint32_t ox1 = d->overlay.x + d->overlay.size;
-    const uint32_t oy1 = d->overlay.y + d->overlay.size;
-    const uint32_t sx0 = destination->x > dx ? destination->x - dx : 0U;
-    const uint32_t sy0 = destination->y > dy ? destination->y - dy : 0U;
-    const bool in_destination =
-        destination->x < ox1 && d->overlay.x < destination->x + destination->width &&
-        destination->y < oy1 && d->overlay.y < destination->y + destination->height;
-    const bool in_source = sx0 < ox1 && d->overlay.x < sx0 + destination->width &&
-                           sy0 < oy1 && d->overlay.y < sy0 + destination->height;
-    if (in_destination || in_source) {
-      add_overlay_rect(d, d->target, 0, 0);
-      add_overlay_rect(d, d->target, dx, dy);
-    }
-  }
+  move_overlay(d, destination, dx, dy);
   return POCKET_STATUS_OK;
 }
 

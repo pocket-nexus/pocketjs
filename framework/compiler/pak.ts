@@ -28,6 +28,7 @@ import {
   PAK_DTYPE,
   PAK_ENTRY_SIZE,
   PAK_FNV1A_OFFSET_BASIS,
+  IMG_FLAG_QOI,
   PAK_FNV1A_PRIME,
   PAK_HEADER_SIZE,
   PAK_MAGIC,
@@ -42,6 +43,7 @@ import {
   TILESET_VERSION,
   keyTileset,
   packbitsEncode,
+  qoiEncode,
 } from "../../contracts/spec/spec.ts";
 
 export interface PakBlob {
@@ -153,7 +155,8 @@ export interface DecodedImage {
 /** Encode an IMG entry blob (see layout at the top of this file).
  *  `flags`: spec IMG_FLAG_* — IMG_FLAG_LINEAR requests bilinear sampling
  *  (default nearest; the flag byte has always been in the layout, this is
- *  just the first cook path to set it). */
+ *  just the first cook path to set it). RGBA8 pixels are a QOI chunk stream
+ *  whenever that is smaller. */
 export function encodeImageEntry(
   img: DecodedImage,
   format: number = TEX_FORMAT.RGBA8,
@@ -173,6 +176,12 @@ export function encodeImageEntry(
   out[4] = format;
   out[5] = flags & 0xff;
   if (format === TEX_FORMAT.RGBA8) {
+    const packed = qoiEncode(rgba);
+    if (packed.length < rgba.length) {
+      out[5] |= IMG_FLAG_QOI;
+      out.set(packed, 8);
+      return out.slice(0, 8 + packed.length);
+    }
     out.set(rgba, 8); // RGBA byte order IS the ABGR u32 LE layout
   } else if (format === TEX_FORMAT.BGR565) {
     for (let i = 0, n = w * h; i < n; i++) {

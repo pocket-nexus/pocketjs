@@ -21,7 +21,7 @@ export class OverlayThumb {
 
   constructor(parent: NodeMirror, private readonly root: UIRoot) {
     this.node = createElement("view");
-    setProp(this.node, "style", { posType: 1, width: WIDTH, opacity: 0, hitPass: 1, zIndex: 5 });
+    setProp(this.node, "style", { posType: 1, insetT: 0, width: WIDTH, opacity: 0, hitPass: 1, zIndex: 5 });
     insertNode(parent, this.node);
   }
 
@@ -41,7 +41,8 @@ export class OverlayThumb {
       const at = Math.min(max, Math.max(0, offset));
       const next: Record<string, number | string> = {
         insetL: view.w - WIDTH - INSET,
-        insetT: Math.round(INSET + ((lane - length) * at) / max),
+        // a translation, not an inset: scrolling then lays nothing out
+        translateY: Math.round(INSET + ((lane - length) * at) / max),
         height: Math.round(length),
         bgColor: paint.fill ?? this.root.theme.color.faint,
         radius: paint.radius ?? 0,

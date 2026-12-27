@@ -29,24 +29,38 @@ At a scale above 1 the PPA interpolates between neighbouring pixels, so the
 descriptor declares `POCKET_DISPLAY_FILTERED_SCALING` and the runtime grows
 damage by one pixel.
 
-With `move_copy` (a second GDMA channel) the driver declares
-`POCKET_DISPLAY_RETAINED_MOVE` and implements `move_pixels`: the runtime's
-damage planner then reuses content that only moved. Whole panel rows move
-through `move_copy`, in the order that keeps unread source rows (a picture
-with `half_turn` moves the rows the opposite way on the panel); other blocks
-of an upright or half-turned picture bounce through a staging buffer with the
-PPA. A turned move
-that is not along panel rows (a vertical scroll of a landscape picture)
-returns `POCKET_STATUS_UNSUPPORTED`, and the runtime repaints its destination:
-that costs less than bouncing every band through a staging buffer twice. The
-move completes before the frame's first present.
+**The driver moves pixels that only changed place**
+(`POCKET_DISPLAY_RETAINED_MOVE`): the runtime's damage planner finds content
+that moved between two frames, such as a scrolled list, and renders what
+remains.
+
+- **With two framebuffers** and ESP-IDF 6.2 or later, `move_pixels` copies
+  from the framebuffer the panel scans into the one being written, at the
+  move's offset (`POCKET_DISPLAY_SHOWN_COPY`). The runtime also asks for the
+  pixels that did not change but that the written framebuffer lacks, with a
+  zero offset, instead of rendering them. The DMA2D does the copies in pieces
+  of 128 panel rows on a task of the driver, while the renderer draws. A flush
+  waits for the pieces its rectangles overlap, and `flip.show` for all of
+  them. No `move_copy` channel is needed.
+- **With one framebuffer**, source and destination overlap in the same memory.
+  Whole panel rows move through `move_copy` (a second GDMA channel), in the
+  order that keeps unread source rows; a picture with `half_turn` moves the
+  rows the opposite way on the panel. Other blocks, such as a vertical scroll
+  of a landscape picture on a portrait panel, move in bands through both
+  staging buffers with the DMA2D, which reads the next band while it writes
+  this one. The move completes before the frame's first present.
+
+Before ESP-IDF 6.2 the DMA2D has no public interface: the driver moves whole
+panel rows and returns `POCKET_STATUS_UNSUPPORTED` for other blocks, which the
+runtime repaints. On an ESP32-P4 with 200 MHz PSRAM the DMA2D copies 520x880
+pixels from one framebuffer to the other in 7.4 ms, the PPA in 22 ms.
 
 **With `back_framebuffer` the panel has two framebuffers and the driver
 flips between them.** A frame's moves and presents write the framebuffer the
 panel does not scan. The driver reports one buffer identity for each
-framebuffer, so the runtime keeps a damage history for each and repaints in
-a framebuffer what changed since the frame it last held: two frames of
-damage. The wait for the frame's last strip calls `flip.show` with the
+framebuffer, so the runtime knows what each holds: it repaints what changed
+since the last frame, and copies from the shown framebuffer, or repaints when
+it cannot, what changed in the frame before it. The wait for the frame's last strip calls `flip.show` with the
 written framebuffer, and the program makes the panel scan it from its next
 refresh; the other framebuffer becomes the target, and the first move or
 present into it calls `flip.wait_shown`, which blocks until the panel has

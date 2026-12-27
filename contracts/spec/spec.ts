@@ -296,6 +296,11 @@ export const OP = {
   layoutOf: 63, //        (id) -> bytes: the node's rounded layout box as four
   //                      LE f32 (x, y relative to the parent, w, h) after
   //                      settling pending layout; empty for a missing node.
+  // -- system font (engine/core/src/system_font.rs) --------------------------
+  hasSystemFont: 64, //   () -> bool: the host gave the core a font pack
+  //                      (contracts/spec/font-pack.ts), so every framework
+  //                      font slot draws text in any script the pack covers
+  //                      and a character it lacks as a box.
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -351,6 +356,10 @@ export const PROP = {
   //                    containment; needs definite width and height). Baked:
   //                    Strict, plus the MicroTS compiler proves every rect in
   //                    the subtree at build time and writes it as a constant.
+  //                    Placed: every node below takes its rect from its own
+  //                    insets and size, as an absolutely positioned box, and
+  //                    no solver runs; for a tree whose author computed it. A
+  //                    Strict node below starts a solved subtree again.
 
   // -- visual (64..95) -------------------------------------------------------
   bgColor: 64, //       color u32 ABGR
@@ -394,6 +403,10 @@ export const PROP = {
   //                    and paint (CSS white-space: normal): breaks come from
   //                    wrapText over the provider that measures the node;
   //                    '\n' still breaks. 0 = break at '\n' only.
+  textGroup: 102, //    0|1. 1 = the texts under this node are one piece of
+  //                    writing, such as the runs of a paragraph: none is drawn
+  //                    until every glyph of them all is here
+  //                    (docs/SYSTEM-FONT.md). Paint-only.
 
   // -- transform (128..159) — paint-only, never relayouts ---------------------
   translateX: 128, //   f32 px
@@ -554,7 +567,7 @@ export const PROP_VALUE_KIND: Record<PropName, number> = {
   gradVia: VALUE_KIND.color, gradViaPos: VALUE_KIND.f32, cursor: VALUE_KIND.int,
   textColor: VALUE_KIND.color, fontSlot: VALUE_KIND.int,
   textAlign: VALUE_KIND.int, lineHeight: VALUE_KIND.f32, tracking: VALUE_KIND.f32,
-  textWrap: VALUE_KIND.int,
+  textWrap: VALUE_KIND.int, textGroup: VALUE_KIND.int,
   translateX: VALUE_KIND.f32, translateY: VALUE_KIND.f32,
   scale: VALUE_KIND.f32, rotate: VALUE_KIND.f32,
   scaleX: VALUE_KIND.f32, scaleY: VALUE_KIND.f32,
@@ -578,8 +591,8 @@ export const ENUMS = {
   PosType: { Relative: 0, Absolute: 1 },
   Display: { Flex: 0, None: 1 },
   Overflow: { Visible: 0, Hidden: 1 },
-  /** Layout containment: `contain-strict` / `layout-baked`. */
-  Contain: { None: 0, Strict: 1, Baked: 2 },
+  /** Layout containment: `contain-strict` / `layout-baked` / `layout-placed`. */
+  Contain: { None: 0, Strict: 1, Baked: 2, Placed: 3 },
   TextAlign: { Left: 0, Center: 1, Right: 2 },
   /** Gradient direction: `bg-gradient-to-t|b|l|r`. */
   GradDir: { ToTop: 0, ToBottom: 1, ToLeft: 2, ToRight: 3 },
@@ -657,11 +670,81 @@ export const TEX_SLOT_MASK = 0xfffff;
 // v1 wrote 0 there, so v1 blobs decode identically under v2 rules.
 //   bit 0  IMG_FLAG_RLE     pixel stream is PackBits-RLE (below)
 //   bit 1  IMG_FLAG_LINEAR  sample with bilinear filtering (default nearest)
+//   bit 2  IMG_FLAG_QOI     pixel stream is a QOI chunk stream (below); RGBA8
+//                           only, never with IMG_FLAG_RLE
 
 export const IMG_FLAG_RLE = 1 << 0;
 export const IMG_FLAG_LINEAR = 1 << 1;
+export const IMG_FLAG_QOI = 1 << 2;
 
-// PackBits-style byte RLE (the only compression the runtime knows):
+// QOI chunk stream: the chunks of the QOI image format 1.0
+// (https://qoiformat.org/qoi-specification.pdf) for w*h RGBA pixels, without
+// its header and end marker. Lossless, decoded in one pass with a table of 64
+// colours. The stream must decode to exactly w*h pixels.
+
+/** Encode RGBA8 pixels as a QOI chunk stream (compiler-side). */
+export function qoiEncode(rgba: Uint8Array): Uint8Array {
+  const out: number[] = [];
+  const seen = new Int32Array(64);
+  let previous = 0xff << 24, run = 0;
+  const signed = (value: number) => ((value & 0xff) << 24) >> 24;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const r = rgba[i]!, g = rgba[i + 1]!, b = rgba[i + 2]!, a = rgba[i + 3]!;
+    const pixel = r | (g << 8) | (b << 16) | (a << 24);
+    if (pixel === previous) {
+      if (++run === 62) {
+        out.push(0xc0 | (run - 1));
+        run = 0;
+      }
+      continue;
+    }
+    if (run > 0) out.push(0xc0 | (run - 1));
+    run = 0;
+    const slot = (r * 3 + g * 5 + b * 7 + a * 11) & 63;
+    if (seen[slot] === pixel) out.push(slot);
+    else if (a !== previous >>> 24) out.push(0xff, r, g, b, a);
+    else {
+      const dg = signed(g - (previous >>> 8)), dr = signed(r - previous), db = signed(b - (previous >>> 16));
+      const [rg, bg] = [dr - dg, db - dg];
+      if (dr >= -2 && dr < 2 && dg >= -2 && dg < 2 && db >= -2 && db < 2) out.push(0x40 | ((dr + 2) << 4) | ((dg + 2) << 2) | (db + 2));
+      else if (dg >= -32 && dg < 32 && rg >= -8 && rg < 8 && bg >= -8 && bg < 8) out.push(0x80 | (dg + 32), ((rg + 8) << 4) | (bg + 8));
+      else out.push(0xfe, r, g, b);
+    }
+    seen[slot] = pixel;
+    previous = pixel;
+  }
+  if (run > 0) out.push(0xc0 | (run - 1));
+  return new Uint8Array(out);
+}
+
+/** Decode a QOI chunk stream to `pixels` RGBA8 pixels. Null on malformed input. */
+export function qoiDecode(src: Uint8Array, pixels: number): Uint8Array | null {
+  const out = new Uint8Array(pixels * 4);
+  const seen = new Uint8Array(64 * 4);
+  let r = 0, g = 0, b = 0, a = 255, i = 0;
+  for (let o = 0; o < out.length;) {
+    const op = src[i++];
+    if (op === undefined) return null;
+    let run = 1;
+    if (op >= 0xfe) {
+      if (i + (op === 0xff ? 4 : 3) > src.length) return null;
+      r = src[i++]!, g = src[i++]!, b = src[i++]!;
+      if (op === 0xff) a = src[i++]!;
+    } else if (op >= 0xc0) run = (op & 63) + 1;
+    else if (op >= 0x80) {
+      if (i >= src.length) return null;
+      const second = src[i++]!, dg = (op & 63) - 32;
+      r = (r + dg - 8 + (second >> 4)) & 255, g = (g + dg) & 255, b = (b + dg - 8 + (second & 15)) & 255;
+    } else if (op >= 0x40) r = (r + ((op >> 4) & 3) - 2) & 255, g = (g + ((op >> 2) & 3) - 2) & 255, b = (b + (op & 3) - 2) & 255;
+    else [r, g, b, a] = seen.subarray(op * 4, op * 4 + 4) as unknown as [number, number, number, number];
+    if (o + run * 4 > out.length) return null;
+    seen.set([r, g, b, a], ((r * 3 + g * 5 + b * 7 + a * 11) & 63) * 4);
+    for (; run > 0; run--, o += 4) out.set([r, g, b, a], o);
+  }
+  return i === src.length ? out : null;
+}
+
+// PackBits-style byte RLE:
 //   control byte c < 128  -> copy the next c+1 literal bytes
 //   control byte c >= 128 -> repeat the next byte (c - 126) times  [2..129]
 // Decoded length must equal the expected pixel-stream size exactly.
@@ -1395,7 +1478,8 @@ export function decodeStyleTable(bytes: Uint8Array): DecodedStyleTable {
 //     off 12  u8   fontSlot   slot index this atlas binds (0..MAX_FONT_SLOTS-1)
 //     off 13  u8   flags      bit 0 = bold; bits 1-7 reserved (0)
 //     off 14  u8   density    raster samples per logical pixel (1..255)
-//     off 15  u8   reserved   (0)
+//     off 15  u8   px         LOGICAL px of the em (0 in atlases from before
+//                             the field: the core derives it from the baseline)
 //
 //   cmap (glyphCount x 8 bytes) at FONT_HEADER_SIZE, SORTED ASCENDING by
 //   codepoint so lookups binary-search. A codepoint miss resolves to gid 0

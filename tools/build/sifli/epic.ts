@@ -42,7 +42,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { IMG_FLAG_RLE, TEX_FORMAT, TEX_MAX_DIM, packbitsDecode } from "../../../contracts/spec/spec.ts";
+import { IMG_FLAG_QOI, IMG_FLAG_RLE, TEX_FORMAT, TEX_MAX_DIM, packbitsDecode, qoiDecode } from "../../../contracts/spec/spec.ts";
 import { BUNDLE_SECTION, decodeBundle, findSection } from "../../../contracts/spec/bundle.ts";
 import { unpack } from "../../../framework/compiler/pak.ts";
 import { EZIP_MAX_SIDE, encodeEzip, type EzipLayout } from "./ezip.ts";
@@ -128,6 +128,7 @@ export function decodeImageEntry(key: string, blob: Uint8Array): PortableTexture
   const length = width * height * bpp;
   let pixels: Uint8Array | null;
   if (flags & IMG_FLAG_RLE) pixels = packbitsDecode(stream, length);
+  else if (flags & IMG_FLAG_QOI) pixels = format === TEX_FORMAT.RGBA8 ? qoiDecode(stream, width * height) : null;
   else pixels = stream.length >= length ? stream.subarray(0, length) : null;
   if (!pixels) throw new Error(`${key}: pixel stream does not hold ${length} bytes`);
   return { width, height, format, flags, columns: sprite ? view.getUint16(8, true) : 1, palette, pixels };

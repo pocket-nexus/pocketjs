@@ -119,6 +119,10 @@ export interface HostOps {
   /** The node's settled layout box (spec op 63): four LE f32, x and y
    *  relative to the parent, w, h; empty for a missing node. Cold path. */
   layoutOf?(id: number): ArrayBuffer | Uint8Array;
+  /** Whether the host gave the core a system font pack (spec op 64): the
+   *  framework's font slots then draw text in any script the pack covers, in
+   *  the slot's own size, and a character it lacks as a box. */
+  hasSystemFont?(): boolean;
   /** Auxiliary-surface twins (spec ops 45–46). Present with
    * display.auxiliary; coordinates belong to its logical viewport. */
   hitTestAuxiliary?(x: number, y: number): number;

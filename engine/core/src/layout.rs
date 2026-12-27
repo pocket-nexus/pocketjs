@@ -21,9 +21,11 @@
 //! - **Static nodes** (`LAYOUT_STATIC`): the rect is assigned by the caller
 //!   (the MicroTS compiler's build-time tables) and the subtree has no solver
 //!   nodes at all. Marks on them are no-ops.
-//! - **Formula nodes** (`LAYOUT_FORMULA`): absolutely positioned leaves whose
+//! - **Formula nodes** (`LAYOUT_FORMULA`): absolutely positioned boxes whose
 //!   rect is recomputed from their own resolved inset and size on every style
-//!   change, without a solver pass (`formula_rect`).
+//!   change, without a solver pass (`place`). `contain` Placed makes every
+//!   node below one (`Node::placed`): a tree whose author computed each box,
+//!   where a relayout costs nothing however many nodes it holds.
 //!
 //! The solver runs with taffy's rounding disabled. Readback rounds every rect
 //! with taffy's own algorithm (`taffy_round` on cumulative unrounded origins),
@@ -223,6 +225,8 @@ pub struct LayoutEngine {
     /// relayout that only touched regions leaves them as they are instead of
     /// walking every node.
     root_read: bool,
+    /// Nodes that place their subtree and that this relayout resized.
+    resized: Vec<u32>,
     #[cfg(feature = "counters")]
     reference_rebuild: bool,
     #[cfg(feature = "counters")]
@@ -253,6 +257,14 @@ impl LayoutEngine {
         match self.region_index(id) {
             Some(index) => self.regions[index].dirty = true,
             None => self.dirty = true,
+        }
+    }
+
+    /// Placed region roots may have moved or changed size: solve their regions
+    /// again.
+    pub fn mark_regions_moved(&mut self) {
+        for region in &mut self.regions {
+            region.dirty = true;
         }
     }
 
@@ -367,6 +379,7 @@ impl LayoutEngine {
             other_output_root: None,
             solved_viewport: None,
             root_read: false,
+            resized: Vec::new(),
             #[cfg(feature = "counters")]
             reference_rebuild: false,
             #[cfg(feature = "counters")]
@@ -447,6 +460,56 @@ pub fn formula_rect(r: &Resolved, parent: (f32, f32), origin: (f32, f32)) -> Lay
         0.0
     };
     rounded_rect((x, y), (w, h), origin).0
+}
+
+/// The size of a text run in `r`'s face, which draws where no solver measured
+/// it.
+pub fn text_size(fonts: &Fonts, run: &str, r: &Resolved, native: bool) -> (f32, f32) {
+    fonts.measure_run_provider(native, run, r.font_slot as u8, r.tracking, r.line_height)
+}
+
+/// Assign a formula node's rect from its resolved style and its parent's
+/// rect, and the rects of placed children that follow its size.
+pub fn place(tree: &mut Tree, styles: &StyleTable, slot: u32) {
+    let resolved = style::resolve(&tree.slots[slot as usize], styles, true);
+    let parent = tree.resolve(tree.slots[slot as usize].parent);
+    let parent_size = parent.map_or((0.0, 0.0), |parent| {
+        let rect = tree.slots[parent as usize].layout;
+        (rect.w, rect.h)
+    });
+    if let Some(parent) = parent {
+        let [top, right, bottom, left] = resolved.inset;
+        tree.slots[parent as usize].followed |= resolved.width < 0.0
+            || resolved.height < 0.0
+            || (!left.is_finite() && right.is_finite())
+            || (!top.is_finite() && bottom.is_finite());
+    }
+    // Every rect above is rounded, so the origin is integral and rounds
+    // nothing differently.
+    let rect = formula_rect(&resolved, parent_size, (0.0, 0.0));
+    let node = &mut tree.slots[slot as usize];
+    let resized = (node.layout.w, node.layout.h) != (rect.w, rect.h);
+    let moved = node.layout != rect;
+    node.layout = rect;
+    let followed = node.followed;
+    if moved {
+        tree.mark_ink(slot);
+    }
+    if resized && followed {
+        place_children(tree, styles, slot);
+    }
+}
+
+/// The size of `slot` changed: its placed children take their rects again.
+fn place_children(tree: &mut Tree, styles: &StyleTable, slot: u32) {
+    for index in 0..tree.slots[slot as usize].children.len() {
+        let child = tree.slots[slot as usize].children[index];
+        if let Some(child) = tree.resolve(child) {
+            if tree.slots[child as usize].placed {
+                place(tree, styles, child);
+            }
+        }
+    }
 }
 
 /// Sum of the rounded rects of `slot` and its ancestors: the cumulative origin
@@ -942,7 +1005,7 @@ fn in_transform(tree: &Tree, styles: &StyleTable, slot: u32, root_id: i32) -> bo
 /// Node::taffy remains a compatibility view, never an input to another output.
 fn assign_rect(
     tree: &mut Tree,
-    eng: &LayoutEngine,
+    eng: &mut LayoutEngine,
     slot: u32,
     cum: (f32, f32),
 ) -> ((f32, f32), (f32, f32)) {
@@ -960,12 +1023,19 @@ fn assign_rect(
         None => (LayoutRect::default(), cum, (0.0, 0.0)),
     };
     let node = &mut tree.slots[slot as usize];
+    if node.places && node.followed && (node.layout.w, node.layout.h) != (rect.w, rect.h) {
+        eng.resized.push(slot);
+    }
     node.taffy = handle;
+    let moved = node.layout != rect;
     node.layout = rect;
     if node.node_type == spec::NodeType::Text as u8 {
         node.text_native = handle
             .and_then(|handle| eng.taffy.get_node_context(handle))
             .is_some_and(|context| context.native);
+    }
+    if moved {
+        tree.mark_ink(slot);
     }
     (child_cum, size)
 }
@@ -1238,6 +1308,10 @@ pub fn relayout_root(
         }
     }
     solve_regions(tree, eng, fonts);
+    // The solver sized a node that places its subtree.
+    for slot in core::mem::take(&mut eng.resized) {
+        place_children(tree, styles, slot);
+    }
 }
 
 /// Apply changed resolved styles (and text runs) to existing solver nodes.

@@ -43,12 +43,16 @@ export interface FeedProps<T> extends BoxProps {
   onNearEnd?: () => void;
   /** whether the reader is at the end, when that changes */
   onAtEnd?: (atEnd: boolean) => void;
-  /** rows kept mounted beyond the window, in window heights (default 0.75) */
+  /** rows kept mounted beyond the window, in window heights (default 0.25) */
   overscan?: number;
   handle?: (handle: FeedHandle) => void;
   /** "never": no scroll bar strip beside it, whatever the theme */
   bar?: "auto" | "never";
 }
+
+/** Rows beyond the window cost a walk of their nodes in every frame that
+ *  scrolls, and give a rare character's glyph time to load before it shows. */
+const OVERSCAN = 0.25;
 
 interface Row<T> {
   key: string;
@@ -160,7 +164,7 @@ class FeedInstance<T> extends Instance implements ScrollTarget, FeedHandle {
 
   /** After the window moved: mount what it now needs, and say where the reader is. */
   private afterScroll(): void {
-    const overscan = (this.feedProps.overscan ?? 0.75) * this.h;
+    const overscan = (this.feedProps.overscan ?? OVERSCAN) * this.h;
     const win = this.model.window(overscan);
     const name = win ? `${win[0]}:${win[1]}` : "";
     if (name !== this.lastWindow) this.invalidate();
@@ -200,7 +204,7 @@ class FeedInstance<T> extends Instance implements ScrollTarget, FeedHandle {
     const inner = Math.max(0, w - pad.l - pad.r);
     const model = this.model;
     let moved = model.setViewport(h);
-    const overscan = (this.feedProps.overscan ?? 0.75) * h;
+    const overscan = (this.feedProps.overscan ?? OVERSCAN) * h;
     let win: [number, number] | null = null;
     // heights learnt in a round can change which rows the window holds
     for (let round = 0; round < 4; round++) {

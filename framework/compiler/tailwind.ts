@@ -371,6 +371,8 @@ function parseUtility(tok: string, acc: VariantAcc): boolean {
     // `layout-baked` adds the MicroTS build-time proof and rect tables.
     case "contain-strict": D.push([PROP.contain, int(ENUMS.Contain.Strict)]); return true;
     case "layout-baked": D.push([PROP.contain, int(ENUMS.Contain.Baked)]); return true;
+    // Every node below is an absolute box of its own insets and size.
+    case "layout-placed": D.push([PROP.contain, int(ENUMS.Contain.Placed)]); return true;
     case "w-full": D.push([PROP.width, px(SIZE_FULL)]); return true;
     case "h-full": D.push([PROP.height, px(SIZE_FULL)]); return true;
     case "rounded": D.push([PROP.radius, px(4)]); acc.sawRounded = true; return true;

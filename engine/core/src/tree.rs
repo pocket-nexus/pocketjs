@@ -8,7 +8,9 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
+use crate::ink::Ink;
 use crate::spec;
 use crate::tree;
 
@@ -104,12 +106,59 @@ pub struct Node {
     /// own layout root (`layout::Region`); this node is a leaf in its parent's
     /// projection. Kept in sync by `Ui::refresh_region`.
     pub region_root: bool,
+    /// Resolved `contain` is Placed: every node below takes its rect from its
+    /// own insets and size. Kept in sync by `Ui::refresh_region`.
+    pub places: bool,
+    /// Below a node that places its subtree: `layout_mode` is LAYOUT_FORMULA
+    /// because of it, and returns to LAYOUT_LIVE when the node leaves it.
+    pub placed: bool,
+    /// The rect of a placed child follows this node's size (a right or bottom
+    /// inset, a full width or height).
+    pub followed: bool,
     /// Text nodes: the measurement provider RECORDED at the last layout
     /// build — true = the host's native measurer sized this box, so paint
     /// MUST emit TEXT_RUN; false = baked atlas metrics, GLYPH_RUN. One
     /// provider per node per layout, never re-decided at paint time
     /// (docs/BACKENDS.md).
     pub text_native: bool,
+    /// Text nodes: what the last frame that drew the run whole drew of it
+    /// (docs/SYSTEM-FONT.md). Kept while a host reads a larger font pack.
+    pub shown: Cell<Shown>,
+    /// Where the subtree paints (ink.rs), once a draw has measured it.
+    pub(crate) ink: Cell<Ink>,
+}
+
+/// The run a text node has shown: a text that grew by a character whose glyph
+/// is on its way keeps showing this much of itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    bytes: u32,
+    hash: u32,
+}
+
+impl Shown {
+    pub fn of(run: &str) -> Shown {
+        Shown {
+            bytes: run.len() as u32,
+            hash: fnv1a(run.as_bytes()),
+        }
+    }
+
+    /// The bytes of `run` that were shown: all that was, when `run` starts
+    /// with it, and none when it is another text.
+    pub fn prefix(self, run: &str) -> usize {
+        let bytes = self.bytes as usize;
+        match run.as_bytes().get(..bytes) {
+            Some(start) if fnv1a(start) == self.hash && run.is_char_boundary(bytes) => bytes,
+            _ => 0,
+        }
+    }
+}
+
+fn fnv1a(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5, |hash, &byte| {
+        (hash ^ byte as u32).wrapping_mul(0x0100_0193)
+    })
 }
 
 impl Node {
@@ -138,7 +187,12 @@ impl Node {
             layout: LayoutRect::default(),
             layout_mode: LAYOUT_LIVE,
             region_root: false,
+            places: false,
+            placed: false,
+            followed: false,
             text_native: false,
+            shown: Cell::new(Shown::default()),
+            ink: Cell::new(Ink::default()),
         }
     }
 
@@ -175,6 +229,14 @@ impl Node {
 pub struct Tree {
     pub slots: Vec<Node>,
     free: Vec<u32>,
+    /// The measure `Node::ink` has to be from. Fonts, styles and poses change
+    /// what every node paints: they start another.
+    pub(crate) ink_epoch: u32,
+    /// Walk subtrees that paint nothing too: what a test compares with.
+    pub(crate) walk_all: bool,
+    /// Nodes the draws walked.
+    #[cfg(feature = "counters")]
+    pub(crate) walked: Cell<u64>,
 }
 
 impl Tree {
@@ -182,7 +244,14 @@ impl Tree {
     /// full-screen flex column (via dynamic overrides so any user style still
     /// layers under them predictably).
     pub fn new() -> Tree {
-        let mut t = Tree { slots: Vec::new(), free: Vec::new() };
+        let mut t = Tree {
+            slots: Vec::new(),
+            free: Vec::new(),
+            ink_epoch: 1,
+            walk_all: false,
+            #[cfg(feature = "counters")]
+            walked: Cell::new(0),
+        };
         t.slots.push(Node::empty(0)); // slot 0: never allocated
         let mut root = Node::empty(0);
         root.node_type = spec::NodeType::View as u8;
@@ -192,6 +261,31 @@ impl Tree {
         root.overrides.push((spec::prop::FLEX_DIR, spec::FlexDir::Col as u32));
         t.slots.push(root); // slot 1 == spec::ROOT_ID (gen 0)
         t
+    }
+
+    /// Something in `slot`'s subtree paints elsewhere now: measure it again,
+    /// and the ancestors whose rectangles hold it. One that clips paints
+    /// inside its own box whatever is below it.
+    pub(crate) fn mark_ink(&self, slot: u32) {
+        let mut at = slot;
+        loop {
+            let node = &self.slots[at as usize];
+            let ink = node.ink.get();
+            // A stale node's ancestors are stale already.
+            if ink.epoch != self.ink_epoch || (at != slot && ink.clips) {
+                return;
+            }
+            node.ink.set(Ink::default());
+            match self.resolve(node.parent) {
+                Some(parent) => at = parent,
+                None => return,
+            }
+        }
+    }
+
+    /// Every rectangle is stale.
+    pub(crate) fn mark_all_ink(&mut self) {
+        self.ink_epoch = self.ink_epoch.wrapping_add(1).max(1);
     }
 
     /// Resolve an id to its arena slot; `None` for 0, stale or dead ids.
@@ -254,6 +348,7 @@ impl Tree {
         if parent_id != 0 {
             if let Some(pslot) = self.resolve(parent_id) {
                 self.slots[pslot as usize].children.retain(|&c| c != child_id);
+                self.mark_ink(pslot);
             }
             self.slots[cslot as usize].parent = 0;
         }
@@ -322,6 +417,7 @@ impl Tree {
         if let Some(cslot) = self.resolve(child_id) {
             self.slots[cslot as usize].parent = parent_id;
         }
+        self.mark_ink(pslot);
         true
     }
 

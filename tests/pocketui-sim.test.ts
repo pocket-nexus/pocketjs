@@ -5,7 +5,7 @@
 // decides what it is drawn on and what drives it.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { REST } from "../framework/src/pocketui/core/theme.ts";
@@ -15,6 +15,7 @@ import { bootSim, buildApp, GALLERY, type BuiltApp, type Sim } from "../tools/po
 
 const ROOT = resolve(import.meta.dir, "..");
 const DESKTOP = join(ROOT, "tests/fixtures/pocketui-desktop/pocket.host.config.ts");
+const SYSTEM_FONT = join(ROOT, "tests/fixtures/pocketui-system-font/pocket.host.config.ts");
 const OUT = mkdtempSync(join(tmpdir(), "pocketjs-pocketui-"));
 const builds = new Map<string, BuiltApp>();
 
@@ -22,6 +23,7 @@ beforeAll(async () => {
   builds.set("psp", await buildApp(GALLERY, { target: "psp", outdir: join(OUT, "psp") }));
   builds.set("3ds-runtime", await buildApp(GALLERY, { target: "3ds-runtime", outdir: join(OUT, "3ds") }));
   builds.set("desktop", await buildApp(DESKTOP, { projectRoot: ROOT, outdir: join(OUT, "desktop") }));
+  builds.set("system-font", await buildApp(SYSTEM_FONT, { projectRoot: ROOT, outdir: join(OUT, "system-font") }));
 }, 240_000);
 
 afterAll(() => rmSync(OUT, { recursive: true, force: true }));
@@ -220,4 +222,34 @@ describe("a desktop window", () => {
     expect(sim.texts()).toContain("Places");
     expect(status(sim)).toBe(chosen);
   }, 60_000);
+});
+
+describe("text no build saw", () => {
+  const show = () => (globalThis as { __show?: () => void }).__show!();
+  const lines = (sim: Sim) => sim.texts().filter((text) => text !== "Before");
+
+  test("a system font draws it whole in the frame that shows it", async () => {
+    const systemFont = new Uint8Array(readFileSync(join(ROOT, "engine/core/tests/data/system-font.pack")));
+    const sim = await bootSim(builds.get("system-font")!, { systemFont });
+    await sim.run(10);
+    const before = region(sim, 0, 0, 640, 400);
+    show();
+    await sim.run(1);
+    expect(sim.world.failure).toBeNull();
+    const first = region(sim, 0, 0, 640, 400);
+    expect(Buffer.compare(first, before)).not.toBe(0);
+    expect(lines(sim)).toEqual(["\u4e2d\u6587 text", "\u4e2d\u6587 plain ", "\u4e2d\u6587", " \u4e2d\u6587"]);
+    for (let frame = 0; frame < 30; frame++) {
+      await sim.run(1);
+      expect(Buffer.compare(region(sim, 0, 0, 640, 400), first), `frame ${frame + 2} differs from the first`).toBe(0);
+    }
+  });
+
+  test("without one it is not drawn as other characters", async () => {
+    const sim = await bootSim(builds.get("system-font")!);
+    await sim.run(10);
+    show();
+    await sim.run(2);
+    expect(lines(sim).some((text) => text.includes("\u4e2d"))).toBe(false);
+  });
 });

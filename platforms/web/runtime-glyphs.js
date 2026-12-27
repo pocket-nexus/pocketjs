@@ -90,6 +90,8 @@ export function parseAtlas(bytes) {
     slot: blob[12],
     flags: blob[13],
     density,
+    /** The em in raster px, 0 in an atlas baked before the header had it. */
+    emPx: version === 3 ? blob[15] : 0,
     /** [codepoint, gid, advance, xoff], one per cell: the cmap has glyphCount entries. */
     glyphs: [],
     known: new Set(),
@@ -196,7 +198,7 @@ export function serializeAtlas(atlas) {
   view.setUint32(0, FONT_MAGIC, true);
   view.setUint16(4, 3, true);
   view.setUint16(6, count, true);
-  out.set([atlas.cellW, atlas.cellH, atlas.baseline, atlas.lineHeight, atlas.slot, atlas.flags, atlas.density, 0], 8);
+  out.set([atlas.cellW, atlas.cellH, atlas.baseline, atlas.lineHeight, atlas.slot, atlas.flags, atlas.density, atlas.emPx], 8);
   cmap.forEach(([cp, gid, advance, xoff], i) => {
     const at = FONT_HEADER_SIZE + i * FONT_CMAP_ENTRY_SIZE;
     view.setUint32(at, cp, true);

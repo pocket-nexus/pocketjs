@@ -55,8 +55,10 @@ mod physics;
 pub use physics::Physics;
 pub use pocket_spec as spec;
 pub mod font_pages;
+mod ink;
 pub mod font_stream;
 pub mod style;
+pub mod system_font;
 pub mod text;
 pub use pocket_package::font_archive;
 pub mod touch;
@@ -156,10 +158,11 @@ const fn build_white_alpha_palette() -> [u128; TEX_PALETTE_BYTES / 16] {
 pub(crate) static WHITE_ALPHA_PALETTE: [u128; TEX_PALETTE_BYTES / 16] = build_white_alpha_palette();
 
 /// Where a package texture's pixels come from: the pak's storage, which the
-/// Ui keeps alive, and the raw pixel stream's position in it.
+/// Ui keeps alive, and the pixel stream's position in it, raw or QOI chunks.
 pub struct TextureSource {
     storage: alloc::rc::Rc<dyn AsRef<[u8]>>,
     stream: core::ops::Range<usize>,
+    qoi: bool,
 }
 
 impl Texture {
@@ -177,13 +180,16 @@ impl Texture {
         Some(unsafe { core::slice::from_raw_parts(data.as_ptr() as *const u8, self.byte_len) })
     }
 
-    /// The pixels copied from the package. None when the texture has no
+    /// The pixels copied or decoded from the package. None when the texture has no
     /// source, the storage no longer holds the stream, or the arena has no
     /// room for the copy: the texture draws nothing until a later frame
     /// decodes it (`try_copy_aligned`).
     fn decode(&self) -> Option<Vec<u128>> {
         let source = self.source.as_ref()?;
         let bytes = (*source.storage).as_ref().get(source.stream.clone())?;
+        if source.qoi {
+            return try_decode_qoi(bytes, self.byte_len);
+        }
         if bytes.len() < self.byte_len {
             return None;
         }
@@ -375,6 +381,15 @@ fn try_copy_aligned(src: &[u8], byte_len: usize) -> Option<Vec<u128>> {
         core::ptr::copy_nonoverlapping(src.as_ptr(), chunks.as_mut_ptr() as *mut u8, byte_len);
     }
     Some(chunks)
+}
+
+/// The pixels of a QOI chunk stream; None too when it is malformed.
+fn try_decode_qoi(src: &[u8], byte_len: usize) -> Option<Vec<u128>> {
+    let mut chunks = try_zeroed_aligned(byte_len)?;
+    // SAFETY: the Vec<u128> owns at least byte_len initialized bytes.
+    let dst =
+        unsafe { core::slice::from_raw_parts_mut(chunks.as_mut_ptr() as *mut u8, byte_len) };
+    pocket_media::codec::qoi_decode(src, dst).then_some(chunks)
 }
 
 // ---- unaligned LE readers (asset blob parsing; overflow-proof offsets) ------
@@ -628,10 +643,31 @@ impl Ui {
     /// Fonts, text providers or styles changed: every retained text
     /// measurement is stale.
     fn mark_layout_dirty(&mut self) {
+        self.tree.mark_all_ink();
         self.layout.invalidate_measurements();
         if let Some(auxiliary) = self.auxiliary.as_mut() {
             auxiliary.layout.invalidate_measurements();
         }
+    }
+
+    /// `prop` of `slot` changed.
+    fn mark_ink(&self, slot: u32, prop: u8) {
+        if ink::follows(prop) {
+            self.tree.mark_ink(slot);
+        }
+    }
+
+    /// Whether a draw also walks the subtrees that are nowhere near the
+    /// screen: what a test compares a draw with.
+    #[cfg(feature = "counters")]
+    pub fn walk_everything(&mut self, on: bool) {
+        self.tree.walk_all = on;
+    }
+
+    /// Nodes the draws walked since the last call.
+    #[cfg(feature = "counters")]
+    pub fn take_walked_nodes(&mut self) -> u64 {
+        self.tree.walked.replace(0)
     }
 
     /// Nodes moved, appeared or disappeared somewhere unknown: reconcile
@@ -663,7 +699,7 @@ impl Ui {
             if node.region_root {
                 return Owner::Region(current);
             }
-            if node.layout_mode != tree::LAYOUT_LIVE {
+            if node.places || node.layout_mode != tree::LAYOUT_LIVE {
                 return Owner::Static;
             }
             current = node.parent;
@@ -683,7 +719,7 @@ impl Ui {
         if node.region_root {
             return Owner::Region(id);
         }
-        if node.layout_mode != tree::LAYOUT_LIVE {
+        if node.places || node.layout_mode != tree::LAYOUT_LIVE {
             return Owner::Static;
         }
         self.box_owner(slot)
@@ -756,19 +792,80 @@ impl Ui {
         }
     }
 
-    /// Keep `Node::region_root` and the engine's region table in step with
-    /// the resolved `contain` value (text nodes never contain).
+    /// Keep `Node::region_root`, the engine's region table and `Node::places`
+    /// in step with the resolved `contain` value (text nodes never contain).
     fn refresh_region(&mut self, slot: u32) {
         let node = &self.tree.slots[slot as usize];
         let id = node.id(slot);
-        let contained = node.node_type != spec::NodeType::Text as u8
-            && style::resolve_contain(node, &self.styles) != spec::Contain::None as u8;
-        if contained == node.region_root
-            || id == spec::ROOT_ID
-            || id == self.auxiliary_surface_root()
-        {
+        if id == spec::ROOT_ID || id == self.auxiliary_surface_root() {
             return;
         }
+        let contain = if node.node_type == spec::NodeType::Text as u8 {
+            spec::Contain::None as u8
+        } else {
+            style::resolve_contain(node, &self.styles)
+        };
+        let places = contain == spec::Contain::Placed as u8;
+        let contained = contain != spec::Contain::None as u8 && !places;
+        if places == node.places && contained == node.region_root {
+            return;
+        }
+        if places != node.places {
+            self.tree.slots[slot as usize].places = places;
+            // The children leave the projection this node is in, or enter it.
+            let owner = self.box_owner(slot);
+            self.mark_structure_owner(owner);
+        }
+        if contained != self.tree.slots[slot as usize].region_root {
+            self.refresh_region_root(slot, id, contained);
+        }
+        for index in 0..self.tree.slots[slot as usize].children.len() {
+            let child = self.tree.slots[slot as usize].children[index];
+            self.refresh_placement(child);
+        }
+    }
+
+    /// `id` was attached, or `contain` changed above it: a node below one that
+    /// places its subtree takes its rect from its own style, and one that left
+    /// such a subtree goes back to the solver.
+    fn refresh_placement(&mut self, id: i32) {
+        let Some(slot) = self.tree.resolve(id) else {
+            return;
+        };
+        let node = &self.tree.slots[slot as usize];
+        let was = node.placed;
+        let placed = self.tree.resolve(node.parent).is_some_and(|parent| {
+            let parent = &self.tree.slots[parent as usize];
+            parent.places || parent.placed && !parent.region_root
+        });
+        // A rect the compiler assigned stays, wherever the node is.
+        if !(placed || was) || !was && node.layout_mode != tree::LAYOUT_LIVE {
+            return;
+        }
+        if placed != was {
+            let node = &mut self.tree.slots[slot as usize];
+            node.placed = placed;
+            node.layout_mode = if placed {
+                tree::LAYOUT_FORMULA
+            } else {
+                tree::LAYOUT_LIVE
+            };
+        }
+        if placed {
+            self.formula_layout(slot);
+        }
+        // A text node's children are runs of it and have no box of their own.
+        if placed != was
+            && self.tree.slots[slot as usize].node_type != spec::NodeType::Text as u8
+        {
+            for index in 0..self.tree.slots[slot as usize].children.len() {
+                let child = self.tree.slots[slot as usize].children[index];
+                self.refresh_placement(child);
+            }
+        }
+    }
+
+    fn refresh_region_root(&mut self, slot: u32, id: i32, contained: bool) {
         self.tree.slots[slot as usize].region_root = contained;
         let auxiliary = self.auxiliary_surface_root();
         let in_auxiliary = auxiliary != 0 && self.tree.is_in_subtree(auxiliary, id);
@@ -806,6 +903,7 @@ impl Ui {
         match mode {
             tree::LAYOUT_STATIC => {
                 self.tree.slots[slot as usize].layout = tree::LayoutRect { x, y, w, h };
+                self.tree.mark_ink(slot);
             }
             tree::LAYOUT_FORMULA => self.formula_layout(slot),
             _ => {}
@@ -829,20 +927,15 @@ impl Ui {
     /// Recompute a formula node's rect from its resolved style and its
     /// parent's rect.
     fn formula_layout(&mut self, slot: u32) {
-        let parent = self.tree.slots[slot as usize].parent;
-        let (parent_size, origin) = match self.tree.resolve(parent) {
-            Some(parent_slot) => {
-                let rect = self.tree.slots[parent_slot as usize].layout;
-                (
-                    (rect.w, rect.h),
-                    layout::absolute_origin(&self.tree, parent_slot),
-                )
-            }
-            None => ((0.0, 0.0), (0.0, 0.0)),
-        };
-        let resolved = style::resolve(&self.tree.slots[slot as usize], &self.styles, true);
-        self.tree.slots[slot as usize].layout =
-            layout::formula_rect(&resolved, parent_size, origin);
+        layout::place(&mut self.tree, &self.styles, slot);
+        if !self.tree.slots[slot as usize].placed {
+            return;
+        }
+        // A region below takes its box and origin from the rects above it.
+        self.layout.mark_regions_moved();
+        if let Some(auxiliary) = self.auxiliary.as_mut() {
+            auxiliary.layout.mark_regions_moved();
+        }
     }
 
     /// Unrounded solver output of a live node relative to its parent:
@@ -980,6 +1073,7 @@ impl Ui {
                 self.mark_layout_structure_under(previous);
             }
             self.rehome_regions(child);
+            self.refresh_placement(child);
         }
     }
 
@@ -1104,6 +1198,7 @@ impl Ui {
         let node = &mut self.tree.slots[slot as usize];
         tree::Node::remove_entry(&mut node.anim_values, prop);
         tree::Node::put_entry(&mut node.overrides, prop, bits);
+        self.mark_ink(slot, prop);
         if spec::is_layout_dirtying(prop) {
             if prop == spec::prop::CONTAIN {
                 self.refresh_region(slot);
@@ -1129,6 +1224,7 @@ impl Ui {
         // branch re-collects the run and re-shapes ONCE). Only an empty <->
         // non-empty flip is structural: empty runs are excluded from the
         // taffy tree entirely, so the leaf has to (dis)appear.
+        self.tree.mark_ink(slot);
         let root_slot = self.text_layout_root(slot);
         if self.tree.slots[root_slot as usize].layout_mode != tree::LAYOUT_LIVE {
             // An externally placed cell: the run never sizes the box.
@@ -1200,7 +1296,8 @@ impl Ui {
     /// `upload_texture` honoring spec::img flags: FLAG_RLE marks the pixel
     /// stream (for `INDEXED8`: the index bytes AFTER the palette — the palette
     /// itself is never compressed) as PackBits-RLE, which must decode to
-    /// EXACTLY w*h*bpp bytes; FLAG_LINEAR requests bilinear sampling.
+    /// EXACTLY w*h*bpp bytes; FLAG_QOI marks an `RGBA8` stream as QOI chunks;
+    /// FLAG_LINEAR requests bilinear sampling.
     pub fn upload_texture_flags(
         &mut self,
         data: &[u8],
@@ -1234,7 +1331,16 @@ impl Ui {
             (None, data)
         };
         let byte_len = w as usize * h as usize * bpp;
-        let chunks = if flags & spec::img::FLAG_RLE != 0 {
+        let qoi = flags & spec::img::FLAG_QOI != 0;
+        if qoi && (format != spec::tex_format::RGBA8 || flags & spec::img::FLAG_RLE != 0) {
+            return -1;
+        }
+        let chunks = if qoi {
+            let Some(chunks) = try_decode_qoi(stream, byte_len) else {
+                return -1;
+            };
+            chunks
+        } else if flags & spec::img::FLAG_RLE != 0 {
             // Decode straight into the aligned backing store. The stream must
             // decode to EXACTLY byte_len bytes (codec contract) — anything
             // else is a malformed asset.
@@ -1277,9 +1383,10 @@ impl Ui {
     }
 
     /// `upload_texture_flags` for a pixel stream at `stream` of `storage`,
-    /// which the caller keeps alive. A raw stream is decoded when the texture
-    /// is first drawn and released again under `set_texture_budget`; an RLE
-    /// stream is decoded here and stays.
+    /// which the caller keeps alive. A raw or QOI stream is decoded when the
+    /// texture is first drawn and released again under `set_texture_budget`; an
+    /// RLE stream is decoded here and stays. A malformed QOI stream draws
+    /// nothing.
     pub fn upload_texture_from(
         &mut self,
         storage: alloc::rc::Rc<dyn AsRef<[u8]>>,
@@ -1308,6 +1415,10 @@ impl Ui {
             return -1;
         }
         let byte_len = w as usize * h as usize * bpp;
+        let qoi = flags & spec::img::FLAG_QOI != 0;
+        if qoi && format != spec::tex_format::RGBA8 {
+            return -1;
+        }
         let (palette, pixels) = {
             let Some(data) = (*storage).as_ref().get(stream.clone()) else {
                 return -1;
@@ -1324,7 +1435,7 @@ impl Ui {
                     stream.start + TEX_PALETTE_BYTES..stream.end,
                 )
             } else {
-                if data.len() < byte_len {
+                if data.len() < if qoi { 1 } else { byte_len } {
                     return -1;
                 }
                 (None, stream)
@@ -1335,6 +1446,7 @@ impl Ui {
             source: Some(TextureSource {
                 storage,
                 stream: pixels,
+                qoi,
             }),
             used: core::cell::Cell::new(0),
             byte_len,
@@ -1800,6 +1912,68 @@ impl Ui {
         self.bump_raster_revision();
     }
 
+    // ---- system font (docs/SYSTEM-FONT.md) ---------------------------------
+
+    /// Draw every character an application's atlas lacks from the font pack in
+    /// `storage` (contracts/spec/font-pack.ts), which is read in place. False,
+    /// and no change, when `storage` does not start with a whole pack.
+    pub fn set_system_font(&mut self, storage: alloc::rc::Rc<dyn AsRef<[u8]>>) -> bool {
+        let Some(pack) = system_font::FontPack::parse(storage) else {
+            return false;
+        };
+        self.fonts.set_system(Some(pack));
+        self.system_font_changed();
+        true
+    }
+
+    /// Whether the host gave the core a system font.
+    pub fn has_system_font(&self) -> bool {
+        self.fonts.has_system()
+    }
+
+    /// Whether the host reads a larger pack for the characters the system font
+    /// lacks. A text with such a character is then drawn once the host has
+    /// answered its request, and until then its room is empty. Without a
+    /// larger pack the character is a box from the first frame.
+    pub fn set_system_font_extension(&mut self, present: bool) {
+        if let Some(system) = self.fonts.system_mut() {
+            system.set_extension(present);
+            self.system_font_changed();
+        }
+    }
+
+    /// The characters texts asked the larger pack for since the last call.
+    pub fn take_font_requests(&mut self) -> Vec<system_font::FontRequest> {
+        self.fonts
+            .system_mut()
+            .map_or_else(Vec::new, |system| system.take_requests())
+    }
+
+    /// Answer a request with the record the larger pack has for it
+    /// (`system_font::FontPackFile::read_record`), or `None` when it has none.
+    pub fn answer_font_request(
+        &mut self,
+        request: system_font::FontRequest,
+        record: Option<&[u8]>,
+    ) {
+        let system = self.fonts.system_mut();
+        if system.is_some_and(|system| system.answer(request, record)) {
+            self.system_font_changed();
+        }
+    }
+
+    fn system_font_changed(&mut self) {
+        self.mark_layout_dirty();
+        self.bump_raster_revision();
+    }
+
+    /// Decode the glyphs the last walk placed first.
+    fn settle_fonts(&mut self) -> bool {
+        self.fonts
+            .system_mut()
+            .is_some_and(|system| system.settle())
+    }
+
     // ---- animation ---------------------------------------------------------
 
     /// Start a tween/spring on an animatable prop; `from` = current value.
@@ -1841,6 +2015,7 @@ impl Ui {
                 let node = &mut self.tree.slots[slot as usize];
                 tree::Node::remove_entry(&mut node.anim_values, prop);
                 tree::Node::put_entry(&mut node.overrides, prop, to_bits);
+                self.mark_ink(slot, prop);
                 if spec::is_layout_dirtying(prop) {
                     self.mark_layout_style(slot);
                 }
@@ -1862,6 +2037,7 @@ impl Ui {
         if anim_id > 0 {
             let node = &mut self.tree.slots[slot as usize];
             tree::Node::put_entry(&mut node.anim_values, prop, from);
+            self.mark_ink(slot, prop);
         }
         anim_id
     }
@@ -2240,6 +2416,7 @@ impl Ui {
             } else {
                 tree::Node::put_entry(&mut node.anim_values, prop, value);
             }
+            self.mark_ink(slot, prop);
             if spec::is_layout_dirtying(prop) {
                 self.mark_layout_style(slot);
             }
@@ -2264,6 +2441,8 @@ impl Ui {
             }
             let aux_root = self.auxiliary.as_ref().map_or(0, |auxiliary| auxiliary.root);
             physics.step(self.dt, &mut self.tree, aux_root);
+            // A body that ended this step left its view without a pose.
+            self.tree.mark_all_ink();
         }
         if self.layout.needs() {
             layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
@@ -2302,6 +2481,8 @@ impl Ui {
     pub fn physics_destroy(&mut self, handle: i32) {
         if let Some(physics) = self.physics.as_mut() {
             physics.destroy(handle, &mut self.tree);
+            // Its views are back at the pose their style gives them.
+            self.tree.mark_all_ink();
         }
     }
 
@@ -2427,6 +2608,7 @@ impl Ui {
                 }
             }
             let mut layout_changed = false;
+            let mut moved = false;
             {
                 let node = &mut self.tree.slots[slot as usize];
                 for &(prop, value) in &writes {
@@ -2436,16 +2618,21 @@ impl Ui {
                             if prev != Some(bits) {
                                 tree::Node::put_entry(&mut node.anim_values, prop, bits);
                                 layout_changed |= spec::is_layout_dirtying(prop);
+                                moved |= ink::follows(prop);
                             }
                         }
                         None => {
                             if prev.is_some() {
                                 tree::Node::remove_entry(&mut node.anim_values, prop);
                                 layout_changed |= spec::is_layout_dirtying(prop);
+                                moved |= ink::follows(prop);
                             }
                         }
                     }
                 }
+            }
+            if moved {
+                self.tree.mark_ink(slot);
             }
             if layout_changed {
                 self.mark_layout_style(slot);
@@ -2511,6 +2698,11 @@ impl Ui {
         self.evict_textures();
         self.draw_list.stable_motion_paint = self.stable_motion_paint;
         self.fonts.stream_begin(self.frame);
+        // A face that starts over gives its glyph ids to other characters:
+        // an equal DrawList is then another picture.
+        if self.fonts.system_mut().is_some_and(|system| system.trim()) {
+            self.bump_raster_revision();
+        }
         if self.layout.needs() {
             layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
         }
@@ -2541,34 +2733,17 @@ impl Ui {
         } else {
             None
         };
-        let (target, drawn, provider_stale) = draw::build(
-            &self.tree,
-            &self.styles,
-            &self.fonts,
-            &self.font_revisions,
-            self.frame,
-            self.layout.viewport,
-            &mut self.textures,
-            &mut self.tex_free,
-            &mut self.paint_cache,
-            self.raster_density,
-            &mut self.draw_list,
-            self.inspect_id,
-            self.inspect_drawn,
-            cursor,
-        );
-        let (mut target, mut drawn) = (target, drawn);
-        if provider_stale {
-            // A paint-only transform change (rotate/scale never relayout)
-            // left some text node's recorded provider stale. Re-decide and
-            // REPAINT within this same draw — the frame that leaves here is
-            // always provider-correct. One retry suffices: the draw walk
-            // and layout build share one gate (Resolved::declares_transform
-            // accumulated down identical recursions), so the rebuilt record
-            // matches the repaint's expectation by construction.
-            self.mark_layout_dirty();
-            layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
-            let retry = draw::build(
+        // A walk can end with a list to do again, within this same draw:
+        // - A paint-only transform change (rotate/scale never relayout) left
+        //   some text node's recorded provider stale. The draw walk and the
+        //   layout build share one gate (Resolved::declares_transform
+        //   accumulated down identical recursions), so the rebuilt record
+        //   matches the next walk's expectation by construction.
+        // - Transformed text samples glyph pages, which are made from cells
+        //   the walk itself asked the system font for.
+        let mut attempt = 0;
+        let built = loop {
+            let built = draw::build(
                 &self.tree,
                 &self.styles,
                 &self.fonts,
@@ -2584,10 +2759,21 @@ impl Ui {
                 self.inspect_drawn,
                 cursor,
             );
-            target = retry.0;
-            drawn = retry.1;
-            debug_assert!(!retry.2, "provider gate must be stable after re-decision");
-        }
+            let settled = self.settle_fonts();
+            attempt += 1;
+            if attempt == 3 || !(built.provider_stale || built.unsettled && settled) {
+                debug_assert!(
+                    !built.provider_stale,
+                    "provider gate must be stable after re-decision"
+                );
+                break built;
+            }
+            if built.provider_stale {
+                self.mark_layout_dirty();
+                layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
+            }
+        };
+        let draw::Built { target, drawn, .. } = built;
         self.inspect_drawn = drawn;
         if self.inspect_id != 0 {
             self.inspect_rect = target;
@@ -2616,34 +2802,10 @@ impl Ui {
             );
         }
         auxiliary.draw_list.stable_motion_paint = self.stable_motion_paint;
-        let (target, drawn, provider_stale) = draw::build_root(
-            &self.tree,
-            &self.styles,
-            &self.fonts,
-            &self.font_revisions,
-            self.frame,
-            auxiliary.root,
-            auxiliary.layout.viewport,
-            &mut self.textures,
-            &mut self.tex_free,
-            &mut self.paint_cache,
-            self.raster_density,
-            &mut auxiliary.draw_list,
-            self.inspect_id,
-            auxiliary.inspect_drawn,
-            None,
-        );
-        let (mut target, mut drawn) = (target, drawn);
-        if provider_stale {
-            auxiliary.layout.invalidate_measurements();
-            layout::relayout_root(
-                &mut self.tree,
-                &self.styles,
-                &self.fonts,
-                &mut auxiliary.layout,
-                auxiliary.root,
-            );
-            let retry = draw::build_root(
+        // Walked again for the same reasons as in `draw`.
+        let mut attempt = 0;
+        let built = loop {
+            let built = draw::build_root(
                 &self.tree,
                 &self.styles,
                 &self.fonts,
@@ -2660,10 +2822,30 @@ impl Ui {
                 auxiliary.inspect_drawn,
                 None,
             );
-            target = retry.0;
-            drawn = retry.1;
-            debug_assert!(!retry.2, "provider gate must be stable after re-decision");
-        }
+            let settled = self
+                .fonts
+                .system_mut()
+                .is_some_and(|system| system.settle());
+            attempt += 1;
+            if attempt == 3 || !(built.provider_stale || built.unsettled && settled) {
+                debug_assert!(
+                    !built.provider_stale,
+                    "provider gate must be stable after re-decision"
+                );
+                break built;
+            }
+            if built.provider_stale {
+                auxiliary.layout.invalidate_measurements();
+                layout::relayout_root(
+                    &mut self.tree,
+                    &self.styles,
+                    &self.fonts,
+                    &mut auxiliary.layout,
+                    auxiliary.root,
+                );
+            }
+        };
+        let draw::Built { target, drawn, .. } = built;
         auxiliary.inspect_drawn = drawn;
         if target.is_some() {
             self.inspect_rect = target;
@@ -2926,20 +3108,24 @@ impl Ui {
 
     /// Per-slot GPU cache invalidation, including same-count atlas replacements.
     pub fn font_atlas_revision(&self, slot: u8) -> u64 {
-        self.font_revisions.get(slot as usize).copied().unwrap_or(0)
+        match self.font_revisions.get(slot as usize) {
+            Some(revision) => *revision,
+            None => self.fonts.system_revision(slot),
+        }
     }
 
     /// Share a generation-checked coverage page between GLYPH_RUN consumers
     /// and transformed TEX_QUAD text. Only requested pages become resident.
     /// The returned descriptor must be revalidated after any resource mutation.
     pub fn prepare_glyph_page(&mut self, slot: u8, gid: u16) -> Option<draw::GlyphSampler> {
+        let revision = self.font_atlas_revision(slot);
         let atlas = self.fonts.atlas(slot)?;
         draw::glyph_page(
             &mut self.paint_cache,
             &mut self.textures,
             &mut self.tex_free,
             atlas,
-            self.font_revisions[slot as usize],
+            revision,
             gid,
         )
     }
@@ -3059,6 +3245,8 @@ impl Ui {
         let node = &mut self.tree.slots[slot as usize];
         node.anim_values
             .retain(|&(p, _)| spawned[p as usize] || anims.has_live(node_id, p));
+        // The style, a variant or a transition's first value is another.
+        self.tree.mark_ink(slot);
     }
 }
 

@@ -41,6 +41,7 @@ use pocket_drivers::{
 };
 
 mod admission;
+mod font;
 mod guest;
 mod provider;
 mod timing;
@@ -48,6 +49,7 @@ pub use admission::{
     admit, guest_error_code, load_error_code, open_c_source, open_package, open_source, plan_code,
     OpenedPackage,
 };
+pub use font::*;
 pub use guest::CGuest;
 pub use provider::COpProvider;
 pub use timing::*;

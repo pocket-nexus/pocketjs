@@ -28,11 +28,12 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 
 use crate::fmath::{clampf, cosf, sinf, sqrtf, tanf};
+use crate::ink;
 use crate::layout::{floorf, roundf};
 use crate::spec;
 use crate::style::{self, StyleTable, NO_GRADIENT};
 use crate::text::Fonts;
-use crate::tree::Tree;
+use crate::tree::{Shown, Tree};
 
 pub use pocket_drivers::{DrawList, TextBox};
 
@@ -62,7 +63,7 @@ impl Affine {
     };
 
     #[inline]
-    fn translate(tx: f32, ty: f32) -> Affine {
+    pub(crate) fn translate(tx: f32, ty: f32) -> Affine {
         Affine {
             tx,
             ty,
@@ -224,12 +225,17 @@ enum Item3 {
 
 /// Screen-space clip rect (x0 <= x1, y0 <= y1), f32 but integer-valued.
 #[derive(Clone, Copy, Debug)]
-struct Clip {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
+pub(crate) struct Clip {
+    pub(crate) x0: f32,
+    pub(crate) y0: f32,
+    pub(crate) x1: f32,
+    pub(crate) y1: f32,
 }
+
+/// The walk reaches this many px past the clip: a text there draws nothing
+/// yet, and asks a host's larger font pack for its rare characters before
+/// it scrolls into view.
+const REACH: f32 = 96.0;
 
 impl Clip {
     /// The full-viewport clip (the PSP screen, or whatever `Ui::set_viewport`
@@ -482,7 +488,7 @@ pub struct PaintCache {
 }
 
 struct CachedWrap {
-    key: [u64; 4],
+    key: [u64; 5],
     source: alloc::string::String,
     rows: Option<alloc::string::String>,
 }
@@ -491,9 +497,11 @@ struct CachedWrap {
 // text, font revision, width and all typographic inputs do. Bounds prevent
 // retained or churned trees from growing this cache without limit.
 struct CachedTextLayout {
-    key: [u64; 6],
+    key: [u64; 7],
     text: alloc::string::String,
     glyphs: Vec<crate::text::GlyphPos>,
+    /// The system face of the glyphs the run's own atlas lacks.
+    system: Option<u8>,
     bounds: [f32; 4],
     used: u64,
 }
@@ -879,7 +887,7 @@ fn pow2_at_least(n: u32) -> u32 {
 /// A node's local frame: layout position + translate, then rotate/scale
 /// about its transform origin. Shared by paint and hit_test so pointer
 /// geometry can never drift from painted geometry.
-fn local_affine(l: &crate::tree::LayoutRect, r: &style::Resolved) -> Affine {
+pub(crate) fn local_affine(l: &crate::tree::LayoutRect, r: &style::Resolved) -> Affine {
     let mut local = Affine::translate(l.x + r.translate_x, l.y + r.translate_y);
     if r.rotate != 0.0 || r.skew_x != 0.0 || r.scale != 1.0 || r.scale_x != 1.0 || r.scale_y != 1.0
     {
@@ -932,7 +940,7 @@ fn world_aabb_of(screen: (f32, f32), world: &Affine, w: f32, h: f32) -> Clip {
 }
 
 /// Unclamped screen AABB of the local rect [x0, y0, x1, y1] under `world`.
-fn affine_aabb(world: &Affine, rect: [f32; 4]) -> Clip {
+pub(crate) fn affine_aabb(world: &Affine, rect: [f32; 4]) -> Clip {
     let [x0, y0, x1, y1] = rect;
     let pts = [
         world.apply(x0, y0),
@@ -1191,6 +1199,17 @@ fn hit_walk(
         return;
     }
     let node = &tree.slots[slot as usize];
+    // The last draw measured where the subtree is, unless it changed since.
+    let kept = node.ink.get();
+    let point = Clip {
+        x0: px,
+        y0: py,
+        x1: px,
+        y1: py,
+    };
+    if kept.epoch == tree.ink_epoch && !tree.walk_all && kept.misses(&parent_world, &point, 1.0) {
+        return;
+    }
     let r = style::resolve(node, styles, true);
     if r.display == spec::Display::None as u8 {
         return;
@@ -1240,6 +1259,11 @@ fn hit_walk(
     });
 }
 
+/// The slot of the system face among a run's glyphs: a run has one at most.
+fn system_slot(glyphs: &[crate::text::GlyphPos], own: u8) -> Option<u8> {
+    glyphs.iter().map(|g| g.slot).find(|&slot| slot != own)
+}
+
 struct Walker<'a> {
     tree: &'a Tree,
     styles: &'a StyleTable,
@@ -1260,6 +1284,16 @@ struct Walker<'a> {
     /// and REPAINTS before returning, so no frame with a stale pair ever
     /// leaves draw() (see lib.rs draw()).
     provider_stale: bool,
+    /// Set when transformed text met a system glyph without a decoded cell:
+    /// its page can only be made after `Fonts::settle`.
+    unsettled: bool,
+    /// Inside a text group with a glyph on its way: a text draws what it has
+    /// shown before of itself (`tree::Shown`).
+    waiting: bool,
+    /// Inside a text group: the texts drawn whole, which have been shown once
+    /// the whole group is.
+    whole: Vec<(u32, Shown)>,
+    in_group: bool,
     /// Core texture slots + free list (baked corner discs allocate lazily
     /// during the walk, through the same slot storage as uploads).
     textures: &'a mut Vec<crate::TexSlot>,
@@ -1275,6 +1309,17 @@ struct Walker<'a> {
     /// The capture's subtree root, and whether the walk is inside it.
     capture_slot: u32,
     capturing: bool,
+}
+
+/// What a walk left for `Ui::draw` besides the DrawList.
+pub struct Built {
+    /// DevTools: the inspected node's world AABB, and the box drawn for it.
+    pub target: Option<(f32, f32, f32, f32)>,
+    pub drawn: Option<(f32, f32, f32, f32)>,
+    /// The list is wrong until the text providers are decided again.
+    pub provider_stale: bool,
+    /// Transformed text left out glyphs whose cells are not decoded yet.
+    pub unsettled: bool,
 }
 
 /// Build the full DrawList for the current (laid-out) tree. `frame` is the
@@ -1298,11 +1343,7 @@ pub fn build(
     inspect_id: i32,
     inspect_prev: Option<(f32, f32, f32, f32)>,
     cursor: Option<(u32, f32, f32, f32, f32)>,
-) -> (
-    Option<(f32, f32, f32, f32)>,
-    Option<(f32, f32, f32, f32)>,
-    bool,
-) {
+) -> Built {
     build_root(
         tree,
         styles,
@@ -1341,11 +1382,7 @@ pub fn build_root(
     inspect_id: i32,
     inspect_prev: Option<(f32, f32, f32, f32)>,
     cursor: Option<(u32, f32, f32, f32, f32)>,
-) -> (
-    Option<(f32, f32, f32, f32)>,
-    Option<(f32, f32, f32, f32)>,
-    bool,
-) {
+) -> Built {
     dl.words.clear();
     paint_cache.begin_draw(frame);
     // DevTools (docs/DEVTOOLS.md): slot of the inspected node, u32::MAX = none.
@@ -1383,9 +1420,18 @@ pub fn build_root(
         capturing: false,
         in_3d: false,
         provider_stale: false,
+        unsettled: false,
+        waiting: false,
+        whole: Vec::new(),
+        in_group: false,
     };
     let Some(root_slot) = tree.resolve(root_id) else {
-        return (None, None, false);
+        return Built {
+            target: None,
+            drawn: None,
+            provider_stale: false,
+            unsettled: false,
+        };
     };
     w.paint(
         root_slot,
@@ -1395,10 +1441,10 @@ pub fn build_root(
         false,
         dl,
     );
-    let provider_stale = w.provider_stale;
+    let (provider_stale, unsettled) = (w.provider_stale, w.unsettled);
     // A stale provider repaints this list; the capture waits for that pass.
     if let Some(texts) = w.texts.take() {
-        if !provider_stale {
+        if !provider_stale && !unsettled {
             dl.texts = texts;
             dl.capture_texts = 0;
         }
@@ -1457,7 +1503,12 @@ pub fn build_root(
             1.0,
         );
     }
-    (target, drawn, provider_stale)
+    Built {
+        target,
+        drawn,
+        provider_stale,
+        unsettled,
+    }
 }
 
 impl<'a> Walker<'a> {
@@ -1503,6 +1554,16 @@ impl<'a> Walker<'a> {
         {
             return;
         }
+        // Neither does one that is nowhere near the clip. An inspected node
+        // reports its box wherever it is.
+        if self.inspect_slot == u32::MAX
+            && !self.tree.walk_all
+            && ink::of(self.tree, self.styles, self.fonts, slot).misses(&parent_world, &clip, REACH)
+        {
+            return;
+        }
+        #[cfg(feature = "counters")]
+        self.tree.walked.set(self.tree.walked.get() + 1);
         let r = style::resolve(node, self.styles, true);
         debug_assert_eq!(
             style::resolve_opacity(node, self.styles).to_bits(),
@@ -1768,16 +1829,84 @@ impl<'a> Walker<'a> {
             return;
         }
 
-        // Children in paint order — shared with hit_walk so pointer hits can
-        // never disagree with painted stacking.
-        let (tree, styles) = (self.tree, self.styles);
-        for_children_in_paint_order(tree, styles, slot, |cs| {
-            self.paint(cs, world, op, child_clip, in_transform, dl);
-        });
+        if r.text_group != 0 && !self.in_group && self.fonts.can_wait() {
+            self.paint_text_group(slot, world, op, child_clip, in_transform, dl);
+        } else {
+            self.paint_children(slot, world, op, child_clip, in_transform, dl);
+        }
 
         if scissored {
             dl.words.push(spec::draw_op::SCISSOR_POP);
         }
+    }
+
+    /// Children in paint order — shared with hit_walk so pointer hits can
+    /// never disagree with painted stacking.
+    fn paint_children(
+        &mut self,
+        slot: u32,
+        world: Affine,
+        opacity: f32,
+        clip: Clip,
+        in_transform: bool,
+        dl: &mut DrawList,
+    ) {
+        let (tree, styles) = (self.tree, self.styles);
+        for_children_in_paint_order(tree, styles, slot, |cs| {
+            self.paint(cs, world, opacity, clip, in_transform, dl);
+        });
+    }
+
+    /// The children of a text group (PROP textGroup). When a glyph of one of
+    /// its texts is on its way, what they drew is taken back: a group that
+    /// has shown nothing yet stays empty, and one that has shows that much.
+    fn paint_text_group(
+        &mut self,
+        slot: u32,
+        world: Affine,
+        opacity: f32,
+        clip: Clip,
+        in_transform: bool,
+        dl: &mut DrawList,
+    ) {
+        let pending = self.fonts.pending();
+        let words = dl.words.len();
+        let texts = self.texts.as_ref().map_or(0, Vec::len);
+        self.in_group = true;
+        self.paint_children(slot, world, opacity, clip, in_transform, dl);
+        let whole = core::mem::take(&mut self.whole);
+        if self.fonts.pending() == pending {
+            for (slot, shown) in whole {
+                self.tree.slots[slot as usize].shown.set(shown);
+            }
+        } else {
+            dl.words.truncate(words);
+            if let Some(captured) = self.texts.as_mut() {
+                captured.truncate(texts);
+            }
+            // Placed now, but not shown: the next frame meets them again.
+            for (slot, _) in whole {
+                self.paint_cache.layouts.remove(&slot);
+            }
+            if self.has_shown(slot) {
+                self.waiting = true;
+                self.paint_children(slot, world, opacity, clip, in_transform, dl);
+                self.waiting = false;
+            }
+        }
+        self.in_group = false;
+    }
+
+    /// Whether a text under `slot` starts with what it showed before.
+    fn has_shown(&self, slot: u32) -> bool {
+        let node = &self.tree.slots[slot as usize];
+        if node.node_type == spec::NodeType::Text as u8 {
+            let mut run = alloc::string::String::new();
+            collect_run_of(self.tree, node, &mut run);
+            return node.shown.get().prefix(&run) > 0;
+        }
+        let mut children = node.children.iter().filter_map(|&id| self.tree.resolve(id));
+        children.any(|child| self.has_shown(child))
     }
 
     // ---- 3D context ---------------------------------------------------------
@@ -3884,8 +4013,30 @@ impl<'a> Walker<'a> {
         // paint() gives us the node ref; re-walk its subtree for the run.
         // (node.children ids resolve through self.tree.)
         collect_run_of(self.tree, node, &mut run);
+        if self.waiting {
+            run.truncate(node.shown.get().prefix(&run));
+        }
         if run.is_empty() {
             return;
+        }
+        // The node's measurement provider was RECORDED at layout time
+        // (layout.rs build(): native iff a measurer is installed and the
+        // subtree declared no 3D transform). Paint follows the
+        // record — a node's painted glyphs always come from the provider
+        // that sized its box — but a paint-only transform (rotateX/Y and
+        // perspective don't relayout) can leave the record stale in either direction:
+        // flag it, and Ui::draw() relayouts and REPAINTS within this same
+        // draw, so the frame that leaves is provider-correct. An animation
+        // crossing exact identity re-decides twice per cycle. No provider
+        // sized a placed node, so nothing is recorded there to follow.
+        let desired_native = !self.in_3d && self.fonts.native_active() && !in_transform;
+        let native = if node.placed {
+            desired_native
+        } else {
+            node.text_native
+        };
+        if desired_native != native {
+            self.provider_stale = true;
         }
         if r.text_wrap != 0 {
             // Layout measured this run wrapped under the offered width and
@@ -3896,7 +4047,8 @@ impl<'a> Walker<'a> {
                 slot as u64,
                 self.font_revisions[slot as usize],
                 limit.to_bits() as u64,
-                node.text_native as u64,
+                native as u64,
+                self.fonts.system_epoch(),
             ];
             let wraps = &mut self.paint_cache.wraps;
             let hit = wraps
@@ -3905,7 +4057,7 @@ impl<'a> Walker<'a> {
             let rows = match hit {
                 Some(cached) => cached.rows.clone(),
                 None => {
-                    let rows = self.fonts.soft_wrap(node.text_native, &run, slot, limit);
+                    let rows = self.fonts.soft_wrap(native, &run, slot, limit);
                     if wraps.len() >= 512 {
                         wraps.clear();
                     }
@@ -3925,7 +4077,14 @@ impl<'a> Walker<'a> {
             }
         }
         if let (true, Some(texts)) = (self.capturing, self.texts.as_mut()) {
-            let mut b = world_aabb_of(self.screen, world, box_w, node.layout.h);
+            let (mut width, mut height) = (box_w, node.layout.h);
+            if node.placed && (r.width.is_nan() || r.height.is_nan()) {
+                // Its author gave it a place and no size: the run has one.
+                let (w, h) = crate::layout::text_size(self.fonts, &run, r, native);
+                width = if r.width.is_nan() { w } else { width };
+                height = if r.height.is_nan() { h } else { height };
+            }
+            let mut b = world_aabb_of(self.screen, world, width, height);
             b.x0 = b.x0.max(clip.x0);
             b.y0 = b.y0.max(clip.y0);
             b.x1 = b.x1.min(clip.x1);
@@ -3940,28 +4099,13 @@ impl<'a> Walker<'a> {
                 });
             }
         }
-        // The node's measurement provider was RECORDED at layout time
-        // (layout.rs build(): native iff a measurer is installed and the
-        // subtree declared no 3D transform). Paint follows the
-        // record — a node's painted glyphs always come from the provider
-        // that sized its box — but a paint-only transform (rotateX/Y and
-        // perspective don't relayout) can leave the record stale in either direction:
-        // flag it, and Ui::draw() relayouts and REPAINTS within this same
-        // draw, so the frame that leaves is provider-correct. An animation
-        // crossing exact identity re-decides twice per cycle.
-        let desired_native =
-            !self.in_3d && self.fonts.native_active() && !in_transform;
-        if desired_native != node.text_native {
-            self.provider_stale = true;
-        }
-        if node.text_native {
+        if native {
             self.emit_text_native(dl, run, r, world, color, clip, box_w);
             return;
         }
         let Some(atlas) = self.fonts.atlas(slot) else {
             return;
         };
-        let (cell_w, cell_h) = (atlas.cell_w as f32, atlas.cell_h as f32);
         let mut scratch = core::mem::take(&mut self.glyph_scratch);
         // Keep the placement map separate while glyph pages may be allocated.
         let mut layouts = core::mem::take(&mut self.paint_cache.layouts);
@@ -3972,6 +4116,7 @@ impl<'a> Walker<'a> {
             r.line_height.to_bits() as u64,
             r.text_align as u64,
             box_w.to_bits() as u64,
+            self.fonts.system_epoch(),
         ];
         let mut cached = atlas.stream.is_none()
             && layouts
@@ -3981,6 +4126,7 @@ impl<'a> Walker<'a> {
             layouts.remove(&node_slot);
             scratch.clear();
             let misses = self.fonts.misses.get();
+            let pending = self.fonts.pending();
             self.fonts.layout_run(
                 &run,
                 slot,
@@ -3990,6 +4136,31 @@ impl<'a> Walker<'a> {
                 box_w,
                 &mut scratch,
             );
+            if self.fonts.pending() != pending {
+                // A glyph is being read from the larger font pack: the text
+                // keeps its room and appears whole when it is here. One that
+                // grew keeps what it has shown; a group decides for its own.
+                self.glyph_scratch = scratch;
+                self.paint_cache.layouts = layouts;
+                if !self.in_group {
+                    self.in_group = true;
+                    self.waiting = true;
+                    self.emit_text(dl, node_slot, node, r, world, op, clip, box_w, in_transform);
+                    self.waiting = false;
+                    self.in_group = false;
+                }
+                return;
+            }
+            if self.fonts.can_wait() && !self.waiting {
+                let mut source = alloc::string::String::new();
+                collect_run_of(self.tree, node, &mut source);
+                let shown = Shown::of(&source);
+                if self.in_group {
+                    self.whole.push((node_slot, shown));
+                } else {
+                    node.shown.set(shown);
+                }
+            }
             if scratch.len() <= 256 && scratch.capacity() > 256 {
                 scratch.shrink_to_fit();
             }
@@ -4014,11 +4185,17 @@ impl<'a> Walker<'a> {
                     f32::NEG_INFINITY,
                     f32::NEG_INFINITY,
                 ];
-                for g in &scratch {
-                    bounds[0] = bounds[0].min(g.x);
-                    bounds[1] = bounds[1].min(g.y);
-                    bounds[2] = bounds[2].max(g.x + cell_w);
-                    bounds[3] = bounds[3].max(g.y + cell_h);
+                let system = system_slot(&scratch, slot);
+                for source in [Some(slot), system].into_iter().flatten() {
+                    let Some(atlas) = self.fonts.atlas(source) else {
+                        continue;
+                    };
+                    for g in scratch.iter().filter(|g| g.slot == source) {
+                        bounds[0] = bounds[0].min(g.x);
+                        bounds[1] = bounds[1].min(g.y);
+                        bounds[2] = bounds[2].max(g.x + atlas.cell_w as f32);
+                        bounds[3] = bounds[3].max(g.y + atlas.cell_h as f32);
+                    }
                 }
                 layouts.insert(
                     node_slot,
@@ -4026,6 +4203,7 @@ impl<'a> Walker<'a> {
                         key,
                         text: run,
                         bounds,
+                        system,
                         glyphs: core::mem::take(&mut scratch),
                         used: self.frame,
                     },
@@ -4033,7 +4211,7 @@ impl<'a> Walker<'a> {
                 cached = true;
             }
         }
-        let glyphs = if cached {
+        let (glyphs, system) = if cached {
             let entry = layouts.get_mut(&node_slot).unwrap();
             entry.used = self.frame;
             if world.is_axis_aligned() && world.a > 0.0 && world.d > 0.0 {
@@ -4063,9 +4241,37 @@ impl<'a> Walker<'a> {
                     return;
                 }
             }
-            &entry.glyphs
+            (&entry.glyphs, entry.system)
         } else {
-            &scratch
+            (&scratch, system_slot(&scratch, slot))
+        };
+        // The run's own atlas, then the system face: each is a pass over the
+        // glyphs it holds.
+        for source in [Some(slot), system].into_iter().flatten() {
+            self.emit_glyphs(dl, glyphs, source, world, color, clip);
+        }
+        self.glyph_scratch = scratch;
+        self.paint_cache.layouts = layouts;
+    }
+
+    /// Emit the glyphs of a placed run that the atlas in `slot` holds.
+    fn emit_glyphs(
+        &mut self,
+        dl: &mut DrawList,
+        glyphs: &[crate::text::GlyphPos],
+        slot: u8,
+        world: &Affine,
+        color: u32,
+        clip: &Clip,
+    ) {
+        let Some(atlas) = self.fonts.atlas(slot) else {
+            return;
+        };
+        let (cell_w, cell_h) = (atlas.cell_w as f32, atlas.cell_h as f32);
+        let glyphs = glyphs.iter().filter(|g| g.slot == slot);
+        let revision = match self.font_revisions.get(slot as usize) {
+            Some(revision) => *revision,
+            None => self.fonts.system_revision(slot),
         };
         if !world.is_axis_aligned() {
             // Rotated, skewed or mirrored: each cell is a quad on its glyph
@@ -4093,13 +4299,17 @@ impl<'a> Walker<'a> {
                 {
                     continue;
                 }
+                if g.gid >= atlas.glyph_count {
+                    self.unsettled = true;
+                    continue;
+                }
                 if !page.as_ref().is_some_and(|page| page.contains(g.gid)) {
                     page = glyph_page(
                         self.paint_cache,
                         self.textures,
                         self.tex_free,
                         atlas,
-                        self.font_revisions[slot as usize],
+                        revision,
                         g.gid,
                     );
                 }
@@ -4120,8 +4330,6 @@ impl<'a> Walker<'a> {
                     self.screen,
                 );
             }
-            self.glyph_scratch = scratch;
-            self.paint_cache.layouts = layouts;
             return;
         }
         if world.a != 1.0 || world.d != 1.0 {
@@ -4142,13 +4350,17 @@ impl<'a> Walker<'a> {
                 {
                     continue;
                 }
+                if g.gid >= atlas.glyph_count {
+                    self.unsettled = true;
+                    continue;
+                }
                 if !page.as_ref().is_some_and(|page| page.contains(g.gid)) {
                     page = glyph_page(
                         self.paint_cache,
                         self.textures,
                         self.tex_free,
                         atlas,
-                        self.font_revisions[slot as usize],
+                        revision,
                         g.gid,
                     );
                 }
@@ -4176,8 +4388,6 @@ impl<'a> Walker<'a> {
                     *dl.words.last_mut().unwrap() = color;
                 }
             }
-            self.glyph_scratch = scratch;
-            self.paint_cache.layouts = layouts;
             return;
         }
         let start = dl.words.len();
@@ -4214,8 +4424,6 @@ impl<'a> Walker<'a> {
         } else {
             dl.words[start + 1] = (slot as u32) | (n << 16);
         }
-        self.glyph_scratch = scratch;
-        self.paint_cache.layouts = layouts;
     }
 
     /// Emit one TEXT_RUN (native text path; format in spec.ts): header words

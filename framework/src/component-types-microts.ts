@@ -59,6 +59,7 @@ export interface MicroTsStyleProps {
   lineHeight?: Px | MicroTsIntegerInput;
   tracking?: Px | MicroTsIntegerInput;
   textWrap?: i32;
+  textGroup?: i32;
   translateX?: Px | MicroTsIntegerInput;
   translateY?: Px | MicroTsIntegerInput;
   scale?: MicroTsFloatInput;
