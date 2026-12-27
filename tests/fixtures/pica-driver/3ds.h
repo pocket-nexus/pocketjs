@@ -30,9 +30,20 @@ static inline void linearFree(void *p) {
     linear_live--;
   free(p);
 }
+static struct {
+  uintptr_t from, to;
+} flushes[8];
+static unsigned flush_count;
 static inline void GSPGPU_FlushDataCache(void *p, size_t n) {
-  (void)p;
-  (void)n;
+  unsigned at = flush_count++ % 8;
+  flushes[at].from = (uintptr_t)p;
+  flushes[at].to = (uintptr_t)p + n;
+}
+static inline bool was_flushed(const void *p) {
+  for (unsigned i = 0; i < 8 && i < flush_count; i++)
+    if ((uintptr_t)p >= flushes[i].from && (uintptr_t)p < flushes[i].to)
+      return true;
+  return false;
 }
 static inline uint8_t *gfxGetFramebuffer(gfxScreen_t s, gfx3dSide_t side,
                                          uint16_t *w, uint16_t *h) {

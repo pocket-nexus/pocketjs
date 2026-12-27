@@ -92,6 +92,13 @@ of the 32 slots after the applications' (`SYSTEM_FONT_SLOT`), and a renderer
 draws it like any atlas. A face starts over when its cells pass 1 MiB. The
 answers of the larger pack are kept for 2,048 characters.
 
+**The revision of a face tells a renderer what to upload.** Its low 32 bits
+are the number of cells, and cells are appended: a renderer that has a face at
+100 writes the cells from 100 on. The high 32 bits change when the face starts
+over, and every cell with them. A renderer that keeps the atlas under its whole
+revision is correct too; it uploads the face again for each new glyph
+(`gfx/3ds/pocket-3ds-pica/src/driver.c` appends).
+
 ## In a program
 
 ```c

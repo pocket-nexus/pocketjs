@@ -468,7 +468,8 @@ struct Face {
     atlas: Atlas,
     /// Logical px from a cell's left to the pen.
     pen: u8,
-    revision: u64,
+    /// Times this face started over.
+    starts: u32,
     placed: RefCell<BTreeMap<u32, Placed>>,
     /// Ids whose cells are still to decode.
     fresh: RefCell<Vec<(u32, u16)>>,
@@ -502,7 +503,7 @@ impl Face {
                 key.px,
             ),
             pen: pen as u8,
-            revision: 0,
+            starts: 0,
             placed: RefCell::default(),
             fresh: RefCell::default(),
         }
@@ -582,10 +583,15 @@ impl SystemFonts {
         self.faces.get(index).map(|face| &face.atlas)
     }
 
-    /// Moves when the cells of a face's atlas change.
+    /// Moves when the cells of a face's atlas change, and says how: the low 32
+    /// bits are its glyph count, which grows as cells are added after the ones
+    /// there are, and the high 32 bits move when the face starts over. While
+    /// those stay, a renderer that keeps a texture of the face adds the cells
+    /// it lacks and leaves the rest.
     pub fn revision(&self, slot: u8) -> Option<u64> {
         let index = (slot as usize).checked_sub(spec::SYSTEM_FONT_SLOT)?;
-        self.faces.get(index).map(|face| face.revision)
+        let face = self.faces.get(index)?;
+        Some((face.starts as u64) << 32 | face.atlas.glyph_count as u64)
     }
 
     /// Whether a character can be on its way.
@@ -783,7 +789,6 @@ impl SystemFonts {
             let face = &mut self.faces[index];
             face.atlas.bitmap = cells.into();
             face.atlas.glyph_count = last + 1;
-            face.revision += 1;
         }
         any
     }
@@ -797,7 +802,7 @@ impl SystemFonts {
                 face.placed.get_mut().clear();
                 face.fresh.get_mut().clear();
                 face.atlas.clear();
-                face.revision += 1;
+                face.starts = face.starts.wrapping_add(1);
                 any = true;
             }
         }
@@ -1227,6 +1232,7 @@ mod tests {
         bitmap.to_mut().resize(FACE_BYTES + 1, 0);
         assert_eq!(glyphs(&mut ui), before);
         assert_ne!(ui.raster_revision(), revision);
+        assert_eq!((cells, ui.font_atlas_revision(face)), (3, 1 << 32 | 3));
         assert_eq!(ui.font_atlas(face).unwrap().glyph_count, 3);
         assert_eq!(ui.font_atlas(face).unwrap().glyph_rows(1)[2], 255);
     }
