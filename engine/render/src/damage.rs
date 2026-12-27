@@ -1342,6 +1342,9 @@ impl OpPair {
 
 /// Operations searched ahead for a match after an insertion or removal.
 const RESYNC_WINDOW: usize = 128;
+/// The same where both lists go on with the same kind of operation: the rows
+/// that enter or leave a list in one frame.
+const RESYNC_ROWS: usize = 16;
 /// Smallest destination worth a move, in logical pixels.
 const MIN_MOTION_AREA: u64 = 1024;
 /// Opaque covers evaluated per candidate offset, largest first.
@@ -1469,18 +1472,37 @@ fn align_into(previous: &[u32], old: &[MotionOp], current: &[u32], new: &[Motion
             j += 1;
             continue;
         }
-        // Same-code edits look one operation ahead; code mismatches and
-        // moves by another offset search the whole window.
-        let window = if same_code && relation == Relation::Changed { 1 } else { RESYNC_WINDOW };
-        let strong = |i: usize, j: usize| {
-            old[i].code(previous) == new[j].code(current)
-                && continues(relate(previous, &old[i], current, &new[j]), offset)
+        let after = |i: usize, j: usize, offset: Option<(i16, i16)>| {
+            if i >= old.len() || j >= new.len() || old[i].code(previous) != new[j].code(current) {
+                return None;
+            }
+            let relation = relate(previous, &old[i], current, &new[j]);
+            continues(relation, offset).then_some(match relation {
+                Relation::Moved(dx, dy) => Some((dx, dy)),
+                _ => offset,
+            })
+        };
+        // Code mismatches and moves by another offset search the whole window.
+        // An operation of the same kind was edited in place when the next pair
+        // matches. Otherwise a row may have left or entered: past the nearest
+        // operation, that takes two matches in a row.
+        let edit = same_code && relation == Relation::Changed;
+        let window = if !edit {
+            RESYNC_WINDOW
+        } else if after(i + 1, j + 1, offset).is_some() {
+            1
+        } else {
+            RESYNC_ROWS
+        };
+        let strong = |i: usize, j: usize, k: usize| {
+            after(i, j, offset)
+                .is_some_and(|offset| !edit || k == 1 || after(i + 1, j + 1, offset).is_some())
         };
         // The nearest resync wins; an insertion wins a tie.
         let resync = (1..=window).find_map(|k| {
-            if j + k < new.len() && strong(i, j + k) {
+            if strong(i, j + k, k) {
                 Some((0, k))
-            } else if i + k < old.len() && strong(i + k, j) {
+            } else if strong(i + k, j, k) {
                 Some((k, 0))
             } else {
                 None
