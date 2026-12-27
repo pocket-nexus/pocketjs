@@ -208,7 +208,11 @@ struct RegisteredDisplay {
     renderer: RendererId,
     strip_height: u32,
     reserved_bytes: usize,
-    next_y: u32,
+    /// The tops of the strips the frame still has to visit, the next one last.
+    strips: Vec<u32>,
+    /// Physical pixels the display brings into the frame by itself: it may
+    /// still be moving them when the first strip arrives.
+    moving: Vec<Rect>,
     damage: Vec<Rect>,
     pending: Option<Pending>,
     deferred: Option<Deferred>,
@@ -498,7 +502,8 @@ impl Coordinator {
             renderer,
             strip_height: 0,
             reserved_bytes: 0,
-            next_y: 0,
+            strips: Vec::new(),
+            moving: Vec::new(),
             damage: Vec::new(),
             pending: None,
             deferred: None,
@@ -768,7 +773,7 @@ impl Coordinator {
                 viewport,
                 log,
             });
-            display.next_y = 0;
+            display.moving.clear();
             let identity = display
                 .driver
                 .as_mut()
@@ -912,17 +917,26 @@ impl Coordinator {
                     physical_damage(&regions, &descriptor, self.scale, display.strip_height)?;
                 if descriptor.shown_copy && (supplied.is_some() || !damage.is_empty()) {
                     if copies {
-                        copy_behind(driver, &display.behind, supplied, scale, &mut damage)
-                            .map_err(|error| PresentError::Acquire(DisplayId(index), error))?;
+                        copy_behind(
+                            driver,
+                            &display.behind,
+                            supplied,
+                            scale,
+                            &mut damage,
+                            &mut display.moving,
+                        )
+                        .map_err(|error| PresentError::Acquire(DisplayId(index), error))?;
                     }
                     display.changed.clear();
                     if let Some(moved) = supplied {
-                        display.changed.extend(physical_damage(
+                        let moved = physical_damage(
                             &[moved],
                             &descriptor,
                             self.scale,
                             display.strip_height,
-                        )?);
+                        )?;
+                        display.moving.extend_from_slice(&moved);
+                        display.changed.extend(moved);
                     }
                     display.changed.extend_from_slice(&damage);
                 }
@@ -934,6 +948,7 @@ impl Coordinator {
                 }
                 alloc::vec![Rect::new(0, 0, descriptor.width, descriptor.height)]
             };
+            order_strips(display);
         }
         // Drop this guard before `views` on either return or unwinding. In
         // particular, zero-copy renderers may retain the resource wrapper.
@@ -946,9 +961,7 @@ impl Coordinator {
             let mut submitted = false;
             let mut failure = None;
             for (index, view) in views.iter().enumerate() {
-                if frame.coordinator.displays[index].next_y
-                    == frame.coordinator.displays[index].descriptor.height
-                {
+                if frame.coordinator.displays[index].strips.is_empty() {
                     continue;
                 }
                 let list = match frame.coordinator.displays[index].descriptor.role {
@@ -1084,18 +1097,20 @@ impl FrameGuard<'_> {
         let renderer = &mut self.coordinator.renderers[display.renderer.0 as usize];
         let descriptor = display.descriptor;
         let id = DisplayId(index);
+        let Some(top) = display.strips.pop() else {
+            return Ok(());
+        };
         let region = Rect::new(
             0,
-            display.next_y,
+            top,
             descriptor.width,
-            display.strip_height.min(descriptor.height - display.next_y),
+            display.strip_height.min(descriptor.height - top),
         );
         let damage: Box<[Rect]> = display
             .damage
             .iter()
             .filter_map(|damage| intersect(*damage, region))
             .collect();
-        display.next_y += region.height;
         if damage.is_empty() {
             return Ok(());
         }
@@ -1417,6 +1432,7 @@ fn copy_behind(
     moved: Option<DamageRect>,
     scale: u32,
     damage: &mut Vec<Rect>,
+    moving: &mut Vec<Rect>,
 ) -> Result<(), DisplayError> {
     let edges = |r: &Rect| {
         DamageRect::new(r.x as i32, r.y as i32, (r.x + r.width) as i32, (r.y + r.height) as i32)
@@ -1440,7 +1456,7 @@ fn copy_behind(
                 (piece.y1 - piece.y0) as u32,
             );
             match driver.move_pixels(copy, 0, 0) {
-                Ok(()) => {}
+                Ok(()) => moving.push(copy),
                 Err(DisplayError::Unsupported) => {
                     damage.push(*rect);
                     break;
@@ -1463,6 +1479,30 @@ fn copy_behind(
         }
     }
     Ok(())
+}
+
+/// The order in which a frame visits a display's strips: from the top down.
+/// While a display brings pixels into the frame by itself, a strip that
+/// repaints some of them waits until they are there. Those strips go last,
+/// the ones that repaint the fewest first, and the wait is spent on the rest.
+fn order_strips(display: &mut RegisteredDisplay) {
+    let RegisteredDisplay { strips, moving, damage, descriptor, strip_height, .. } = display;
+    strips.clear();
+    strips.extend((0..descriptor.height).step_by((*strip_height).max(1) as usize).rev());
+    if moving.is_empty() {
+        return;
+    }
+    let area = |r: Rect| r.width as u64 * r.height as u64;
+    let waits = |top: u32| -> u64 {
+        let strip = Rect::new(0, top, descriptor.width, (*strip_height).min(descriptor.height - top));
+        damage
+            .iter()
+            .filter_map(|r| intersect(*r, strip))
+            .flat_map(|r| moving.iter().filter_map(move |m| intersect(*m, r)))
+            .map(area)
+            .sum()
+    };
+    strips.sort_by_cached_key(|top| core::cmp::Reverse(waits(*top)));
 }
 
 /// Rectangles that cover the same pixels as `rects`, without overlap, ordered

@@ -369,6 +369,34 @@ fn a_display_that_copies_the_shown_frame_repaints_what_changed_since_it() {
     }
 }
 
+/// A strip that repaints pixels the display is still copying has to wait for
+/// them: it is visited after every strip that does not.
+#[test]
+fn strips_that_wait_for_a_copy_go_last() {
+    let mut coordinator = software(1, W as usize * 2 * 8);
+    let display = MoveDisplay::copying(1, 8);
+    let log = display.log.clone();
+    coordinator.add_display(display, RendererId::SOFTWARE).unwrap();
+    for scroll in 0..3 {
+        coordinator.present(&scene(scroll, 2, false), None, &Resources).unwrap();
+    }
+    log.borrow_mut().moves.clear();
+    log.borrow_mut().flushed.clear();
+    coordinator.present(&scene(3, 2, false), None, &Resources).unwrap();
+    let log = log.borrow();
+    let waits = |rect: &Rect| {
+        log.moves.iter().any(|(m, ..)| {
+            m.x < rect.x + rect.width
+                && rect.x < m.x + m.width
+                && m.y < rect.y + rect.height
+                && rect.y < m.y + m.height
+        })
+    };
+    let order: Vec<bool> = log.flushed.iter().map(waits).collect();
+    assert!(order.contains(&true) && order.contains(&false), "{:?} {:?}", log.moves, log.flushed);
+    assert!(order.is_sorted(), "{:?} {:?}", log.moves, log.flushed);
+}
+
 #[test]
 fn a_declined_move_repaints_its_destination() {
     let mut display = MoveDisplay::new(2, 96);
