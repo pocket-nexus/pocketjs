@@ -61,6 +61,9 @@ fn reference(list: &DrawList) -> Vec<u8> {
 struct Facts {
     selected: usize,
     generation: u64,
+    can_swap: bool,
+    swaps: usize,
+    acquires: usize,
     flushed: Vec<Vec<Rect>>,
     pixels: Vec<u8>,
     fail: bool,
@@ -373,6 +376,14 @@ impl DisplayOutput for MultiBuffer {
         descriptor.partial_refresh = true;
         descriptor
     }
+    fn present_retained(&mut self) -> Result<Option<usize>, DisplayError> {
+        let mut facts = self.facts.borrow_mut();
+        if !facts.can_swap {
+            return Ok(None);
+        }
+        facts.swaps += 1;
+        Ok(Some(facts.selected))
+    }
     fn frame_identity(&mut self) -> Result<Option<BufferIdentity>, DisplayError> {
         let facts = self.facts.borrow();
         Ok(Some(BufferIdentity {
@@ -381,27 +392,116 @@ impl DisplayOutput for MultiBuffer {
         }))
     }
     fn acquire(&mut self, region: Rect) -> Result<Target<'_>, DisplayError> {
-        let index = self.facts.borrow().selected;
+        let mut facts = self.facts.borrow_mut();
+        facts.acquires += 1;
         Ok(Target::CpuVisible(Surface::new(
-            &mut self.buffers[index],
+            &mut self.buffers[facts.selected],
             region,
             32,
             PixelFormat::Rgba8888,
         )?))
     }
     fn flush(&mut self, regions: &[Rect]) -> Result<usize, DisplayError> {
+        assert!(!regions.is_empty());
         let mut facts = self.facts.borrow_mut();
         facts.flushed.push(regions.to_vec());
         Ok(facts.selected)
     }
     fn wait(&mut self, token: usize) -> Result<(), DisplayError> {
         let mut facts = self.facts.borrow_mut();
+        if std::mem::take(&mut facts.fail) {
+            return Err(DisplayError::Failed);
+        }
         facts.pixels = self.buffers[token].clone();
+        facts.selected = (token + 1) % self.buffers.len();
         Ok(())
     }
     fn vsync(&mut self) -> VsyncSource {
         VsyncSource::None
     }
+}
+
+fn swapchain(count: u8, can_swap: bool) -> (Coordinator, Rc<RefCell<Facts>>) {
+    let facts = Rc::new(RefCell::new(Facts {
+        can_swap,
+        ..Facts::default()
+    }));
+    let mut coordinator = software(1, 256 * count as usize);
+    coordinator
+        .add_display(
+            MultiBuffer {
+                buffers: vec![vec![0; 256]; count as usize],
+                double_buffered: true,
+                buffer_count: count,
+                facts: facts.clone(),
+            },
+            RendererId::SOFTWARE,
+        )
+        .unwrap();
+    (coordinator, facts)
+}
+
+#[test]
+fn returning_to_a_retained_image_publishes_it_once() {
+    // The driver advances only after a successful wait. Repeating A must
+    // leave the next slot (B) intact for the subsequent return to B.
+    for (count, sequence) in [
+        (2, &[1, 4, 1, 1, 4][..]),
+        (3, &[1, 4, 6, 1, 1, 4][..]),
+        (3, &[1, 4, 4, 1, 1, 4][..]),
+    ] {
+        for can_swap in [true, false] {
+            let (mut coordinator, facts) = swapchain(count, can_swap);
+            for &x in sequence {
+                let list = scene(x);
+                coordinator.present(&list, None, &Resources).unwrap();
+                assert_eq!(
+                    facts.borrow().pixels,
+                    reference(&list),
+                    "{count} slots, x={x}"
+                );
+            }
+            let facts = facts.borrow();
+            let paints = count as usize + if can_swap { 0 } else { 2 };
+            assert_eq!(facts.acquires, paints);
+            assert_eq!(facts.flushed.len(), paints);
+            assert_eq!(facts.swaps, if can_swap { 2 } else { 0 });
+            for damage in &facts.flushed[count as usize..] {
+                assert!(damage.iter().map(|r| r.width * r.height).sum::<u32>() < 64);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_three_slot_driver_can_reuse_the_first_slot_before_the_third() {
+    let (mut coordinator, facts) = swapchain(3, true);
+    for (slot, x) in [(0, 1), (1, 4), (0, 1), (2, 6), (1, 4)] {
+        facts.borrow_mut().selected = slot;
+        let list = scene(x);
+        coordinator.present(&list, None, &Resources).unwrap();
+        assert_eq!(facts.borrow().pixels, reference(&list));
+    }
+    assert_eq!(facts.borrow().swaps, 2);
+    assert_eq!(facts.borrow().acquires, 3);
+}
+
+#[test]
+fn retained_swap_failure_invalidates_the_next_frame() {
+    let (mut coordinator, facts) = swapchain(2, true);
+    for x in [1, 4] {
+        coordinator.present(&scene(x), None, &Resources).unwrap();
+    }
+    facts.borrow_mut().fail = true;
+    assert!(matches!(
+        coordinator.present(&scene(1), None, &Resources),
+        Err(PresentError::DisplayWait(_, DisplayError::Failed))
+    ));
+    assert_eq!(facts.borrow().pixels, reference(&scene(4)));
+    coordinator.present(&scene(1), None, &Resources).unwrap();
+    assert_eq!(facts.borrow().pixels, reference(&scene(1)));
+    assert_eq!(facts.borrow().flushed.len(), 3);
+    assert_eq!(facts.borrow().flushed[2], [Rect::new(0, 0, 8, 8)]);
 }
 
 #[test]

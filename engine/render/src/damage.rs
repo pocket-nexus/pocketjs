@@ -403,6 +403,21 @@ impl<const MAX_REGIONS: usize> DamageTracker<MAX_REGIONS> {
         self.pending_ops.clear();
     }
 
+    /// An exact match against a committed frame. A changed revision needs
+    /// damage planning even when the DrawList words are unchanged.
+    pub fn is_current(
+        &self,
+        ui: &impl RenderResources,
+        words: &[u32],
+        target: DamageTarget,
+    ) -> bool {
+        self.valid
+            && self.target == target
+            && self.resource_revision == ui.resource_revision()
+            && self.raster_revision == ui.raster_revision()
+            && same_list(&self.words, words)
+    }
+
     /// Compute damage without modifying the stored snapshot.
     ///
     /// Call [`commit`](Self::commit) only after the returned regions have
