@@ -676,6 +676,8 @@ const NONE: readonly Instance[] = [];
 const NO_PAINT: Paint = {};
 const NO_LAYERS: readonly Layer[] = [];
 const CLEAR = "#00000000";
+/** PROP.contain (contracts/spec/spec.ts ENUMS.Contain) */
+const PLACED = 3;
 /** PROP.gradDir (contracts/spec/spec.ts ENUMS.GradDir); any other value draws the flat fill */
 const GRAD_DIR = { up: 0, down: 1, left: 2, right: 3 } as const;
 const NO_GRADIENT = -1;
@@ -1003,6 +1005,9 @@ export class UIRoot {
     const [read, write] = createSignal(theme);
     this.themeSignal = read;
     this.writeTheme = write;
+    // every node below has the insets and the size this layout gave it, so
+    // the core takes them as they are and runs no layout of its own
+    setProp(host, "style", { contain: PLACED });
   }
 
   /** The active theme: a signal read, so what paints from it paints again when it changes. */

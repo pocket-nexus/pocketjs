@@ -511,6 +511,19 @@ impl Fonts {
 
     /// True when a native measurer is installed.
     #[inline]
+    /// At least the height a row of `slot` paints in: its line, or the cell of
+    /// its glyphs where that is taller.
+    pub(crate) fn row_extent(&self, slot: u8, line_height: f32) -> f32 {
+        // A host's own text has the metrics of a face that is not here.
+        let face = self.atlas(slot).filter(|_| self.native.is_none());
+        let cell = face.map_or(64, |atlas| atlas.line_height.max(atlas.cell_h));
+        if line_height.is_nan() {
+            cell as f32
+        } else {
+            line_height.max(cell as f32)
+        }
+    }
+
     pub fn native_active(&self) -> bool {
         self.native.is_some()
     }

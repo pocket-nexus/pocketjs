@@ -264,6 +264,7 @@ parse, so the literal is text.
 | `z-N` | z-index |
 | `contain-strict` | the subtree is solved as its own layout root, given this node's box |
 | `layout-baked` | `contain-strict`, plus the MicroTS compiler proves every rect in the subtree at build time |
+| `layout-placed` | every node below takes its rect from its own insets and size; no solver runs |
 
 Those five `justify-*` and four `items-*` values are the whole set — no
 `justify-evenly`, no `items-baseline`. `w-full` / `h-full` are the only
@@ -283,6 +284,15 @@ containment, and it works on every host, guest or MicroTS.
 **`layout-baked` moves the solve to the build.** It is only meaningful for
 MicroTS native builds; the rules and the compiler's output are in the
 [MicroTS reference](/docs/microts-reference/#build-time-layout-layout-baked).
+
+**`layout-placed` is for a tree that computes its own layout.** Each node below
+is an absolutely positioned box: `left` / `right`, `top` / `bottom`, `w-*` and
+`h-*` against its parent (`w-full` and `h-full` are the parent's size), and a
+`Text` without a size is measured from its font. The
+core stores the rects without a solver, so a list that mounts a row pays for
+the row. Padding, gap and flex below the node have no effect. A
+`contain-strict` node below it starts a solved subtree again. PocketUI's root
+is `layout-placed`: its views set each rect themselves.
 
 ## Visual
 

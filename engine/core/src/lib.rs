@@ -55,6 +55,7 @@ mod physics;
 pub use physics::Physics;
 pub use pocket_spec as spec;
 pub mod font_pages;
+mod ink;
 pub mod font_stream;
 pub mod style;
 pub mod system_font;
@@ -642,10 +643,31 @@ impl Ui {
     /// Fonts, text providers or styles changed: every retained text
     /// measurement is stale.
     fn mark_layout_dirty(&mut self) {
+        self.tree.mark_all_ink();
         self.layout.invalidate_measurements();
         if let Some(auxiliary) = self.auxiliary.as_mut() {
             auxiliary.layout.invalidate_measurements();
         }
+    }
+
+    /// `prop` of `slot` changed.
+    fn mark_ink(&self, slot: u32, prop: u8) {
+        if ink::follows(prop) {
+            self.tree.mark_ink(slot);
+        }
+    }
+
+    /// Whether a draw also walks the subtrees that are nowhere near the
+    /// screen: what a test compares a draw with.
+    #[cfg(feature = "counters")]
+    pub fn walk_everything(&mut self, on: bool) {
+        self.tree.walk_all = on;
+    }
+
+    /// Nodes the draws walked since the last call.
+    #[cfg(feature = "counters")]
+    pub fn take_walked_nodes(&mut self) -> u64 {
+        self.tree.walked.replace(0)
     }
 
     /// Nodes moved, appeared or disappeared somewhere unknown: reconcile
@@ -677,7 +699,7 @@ impl Ui {
             if node.region_root {
                 return Owner::Region(current);
             }
-            if node.layout_mode != tree::LAYOUT_LIVE {
+            if node.places || node.layout_mode != tree::LAYOUT_LIVE {
                 return Owner::Static;
             }
             current = node.parent;
@@ -697,7 +719,7 @@ impl Ui {
         if node.region_root {
             return Owner::Region(id);
         }
-        if node.layout_mode != tree::LAYOUT_LIVE {
+        if node.places || node.layout_mode != tree::LAYOUT_LIVE {
             return Owner::Static;
         }
         self.box_owner(slot)
@@ -770,19 +792,80 @@ impl Ui {
         }
     }
 
-    /// Keep `Node::region_root` and the engine's region table in step with
-    /// the resolved `contain` value (text nodes never contain).
+    /// Keep `Node::region_root`, the engine's region table and `Node::places`
+    /// in step with the resolved `contain` value (text nodes never contain).
     fn refresh_region(&mut self, slot: u32) {
         let node = &self.tree.slots[slot as usize];
         let id = node.id(slot);
-        let contained = node.node_type != spec::NodeType::Text as u8
-            && style::resolve_contain(node, &self.styles) != spec::Contain::None as u8;
-        if contained == node.region_root
-            || id == spec::ROOT_ID
-            || id == self.auxiliary_surface_root()
-        {
+        if id == spec::ROOT_ID || id == self.auxiliary_surface_root() {
             return;
         }
+        let contain = if node.node_type == spec::NodeType::Text as u8 {
+            spec::Contain::None as u8
+        } else {
+            style::resolve_contain(node, &self.styles)
+        };
+        let places = contain == spec::Contain::Placed as u8;
+        let contained = contain != spec::Contain::None as u8 && !places;
+        if places == node.places && contained == node.region_root {
+            return;
+        }
+        if places != node.places {
+            self.tree.slots[slot as usize].places = places;
+            // The children leave the projection this node is in, or enter it.
+            let owner = self.box_owner(slot);
+            self.mark_structure_owner(owner);
+        }
+        if contained != self.tree.slots[slot as usize].region_root {
+            self.refresh_region_root(slot, id, contained);
+        }
+        for index in 0..self.tree.slots[slot as usize].children.len() {
+            let child = self.tree.slots[slot as usize].children[index];
+            self.refresh_placement(child);
+        }
+    }
+
+    /// `id` was attached, or `contain` changed above it: a node below one that
+    /// places its subtree takes its rect from its own style, and one that left
+    /// such a subtree goes back to the solver.
+    fn refresh_placement(&mut self, id: i32) {
+        let Some(slot) = self.tree.resolve(id) else {
+            return;
+        };
+        let node = &self.tree.slots[slot as usize];
+        let was = node.placed;
+        let placed = self.tree.resolve(node.parent).is_some_and(|parent| {
+            let parent = &self.tree.slots[parent as usize];
+            parent.places || parent.placed && !parent.region_root
+        });
+        // A rect the compiler assigned stays, wherever the node is.
+        if !(placed || was) || !was && node.layout_mode != tree::LAYOUT_LIVE {
+            return;
+        }
+        if placed != was {
+            let node = &mut self.tree.slots[slot as usize];
+            node.placed = placed;
+            node.layout_mode = if placed {
+                tree::LAYOUT_FORMULA
+            } else {
+                tree::LAYOUT_LIVE
+            };
+        }
+        if placed {
+            self.formula_layout(slot);
+        }
+        // A text node's children are runs of it and have no box of their own.
+        if placed != was
+            && self.tree.slots[slot as usize].node_type != spec::NodeType::Text as u8
+        {
+            for index in 0..self.tree.slots[slot as usize].children.len() {
+                let child = self.tree.slots[slot as usize].children[index];
+                self.refresh_placement(child);
+            }
+        }
+    }
+
+    fn refresh_region_root(&mut self, slot: u32, id: i32, contained: bool) {
         self.tree.slots[slot as usize].region_root = contained;
         let auxiliary = self.auxiliary_surface_root();
         let in_auxiliary = auxiliary != 0 && self.tree.is_in_subtree(auxiliary, id);
@@ -820,6 +903,7 @@ impl Ui {
         match mode {
             tree::LAYOUT_STATIC => {
                 self.tree.slots[slot as usize].layout = tree::LayoutRect { x, y, w, h };
+                self.tree.mark_ink(slot);
             }
             tree::LAYOUT_FORMULA => self.formula_layout(slot),
             _ => {}
@@ -843,20 +927,15 @@ impl Ui {
     /// Recompute a formula node's rect from its resolved style and its
     /// parent's rect.
     fn formula_layout(&mut self, slot: u32) {
-        let parent = self.tree.slots[slot as usize].parent;
-        let (parent_size, origin) = match self.tree.resolve(parent) {
-            Some(parent_slot) => {
-                let rect = self.tree.slots[parent_slot as usize].layout;
-                (
-                    (rect.w, rect.h),
-                    layout::absolute_origin(&self.tree, parent_slot),
-                )
-            }
-            None => ((0.0, 0.0), (0.0, 0.0)),
-        };
-        let resolved = style::resolve(&self.tree.slots[slot as usize], &self.styles, true);
-        self.tree.slots[slot as usize].layout =
-            layout::formula_rect(&resolved, parent_size, origin);
+        layout::place(&mut self.tree, &self.styles, slot);
+        if !self.tree.slots[slot as usize].placed {
+            return;
+        }
+        // A region below takes its box and origin from the rects above it.
+        self.layout.mark_regions_moved();
+        if let Some(auxiliary) = self.auxiliary.as_mut() {
+            auxiliary.layout.mark_regions_moved();
+        }
     }
 
     /// Unrounded solver output of a live node relative to its parent:
@@ -994,6 +1073,7 @@ impl Ui {
                 self.mark_layout_structure_under(previous);
             }
             self.rehome_regions(child);
+            self.refresh_placement(child);
         }
     }
 
@@ -1118,6 +1198,7 @@ impl Ui {
         let node = &mut self.tree.slots[slot as usize];
         tree::Node::remove_entry(&mut node.anim_values, prop);
         tree::Node::put_entry(&mut node.overrides, prop, bits);
+        self.mark_ink(slot, prop);
         if spec::is_layout_dirtying(prop) {
             if prop == spec::prop::CONTAIN {
                 self.refresh_region(slot);
@@ -1143,6 +1224,7 @@ impl Ui {
         // branch re-collects the run and re-shapes ONCE). Only an empty <->
         // non-empty flip is structural: empty runs are excluded from the
         // taffy tree entirely, so the leaf has to (dis)appear.
+        self.tree.mark_ink(slot);
         let root_slot = self.text_layout_root(slot);
         if self.tree.slots[root_slot as usize].layout_mode != tree::LAYOUT_LIVE {
             // An externally placed cell: the run never sizes the box.
@@ -1933,6 +2015,7 @@ impl Ui {
                 let node = &mut self.tree.slots[slot as usize];
                 tree::Node::remove_entry(&mut node.anim_values, prop);
                 tree::Node::put_entry(&mut node.overrides, prop, to_bits);
+                self.mark_ink(slot, prop);
                 if spec::is_layout_dirtying(prop) {
                     self.mark_layout_style(slot);
                 }
@@ -1954,6 +2037,7 @@ impl Ui {
         if anim_id > 0 {
             let node = &mut self.tree.slots[slot as usize];
             tree::Node::put_entry(&mut node.anim_values, prop, from);
+            self.mark_ink(slot, prop);
         }
         anim_id
     }
@@ -2332,6 +2416,7 @@ impl Ui {
             } else {
                 tree::Node::put_entry(&mut node.anim_values, prop, value);
             }
+            self.mark_ink(slot, prop);
             if spec::is_layout_dirtying(prop) {
                 self.mark_layout_style(slot);
             }
@@ -2356,6 +2441,8 @@ impl Ui {
             }
             let aux_root = self.auxiliary.as_ref().map_or(0, |auxiliary| auxiliary.root);
             physics.step(self.dt, &mut self.tree, aux_root);
+            // A body that ended this step left its view without a pose.
+            self.tree.mark_all_ink();
         }
         if self.layout.needs() {
             layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
@@ -2394,6 +2481,8 @@ impl Ui {
     pub fn physics_destroy(&mut self, handle: i32) {
         if let Some(physics) = self.physics.as_mut() {
             physics.destroy(handle, &mut self.tree);
+            // Its views are back at the pose their style gives them.
+            self.tree.mark_all_ink();
         }
     }
 
@@ -2519,6 +2608,7 @@ impl Ui {
                 }
             }
             let mut layout_changed = false;
+            let mut moved = false;
             {
                 let node = &mut self.tree.slots[slot as usize];
                 for &(prop, value) in &writes {
@@ -2528,16 +2618,21 @@ impl Ui {
                             if prev != Some(bits) {
                                 tree::Node::put_entry(&mut node.anim_values, prop, bits);
                                 layout_changed |= spec::is_layout_dirtying(prop);
+                                moved |= ink::follows(prop);
                             }
                         }
                         None => {
                             if prev.is_some() {
                                 tree::Node::remove_entry(&mut node.anim_values, prop);
                                 layout_changed |= spec::is_layout_dirtying(prop);
+                                moved |= ink::follows(prop);
                             }
                         }
                     }
                 }
+            }
+            if moved {
+                self.tree.mark_ink(slot);
             }
             if layout_changed {
                 self.mark_layout_style(slot);
@@ -3150,6 +3245,8 @@ impl Ui {
         let node = &mut self.tree.slots[slot as usize];
         node.anim_values
             .retain(|&(p, _)| spawned[p as usize] || anims.has_live(node_id, p));
+        // The style, a variant or a transition's first value is another.
+        self.tree.mark_ink(slot);
     }
 }
 

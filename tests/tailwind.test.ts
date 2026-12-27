@@ -96,9 +96,10 @@ describe("spacing / box", () => {
     expect(f32Of(m, PROP.maxH)).toBe(80);
     expect(m.get(PROP.zIndex)).toBe(5);
   });
-  test("contain-strict / layout-baked", () => {
+  test("contain-strict / layout-baked / layout-placed", () => {
     expect(props(parseClassLiteral("contain-strict")).get(PROP.contain)).toBe(ENUMS.Contain.Strict);
     expect(props(parseClassLiteral("w-[32] h-[32] layout-baked")).get(PROP.contain)).toBe(ENUMS.Contain.Baked);
+    expect(props(parseClassLiteral("layout-placed")).get(PROP.contain)).toBe(ENUMS.Contain.Placed);
     expect(unknownUtilities("contain-strict layout-baked contain-layout")).toEqual(["contain-layout"]);
   });
   test("hidden / overflow-hidden", () => {

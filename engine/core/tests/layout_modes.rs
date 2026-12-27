@@ -69,6 +69,22 @@ const ABS: f64 = spec::PosType::Absolute as u8 as f64;
 const ROW: f64 = spec::FlexDir::Row as u8 as f64;
 const STRICT: f64 = spec::Contain::Strict as u8 as f64;
 const NONE: f64 = spec::Contain::None as u8 as f64;
+const PLACED: f64 = spec::Contain::Placed as u8 as f64;
+
+/// An absolute box, as an author that computed it writes it.
+fn boxed(ui: &mut Ui, parent: i32, x: f64, y: f64, w: f64, h: f64) -> i32 {
+    view(
+        ui,
+        parent,
+        &[
+            (prop::POS_TYPE, ABS),
+            (prop::INSET_L, x),
+            (prop::INSET_T, y),
+            (prop::WIDTH, w),
+            (prop::HEIGHT, h),
+        ],
+    )
+}
 
 #[test]
 fn static_subtrees_have_no_solver_nodes_and_ignore_layout_marks() {
@@ -412,4 +428,162 @@ fn regions_contained_while_detached_follow_their_node_to_the_auxiliary_surface()
         100.0,
         "shown fill takes the region's box"
     );
+}
+
+#[test]
+fn a_placed_subtree_agrees_with_the_solver_and_never_runs_it() {
+    let mut ui = ui();
+    let page = view(
+        &mut ui,
+        spec::ROOT_ID,
+        &[(prop::WIDTH, 200.0), (prop::HEIGHT, 120.0), (prop::CONTAIN, PLACED)],
+    );
+    // Built detached, the way a renderer mounts, then attached whole.
+    let row = ui.create_node(spec::NodeType::View as u8);
+    set(
+        &mut ui,
+        row,
+        &[(prop::POS_TYPE, ABS), (prop::INSET_L, 10.0), (prop::INSET_T, 20.0), (prop::WIDTH, 150.0), (prop::HEIGHT, 40.0)],
+    );
+    let cell = boxed(&mut ui, row, 7.0, 3.0, 30.0, 9.0);
+    let inner = boxed(&mut ui, cell, 1.5, 2.25, 8.5, 4.0);
+    ui.insert_before(page, row, 0);
+    solved(&mut ui);
+    assert_eq!(rect(&ui, row), (10.0, 20.0, 150.0, 40.0));
+    assert_eq!(rect(&ui, cell), (7.0, 3.0, 30.0, 9.0));
+    assert_eq!(ui.layout_counters().taffy_nodes, 2, "the root and the page");
+
+    ui.draw();
+    for step in 0..40 {
+        ui.reset_counters();
+        ui.set_prop(row, prop::INSET_T, step as f64);
+        ui.set_prop(cell, prop::HEIGHT, 9.0 + step as f64);
+        ui.set_prop(inner, prop::INSET_L, step as f64 * 0.5);
+        let extra = boxed(&mut ui, row, 0.0, step as f64, 5.0, 5.0);
+        solved(&mut ui);
+        assert_eq!(rect(&ui, extra), (0.0, step as f64 as f32, 5.0, 5.0));
+        ui.destroy_node(extra);
+        ui.draw();
+        assert_eq!(ui.layout_counters().layout_passes, 0, "step {step}");
+        assert_eq!(ui.layout_counters().taffy_nodes_created, 0);
+    }
+    assert_eq!(rect(&ui, row).1, 39.0);
+
+    // Hidden boxes have no rect, as with the solver, and get it back.
+    ui.set_prop(cell, prop::DISPLAY, 1.0);
+    assert_eq!(rect(&ui, cell), (0.0, 0.0, 0.0, 0.0));
+    ui.set_prop(cell, prop::DISPLAY, 0.0);
+    assert_eq!(rect(&ui, cell).2, 30.0);
+}
+
+#[test]
+fn placed_boxes_follow_a_parent_that_changes_size() {
+    let mut ui = ui();
+    let page = view(
+        &mut ui,
+        spec::ROOT_ID,
+        &[(prop::WIDTH, -1.0), (prop::HEIGHT, -1.0), (prop::CONTAIN, PLACED)],
+    );
+    let pane = boxed(&mut ui, page, 0.0, 0.0, -1.0, 50.0);
+    let badge = view(
+        &mut ui,
+        pane,
+        &[
+            (prop::POS_TYPE, ABS),
+            (prop::INSET_R, 8.0),
+            (prop::INSET_B, 5.0),
+            (prop::WIDTH, 20.0),
+            (prop::HEIGHT, 10.0),
+        ],
+    );
+    solved(&mut ui);
+    assert_eq!(rect(&ui, pane), (0.0, 0.0, 240.0, 50.0));
+    assert_eq!(rect(&ui, badge), (212.0, 35.0, 20.0, 10.0));
+    ui.set_prop(pane, prop::HEIGHT, 80.0);
+    solved(&mut ui);
+    assert_eq!(rect(&ui, badge), (212.0, 65.0, 20.0, 10.0));
+    // The solver sizes the page; what it places follows.
+    ui.set_viewport(300.0, 200.0);
+    solved(&mut ui);
+    assert_eq!(rect(&ui, pane), (0.0, 0.0, 300.0, 80.0));
+    assert_eq!(rect(&ui, badge), (272.0, 65.0, 20.0, 10.0));
+}
+
+#[test]
+fn a_node_that_leaves_a_placed_subtree_returns_to_the_solver() {
+    let mut ui = ui();
+    let page = view(
+        &mut ui,
+        spec::ROOT_ID,
+        &[(prop::WIDTH, 100.0), (prop::HEIGHT, 100.0), (prop::CONTAIN, PLACED)],
+    );
+    let plain = view(
+        &mut ui,
+        spec::ROOT_ID,
+        &[(prop::WIDTH, 100.0), (prop::HEIGHT, 50.0), (prop::FLEX_DIR, ROW)],
+    );
+    let group = boxed(&mut ui, page, 5.0, 5.0, 60.0, 20.0);
+    let a = view(&mut ui, group, &[(prop::WIDTH, 10.0), (prop::HEIGHT, 10.0)]);
+    let b = view(&mut ui, group, &[(prop::WIDTH, 10.0), (prop::HEIGHT, 10.0)]);
+    ui.tick();
+    // Without insets both are at the corner: nothing flows here.
+    assert_eq!((rect(&ui, a).0, rect(&ui, b).0), (0.0, 0.0));
+    ui.insert_before(plain, group, 0);
+    solved(&mut ui);
+    assert_eq!((rect(&ui, a).0, rect(&ui, b).0), (0.0, 10.0));
+    assert_eq!(ui.layout_mode(b), Some(LAYOUT_LIVE));
+    ui.insert_before(page, group, 0);
+    ui.tick();
+    assert_eq!((rect(&ui, b).0, ui.layout_mode(b)), (0.0, Some(LAYOUT_FORMULA)));
+    ui.set_prop(page, prop::CONTAIN, NONE);
+    solved(&mut ui);
+    assert_eq!((rect(&ui, b).0, ui.layout_mode(b)), (10.0, Some(LAYOUT_LIVE)));
+}
+
+#[test]
+fn a_strict_node_in_a_placed_subtree_solves_its_children() {
+    let mut ui = ui();
+    let page = view(
+        &mut ui,
+        spec::ROOT_ID,
+        &[(prop::WIDTH, 200.0), (prop::HEIGHT, 100.0), (prop::CONTAIN, PLACED)],
+    );
+    let island = boxed(&mut ui, page, 10.0, 10.0, 80.0, 40.0);
+    ui.set_prop(island, prop::FLEX_DIR, ROW);
+    let left = view(&mut ui, island, &[(prop::WIDTH, 20.0), (prop::HEIGHT, 10.0)]);
+    let rest = view(&mut ui, island, &[(prop::GROW, 1.0), (prop::HEIGHT, 10.0)]);
+    ui.set_prop(island, prop::CONTAIN, STRICT);
+    solved(&mut ui);
+    assert_eq!(rect(&ui, left), (0.0, 0.0, 20.0, 10.0));
+    assert_eq!(rect(&ui, rest), (20.0, 0.0, 60.0, 10.0));
+    ui.set_prop(island, prop::WIDTH, 120.0);
+    solved(&mut ui);
+    assert_eq!(rect(&ui, rest), (20.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn placed_text_draws_and_has_the_size_of_its_run_where_it_has_none() {
+    let mut ui = ui();
+    let page = view(
+        &mut ui,
+        spec::ROOT_ID,
+        &[(prop::WIDTH, 200.0), (prop::HEIGHT, 100.0), (prop::CONTAIN, PLACED)],
+    );
+    let label = ui.create_node(spec::NodeType::Text as u8);
+    set(
+        &mut ui,
+        label,
+        &[(prop::POS_TYPE, ABS), (prop::INSET_L, 12.0), (prop::INSET_T, 30.0)],
+    );
+    let run = text(&mut ui, label, "abba");
+    ui.insert_before(page, label, 0);
+    assert!(ui.capture_texts(0, page));
+    ui.tick();
+    ui.draw();
+    assert_eq!(ui.captured_texts(0).trim_end(), "12,30,20,9\tabba");
+    let words = ui.current_draw_list().words.clone();
+    ui.set_text(run, "ab");
+    ui.tick();
+    ui.draw();
+    assert_ne!(ui.current_draw_list().words, words);
 }

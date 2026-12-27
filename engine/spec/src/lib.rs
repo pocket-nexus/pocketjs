@@ -328,13 +328,14 @@ pub enum Overflow {
     Hidden = 1,
 }
 
-/// layout containment (Strict: own layout root; Baked: Strict plus build-time rects).
+/// layout containment (Strict: own layout root; Baked: Strict plus build-time rects; Placed: rects from each node's own insets and size).
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Contain {
     None = 0,
     Strict = 1,
     Baked = 2,
+    Placed = 3,
 }
 
 /// text alignment within the node box.

@@ -28,6 +28,7 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 
 use crate::fmath::{clampf, cosf, sinf, sqrtf, tanf};
+use crate::ink;
 use crate::layout::{floorf, roundf};
 use crate::spec;
 use crate::style::{self, StyleTable, NO_GRADIENT};
@@ -62,7 +63,7 @@ impl Affine {
     };
 
     #[inline]
-    fn translate(tx: f32, ty: f32) -> Affine {
+    pub(crate) fn translate(tx: f32, ty: f32) -> Affine {
         Affine {
             tx,
             ty,
@@ -224,12 +225,17 @@ enum Item3 {
 
 /// Screen-space clip rect (x0 <= x1, y0 <= y1), f32 but integer-valued.
 #[derive(Clone, Copy, Debug)]
-struct Clip {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
+pub(crate) struct Clip {
+    pub(crate) x0: f32,
+    pub(crate) y0: f32,
+    pub(crate) x1: f32,
+    pub(crate) y1: f32,
 }
+
+/// The walk reaches this many px past the clip: a text there draws nothing
+/// yet, and asks a host's larger font pack for its rare characters before
+/// it scrolls into view.
+const REACH: f32 = 96.0;
 
 impl Clip {
     /// The full-viewport clip (the PSP screen, or whatever `Ui::set_viewport`
@@ -881,7 +887,7 @@ fn pow2_at_least(n: u32) -> u32 {
 /// A node's local frame: layout position + translate, then rotate/scale
 /// about its transform origin. Shared by paint and hit_test so pointer
 /// geometry can never drift from painted geometry.
-fn local_affine(l: &crate::tree::LayoutRect, r: &style::Resolved) -> Affine {
+pub(crate) fn local_affine(l: &crate::tree::LayoutRect, r: &style::Resolved) -> Affine {
     let mut local = Affine::translate(l.x + r.translate_x, l.y + r.translate_y);
     if r.rotate != 0.0 || r.skew_x != 0.0 || r.scale != 1.0 || r.scale_x != 1.0 || r.scale_y != 1.0
     {
@@ -934,7 +940,7 @@ fn world_aabb_of(screen: (f32, f32), world: &Affine, w: f32, h: f32) -> Clip {
 }
 
 /// Unclamped screen AABB of the local rect [x0, y0, x1, y1] under `world`.
-fn affine_aabb(world: &Affine, rect: [f32; 4]) -> Clip {
+pub(crate) fn affine_aabb(world: &Affine, rect: [f32; 4]) -> Clip {
     let [x0, y0, x1, y1] = rect;
     let pts = [
         world.apply(x0, y0),
@@ -1193,6 +1199,17 @@ fn hit_walk(
         return;
     }
     let node = &tree.slots[slot as usize];
+    // The last draw measured where the subtree is, unless it changed since.
+    let kept = node.ink.get();
+    let point = Clip {
+        x0: px,
+        y0: py,
+        x1: px,
+        y1: py,
+    };
+    if kept.epoch == tree.ink_epoch && !tree.walk_all && kept.misses(&parent_world, &point, 1.0) {
+        return;
+    }
     let r = style::resolve(node, styles, true);
     if r.display == spec::Display::None as u8 {
         return;
@@ -1537,6 +1554,16 @@ impl<'a> Walker<'a> {
         {
             return;
         }
+        // Neither does one that is nowhere near the clip. An inspected node
+        // reports its box wherever it is.
+        if self.inspect_slot == u32::MAX
+            && !self.tree.walk_all
+            && ink::of(self.tree, self.styles, self.fonts, slot).misses(&parent_world, &clip, REACH)
+        {
+            return;
+        }
+        #[cfg(feature = "counters")]
+        self.tree.walked.set(self.tree.walked.get() + 1);
         let r = style::resolve(node, self.styles, true);
         debug_assert_eq!(
             style::resolve_opacity(node, self.styles).to_bits(),
@@ -3992,6 +4019,25 @@ impl<'a> Walker<'a> {
         if run.is_empty() {
             return;
         }
+        // The node's measurement provider was RECORDED at layout time
+        // (layout.rs build(): native iff a measurer is installed and the
+        // subtree declared no 3D transform). Paint follows the
+        // record — a node's painted glyphs always come from the provider
+        // that sized its box — but a paint-only transform (rotateX/Y and
+        // perspective don't relayout) can leave the record stale in either direction:
+        // flag it, and Ui::draw() relayouts and REPAINTS within this same
+        // draw, so the frame that leaves is provider-correct. An animation
+        // crossing exact identity re-decides twice per cycle. No provider
+        // sized a placed node, so nothing is recorded there to follow.
+        let desired_native = !self.in_3d && self.fonts.native_active() && !in_transform;
+        let native = if node.placed {
+            desired_native
+        } else {
+            node.text_native
+        };
+        if desired_native != native {
+            self.provider_stale = true;
+        }
         if r.text_wrap != 0 {
             // Layout measured this run wrapped under the offered width and
             // rounded the widest row up (layout.rs wrapped_size); the solved
@@ -4001,7 +4047,7 @@ impl<'a> Walker<'a> {
                 slot as u64,
                 self.font_revisions[slot as usize],
                 limit.to_bits() as u64,
-                node.text_native as u64,
+                native as u64,
                 self.fonts.system_epoch(),
             ];
             let wraps = &mut self.paint_cache.wraps;
@@ -4011,7 +4057,7 @@ impl<'a> Walker<'a> {
             let rows = match hit {
                 Some(cached) => cached.rows.clone(),
                 None => {
-                    let rows = self.fonts.soft_wrap(node.text_native, &run, slot, limit);
+                    let rows = self.fonts.soft_wrap(native, &run, slot, limit);
                     if wraps.len() >= 512 {
                         wraps.clear();
                     }
@@ -4031,7 +4077,14 @@ impl<'a> Walker<'a> {
             }
         }
         if let (true, Some(texts)) = (self.capturing, self.texts.as_mut()) {
-            let mut b = world_aabb_of(self.screen, world, box_w, node.layout.h);
+            let (mut width, mut height) = (box_w, node.layout.h);
+            if node.placed && (r.width.is_nan() || r.height.is_nan()) {
+                // Its author gave it a place and no size: the run has one.
+                let (w, h) = crate::layout::text_size(self.fonts, &run, r, native);
+                width = if r.width.is_nan() { w } else { width };
+                height = if r.height.is_nan() { h } else { height };
+            }
+            let mut b = world_aabb_of(self.screen, world, width, height);
             b.x0 = b.x0.max(clip.x0);
             b.y0 = b.y0.max(clip.y0);
             b.x1 = b.x1.min(clip.x1);
@@ -4046,21 +4099,7 @@ impl<'a> Walker<'a> {
                 });
             }
         }
-        // The node's measurement provider was RECORDED at layout time
-        // (layout.rs build(): native iff a measurer is installed and the
-        // subtree declared no 3D transform). Paint follows the
-        // record — a node's painted glyphs always come from the provider
-        // that sized its box — but a paint-only transform (rotateX/Y and
-        // perspective don't relayout) can leave the record stale in either direction:
-        // flag it, and Ui::draw() relayouts and REPAINTS within this same
-        // draw, so the frame that leaves is provider-correct. An animation
-        // crossing exact identity re-decides twice per cycle.
-        let desired_native =
-            !self.in_3d && self.fonts.native_active() && !in_transform;
-        if desired_native != node.text_native {
-            self.provider_stale = true;
-        }
-        if node.text_native {
+        if native {
             self.emit_text_native(dl, run, r, world, color, clip, box_w);
             return;
         }

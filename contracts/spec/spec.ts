@@ -356,6 +356,10 @@ export const PROP = {
   //                    containment; needs definite width and height). Baked:
   //                    Strict, plus the MicroTS compiler proves every rect in
   //                    the subtree at build time and writes it as a constant.
+  //                    Placed: every node below takes its rect from its own
+  //                    insets and size, as an absolutely positioned box, and
+  //                    no solver runs; for a tree whose author computed it. A
+  //                    Strict node below starts a solved subtree again.
 
   // -- visual (64..95) -------------------------------------------------------
   bgColor: 64, //       color u32 ABGR
@@ -587,8 +591,8 @@ export const ENUMS = {
   PosType: { Relative: 0, Absolute: 1 },
   Display: { Flex: 0, None: 1 },
   Overflow: { Visible: 0, Hidden: 1 },
-  /** Layout containment: `contain-strict` / `layout-baked`. */
-  Contain: { None: 0, Strict: 1, Baked: 2 },
+  /** Layout containment: `contain-strict` / `layout-baked` / `layout-placed`. */
+  Contain: { None: 0, Strict: 1, Baked: 2, Placed: 3 },
   TextAlign: { Left: 0, Center: 1, Right: 2 },
   /** Gradient direction: `bg-gradient-to-t|b|l|r`. */
   GradDir: { ToTop: 0, ToBottom: 1, ToLeft: 2, ToRight: 3 },
