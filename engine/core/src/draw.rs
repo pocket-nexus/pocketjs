@@ -482,7 +482,7 @@ pub struct PaintCache {
 }
 
 struct CachedWrap {
-    key: [u64; 4],
+    key: [u64; 5],
     source: alloc::string::String,
     rows: Option<alloc::string::String>,
 }
@@ -491,9 +491,11 @@ struct CachedWrap {
 // text, font revision, width and all typographic inputs do. Bounds prevent
 // retained or churned trees from growing this cache without limit.
 struct CachedTextLayout {
-    key: [u64; 6],
+    key: [u64; 7],
     text: alloc::string::String,
     glyphs: Vec<crate::text::GlyphPos>,
+    /// The system face of the glyphs the run's own atlas lacks.
+    system: Option<u8>,
     bounds: [f32; 4],
     used: u64,
 }
@@ -1240,6 +1242,11 @@ fn hit_walk(
     });
 }
 
+/// The slot of the system face among a run's glyphs: a run has one at most.
+fn system_slot(glyphs: &[crate::text::GlyphPos], own: u8) -> Option<u8> {
+    glyphs.iter().map(|g| g.slot).find(|&slot| slot != own)
+}
+
 struct Walker<'a> {
     tree: &'a Tree,
     styles: &'a StyleTable,
@@ -1260,6 +1267,9 @@ struct Walker<'a> {
     /// and REPAINTS before returning, so no frame with a stale pair ever
     /// leaves draw() (see lib.rs draw()).
     provider_stale: bool,
+    /// Set when transformed text met a system glyph without a decoded cell:
+    /// its page can only be made after `Fonts::settle`.
+    unsettled: bool,
     /// Core texture slots + free list (baked corner discs allocate lazily
     /// during the walk, through the same slot storage as uploads).
     textures: &'a mut Vec<crate::TexSlot>,
@@ -1275,6 +1285,17 @@ struct Walker<'a> {
     /// The capture's subtree root, and whether the walk is inside it.
     capture_slot: u32,
     capturing: bool,
+}
+
+/// What a walk left for `Ui::draw` besides the DrawList.
+pub struct Built {
+    /// DevTools: the inspected node's world AABB, and the box drawn for it.
+    pub target: Option<(f32, f32, f32, f32)>,
+    pub drawn: Option<(f32, f32, f32, f32)>,
+    /// The list is wrong until the text providers are decided again.
+    pub provider_stale: bool,
+    /// Transformed text left out glyphs whose cells are not decoded yet.
+    pub unsettled: bool,
 }
 
 /// Build the full DrawList for the current (laid-out) tree. `frame` is the
@@ -1298,11 +1319,7 @@ pub fn build(
     inspect_id: i32,
     inspect_prev: Option<(f32, f32, f32, f32)>,
     cursor: Option<(u32, f32, f32, f32, f32)>,
-) -> (
-    Option<(f32, f32, f32, f32)>,
-    Option<(f32, f32, f32, f32)>,
-    bool,
-) {
+) -> Built {
     build_root(
         tree,
         styles,
@@ -1341,11 +1358,7 @@ pub fn build_root(
     inspect_id: i32,
     inspect_prev: Option<(f32, f32, f32, f32)>,
     cursor: Option<(u32, f32, f32, f32, f32)>,
-) -> (
-    Option<(f32, f32, f32, f32)>,
-    Option<(f32, f32, f32, f32)>,
-    bool,
-) {
+) -> Built {
     dl.words.clear();
     paint_cache.begin_draw(frame);
     // DevTools (docs/DEVTOOLS.md): slot of the inspected node, u32::MAX = none.
@@ -1383,9 +1396,15 @@ pub fn build_root(
         capturing: false,
         in_3d: false,
         provider_stale: false,
+        unsettled: false,
     };
     let Some(root_slot) = tree.resolve(root_id) else {
-        return (None, None, false);
+        return Built {
+            target: None,
+            drawn: None,
+            provider_stale: false,
+            unsettled: false,
+        };
     };
     w.paint(
         root_slot,
@@ -1395,10 +1414,10 @@ pub fn build_root(
         false,
         dl,
     );
-    let provider_stale = w.provider_stale;
+    let (provider_stale, unsettled) = (w.provider_stale, w.unsettled);
     // A stale provider repaints this list; the capture waits for that pass.
     if let Some(texts) = w.texts.take() {
-        if !provider_stale {
+        if !provider_stale && !unsettled {
             dl.texts = texts;
             dl.capture_texts = 0;
         }
@@ -1457,7 +1476,12 @@ pub fn build_root(
             1.0,
         );
     }
-    (target, drawn, provider_stale)
+    Built {
+        target,
+        drawn,
+        provider_stale,
+        unsettled,
+    }
 }
 
 impl<'a> Walker<'a> {
@@ -3897,6 +3921,7 @@ impl<'a> Walker<'a> {
                 self.font_revisions[slot as usize],
                 limit.to_bits() as u64,
                 node.text_native as u64,
+                self.fonts.system_epoch(),
             ];
             let wraps = &mut self.paint_cache.wraps;
             let hit = wraps
@@ -3961,7 +3986,6 @@ impl<'a> Walker<'a> {
         let Some(atlas) = self.fonts.atlas(slot) else {
             return;
         };
-        let (cell_w, cell_h) = (atlas.cell_w as f32, atlas.cell_h as f32);
         let mut scratch = core::mem::take(&mut self.glyph_scratch);
         // Keep the placement map separate while glyph pages may be allocated.
         let mut layouts = core::mem::take(&mut self.paint_cache.layouts);
@@ -3972,6 +3996,7 @@ impl<'a> Walker<'a> {
             r.line_height.to_bits() as u64,
             r.text_align as u64,
             box_w.to_bits() as u64,
+            self.fonts.system_epoch(),
         ];
         let mut cached = atlas.stream.is_none()
             && layouts
@@ -3981,6 +4006,7 @@ impl<'a> Walker<'a> {
             layouts.remove(&node_slot);
             scratch.clear();
             let misses = self.fonts.misses.get();
+            let pending = self.fonts.pending();
             self.fonts.layout_run(
                 &run,
                 slot,
@@ -3990,6 +4016,13 @@ impl<'a> Walker<'a> {
                 box_w,
                 &mut scratch,
             );
+            if self.fonts.pending() != pending {
+                // A glyph is being read from the larger font pack: the text
+                // keeps its room and appears whole when it is here.
+                self.glyph_scratch = scratch;
+                self.paint_cache.layouts = layouts;
+                return;
+            }
             if scratch.len() <= 256 && scratch.capacity() > 256 {
                 scratch.shrink_to_fit();
             }
@@ -4014,11 +4047,17 @@ impl<'a> Walker<'a> {
                     f32::NEG_INFINITY,
                     f32::NEG_INFINITY,
                 ];
-                for g in &scratch {
-                    bounds[0] = bounds[0].min(g.x);
-                    bounds[1] = bounds[1].min(g.y);
-                    bounds[2] = bounds[2].max(g.x + cell_w);
-                    bounds[3] = bounds[3].max(g.y + cell_h);
+                let system = system_slot(&scratch, slot);
+                for source in [Some(slot), system].into_iter().flatten() {
+                    let Some(atlas) = self.fonts.atlas(source) else {
+                        continue;
+                    };
+                    for g in scratch.iter().filter(|g| g.slot == source) {
+                        bounds[0] = bounds[0].min(g.x);
+                        bounds[1] = bounds[1].min(g.y);
+                        bounds[2] = bounds[2].max(g.x + atlas.cell_w as f32);
+                        bounds[3] = bounds[3].max(g.y + atlas.cell_h as f32);
+                    }
                 }
                 layouts.insert(
                     node_slot,
@@ -4026,6 +4065,7 @@ impl<'a> Walker<'a> {
                         key,
                         text: run,
                         bounds,
+                        system,
                         glyphs: core::mem::take(&mut scratch),
                         used: self.frame,
                     },
@@ -4033,7 +4073,7 @@ impl<'a> Walker<'a> {
                 cached = true;
             }
         }
-        let glyphs = if cached {
+        let (glyphs, system) = if cached {
             let entry = layouts.get_mut(&node_slot).unwrap();
             entry.used = self.frame;
             if world.is_axis_aligned() && world.a > 0.0 && world.d > 0.0 {
@@ -4063,9 +4103,37 @@ impl<'a> Walker<'a> {
                     return;
                 }
             }
-            &entry.glyphs
+            (&entry.glyphs, entry.system)
         } else {
-            &scratch
+            (&scratch, system_slot(&scratch, slot))
+        };
+        // The run's own atlas, then the system face: each is a pass over the
+        // glyphs it holds.
+        for source in [Some(slot), system].into_iter().flatten() {
+            self.emit_glyphs(dl, glyphs, source, world, color, clip);
+        }
+        self.glyph_scratch = scratch;
+        self.paint_cache.layouts = layouts;
+    }
+
+    /// Emit the glyphs of a placed run that the atlas in `slot` holds.
+    fn emit_glyphs(
+        &mut self,
+        dl: &mut DrawList,
+        glyphs: &[crate::text::GlyphPos],
+        slot: u8,
+        world: &Affine,
+        color: u32,
+        clip: &Clip,
+    ) {
+        let Some(atlas) = self.fonts.atlas(slot) else {
+            return;
+        };
+        let (cell_w, cell_h) = (atlas.cell_w as f32, atlas.cell_h as f32);
+        let glyphs = glyphs.iter().filter(|g| g.slot == slot);
+        let revision = match self.font_revisions.get(slot as usize) {
+            Some(revision) => *revision,
+            None => self.fonts.system_revision(slot),
         };
         if !world.is_axis_aligned() {
             // Rotated, skewed or mirrored: each cell is a quad on its glyph
@@ -4093,13 +4161,17 @@ impl<'a> Walker<'a> {
                 {
                     continue;
                 }
+                if g.gid >= atlas.glyph_count {
+                    self.unsettled = true;
+                    continue;
+                }
                 if !page.as_ref().is_some_and(|page| page.contains(g.gid)) {
                     page = glyph_page(
                         self.paint_cache,
                         self.textures,
                         self.tex_free,
                         atlas,
-                        self.font_revisions[slot as usize],
+                        revision,
                         g.gid,
                     );
                 }
@@ -4120,8 +4192,6 @@ impl<'a> Walker<'a> {
                     self.screen,
                 );
             }
-            self.glyph_scratch = scratch;
-            self.paint_cache.layouts = layouts;
             return;
         }
         if world.a != 1.0 || world.d != 1.0 {
@@ -4142,13 +4212,17 @@ impl<'a> Walker<'a> {
                 {
                     continue;
                 }
+                if g.gid >= atlas.glyph_count {
+                    self.unsettled = true;
+                    continue;
+                }
                 if !page.as_ref().is_some_and(|page| page.contains(g.gid)) {
                     page = glyph_page(
                         self.paint_cache,
                         self.textures,
                         self.tex_free,
                         atlas,
-                        self.font_revisions[slot as usize],
+                        revision,
                         g.gid,
                     );
                 }
@@ -4176,8 +4250,6 @@ impl<'a> Walker<'a> {
                     *dl.words.last_mut().unwrap() = color;
                 }
             }
-            self.glyph_scratch = scratch;
-            self.paint_cache.layouts = layouts;
             return;
         }
         let start = dl.words.len();
@@ -4214,8 +4286,6 @@ impl<'a> Walker<'a> {
         } else {
             dl.words[start + 1] = (slot as u32) | (n << 16);
         }
-        self.glyph_scratch = scratch;
-        self.paint_cache.layouts = layouts;
     }
 
     /// Emit one TEXT_RUN (native text path; format in spec.ts): header words

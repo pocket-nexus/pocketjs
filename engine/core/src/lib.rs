@@ -57,6 +57,7 @@ pub use pocket_spec as spec;
 pub mod font_pages;
 pub mod font_stream;
 pub mod style;
+pub mod system_font;
 pub mod text;
 pub use pocket_package::font_archive;
 pub mod touch;
@@ -1800,6 +1801,68 @@ impl Ui {
         self.bump_raster_revision();
     }
 
+    // ---- system font (docs/SYSTEM-FONT.md) ---------------------------------
+
+    /// Draw every character an application's atlas lacks from the font pack in
+    /// `storage` (contracts/spec/font-pack.ts), which is read in place. False,
+    /// and no change, when `storage` does not start with a whole pack.
+    pub fn set_system_font(&mut self, storage: alloc::rc::Rc<dyn AsRef<[u8]>>) -> bool {
+        let Some(pack) = system_font::FontPack::parse(storage) else {
+            return false;
+        };
+        self.fonts.set_system(Some(pack));
+        self.system_font_changed();
+        true
+    }
+
+    /// Whether the host gave the core a system font.
+    pub fn has_system_font(&self) -> bool {
+        self.fonts.has_system()
+    }
+
+    /// Whether the host reads a larger pack for the characters the system font
+    /// lacks. A text with such a character is then drawn once the host has
+    /// answered its request, and until then its room is empty. Without a
+    /// larger pack the character is a box from the first frame.
+    pub fn set_system_font_extension(&mut self, present: bool) {
+        if let Some(system) = self.fonts.system_mut() {
+            system.set_extension(present);
+            self.system_font_changed();
+        }
+    }
+
+    /// The characters texts asked the larger pack for since the last call.
+    pub fn take_font_requests(&mut self) -> Vec<system_font::FontRequest> {
+        self.fonts
+            .system_mut()
+            .map_or_else(Vec::new, |system| system.take_requests())
+    }
+
+    /// Answer a request with the record the larger pack has for it
+    /// (`system_font::FontPackFile::read_record`), or `None` when it has none.
+    pub fn answer_font_request(
+        &mut self,
+        request: system_font::FontRequest,
+        record: Option<&[u8]>,
+    ) {
+        let system = self.fonts.system_mut();
+        if system.is_some_and(|system| system.answer(request, record)) {
+            self.system_font_changed();
+        }
+    }
+
+    fn system_font_changed(&mut self) {
+        self.mark_layout_dirty();
+        self.bump_raster_revision();
+    }
+
+    /// Decode the glyphs the last walk placed first.
+    fn settle_fonts(&mut self) -> bool {
+        self.fonts
+            .system_mut()
+            .is_some_and(|system| system.settle())
+    }
+
     // ---- animation ---------------------------------------------------------
 
     /// Start a tween/spring on an animatable prop; `from` = current value.
@@ -2511,6 +2574,11 @@ impl Ui {
         self.evict_textures();
         self.draw_list.stable_motion_paint = self.stable_motion_paint;
         self.fonts.stream_begin(self.frame);
+        // A face that starts over gives its glyph ids to other characters:
+        // an equal DrawList is then another picture.
+        if self.fonts.system_mut().is_some_and(|system| system.trim()) {
+            self.bump_raster_revision();
+        }
         if self.layout.needs() {
             layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
         }
@@ -2541,34 +2609,17 @@ impl Ui {
         } else {
             None
         };
-        let (target, drawn, provider_stale) = draw::build(
-            &self.tree,
-            &self.styles,
-            &self.fonts,
-            &self.font_revisions,
-            self.frame,
-            self.layout.viewport,
-            &mut self.textures,
-            &mut self.tex_free,
-            &mut self.paint_cache,
-            self.raster_density,
-            &mut self.draw_list,
-            self.inspect_id,
-            self.inspect_drawn,
-            cursor,
-        );
-        let (mut target, mut drawn) = (target, drawn);
-        if provider_stale {
-            // A paint-only transform change (rotate/scale never relayout)
-            // left some text node's recorded provider stale. Re-decide and
-            // REPAINT within this same draw — the frame that leaves here is
-            // always provider-correct. One retry suffices: the draw walk
-            // and layout build share one gate (Resolved::declares_transform
-            // accumulated down identical recursions), so the rebuilt record
-            // matches the repaint's expectation by construction.
-            self.mark_layout_dirty();
-            layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
-            let retry = draw::build(
+        // A walk can end with a list to do again, within this same draw:
+        // - A paint-only transform change (rotate/scale never relayout) left
+        //   some text node's recorded provider stale. The draw walk and the
+        //   layout build share one gate (Resolved::declares_transform
+        //   accumulated down identical recursions), so the rebuilt record
+        //   matches the next walk's expectation by construction.
+        // - Transformed text samples glyph pages, which are made from cells
+        //   the walk itself asked the system font for.
+        let mut attempt = 0;
+        let built = loop {
+            let built = draw::build(
                 &self.tree,
                 &self.styles,
                 &self.fonts,
@@ -2584,10 +2635,21 @@ impl Ui {
                 self.inspect_drawn,
                 cursor,
             );
-            target = retry.0;
-            drawn = retry.1;
-            debug_assert!(!retry.2, "provider gate must be stable after re-decision");
-        }
+            let settled = self.settle_fonts();
+            attempt += 1;
+            if attempt == 3 || !(built.provider_stale || built.unsettled && settled) {
+                debug_assert!(
+                    !built.provider_stale,
+                    "provider gate must be stable after re-decision"
+                );
+                break built;
+            }
+            if built.provider_stale {
+                self.mark_layout_dirty();
+                layout::relayout(&mut self.tree, &self.styles, &self.fonts, &mut self.layout);
+            }
+        };
+        let draw::Built { target, drawn, .. } = built;
         self.inspect_drawn = drawn;
         if self.inspect_id != 0 {
             self.inspect_rect = target;
@@ -2616,34 +2678,10 @@ impl Ui {
             );
         }
         auxiliary.draw_list.stable_motion_paint = self.stable_motion_paint;
-        let (target, drawn, provider_stale) = draw::build_root(
-            &self.tree,
-            &self.styles,
-            &self.fonts,
-            &self.font_revisions,
-            self.frame,
-            auxiliary.root,
-            auxiliary.layout.viewport,
-            &mut self.textures,
-            &mut self.tex_free,
-            &mut self.paint_cache,
-            self.raster_density,
-            &mut auxiliary.draw_list,
-            self.inspect_id,
-            auxiliary.inspect_drawn,
-            None,
-        );
-        let (mut target, mut drawn) = (target, drawn);
-        if provider_stale {
-            auxiliary.layout.invalidate_measurements();
-            layout::relayout_root(
-                &mut self.tree,
-                &self.styles,
-                &self.fonts,
-                &mut auxiliary.layout,
-                auxiliary.root,
-            );
-            let retry = draw::build_root(
+        // Walked again for the same reasons as in `draw`.
+        let mut attempt = 0;
+        let built = loop {
+            let built = draw::build_root(
                 &self.tree,
                 &self.styles,
                 &self.fonts,
@@ -2660,10 +2698,30 @@ impl Ui {
                 auxiliary.inspect_drawn,
                 None,
             );
-            target = retry.0;
-            drawn = retry.1;
-            debug_assert!(!retry.2, "provider gate must be stable after re-decision");
-        }
+            let settled = self
+                .fonts
+                .system_mut()
+                .is_some_and(|system| system.settle());
+            attempt += 1;
+            if attempt == 3 || !(built.provider_stale || built.unsettled && settled) {
+                debug_assert!(
+                    !built.provider_stale,
+                    "provider gate must be stable after re-decision"
+                );
+                break built;
+            }
+            if built.provider_stale {
+                auxiliary.layout.invalidate_measurements();
+                layout::relayout_root(
+                    &mut self.tree,
+                    &self.styles,
+                    &self.fonts,
+                    &mut auxiliary.layout,
+                    auxiliary.root,
+                );
+            }
+        };
+        let draw::Built { target, drawn, .. } = built;
         auxiliary.inspect_drawn = drawn;
         if target.is_some() {
             self.inspect_rect = target;
@@ -2926,20 +2984,24 @@ impl Ui {
 
     /// Per-slot GPU cache invalidation, including same-count atlas replacements.
     pub fn font_atlas_revision(&self, slot: u8) -> u64 {
-        self.font_revisions.get(slot as usize).copied().unwrap_or(0)
+        match self.font_revisions.get(slot as usize) {
+            Some(revision) => *revision,
+            None => self.fonts.system_revision(slot),
+        }
     }
 
     /// Share a generation-checked coverage page between GLYPH_RUN consumers
     /// and transformed TEX_QUAD text. Only requested pages become resident.
     /// The returned descriptor must be revalidated after any resource mutation.
     pub fn prepare_glyph_page(&mut self, slot: u8, gid: u16) -> Option<draw::GlyphSampler> {
+        let revision = self.font_atlas_revision(slot);
         let atlas = self.fonts.atlas(slot)?;
         draw::glyph_page(
             &mut self.paint_cache,
             &mut self.textures,
             &mut self.tex_free,
             atlas,
-            self.font_revisions[slot as usize],
+            revision,
             gid,
         )
     }

@@ -296,6 +296,11 @@ export const OP = {
   layoutOf: 63, //        (id) -> bytes: the node's rounded layout box as four
   //                      LE f32 (x, y relative to the parent, w, h) after
   //                      settling pending layout; empty for a missing node.
+  // -- system font (engine/core/src/system_font.rs) --------------------------
+  hasSystemFont: 64, //   () -> bool: the host gave the core a font pack
+  //                      (contracts/spec/font-pack.ts), so every framework
+  //                      font slot draws text in any script the pack covers
+  //                      and a character it lacks as a box.
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -1395,7 +1400,8 @@ export function decodeStyleTable(bytes: Uint8Array): DecodedStyleTable {
 //     off 12  u8   fontSlot   slot index this atlas binds (0..MAX_FONT_SLOTS-1)
 //     off 13  u8   flags      bit 0 = bold; bits 1-7 reserved (0)
 //     off 14  u8   density    raster samples per logical pixel (1..255)
-//     off 15  u8   reserved   (0)
+//     off 15  u8   px         LOGICAL px of the em (0 in atlases from before
+//                             the field: the core derives it from the baseline)
 //
 //   cmap (glyphCount x 8 bytes) at FONT_HEADER_SIZE, SORTED ASCENDING by
 //   codepoint so lookups binary-search. A codepoint miss resolves to gid 0

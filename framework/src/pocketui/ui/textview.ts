@@ -2,7 +2,10 @@
 // width it is offered and reports the height that takes; and where text in
 // any script comes from.
 //
-// The baked faces hold ASCII. Text outside it is drawn from a run-time face
+// On a host with a system font (docs/SYSTEM-FONT.md) a font slot draws any
+// script in its own size, so a text is one run in the face it was given.
+//
+// Without one the baked faces hold ASCII. Text outside it is drawn from a run-time face
 // (ui/runtimetext.ts) where the device can make one, by run: a wide character
 // and a word with a letter outside ASCII are the run-time face's, the rest
 // stays in the baked proportional face, so a mixed line is two fonts side by
@@ -108,6 +111,14 @@ export function faceRevision(): number {
   return source ? source.revision() + source.epoch() : resolver ? resolver.revision() : 0;
 }
 
+/** Whether every font slot draws any script (docs/SYSTEM-FONT.md): asked once of the host the realm is mounted on. */
+let systemFont: { ops: unknown; present: boolean } | null = null;
+function hasSystemFont(): boolean {
+  const ops = getOps();
+  if (systemFont?.ops !== ops) systemFont = { ops, present: ops.hasSystemFont?.() === true };
+  return systemFont!.present;
+}
+
 /** The characters each baked slot of the pack holds (font-coverage.ts): a
  *  build bakes what the application's literals and the device's button marks
  *  name, so text outside ASCII can still be the baked face's. */
@@ -142,7 +153,7 @@ function runtimeFace(face: Face): Face | null {
  *  are the document's); otherwise prose punctuation the baked faces lack is
  *  folded to ASCII when that keeps the text in them. */
 export function resolveFace(text: string, face: Face, exact = false): { face: Face; text: string; pending: boolean } {
-  if (baked(text, face)) return { face, text: exact ? text : plainSpaces(text), pending: false };
+  if (hasSystemFont() || baked(text, face)) return { face, text: exact ? text : plainSpaces(text), pending: false };
   const spaced = exact ? text : plainSpaces(text);
   const plain = plainPunctuation(spaced);
   if (!exact && baked(plain, face)) return { face, text: plain, pending: false };
@@ -179,7 +190,7 @@ export interface ResolvedText {
  *  and stays in `face`; beside Chinese the same marks are drawn as they are.
  *  A signal read where glyphs may arrive. */
 export function resolveRuns(text: string, face: Face): ResolvedText {
-  if (baked(text, face)) {
+  if (hasSystemFont() || baked(text, face)) {
     const spaced = plainSpaces(text);
     return { runs: spaced.length > 0 ? [{ text: spaced, face }] : [], line: face.line, pending: false };
   }
@@ -286,8 +297,8 @@ class TextInstance extends Instance {
   private waited = false;
 
   constructor(private readonly textProps: TextProps, parent: Instance | null, root: UIRoot) {
-    super(textProps, parent, root, source ? "view" : "text");
-    this.flat = source === null;
+    super(textProps, parent, root, source && !hasSystemFont() ? "view" : "text");
+    this.flat = source === null || hasSystemFont();
     if (this.flat) {
       const run = createTextNode("");
       insertNode(this.node, run);

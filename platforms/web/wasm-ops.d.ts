@@ -51,7 +51,9 @@ export interface WasmUi {
 
 export declare function createWasmUi(
   wasm: ArrayBuffer | Uint8Array | WebAssembly.Module,
-  options?: { host?: string; hostAbi?: number; width?: number; height?: number; rasterDensity?: number; auxiliary?: [number, number] },
+  options?: { host?: string; hostAbi?: number; width?: number; height?: number; rasterDensity?: number; auxiliary?: [number, number];
+    /** A font pack (contracts/spec/font-pack.ts) for the characters an application's own fonts lack. */
+    systemFont?: Uint8Array },
 ): Promise<WasmUi>;
 
 export declare function uploadPackImages(

@@ -171,6 +171,7 @@ export const UI_OPS = [
   core("capturedTexts", [arg("surface", "u32")], "string", "ui.captured_texts(a0)"),
   core("setHover", [arg("idOr0", "i32")], "none", "ui.set_hover(a0)"),
   core("layoutOf", [arg("id", "i32")], "bytes", "ui.layout_rect_bytes(a0)"),
+  core("hasSystemFont", [], "boolean", "ui.has_system_font()"),
   privateHook("__dbgActive", [], "boolean"),
   privateHook("__dbgConnected", [], "boolean"),
   privateHook("__dbgPoll", [], "optionalString"),

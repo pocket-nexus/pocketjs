@@ -94,6 +94,7 @@ export function createWasmUiSync(wasm, options = {}) {
   if (!ex.web_create) throw new Error("Rebuild pocketjs.wasm: bun tools/wasm.ts");
   handle=ex.web_create(width,height,density,...(auxiliary ?? [0,0]));
   if (!handle) throw new Error("Invalid Wasm viewport or memory budget");
+  if (options.systemFont) withBytes(bytesOf(options.systemFont),(p,n)=>check(ex.web_system_font(handle,p,n)));
   const a=Array.from({length:19},(_,i)=>ex.web_abi(i));
   const transport={ supportsOp(id){assertLive();return !!ex.web_supports(handle,id);}, dispatch(id,args) {
     assertLive();
