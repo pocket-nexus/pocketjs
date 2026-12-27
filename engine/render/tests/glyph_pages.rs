@@ -38,6 +38,61 @@ fn a8_expansion_has_transparent_guards_and_exact_cell_pixels() {
 }
 
 #[test]
+fn a_growing_page_gains_cells_without_moving_the_others() {
+    let bitmap: Vec<u8> = (0..2 * 3 * 40).map(|n| n as u8 + 1).collect();
+    // 32 texels hold 8 cells of 4 across and 6 of 5 down: 47 glyphs a page.
+    let page = |count| GlyphPageLayout::growing(font(&bitmap, 2, 3, count), 0, 33).unwrap();
+    let at = |count| {
+        let page = page(count);
+        let mut texels = vec![0; page.coverage_bytes()];
+        assert!(page.expand_a8(font(&bitmap, 2, 3, count), &mut texels));
+        (page, texels)
+    };
+    let (small, before) = at(3);
+    assert_eq!((small.width(), small.height(), small.count()), (32, 8, 3));
+    assert_eq!(page(7).height(), 8, "a full row of cells");
+    assert_eq!(page(8).height(), 16, "the first glyph of the second row");
+    let (tall, after) = at(40);
+    assert_eq!((tall.width(), tall.height()), (32, 32));
+    assert_eq!(small.sampler(0).uv(2)[0], tall.sampler(0).uv(2)[0]);
+    assert_eq!(
+        small.sampler(0).uv(2)[1] * 8.0,
+        tall.sampler(0).uv(2)[1] * 32.0
+    );
+    for y in 0..5 {
+        assert_eq!(before[y * 32..y * 32 + 16], after[y * 32..y * 32 + 16]);
+    }
+
+    // The cells written one row at a time are the page's own.
+    let mut texels = vec![0; tall.coverage_bytes()];
+    texels[..before.len()].copy_from_slice(&before);
+    let (mut from, mut places) = (small.count(), Vec::new());
+    let mut cells = Vec::new();
+    while let Some((place, next)) = tall.expand_cells(font(&bitmap, 2, 3, 40), from, &mut cells) {
+        let [x, y, w, h] = place.map(|n| n as usize);
+        for row in 0..h {
+            let to = (y + row) * 32 + x;
+            texels[to..to + w].copy_from_slice(&cells[row * w..(row + 1) * w]);
+        }
+        places.push(place);
+        from = next;
+    }
+    assert_eq!(texels, after);
+    assert_eq!(places[..2], [[16, 0, 16, 5], [0, 5, 32, 5]]);
+    assert_eq!(from, 40);
+    assert!(tall
+        .expand_cells(font(&bitmap, 2, 3, 40), 40, &mut cells)
+        .is_none());
+    assert_eq!(
+        tall.white_uv(),
+        None,
+        "a cell of 4 texels has no opaque patch"
+    );
+    let wide = GlyphPageLayout::growing(font(&[0; 32], 4, 4, 2), 1, 32).unwrap();
+    assert_eq!(wide.white_uv(), Some([3.0 / 32.0, 3.0 / 8.0]));
+}
+
+#[test]
 fn incomplete_or_overflowing_font_storage_is_rejected() {
     assert!(GlyphSource::from_font(font(&[1, 2, 3], 2, 2, 1), 0).is_none());
     let mut bad = font(&[], u32::MAX, 2, 1);

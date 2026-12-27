@@ -32,6 +32,14 @@ Every submission retains a separate VBO and its texture versions. `wait` calls
 The driver does not support `render_zero_copy`. Known native-text operations are
 unsupported.
 
+A page of a system font (slots 64 to 95) is one texture that gains glyphs. Its
+cells keep their places, so a frame that shows a glyph for the first time writes
+that cell with `glTexSubImage2D`. The page is 512 texels wide and its height
+doubles from one row of cells up to 512; a taller page is a new texture, as is
+the first page after the face starts over. Its first cell is opaque: a solid
+fill beside the text samples it and stays in the text's draw call. Pages of
+every other font are uploaded whole for each revision.
+
 `with_limits` supplies resident texture budgets. Candidate defaults are **512
 image entries / 64 MiB** and **128 glyph pages / 4 MiB**. The cache evicts entries
 without submission references before reporting capacity failure. Image accounting

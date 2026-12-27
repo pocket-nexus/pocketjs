@@ -59,6 +59,34 @@ pub(crate) unsafe fn upload_texture(
     }
 }
 
+/// Replace the texels of `[x, y, width, height]` in the texture `name`.
+pub(crate) unsafe fn update_texture(name: GLuint, place: [u32; 4], pixels: &[u8]) -> bool {
+    clear_errors();
+    glBindTexture(GL_TEXTURE_2D, name);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage2D(
+        GL_TEXTURE_2D,
+        0,
+        place[0] as GLint,
+        place[1] as GLint,
+        place[2] as GLsizei,
+        place[3] as GLsizei,
+        GL_LUMINANCE_ALPHA,
+        GL_UNSIGNED_BYTE,
+        pixels.as_ptr() as *const c_void,
+    );
+    glGetError() == GL_NO_ERROR
+}
+
+/// Coverage as the white luminance and alpha a glyph page is sampled as.
+pub(crate) fn luminance_alpha(coverage: &[u8]) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(coverage.len() * 2);
+    for &alpha in coverage {
+        pixels.extend_from_slice(&[255, alpha]);
+    }
+    pixels
+}
+
 pub(crate) fn texture_rgba(view: TexView<'_>) -> Option<Vec<u8>> {
     let count = (view.w as usize).checked_mul(view.h as usize)?;
     let channels = match view.format {

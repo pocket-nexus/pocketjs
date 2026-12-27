@@ -4,6 +4,7 @@ extern crate alloc;
 
 use alloc::{rc::Rc, vec::Vec};
 use core::{
+    cell::Cell,
     ffi::c_void,
     mem::size_of,
     sync::atomic::{AtomicU32, Ordering},
@@ -155,11 +156,12 @@ struct ImageTexture {
     name: GLuint,
     white_uv: Option<[f32; 2]>,
 }
-#[derive(Clone, Copy)]
 struct GlyphTexture {
     name: GLuint,
-    sampler: GlyphSampler,
     white_uv: Option<[f32; 2]>,
+    /// How many of the page's glyphs the texture has. A page of a system font
+    /// gains the others as the face grows.
+    written: Cell<u32>,
 }
 struct FontTexture {
     logical_w: u32,
@@ -463,7 +465,11 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
             return Ok(());
         }
         if let Some(&(_, name)) = self.external.iter().find(|(bound, _)| *bound == handle) {
-            self.images.push(ImageTexture { handle, name, white_uv: None });
+            self.images.push(ImageTexture {
+                handle,
+                name,
+                white_uv: None,
+            });
             return Ok(());
         }
         let Some(view) = resources.texture(handle) else {
@@ -534,9 +540,18 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
         if gid >= font.glyph_count {
             return Ok(());
         }
-        let layout =
-            GlyphPageLayout::with_limit(font, gid, self.max_texture_size.min(spec::TEX_MAX_DIM))
-                .ok_or(RenderError::InvalidFrame)?;
+        let limit = self.max_texture_size.min(spec::TEX_MAX_DIM);
+        let revision = resources.font_revision(slot);
+        // The low 32 bits of a system font's revision count the cells, which
+        // are only appended; the high bits move when the face starts over.
+        let starts = revision
+            .filter(|_| slot as usize >= spec::SYSTEM_FONT_SLOT)
+            .map(|revision| revision >> 32);
+        let layout = match starts {
+            Some(_) => GlyphPageLayout::growing(font, gid, limit),
+            None => GlyphPageLayout::with_limit(font, gid, limit),
+        }
+        .ok_or(RenderError::InvalidFrame)?;
         if self.fonts.len() <= slot as usize {
             self.fonts.resize_with(slot as usize + 1, || None);
         }
@@ -551,15 +566,16 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
         }
         let key = TextureKey {
             handle: (((slot as u32) << 16) | layout.page()) as i32,
-            revision: resources
-                .font_revision(slot)
-                .unwrap_or(resources.raster_revision()),
+            revision: match starts {
+                Some(starts) => starts << 32 | layout.height() as u64,
+                None => revision.unwrap_or(resources.raster_revision()),
+            },
         };
         let bytes = layout
             .coverage_bytes()
             .checked_mul(2)
             .ok_or(RenderError::InvalidFrame)?;
-        let page = *self
+        let page = self
             .glyph_cache
             .get_or_upload(
                 key,
@@ -570,11 +586,11 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
                     if !layout.expand_a8(font, &mut coverage) {
                         return Err(RenderError::InvalidFrame);
                     }
-                    let mut pixels = Vec::with_capacity(bytes);
-                    for alpha in coverage {
-                        pixels.extend_from_slice(&[255, alpha]);
-                    }
-                    let white_uv = white_patch(&pixels, layout.width(), layout.height(), 2);
+                    let pixels = luminance_alpha(&coverage);
+                    let white_uv = match starts {
+                        Some(_) => layout.white_uv(),
+                        None => white_patch(&pixels, layout.width(), layout.height(), 2),
+                    };
                     let name = upload_texture(
                         &pixels,
                         layout.width(),
@@ -585,8 +601,8 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
                     .ok_or(RenderError::Failed)?;
                     Ok::<_, RenderError>(GlyphTexture {
                         name,
-                        sampler: layout.sampler(name),
                         white_uv,
+                        written: Cell::new(layout.count()),
                     })
                 },
                 |page| glDeleteTextures(1, &page.name),
@@ -595,16 +611,27 @@ impl<P: Pipeline, C: ContextAccess> GlesRenderer<P, C> {
                 pocket_render::tex_cache::CacheError::Upload(error) => error,
                 _ => RenderError::Failed,
             })?;
+        // No earlier submission samples a cell the texture lacks, and GL orders
+        // the write after their draws, so the page needs no second version.
+        let mut coverage = Vec::new();
+        while let Some((place, next)) = layout.expand_cells(font, page.written.get(), &mut coverage)
+        {
+            if !update_texture(page.name, place, &luminance_alpha(&coverage)) {
+                return Err(RenderError::Failed);
+            }
+            page.written.set(next);
+        }
+        let (name, white_uv) = (page.name, page.white_uv);
         // get_or_upload invalidates older revisions of this page. They can
         // remain pinned, but invalidate_font only needs the current key.
         self.glyph_keys
             .retain(|old| old.handle != key.handle && self.glyph_cache.get(*old).is_some());
         self.glyph_keys.push(key);
-        cached.pages.push(page.sampler);
+        cached.pages.push(layout.sampler(name));
         self.images.push(ImageTexture {
             handle: -1,
-            name: page.name,
-            white_uv: page.white_uv,
+            name,
+            white_uv,
         });
         Ok(())
     }

@@ -3,8 +3,8 @@
 //! `mock-gl` feature, which the pipeline crates enable from their
 //! dev-dependencies. State is per thread, so parallel tests do not share it.
 //!
-//! Object names come from one counter. `glTexImage2D` keeps each upload's
-//! bytes and `glBufferData` each buffer's bytes. `glGetError` returns and
+//! Object names come from one counter. `glTexImage2D` and `glTexSubImage2D`
+//! keep each upload's bytes and `glBufferData` each buffer's bytes. `glGetError` returns and
 //! clears the pending error; a failing upload sets `GL_OUT_OF_MEMORY`, a
 //! failing draw `GL_INVALID_OPERATION`. Programs link unless `fail_link`.
 extern crate std;
@@ -39,6 +39,7 @@ pub enum Call {
         height: GLsizei,
         format: GLenum,
     },
+    TexSubImage2D([GLint; 4]),
     TexParameteri(GLenum, GLenum, GLint),
     Viewport([GLint; 4]),
     BlendFunc(GLenum, GLenum),
@@ -241,6 +242,32 @@ unsafe extern "C" fn glTexImage2D(
             height,
             format,
         });
+        gl.uploads.push(bytes);
+        if gl.fail_upload {
+            gl.error = GL_OUT_OF_MEMORY;
+        }
+    });
+}
+#[no_mangle]
+unsafe extern "C" fn glTexSubImage2D(
+    _target: GLenum,
+    _level: GLint,
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    format: GLenum,
+    _kind: GLenum,
+    pixels: *const c_void,
+) {
+    let channels = if format == GL_RGBA { 4 } else { 2 };
+    let bytes = core::slice::from_raw_parts(
+        pixels.cast::<u8>(),
+        width as usize * height as usize * channels,
+    )
+    .to_vec();
+    with(|gl| {
+        gl.calls.push(Call::TexSubImage2D([x, y, width, height]));
         gl.uploads.push(bytes);
         if gl.fail_upload {
             gl.error = GL_OUT_OF_MEMORY;
