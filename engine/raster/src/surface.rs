@@ -11,6 +11,7 @@ use pocket_spec::{draw_op, tex_format};
 
 #[cfg(not(pocket_simd_blend))]
 use super::blend_rgb565_fill_words_le;
+use super::gray::GrayTarget;
 use super::rgb565::FillBlender;
 use super::scene::{band_range_mask, run_region, run_strip, SceneIndex, StripDraw, STRIP_ROWS};
 use super::{
@@ -30,6 +31,8 @@ const FORMATS: &[PixelFormat] = &[
     PixelFormat::Rgba8888,
     PixelFormat::Argb8888,
     PixelFormat::Rgb565,
+    PixelFormat::Gray8,
+    PixelFormat::Gray8Class,
 ];
 
 /// How a [`RasterRenderer`] trades accuracy for speed. `Fast` exists with the
@@ -469,6 +472,11 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<'_, T> {
             .blend_coverage(start - self.base, coverages, r, g, b, a);
     }
     #[inline(always)]
+    fn blend_text(&mut self, start: usize, coverages: &[u8], r: u32, g: u32, b: u32, a: u32) {
+        self.inner
+            .blend_text(start - self.base, coverages, r, g, b, a);
+    }
+    #[inline(always)]
     fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
         self.inner.blit_psm5650(start - self.base, src_bytes, count);
     }
@@ -572,6 +580,34 @@ fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
                 let mut fast = OffsetTarget {
                     inner: RgbaTarget::<true> {
                         bytes: &mut target.pixels[..row_pixels * 4],
+                    },
+                    base: first,
+                    total_len,
+                    shading,
+                    fast: false,
+                };
+                return render_indexed_roots_typed(
+                    resources, words, index, &mut fast, geometry, roots, scale,
+                );
+            }
+            PixelFormat::Gray8 => {
+                let mut fast = OffsetTarget {
+                    inner: GrayTarget::<false> {
+                        bytes: &mut target.pixels[..row_pixels],
+                    },
+                    base: first,
+                    total_len,
+                    shading,
+                    fast: false,
+                };
+                return render_indexed_roots_typed(
+                    resources, words, index, &mut fast, geometry, roots, scale,
+                );
+            }
+            PixelFormat::Gray8Class => {
+                let mut fast = OffsetTarget {
+                    inner: GrayTarget::<true> {
+                        bytes: &mut target.pixels[..row_pixels * 2],
                     },
                     base: first,
                     total_len,
@@ -1385,6 +1421,30 @@ fn fill_rgb565_scalar_bytes(span: &mut [u8], r: u32, g: u32, b: u32, a: u32) {
     }
 }
 
+/// Draw a span of a gray surface as `GrayTarget` pixels from 0 and return.
+/// Other formats fall through.
+macro_rules! gray_span {
+    ($self:ident, $start:expr, $len:expr, |$target:ident| $draw:expr) => {
+        match $self.format {
+            PixelFormat::Gray8 => {
+                let at = $self.local_offset($start, $len);
+                let mut $target = GrayTarget::<false> {
+                    bytes: &mut $self.pixels[at..at + $len],
+                };
+                return $draw;
+            }
+            PixelFormat::Gray8Class => {
+                let at = $self.local_offset($start, $len);
+                let mut $target = GrayTarget::<true> {
+                    bytes: &mut $self.pixels[at..at + 2 * $len],
+                };
+                return $draw;
+            }
+            _ => {}
+        }
+    };
+}
+
 impl RenderTarget for SurfaceTarget<'_> {
     fn pixel_len(&self) -> usize {
         self.geometry.width as usize * self.geometry.height as usize
@@ -1400,6 +1460,7 @@ impl RenderTarget for SurfaceTarget<'_> {
 
     #[inline]
     fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32) {
+        gray_span!(self, offset, 1, |target| target.blend(0, r, g, b, a));
         let local = self.local_offset(offset, 1);
         match self.format {
             PixelFormat::Rgb565 => {
@@ -1423,6 +1484,7 @@ impl RenderTarget for SurfaceTarget<'_> {
         if len == 0 {
             return;
         }
+        gray_span!(self, start, len, |target| target.fill_opaque(0, len, r, g, b));
         let local = self.local_offset(start, len);
         let span = &mut self.pixels[local..local + len * self.bytes_per_pixel];
         match self.format {
@@ -1438,6 +1500,7 @@ impl RenderTarget for SurfaceTarget<'_> {
         if len == 0 {
             return;
         }
+        gray_span!(self, start, len, |target| target.clear_span(0, len));
         let local = self.local_offset(start, len);
         let span = &mut self.pixels[local..local + len * self.bytes_per_pixel];
         match self.format {
@@ -1502,6 +1565,7 @@ impl RenderTarget for SurfaceTarget<'_> {
             self.fill_opaque(start, len, r, g, b);
             return;
         }
+        gray_span!(self, start, len, |target| target.blend_fill(0, len, r, g, b, a));
         let local = self.local_offset(start, len);
         let span = &mut self.pixels[local..local + len * self.bytes_per_pixel];
         match self.format {
@@ -1522,6 +1586,7 @@ impl RenderTarget for SurfaceTarget<'_> {
         if colors.is_empty() {
             return;
         }
+        gray_span!(self, start, colors.len(), |target| target.blend_span(0, colors));
         let local = self.local_offset(start, colors.len());
         let span = &mut self.pixels[local..local + colors.len() * self.bytes_per_pixel];
         match self.format {
@@ -1580,6 +1645,9 @@ impl RenderTarget for SurfaceTarget<'_> {
         if coverages.is_empty() || a == 0 {
             return;
         }
+        gray_span!(self, start, coverages.len(), |target| {
+            target.blend_coverage(0, coverages, r, g, b, a)
+        });
         let local = self.local_offset(start, coverages.len());
         let span = &mut self.pixels[local..local + coverages.len() * self.bytes_per_pixel];
         match self.format {
@@ -1596,10 +1664,21 @@ impl RenderTarget for SurfaceTarget<'_> {
         }
     }
 
+    fn blend_text(&mut self, start: usize, coverages: &[u8], r: u32, g: u32, b: u32, a: u32) {
+        if coverages.is_empty() || a == 0 {
+            return;
+        }
+        gray_span!(self, start, coverages.len(), |target| {
+            target.blend_text(0, coverages, r, g, b, a)
+        });
+        self.blend_coverage(start, coverages, r, g, b, a);
+    }
+
     fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
         if count == 0 {
             return;
         }
+        gray_span!(self, start, count, |target| target.blit_psm5650(0, src_bytes, count));
         let local = self.local_offset(start, count);
         let dst = &mut self.pixels[local..local + count * self.bytes_per_pixel];
         let src = &src_bytes[..count * 2];
@@ -1651,6 +1730,7 @@ impl RenderTarget for SurfaceTarget<'_> {
         if count == 0 {
             return;
         }
+        gray_span!(self, start, count, |target| target.blit_rgb565(0, src_bytes, count));
         let local = self.local_offset(start, count);
         let dst = &mut self.pixels[local..local + count * self.bytes_per_pixel];
         let src = &src_bytes[..count * 2];
@@ -1666,6 +1746,7 @@ impl RenderTarget for SurfaceTarget<'_> {
         if count == 0 {
             return;
         }
+        gray_span!(self, start, count, |target| target.blit_psm8888(0, src_bytes, count));
         let local = self.local_offset(start, count);
         let dst = &mut self.pixels[local..local + count * self.bytes_per_pixel];
         let src = &src_bytes[..count * 4];

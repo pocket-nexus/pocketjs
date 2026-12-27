@@ -3,6 +3,7 @@
 
 extern crate std;
 
+use super::gray::{luma, GrayTarget};
 use super::reference;
 use super::surface::interpret_for_test;
 use super::{
@@ -38,6 +39,24 @@ fn le_bytes(pixels: &[u16]) -> Vec<u8> {
         .iter()
         .flat_map(|pixel| pixel.to_le_bytes())
         .collect()
+}
+
+/// The per-pixel oracle's `Gray8` target.
+struct GrayOracle<'a>(&'a mut [u8]);
+
+impl RenderTarget for GrayOracle<'_> {
+    fn pixel_len(&self) -> usize {
+        self.0.len()
+    }
+    fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32) {
+        let below = self.0[offset] as u32;
+        self.0[offset] = ((luma(r, g, b) * a + below * (255 - a) + 127) / 255) as u8;
+    }
+    fn fill_opaque(&mut self, start: usize, len: usize, r: u32, g: u32, b: u32) {
+        for pixel in &mut self.0[start..start + len] {
+            *pixel = luma(r, g, b) as u8;
+        }
+    }
 }
 
 /// Reference bytes of a full frame in `format` after the oracle interprets
@@ -100,21 +119,29 @@ fn oracle_frame(
             run(fixture, words, &mut target, width, scale, clip, clear);
             bytes
         }
+        PixelFormat::Gray8 => {
+            let mut bytes = background.to_vec();
+            let mut target = GrayOracle(&mut bytes);
+            run(fixture, words, &mut target, width, scale, clip, clear);
+            bytes
+        }
         _ => unreachable!(),
     }
 }
 
 fn bytes_per_pixel(format: PixelFormat) -> usize {
     match format {
+        PixelFormat::Gray8 => 1,
         PixelFormat::Rgb565 => 2,
         _ => 4,
     }
 }
 
-const FORMATS: [PixelFormat; 3] = [
+const FORMATS: [PixelFormat; 4] = [
     PixelFormat::Rgb565,
     PixelFormat::Rgba8888,
     PixelFormat::Argb8888,
+    PixelFormat::Gray8,
 ];
 
 #[test]
@@ -180,6 +207,10 @@ fn full_frame_targets_match_the_per_pixel_oracle() {
                         }
                         PixelFormat::Rgba8888 => {
                             let mut target = RgbaTarget::<false> { bytes: &mut actual };
+                            run(&fixture, &words, &mut target, pw, scale, clip, clear);
+                        }
+                        PixelFormat::Gray8 => {
+                            let mut target = GrayTarget::<false> { bytes: &mut actual };
                             run(&fixture, &words, &mut target, pw, scale, clip, clear);
                         }
                         _ => {
@@ -339,7 +370,8 @@ fn public_full_frame_entrypoints_match_the_per_pixel_oracle() {
                     DamageRect::new(clip.x0, clip.y0, clip.x1, clip.y1)
                 })
                 .collect();
-            for format in FORMATS {
+            // Gray surfaces have no full-frame entry point.
+            for &format in &FORMATS[..3] {
                 let bpp = bytes_per_pixel(format);
                 let mut expected = background[..pixels * bpp].to_vec();
                 for region in &regions {
@@ -595,7 +627,7 @@ fn surface_entrypoints_match_the_per_pixel_oracle() {
                 x1: pw,
                 y1: ph,
             };
-            let format = FORMATS[rng.below(3) as usize];
+            let format = FORMATS[rng.below(FORMATS.len() as u32) as usize];
             let bpp = bytes_per_pixel(format);
             let background = rng.bytes((pw * ph) as usize * bpp);
             let roots: Vec<Clip> = (0..rng.range(1, 3))
@@ -765,7 +797,7 @@ fn replays_from_an_opaque_cover_match_the_per_pixel_oracle() {
                 x1: pw,
                 y1: ph,
             };
-            let format = FORMATS[rng.below(3) as usize];
+            let format = FORMATS[rng.below(FORMATS.len() as u32) as usize];
             let bpp = bytes_per_pixel(format);
             let background = rng.bytes((pw * ph) as usize * bpp);
             let roots: Vec<Clip> = (0..rng.range(1, 11))

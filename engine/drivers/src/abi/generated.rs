@@ -99,6 +99,11 @@ pub const POCKET_PIXEL_FORMAT_BGR888: u32 = 3;
 pub const POCKET_PIXEL_FORMAT_GRAY8: u32 = 4;
 pub const POCKET_PIXEL_FORMAT_GRAY4: u32 = 5;
 pub const POCKET_PIXEL_FORMAT_MONO1: u32 = 6;
+pub const POCKET_PIXEL_FORMAT_GRAY8_CLASS: u32 = 7;
+pub const POCKET_PIXEL_CLASS_TONE: u32 = 0;
+pub const POCKET_PIXEL_CLASS_EDGE: u32 = 1;
+pub const POCKET_PIXEL_CLASS_DARK_INK: u32 = 2;
+pub const POCKET_PIXEL_CLASS_LIGHT_INK: u32 = 3;
 pub const POCKET_DISPLAY_ROLE_PRIMARY: u32 = 0;
 pub const POCKET_DISPLAY_ROLE_AUXILIARY: u32 = 1;
 pub const POCKET_TARGET_CPU_VISIBLE: u32 = 0;
@@ -270,7 +275,7 @@ abi_record! {
 }
 
 abi_record! {
-    /// CPU-writable storage for region; row stride is in bytes, including packed Gray4/Mono1 rows.
+    /// CPU-writable storage for region; row stride is in bytes, including packed Gray4/Mono1 rows. A Gray8Class pixel is two bytes: its Gray8 luminance, then the POCKET_PIXEL_CLASS_* of the content that set it.
     pub struct PocketSurface {
         pub struct_size: usize,
         pub pixels: *mut u8,

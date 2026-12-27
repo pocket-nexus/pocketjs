@@ -62,7 +62,7 @@ artifacts: `$JOB_TMP/map-*.json`).
   host and headless Bun goldens. One layout engine everywhere.
 - **Damage is backend-independent**: `engine/render/src/damage.rs` compares
   retained DrawLists and returns logical damage regions for one persistent
-  framebuffer. RGBA8, PPA-memory ARGB8 and RGB565 software paths clear each
+  framebuffer. RGBA8, PPA-memory ARGB8, RGB565 and gray software paths clear each
   region and replay the complete DrawList under a root clip; the presentation
   coordinator hands each acquired CPU region the physical damage rectangles
   that intersect it and `pocket-raster` applies the same rule there, starting

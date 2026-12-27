@@ -44,6 +44,12 @@ translucent colors, filtered images and triangle color ramps on RGB565 surfaces
 with 33 alpha levels, half-texel samples and one ramp color per pixel pair.
 Without the feature the binary holds the exact kernels only.
 
+`RasterRenderer`, `render_surface` and `render_surface_regions` draw RGBA8888,
+ARGB8888, RGB565, Gray8 and Gray8Class surfaces. **A gray surface holds BT.709
+luminance of the gamma-encoded colors.** Gray8Class has a second byte per pixel,
+the `pocket_drivers::PixelClass` of the content that set it: area color, mask
+edge, or text darker or lighter than its background.
+
 Use matching PocketJS crate releases and compiler contracts. Bundle
 format, binding generation, and DrawList version are checked at their respective
 boundaries; a Cargo version alone does not replace those checks.

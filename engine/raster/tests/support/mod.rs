@@ -96,6 +96,62 @@ impl RenderResources for Fixture {
     }
 }
 
+impl Fixture {
+    /// Give every texel and palette entry equal channels. 565 texels become
+    /// black or white: their channels differ in depth.
+    pub fn remove_color(&mut self) {
+        for tex in &mut self.textures {
+            let texels = &mut tex.pixels[tex.offset..];
+            match tex.format {
+                tex_format::RGBA8 => equal_channels(texels),
+                tex_format::BGR565 | tex_format::RGB565 => {
+                    for texel in texels.as_chunks_mut::<2>().0 {
+                        *texel = [if texel[0] & 1 == 0 { 0 } else { 255 }; 2];
+                    }
+                }
+                tex_format::ABGR4444 => {
+                    for texel in texels.as_chunks_mut::<2>().0 {
+                        let level = texel[0] & 15;
+                        *texel = [level * 17, (texel[1] & 0xf0) | level];
+                    }
+                }
+                _ => {}
+            }
+            if let Some(palette) = &mut tex.palette {
+                equal_channels(&mut palette[tex.palette_offset..]);
+            }
+        }
+    }
+}
+
+fn equal_channels(texels: &mut [u8]) {
+    for texel in texels.as_chunks_mut::<4>().0 {
+        (texel[1], texel[2]) = (texel[0], texel[0]);
+    }
+}
+
+/// Give every color of a DrawList equal channels.
+pub fn remove_list_color(words: &mut [u32]) {
+    let mut at = 0;
+    while at < words.len() {
+        let colors: &[usize] = match words[at] {
+            draw_op::RECT => &[3],
+            draw_op::GRAD_RECT => &[3, 4],
+            draw_op::TRI => &[4, 5, 6],
+            draw_op::GLYPH_RUN => &[2],
+            draw_op::TEX_QUAD => &[8],
+            draw_op::TEX_TRI => &[11],
+            _ => &[],
+        };
+        let len = pocket_render::word_len(words, at).unwrap();
+        for color in colors {
+            let word = &mut words[at + color];
+            *word = (*word & 0xff00_0000) | (*word & 0xff) * 0x0001_0101;
+        }
+        at += len;
+    }
+}
+
 /// Handles `VALID_TEXTURES..` are degenerate views every routine skips.
 const VALID_TEXTURES: i32 = 24;
 const TEXTURES: i32 = 28;

@@ -27,6 +27,7 @@ use pocket_spec::{self as spec, draw_op};
 
 pub mod abi;
 pub(crate) mod fast;
+pub(crate) mod gray;
 pub mod incremental;
 pub(crate) mod rgb565;
 pub(crate) mod scene;
@@ -1169,6 +1170,14 @@ pub(crate) trait RenderTarget {
         }
     }
 
+    /// [`blend_coverage`](Self::blend_coverage) for the glyphs of a text. A
+    /// target that records what kind of content set a pixel tells the two
+    /// apart.
+    #[inline]
+    fn blend_text(&mut self, start: usize, coverages: &[u8], r: u32, g: u32, b: u32, a: u32) {
+        self.blend_coverage(start, coverages, r, g, b, a);
+    }
+
     #[inline]
     fn blit_psm5650(&mut self, start: usize, src_bytes: &[u8], count: usize) {
         for (i, s) in src_bytes[..count * 2].as_chunks::<2>().0.iter().enumerate() {
@@ -2069,6 +2078,8 @@ struct CoverageSink<'t, T> {
     clip: Clip,
     color: [u32; 4],
     direct: Option<(*mut u16, usize)>,
+    /// The coverage is that of glyphs.
+    text: bool,
     /// Used when the target has no [`Shading`].
     blender: Option<rgb565::CoverageBlender>,
 }
@@ -2088,6 +2099,7 @@ impl<'t, T: RenderTarget> CoverageSink<'t, T> {
             clip,
             color,
             direct,
+            text: false,
             blender: None,
         }
     }
@@ -2139,14 +2151,13 @@ impl<'t, T: RenderTarget> CoverageSink<'t, T> {
         let [r, g, b, a] = self.color;
         for row in 0..height {
             let from = row * coverage_stride;
-            self.target.blend_coverage(
-                ((y + row as i32) * self.stride + x) as usize,
-                &coverages[from..from + width],
-                r,
-                g,
-                b,
-                a,
-            );
+            let start = ((y + row as i32) * self.stride + x) as usize;
+            let coverages = &coverages[from..from + width];
+            if self.text {
+                self.target.blend_text(start, coverages, r, g, b, a);
+            } else {
+                self.target.blend_coverage(start, coverages, r, g, b, a);
+            }
         }
     }
 }
@@ -3603,6 +3614,7 @@ fn glyph_run<T: RenderTarget>(
     let direct_1to1 = output_scale == atlas_density;
 
     let mut sink = CoverageSink::new(target, stride, clip, [r, g, b, a]);
+    sink.text = true;
     if direct_1to1 {
         for pair in glyphs.as_chunks::<2>().0.iter() {
             let (gx, gy) = xy(pair[0], output_scale);
