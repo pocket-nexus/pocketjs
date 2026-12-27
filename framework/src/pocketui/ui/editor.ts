@@ -21,7 +21,7 @@ import { layoutRich, type RichLine, type Span } from "../core/rich.ts";
 import { type PanSession, Instance, type BoxProps, type Kind, type Size, type UIRoot } from "./engine.ts";
 import type { TextTarget } from "./input.ts";
 import type { UI } from "./mount.ts";
-import { faceRevision, measureIn, resolveFace } from "./textview.ts";
+import { drawable, measureIn } from "./textview.ts";
 import { FACES, type Face, type TextRole } from "./theme.ts";
 
 export interface EditorHandle {
@@ -75,7 +75,6 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
   private inkText = "#000000";
   private inkToken = "#000000";
   private face: Face = FACES.body;
-  private drawFace: Face = FACES.body;
   private snapshot: EditorSnapshot;
   private spans: Span[] = [];
   /** the document offset each span starts at */
@@ -92,8 +91,6 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
   private blink = 0;
   private scroll = 0;
   private innerW = 0;
-  /** some of the text waits for its glyphs */
-  private pending = false;
   /** constructed: changes are the owner's to hear */
   private ready = false;
 
@@ -127,8 +124,6 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
     if (initial && initial.text) this.model.setValue(initial.text, initial.tokens);
     this.snapshot = this.model.snapshot();
     createRenderEffect(() => {
-      // glyphs that arrive for text typed before they were there
-      faceRevision();
       const role = editorProps.role ?? "body";
       const theme = root.theme;
       this.face = typeof role === "string" ? theme.face[role] : role;
@@ -136,10 +131,8 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
       this.inkText = this.inkFor(undefined);
       this.inkToken = this.inkFor("accent");
       setProp(this.caret, "style", { bgColor: theme.color.caret });
-      const placeholder = editorProps.placeholder ?? "";
-      const resolved = resolveFace(placeholder, this.face);
-      replaceText(this.placeholderRun, resolved.text);
-      setProp(this.placeholder, "style", { posType: 1, fontSlot: resolved.face.slot, lineHeight: resolved.face.line, textColor: this.inkFor("faint") });
+      replaceText(this.placeholderRun, drawable(editorProps.placeholder ?? "", this.face));
+      setProp(this.placeholder, "style", { posType: 1, fontSlot: this.face.slot, lineHeight: this.face.line, textColor: this.inkFor("faint") });
       this.rebuild();
       this.invalidate();
     });
@@ -179,14 +172,8 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
     const spans: Span[] = [];
     const starts: number[] = [];
     let at = 0;
-    // the whole field in one face, character for character: the run-time face once anything is outside ASCII
-    const resolved = resolveFace(text, this.face, true);
-    this.drawFace = resolved.face;
-    // What is drawn has the document's length, so offsets are the same in
-    // both. A character whose glyph is on its way is an empty advance of the
-    // face's size until it arrives; where no face can draw it, a dot stands in.
-    const drawn = resolved.text.length === text.length ? resolved.text : text.replace(/[^\x20-\x7e\n]/g, "·");
-    this.pending = drawn !== text && resolved.text.length !== text.length ? true : resolved.pending;
+    // what is drawn has the document's length, so offsets are the same in both
+    const drawn = drawable(text, this.face, true);
     for (const cut of cuts) {
       if (cut.at < at) continue;
       if (cut.at > at) {
@@ -209,7 +196,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
   private lines(width: number): RichLine[] {
     const laid = this.laid;
     if (laid && laid.width === width) return laid.lines;
-    const measure = measureIn(this.drawFace.slot);
+    const measure = measureIn(this.face.slot);
     const lines = layoutRich(this.spans, this.editorProps.singleLine ? Infinity : width, (text) => measure(text));
     this.laid = { width, lines };
     return lines;
@@ -235,7 +222,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
   }
 
   private xIn(line: RichLine, offset: number): number {
-    const measure = measureIn(this.drawFace.slot);
+    const measure = measureIn(this.face.slot);
     let x = 0;
     for (const segment of line.segments) {
       const start = this.spanStart[segment.span]! + segment.start;
@@ -267,7 +254,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
     const line = lines[Math.max(0, Math.min(lines.length - 1, index))];
     const range = ranges[Math.max(0, Math.min(ranges.length - 1, index))]!;
     if (!line || line.segments.length === 0) return range.start;
-    const measure = measureIn(this.drawFace.slot);
+    const measure = measureIn(this.face.slot);
     for (const segment of line.segments) {
       if (x > segment.x + segment.width) continue;
       const start = this.spanStart[segment.span]! + segment.start;
@@ -295,7 +282,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
     const pad = this.pad;
     const inner = maxW === Infinity ? 240 : Math.max(0, maxW - pad.l - pad.r);
     const lines = this.lines(inner);
-    const line = this.drawFace.line;
+    const line = this.face.line;
     const min = this.editorProps.minLines ?? 1;
     const max = this.editorProps.singleLine ? 1 : (this.editorProps.maxLines ?? 6);
     const shown = Math.max(min, Math.min(max, lines.length));
@@ -306,7 +293,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
     const pad = this.pad;
     this.innerW = Math.max(0, w - pad.l - pad.r);
     const lines = this.lines(this.innerW);
-    const line = this.drawFace.line;
+    const line = this.face.line;
     let used = 0;
     for (let l = 0; l < lines.length; l++) {
       for (const segment of lines[l]!.segments) {
@@ -327,7 +314,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
           posType: 1,
           insetL: Math.round(pad.l + segment.x),
           insetT: pad.t + l * line,
-          fontSlot: this.drawFace.slot,
+          fontSlot: this.face.slot,
           lineHeight: line,
           textColor: segment.style === STYLE_TOKEN ? this.inkToken : this.inkText,
         };
@@ -351,7 +338,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
     const pad = this.pad;
     const lines = this.lines(this.innerW);
     const layout = this.visualLayout();
-    const line = this.drawFace.line;
+    const line = this.face.line;
     const c = this.root.theme.color;
     const { selection, composition } = this.snapshot;
     const lineOf = (offset: number) => {
@@ -438,7 +425,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
     this.focus();
     if (x >= 0) {
       const layout = this.visualLayout();
-      const line = Math.floor((y - this.pad.t + this.scroll) / this.drawFace.line);
+      const line = Math.floor((y - this.pad.t + this.scroll) / this.face.line);
       this.model.select(layout.offsetAt(Math.max(0, Math.min(layout.lines.length - 1, line)), x - this.pad.l));
     }
     this.editorProps.onPress?.();
@@ -451,7 +438,7 @@ class EditorInstance extends Instance implements EditorHandle, TextTarget {
     if (!this.typing || this.editorProps.disabled) return null;
     const at = (px: number, py: number): number => {
       const layout = this.visualLayout();
-      const line = Math.floor((py - this.pad.t + this.scroll) / this.drawFace.line);
+      const line = Math.floor((py - this.pad.t + this.scroll) / this.face.line);
       return layout.offsetAt(Math.max(0, Math.min(layout.lines.length - 1, line)), px - this.pad.l);
     };
     const anchor = at(x, y);

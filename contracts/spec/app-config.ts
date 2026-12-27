@@ -52,8 +52,8 @@ export interface AppFontSlot {
 }
 
 export const APP_FONT_FACES = ["regular", "bold", "mono"] as const;
-/** The first slot index `app.fonts.slots` may bind. Slots 21 and 22 are
- *  PocketUI's run-time faces; 23 stays free. */
+/** The first slot index `app.fonts.slots` may bind. Slots 21 and 22 stay
+ *  free; 20 and 23 also hold PocketUI's pixel face. */
 export const APP_FONT_SLOT_FIRST = 24;
 /** Mirrors spec.ts MAX_FONT_SLOTS (this module stays free of spec imports). */
 const APP_FONT_SLOT_END = 64;
