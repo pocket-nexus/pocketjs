@@ -20,11 +20,12 @@
 
 import { createCanvas, GlobalFonts, type SKRSContext2D } from "@napi-rs/canvas";
 import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { runScenario } from "../programs/sim/sim.ts";
 import { BTN } from "../contracts/spec/spec.ts";
 import { FRAMEWORKS, parseFramework } from "../framework/compiler/jsx-plugin.ts";
 
-const ROOT = new URL("../", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
 GlobalFonts.registerFromPath(ROOT + "assets/fonts/Inter-Bold.ttf", "Inter");
 
 interface DemoCover {

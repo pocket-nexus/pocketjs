@@ -23,6 +23,7 @@
 
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { bakeIPodArtwork, IPOD_USER_ICON_FILE, IPOD_USER_RETINA_ICON_FILE } from "../ipodtouch4-icon.ts";
 import {
   buildIPodInstaller,
@@ -41,7 +42,7 @@ import { writeRuntimeManifest } from "../../tools/runtime/manifest.ts";
 import { POCKET_PROFILES } from "../../hosts/index.ts";
 const profile = POCKET_PROFILES["ipodtouch4-dev"];
 
-const repository = resolvePath(new URL("../..", import.meta.url).pathname);
+const repository = resolvePath(fileURLToPath(new URL("../..", import.meta.url)));
 const BUILD_ID_PLACEHOLDER = "00000000000000000000000000000000";
 
 export async function buildRuntimeIPod(argv: readonly string[] = []): Promise<string> {

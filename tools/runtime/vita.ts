@@ -15,6 +15,7 @@ import { buildVita } from "../vita.ts";
 import type { RuntimeBuildContext } from "../../framework/src/host-config.ts";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { POCKET_TARGETS } from "../../contracts/spec/platforms.ts";
 import { VITA_ICON, VITA_LIVEAREA, VITA_RUNTIME_FILE, VITA_RUNTIME_TARGET } from "../repack/vita.ts";
 import { DEFAULT_VITA_PACKAGE_ASSETS } from "../vita-package.ts";
@@ -22,7 +23,7 @@ import { writeRuntimeManifest } from "./manifest.ts";
 import { POCKET_PROFILES } from "../../hosts/index.ts";
 const profile = POCKET_PROFILES["vita"];
 
-const repository = resolvePath(new URL("../..", import.meta.url).pathname);
+const repository = resolvePath(fileURLToPath(new URL("../..", import.meta.url)));
 
 export async function buildRuntimeVita(argv: readonly string[] = [], context?: RuntimeBuildContext): Promise<string> {
   let out = join(repository, "dist/runtime/vita");

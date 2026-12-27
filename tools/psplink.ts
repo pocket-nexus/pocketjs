@@ -9,6 +9,7 @@ import { psplinkPrxStale } from "./psplink-cache.ts";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
 
 type Demo = {
   name: string;
@@ -27,7 +28,7 @@ type Options = {
   basePort?: number;
 };
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DEMOS_DIR = join(ROOT, "apps");
 const OUT_ROOT = join(ROOT, "dist/psplink");
 const MAIN_SUFFIX = "-main.tsx";

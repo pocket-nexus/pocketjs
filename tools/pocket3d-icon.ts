@@ -22,10 +22,11 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { medianCut } from "./median-cut.ts";
 import { decodePNG, encodeIndexedPNG, encodePNG } from "./png.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MARK = `${ROOT}site/pocket3d/mark.svg`;
 const OUT = `${ROOT}engine/pocket3d/icon/`;
 /** The ground of the title card: the icon and the card that follows it share it. */
@@ -135,7 +136,7 @@ function index(rgba: Uint8Array, width: number, height: number): { indices: Uint
 // rasterizer's package (@napi-rs/canvas) installed.
 type Raster = { getContext(kind: "2d"): { getImageData(x: number, y: number, width: number, height: number): { data: Uint8ClampedArray } } };
 type Rasterize = (svg: string, width: number, height?: number, requireOpaque?: boolean) => Promise<Raster>;
-const RASTERIZER: string = new URL("./icon-raster.ts", import.meta.url).pathname;
+const RASTERIZER: string = fileURLToPath(new URL("./icon-raster.ts", import.meta.url));
 
 /** Every icon as the bytes of its file and the RGBA those bytes decode to. */
 export async function bake(): Promise<{ icon: Icon; png: Buffer; rgba: Uint8Array }[]> {

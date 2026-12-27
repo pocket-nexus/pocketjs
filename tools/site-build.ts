@@ -1,8 +1,9 @@
 // Reproducible pocketjs.dev build from a fresh checkout. Keep local preview,
 // main deploys, and tag releases on the same prerequisite chain.
+import { fileURLToPath } from "node:url";
 import { docDemoAppsIn, resolveDocDemo } from "../site/doc-demos.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 async function run(...args: string[]) {
   const child = Bun.spawn(["bun", ...args], {

@@ -16,13 +16,14 @@ import { buildPsp } from "../psp.ts";
 import type { RuntimeBuildContext } from "../../framework/src/host-config.ts";
 import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { POCKET_TARGETS } from "../../contracts/spec/platforms.ts";
 import { PSP_RUNTIME_FILE, PSP_RUNTIME_TARGET } from "../repack/psp.ts";
 import { writeRuntimeManifest } from "./manifest.ts";
 import { POCKET_PROFILES } from "../../hosts/index.ts";
 const profile = POCKET_PROFILES["psp-runtime"];
 
-const repository = resolvePath(new URL("../..", import.meta.url).pathname);
+const repository = resolvePath(fileURLToPath(new URL("../..", import.meta.url)));
 
 export async function buildRuntimePsp(argv: readonly string[] = [], context?: RuntimeBuildContext): Promise<string> {
   let out = join(repository, "dist/runtime/psp");

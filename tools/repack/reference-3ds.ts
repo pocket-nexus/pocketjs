@@ -12,12 +12,13 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { runContainer, type Mount } from "../build/toolchains/3ds.ts";
 import { readRuntimeDirectory } from "../repack.ts";
 import { encodePng } from "./shared/png.ts";
 import { parse3dsx, repack3ds, smdhIcons } from "./3ds.ts";
 
-const repository = resolvePath(new URL("../..", import.meta.url).pathname);
+const repository = resolvePath(fileURLToPath(new URL("../..", import.meta.url)));
 
 function option(argv: readonly string[], name: string): string | undefined {
   const index = argv.indexOf(`--${name}`);

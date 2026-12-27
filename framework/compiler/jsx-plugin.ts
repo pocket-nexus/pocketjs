@@ -91,7 +91,7 @@ const PACKAGE_NAME = "@pocketjs/framework";
 // text, so checkouts, forks and installed frameworks share it safely.
 const CACHE_DIR = join(pocketNexusCacheRoot(), "transforms") + "/";
 const CACHE_VERSION = "3"; // manual backstop; compiler sources are hashed in below
-const COMPILER_DIR = new URL("./", import.meta.url).pathname;
+const COMPILER_DIR = fileURLToPath(new URL("./", import.meta.url));
 
 /**
  * Hash of this package's own compiler sources: transform behavior lives here,
@@ -110,8 +110,9 @@ async function hashCompilerSources(): Promise<string> {
   const pending = [new URL("./jsx-plugin.ts", import.meta.url)];
   while (pending.length > 0) {
     const url = pending.pop()!;
-    if (!url.pathname.startsWith(COMPILER_DIR)) continue;
-    const name = url.pathname.slice(COMPILER_DIR.length);
+    const path = fileURLToPath(url);
+    if (!path.startsWith(COMPILER_DIR)) continue;
+    const name = path.slice(COMPILER_DIR.length);
     if (sources.has(name)) continue;
     const source = await Bun.file(url).text();
     sources.set(name, source);
@@ -687,7 +688,7 @@ export function jsxPlugin(
         declarationMocks.set(found.path, found.code);
         return { path: found.path, namespace: "model-declarations" };
       };
-      build.onLoad({ filter: /.*/, namespace: "model-declarations" }, args => ({ contents: declarationMocks.get(args.path)!, loader: "js", resolveDir: new URL(".", import.meta.url).pathname }));
+      build.onLoad({ filter: /.*/, namespace: "model-declarations" }, args => ({ contents: declarationMocks.get(args.path)!, loader: "js", resolveDir: fileURLToPath(new URL(".", import.meta.url)) }));
       if (framework === "solid") {
         build.onResolve({ filter: /^\.{1,2}\// }, args => {
           const path = resolveModelPath(args.importer, args.path);

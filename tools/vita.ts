@@ -19,6 +19,7 @@ import { compiledProfile } from "../contracts/spec/profile.ts";
 import { $ } from "bun";
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseFramework } from "../framework/compiler/framework-choice.ts";
 import {
   extractHostBuildInputs,
@@ -40,7 +41,7 @@ import { compileDemoBundle, demoApp } from "./build/programs/handheld-common.ts"
 import { exportProfile } from "./profile-export.ts";
 const softwareProfile = POCKET_PROFILES["vita"];
 
-const pspUiDir = new URL("..", import.meta.url).pathname; // PocketJS/
+const pspUiDir = fileURLToPath(new URL("..", import.meta.url)); // PocketJS/
 const home = process.env.HOME ?? "";
 
 /** A Vita program crate: a binary that composes the pocketjs-vita library. */
