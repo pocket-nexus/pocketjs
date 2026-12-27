@@ -138,7 +138,7 @@ static void canonical(void) {
 static void idf(void) {
   pocket_runtime runtime={0};pocket_guest_quickjs *guest=pocket_guest_quickjs_create(POCKET_QJS_IDF);pocket_guest_environment env=environment();env.assets_present=1;
   assert(pocket_guest_quickjs_vtable()->initialize(guest,&runtime,&env)==0);
-  eval(guest,&runtime,"function check(x){if(!x)throw new Error('assertion')}check(Object.getPrototypeOf(ui.__textures)===null&&Object.keys(ui.__sprites).length===0);check(ui.createNode()===17&&ui.measureText()===0&&ui.wrapText('x').length===0);check(Object.values(ui).filter(v=>typeof v==='function').length===25);let caught=false;try{ui.uploadTexture(new ArrayBuffer(4),1,1,0)}catch(e){caught=e instanceof TypeError}check(caught)");
+  eval(guest,&runtime,"function check(x){if(!x)throw new Error('assertion')}check(Object.getPrototypeOf(ui.__textures)===null&&Object.keys(ui.__sprites).length===0);check(ui.createNode()===17&&ui.measureText()===0&&ui.wrapText('x').length===0);check(Object.values(ui).filter(v=>typeof v==='function').length===26);let caught=false;try{ui.uploadTexture(new ArrayBuffer(4),1,1,0)}catch(e){caught=e instanceof TypeError}check(caught)");
   eval(guest,&runtime,"ui.loadStyles(new Uint8Array(0));let bad=false;try{ui.loadStyles(new Int8Array(0))}catch(e){bad=e instanceof TypeError}check(bad);ui.createNode(0)");
   eval(guest,&runtime,"ui.setSprite(1,2,-1,-2,-3)");assert(runtime.integers[2]==UINT32_MAX&&runtime.integers[3]==UINT32_MAX-1);
   pocket_guest_quickjs_destroy(guest);
