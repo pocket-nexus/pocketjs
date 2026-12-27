@@ -73,6 +73,17 @@ unsafe extern "C" {
         kind: GLenum,
         pixels: *const c_void,
     );
+    pub fn glTexSubImage2D(
+        target: GLenum,
+        level: GLint,
+        x: GLint,
+        y: GLint,
+        width: GLsizei,
+        height: GLsizei,
+        format: GLenum,
+        kind: GLenum,
+        pixels: *const c_void,
+    );
     pub fn glTexParameteri(target: GLenum, parameter: GLenum, value: GLint);
     pub fn glViewport(x: GLint, y: GLint, width: GLsizei, height: GLsizei);
 }
