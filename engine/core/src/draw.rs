@@ -1047,6 +1047,9 @@ fn claims_hit(
     if node.node_type == spec::NodeType::Image as u8 && node.tex >= 0 {
         return true;
     }
+    if node.mesh.as_ref().is_some_and(|m| m.tex >= 0) {
+        return true;
+    }
     if alpha(r.bg_color) > 0
         || (r.grad_dir != NO_GRADIENT && r.grad_dir <= spec::GradDir::ToRight as u32)
         || styles
@@ -1702,8 +1705,10 @@ impl<'a> Walker<'a> {
             return;
         }
 
-        // -- image / animated sprite -------------------------------------------
-        if node.node_type == spec::NodeType::Image as u8 && node.tex >= 0 {
+        // -- textured 2D triangle mesh / image / animated sprite ---------------
+        if let Some(mesh) = node.mesh.as_ref() {
+            self.emit_mesh(dl, &world, mesh, op, &clip);
+        } else if node.node_type == spec::NodeType::Image as u8 && node.tex >= 0 {
             // Plain image samples the whole texture; a sprite samples the
             // current frame's atlas cell (auto-played from the vblank counter).
             let (fu0, fv0, fu1, fv1) = if node.sprite_frames > 0 {
@@ -3789,6 +3794,74 @@ impl<'a> Walker<'a> {
                 Fill::Flat(color),
                 clip,
             );
+        }
+    }
+
+    /// Emit an indexed 2D textured triangle mesh (`OP.setMesh`) as clipped
+    /// `TEX_TRI` ops, applying the node's world affine transform, effective
+    /// opacity modulation, and active scissor clip.
+    fn emit_mesh(
+        &self,
+        dl: &mut DrawList,
+        world: &Affine,
+        mesh: &crate::tree::NodeMesh,
+        op: f32,
+        clip: &Clip,
+    ) {
+        if mesh.tex < 0 || mesh.indices.len() < 3 || clip.is_empty() {
+            return;
+        }
+        let tex = mesh.tex as u32;
+        if !crate::touch_texture(&self.textures[..], tex, self.frame) {
+            return;
+        }
+        let modulate = scale_alpha(0xffff_ffff, op);
+        if alpha(modulate) == 0 {
+            return;
+        }
+        let verts = &mesh.vertices;
+        for tri in mesh.indices.chunks_exact(3) {
+            let a = &verts[tri[0] as usize];
+            let b = &verts[tri[1] as usize];
+            let c = &verts[tri[2] as usize];
+            let (ax, ay) = world.apply(a.x, a.y);
+            let (bx, by) = world.apply(b.x, b.y);
+            let (cx, cy) = world.apply(c.x, c.y);
+            let min_x = ax.min(bx).min(cx);
+            let max_x = ax.max(bx).max(cx);
+            let min_y = ay.min(by).min(cy);
+            let max_y = ay.max(by).max(cy);
+            if max_x <= clip.x0 || min_x >= clip.x1 || max_y <= clip.y0 || min_y >= clip.y1 {
+                continue;
+            }
+            let va = ClipVert {
+                x: ax,
+                y: ay,
+                color: [255.0; 4],
+                u: a.u,
+                v: a.v,
+            };
+            let vb = ClipVert {
+                x: bx,
+                y: by,
+                color: [255.0; 4],
+                u: b.u,
+                v: b.v,
+            };
+            let vc = ClipVert {
+                x: cx,
+                y: cy,
+                color: [255.0; 4],
+                u: c.u,
+                v: c.v,
+            };
+            if min_x >= clip.x0 && max_x <= clip.x1 && min_y >= clip.y0 && max_y <= clip.y1 {
+                emit_tex_tri(dl, tex, modulate, &va, &vb, &vc, clip, self.screen);
+            } else {
+                clip_fan(&[va, vb, vc], clip, |p0, p1, p2| {
+                    emit_tex_tri(dl, tex, modulate, p0, p1, p2, clip, self.screen);
+                });
+            }
         }
     }
 

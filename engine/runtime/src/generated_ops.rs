@@ -76,10 +76,12 @@ pub const OP_DESCRIPTORS: &[OpDescriptor] = &[
     OpDescriptor { id: 61, name: "capturedTexts", args: &[ArgDescriptor { name: "surface", kind: ArgKind::U32, optional: false }], result: ResultKind::String, provider: "core", capability: None },
     OpDescriptor { id: 62, name: "setHover", args: &[ArgDescriptor { name: "idOr0", kind: ArgKind::I32, optional: false }], result: ResultKind::None, provider: "core", capability: None },
     OpDescriptor { id: 63, name: "layoutOf", args: &[ArgDescriptor { name: "id", kind: ArgKind::I32, optional: false }], result: ResultKind::Bytes, provider: "core", capability: None },
+    OpDescriptor { id: 64, name: "setMesh", args: &[ArgDescriptor { name: "id", kind: ArgKind::I32, optional: false }, ArgDescriptor { name: "texHandle", kind: ArgKind::I32, optional: false }, ArgDescriptor { name: "data", kind: ArgKind::Bytes, optional: false }], result: ResultKind::None, provider: "core", capability: None },
+    OpDescriptor { id: 65, name: "setMeshCage", args: &[ArgDescriptor { name: "id", kind: ArgKind::I32, optional: false }, ArgDescriptor { name: "texHandle", kind: ArgKind::I32, optional: false }, ArgDescriptor { name: "spec", kind: ArgKind::Bytes, optional: false }, ArgDescriptor { name: "params", kind: ArgKind::Bytes, optional: false }], result: ResultKind::None, provider: "core", capability: None },
 ];
-pub const IDF_OPS: &[u16] = &[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,24,25,26,27,28,29,39,40,41,42,43];
+pub const IDF_OPS: &[u16] = &[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,24,25,26,27,28,29,39,40,41,42,43,64,65];
 pub fn descriptor(op: u16) -> Option<&'static OpDescriptor> { OP_DESCRIPTORS.iter().find(|entry| entry.id == op) }
-pub fn supports_core_op(op: u16) -> bool { matches!(op, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 24 | 25 | 26 | 27 | 28 | 29 | 42 | 43 | 45 | 46 | 47 | 48 | 49 | 50 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63) }
+pub fn supports_core_op(op: u16) -> bool { matches!(op, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 24 | 25 | 26 | 27 | 28 | 29 | 42 | 43 | 45 | 46 | 47 | 48 | 49 | 50 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65) }
 pub fn validate_args(op: u16, args: &[OpArg<'_>]) -> Result<(), RuntimeError> {
     let descriptor = descriptor(op).ok_or(RuntimeError::UnsupportedOperation)?;
     if args.len() != descriptor.args.len() { return Err(RuntimeError::InvalidArgument); }
@@ -346,6 +348,21 @@ pub fn dispatch(ui: &mut Ui, op: u16, args: &[OpArg<'_>]) -> Result<OpResult, Ru
         63 => { // layoutOf
             let a0 = integer(&args[0])? as i32;
             Ok(OpResult::Bytes(ui.layout_rect_bytes(a0)))
+        },
+        64 => { // setMesh
+            let a0 = integer(&args[0])? as i32;
+            let a1 = integer(&args[1])? as i32;
+            let a2 = bytes(&args[2])?;
+            ui.set_mesh(a0, a1, a2);
+            Ok(OpResult::None)
+        },
+        65 => { // setMeshCage
+            let a0 = integer(&args[0])? as i32;
+            let a1 = integer(&args[1])? as i32;
+            let a2 = bytes(&args[2])?;
+            let a3 = bytes(&args[3])?;
+            ui.set_mesh_cage(a0, a1, a2, a3);
+            Ok(OpResult::None)
         },
         _ => Err(RuntimeError::UnsupportedOperation),
     }

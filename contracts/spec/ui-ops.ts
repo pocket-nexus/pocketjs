@@ -171,6 +171,8 @@ export const UI_OPS = [
   core("capturedTexts", [arg("surface", "u32")], "string", "ui.captured_texts(a0)"),
   core("setHover", [arg("idOr0", "i32")], "none", "ui.set_hover(a0)"),
   core("layoutOf", [arg("id", "i32")], "bytes", "ui.layout_rect_bytes(a0)"),
+  core("setMesh", [arg("id", "i32"), arg("texHandle", "i32"), arg("data", "bytes")], "none", "ui.set_mesh(a0, a1, a2)"),
+  core("setMeshCage", [arg("id", "i32"), arg("texHandle", "i32"), arg("spec", "bytes"), arg("params", "bytes")], "none", "ui.set_mesh_cage(a0, a1, a2, a3)"),
   privateHook("__dbgActive", [], "boolean"),
   privateHook("__dbgConnected", [], "boolean"),
   privateHook("__dbgPoll", [], "optionalString"),
@@ -186,7 +188,7 @@ export const UI_BINDING_PROFILES = {
   idf: { missingNumbers: "zero", nonnegative: "uint32", strings: "strict", buffers: "uint8Array" },
 } as const;
 
-export const UI_IDF_OPS = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,24,25,26,27,28,29,39,40,41,42,43] as const;
+export const UI_IDF_OPS = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,24,25,26,27,28,29,39,40,41,42,43,64,65] as const;
 
 export function validateUiOps(): void {
   const names = new Set<string>(), ids = new Set<number>();
