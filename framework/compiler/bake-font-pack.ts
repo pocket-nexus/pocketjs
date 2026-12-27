@@ -145,7 +145,9 @@ export const CHARSETS: Readonly<Record<string, () => Iterable<number>>> = {
       for (let trail = 0x40; trail <= 0xfe; trail++) if (trail <= 0x7e || trail >= 0xa1) yield [lead, trail];
     }
   })()),
-  /** Everything a face can map. */
+  /** The private use areas, where an icon font keeps its icons. */
+  icons: () => ranges([[0xe000, 0xf8ff], [0xf0000, 0xffffd]]),
+  /** Everything a face can map but `icons`. */
   all: () => ranges([[0x20, 0xd7ff], [0xf900, 0xfffc], [0x10000, 0x323af]]),
 };
 

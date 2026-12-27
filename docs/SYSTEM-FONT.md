@@ -68,8 +68,18 @@ A strike is `px[:weight[:charsets]]`. The faces of a weight are tried in the
 order given. Charsets are `latin` (Latin, Greek, Cyrillic and common signs),
 `symbols` (technical and enclosed signs, dingbats, emoji of one codepoint),
 `gb2312` (6,763 ideographs with their signs and kana), `gb2312-1` (its 3,755
-most frequent ideographs), `big5`, `jis1`, `all`, or a text file whose
-characters it is.
+most frequent ideographs), `big5`, `jis1`, `icons` (the private use areas),
+`all` (everything but `icons`), or a text file whose characters it is.
+
+`tools/system-font.ts` bakes a pack from pinned fonts: Inter, Noto Sans CJK SC
+for ideographs, kana and hangul, Noto Emoji and Noto Sans Symbols 2. It fetches
+them once, checks them, and keeps them and the packs in the user's cache. A
+host's build imports `systemFont(strikes, own)`, whose `own` faces are asked
+first, and ships `systemFontLicense(product)` beside the pack.
+
+```sh
+bun tools/system-font.ts --out=system.pack --strike=24:regular:latin,gb2312 --strike=24:bold:latin
+```
 
 | Pack | Strikes | Size |
 | --- | --- | --- |
