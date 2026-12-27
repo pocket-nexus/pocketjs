@@ -199,22 +199,53 @@ pub struct RenderStats {
     pub full_redraw: bool,
 }
 
-/// The logical rows one op can touch, by its word offset.
+impl RenderStats {
+    /// The accounting of two repaints of one region.
+    fn with(self, other: &Self) -> Self {
+        let (a, b) = (self.damage_bounds, other.damage_bounds);
+        let damage_bounds = if a.is_empty() {
+            b
+        } else if b.is_empty() {
+            a
+        } else {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            Rect {
+                x,
+                y,
+                w: (a.x + a.w).max(b.x + b.w) - x,
+                h: (a.y + a.h).max(b.y + b.h) - y,
+            }
+        };
+        Self {
+            ppa_fills: self.ppa_fills + other.ppa_fills,
+            ppa_blends: self.ppa_blends + other.ppa_blends,
+            ppa_srm: self.ppa_srm + other.ppa_srm,
+            software_ops: self.software_ops + other.software_ops,
+            software_words: self.software_words + other.software_words,
+            damage_regions: self.damage_regions + other.damage_regions,
+            damage_pixels: self.damage_pixels.saturating_add(other.damage_pixels),
+            damage_bounds,
+            full_redraw: self.full_redraw || other.full_redraw,
+        }
+    }
+}
+
+/// The logical rectangle one op can touch, by its word offset.
 #[derive(Clone, Copy, Debug)]
 struct OpSpan {
     start: u32,
-    y0: i32,
-    y1: i32,
+    bounds: Clip,
 }
 
 impl OpSpan {
     fn touches(&self, band: Clip) -> bool {
-        self.y0 < band.y1 && self.y1 > band.y0
+        let b = &self.bounds;
+        b.y0 < band.y1 && b.y1 > band.y0 && b.x0 < band.x1 && b.x1 > band.x0
     }
 }
 
 /// Op offsets in painter order: every op when `spans` is None, otherwise
-/// the indexed ops whose rows meet `band`, starting at word offset `from`.
+/// the indexed ops whose bounds meet `band`, starting at word offset `from`.
 struct OpCursor<'a> {
     spans: Option<&'a [OpSpan]>,
     band: Clip,
@@ -323,7 +354,7 @@ pub struct Painter {
     buffer_alignment: usize,
     alpha_texture_cache: Vec<(i32, u64, bool)>,
     raster_revision: u64,
-    /// Row spans of the DrawList whose length and word hash are `spans_key`;
+    /// Op bounds of the DrawList whose length and word hash are `spans_key`;
     /// `spans_valid` is false when that list holds an op the index does not
     /// decode, and every strip then walks every op.
     spans: Vec<OpSpan>,
@@ -433,9 +464,33 @@ impl Painter {
     pub fn set_frame(&mut self, frame: u64) {
         self.frame = frame;
     }
-    /// `requested` is the logical dirty rectangle, normally the frame's damage
-    /// bounds from [`damage_clip`]. Pixels outside it keep their contents;
-    /// `None` repaints the whole acquired region.
+    /// Repaint the parts of the acquired region [`damage_clips`] found, or all
+    /// of it for `None`. Pixels between the parts keep their contents, and the
+    /// time a frame takes follows what changed instead of the rectangle around
+    /// it.
+    pub fn render_damage<O: PpaOps>(
+        &mut self,
+        resources: &(impl RenderResources + ?Sized),
+        words: &[u32],
+        target: &mut Surface<'_>,
+        parts: Option<&DamageClips>,
+        ppa: &mut O,
+    ) -> Result<RenderStats, RenderError> {
+        let Some(parts) = parts else {
+            return self.render_clipped(resources, words, target, None, ppa);
+        };
+        let mut total: Option<RenderStats> = None;
+        for &part in parts.iter() {
+            let stats = self.render_clipped(resources, words, target, Some(part), ppa)?;
+            total = Some(match total {
+                None => stats,
+                Some(before) => before.with(&stats),
+            });
+        }
+        Ok(total.unwrap_or_default())
+    }
+    /// `requested` is one logical dirty rectangle. Pixels outside it keep their
+    /// contents; `None` repaints the whole acquired region.
     pub fn render_clipped<O: PpaOps>(
         &mut self,
         resources: &(impl RenderResources + ?Sized),
@@ -592,7 +647,7 @@ impl Painter {
         Ok(stats)
     }
 
-    /// Record the logical rows each op can touch. Returns false for a list
+    /// Record the logical rectangle each op can touch. Returns false for a list
     /// with an op the index does not decode; strips then walk every op.
     fn index_ops(&mut self, resources: &(impl RenderResources + ?Sized), words: &[u32]) -> bool {
         self.spans.clear();
@@ -602,7 +657,7 @@ impl Painter {
             let Ok(len) = word_len(words, i) else {
                 return false;
             };
-            let rows = match words[i] {
+            let bounds = match words[i] {
                 spec::draw_op::RECT | spec::draw_op::GRAD_RECT => {
                     Some(logical_rect(words[i + 1], words[i + 2]))
                 }
@@ -621,11 +676,10 @@ impl Painter {
                 }
                 _ => return false,
             };
-            if let Some(rows) = rows.filter(|rows| !rows.is_empty()) {
+            if let Some(bounds) = bounds.filter(|bounds| !bounds.is_empty()) {
                 self.spans.push(OpSpan {
                     start: i as u32,
-                    y0: rows.y0,
-                    y1: rows.y1,
+                    bounds,
                 });
             }
             i += len;
@@ -2297,42 +2351,93 @@ fn sample_separable(view: &TexView<'_>, column: &LinearSample, row: &LinearSampl
     lerp(top, bottom, row.fy)
 }
 
-/// Logical dirty bounds for one acquired strip: the union of the frame's
-/// physical damage rectangles, clipped to `region` and widened to whole
-/// logical pixels at `scale`. `None` repaints the whole strip: for an empty
-/// damage list, one that misses the region, or one that covers it.
-pub fn damage_clip(
+/// The parts of one acquired strip a frame repaints, as [`damage_clips`]
+/// found them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DamageClips {
+    clips: [Clip; MAX_DAMAGE_CLIPS],
+    len: usize,
+}
+
+/// Most separate parts of a strip that repaint on their own.
+pub const MAX_DAMAGE_CLIPS: usize = 4;
+
+/// Pixels a repaint of two parts as one may add. Each part walks the strip's
+/// ops once more, which costs about as much as painting this many pixels.
+const JOINED_PIXELS: u32 = 2048;
+
+impl core::ops::Deref for DamageClips {
+    type Target = [Clip];
+    fn deref(&self) -> &[Clip] {
+        &self.clips[..self.len]
+    }
+}
+
+/// Logical dirty rectangles for one acquired strip: the frame's physical
+/// damage clipped to `region`, widened to whole logical pixels at `scale`,
+/// with rectangles joined where one repaint costs no more than two. `None`
+/// repaints the whole strip: for an empty damage list, one that misses the
+/// region, or one that covers it.
+pub fn damage_clips(
     damage: impl IntoIterator<Item = Region>,
     region: Region,
     scale: u32,
-) -> Option<Clip> {
+) -> Option<DamageClips> {
     let scale = scale.max(1);
     let right = region.x.saturating_add(region.width);
     let bottom = region.y.saturating_add(region.height);
-    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    let area = |r: &(u32, u32, u32, u32)| (r.2 - r.0).saturating_mul(r.3 - r.1);
+    let union = |a: &(u32, u32, u32, u32), b: &(u32, u32, u32, u32)| {
+        (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+    };
+    // What a joined repaint paints beyond the two it replaces.
+    let added = |a: &(u32, u32, u32, u32), b: &(u32, u32, u32, u32)| {
+        area(&union(a, b)).saturating_sub(area(a).saturating_add(area(b)))
+    };
+    let mut parts = [(0u32, 0u32, 0u32, 0u32); MAX_DAMAGE_CLIPS];
+    let mut len = 0usize;
     for rect in damage {
-        let x0 = rect.x.max(region.x);
-        let y0 = rect.y.max(region.y);
-        let x1 = rect.x.saturating_add(rect.width).min(right);
-        let y1 = rect.y.saturating_add(rect.height).min(bottom);
-        if x0 >= x1 || y0 >= y1 {
+        let mut part = (
+            rect.x.max(region.x),
+            rect.y.max(region.y),
+            rect.x.saturating_add(rect.width).min(right),
+            rect.y.saturating_add(rect.height).min(bottom),
+        );
+        if part.0 >= part.2 || part.1 >= part.3 {
             continue;
         }
-        bounds = Some(match bounds {
-            None => (x0, y0, x1, y1),
-            Some((bx0, by0, bx1, by1)) => (bx0.min(x0), by0.min(y0), bx1.max(x1), by1.max(y1)),
-        });
+        // A joined rectangle can reach one it did not touch before.
+        while let Some((nearest, cost)) = parts[..len]
+            .iter()
+            .enumerate()
+            .map(|(i, other)| (i, added(other, &part)))
+            .min_by_key(|&(_, cost)| cost)
+        {
+            if cost > JOINED_PIXELS && len < MAX_DAMAGE_CLIPS {
+                break;
+            }
+            part = union(&parts[nearest], &part);
+            len -= 1;
+            parts[nearest] = parts[len];
+        }
+        parts[len] = part;
+        len += 1;
     }
-    let (x0, y0, x1, y1) = bounds?;
-    if x0 == region.x && y0 == region.y && x1 == right && y1 == bottom {
+    if len == 0
+        || parts[..len].contains(&(region.x, region.y, right, bottom))
+    {
         return None;
     }
-    Some(Clip::new(
-        (x0 / scale) as i32,
-        (y0 / scale) as i32,
-        x1.div_ceil(scale) as i32,
-        y1.div_ceil(scale) as i32,
-    ))
+    let mut clips = [Clip::new(0, 0, 0, 0); MAX_DAMAGE_CLIPS];
+    for (clip, part) in clips.iter_mut().zip(&parts[..len]) {
+        *clip = Clip::new(
+            (part.0 / scale) as i32,
+            (part.1 / scale) as i32,
+            part.2.div_ceil(scale) as i32,
+            part.3.div_ceil(scale) as i32,
+        );
+    }
+    Some(DamageClips { clips, len })
 }
 
 /// A registered PPA renderer owns one hardware device and its bounded scratch.
@@ -2388,17 +2493,17 @@ impl<O: PpaOps> pocket_drivers::Renderer for PpaRenderer<O> {
         let pocket_drivers::Target::CpuVisible(surface) = &mut frame.target else {
             return Err(RenderError::Unsupported);
         };
-        let requested = damage_clip(
+        let requested = damage_clips(
             frame.damage.iter().copied(),
             surface.region(),
             self.painter.config().scale,
         );
         self.painter.set_frame(frame.frame);
-        self.last_stats = self.painter.render_clipped(
+        self.last_stats = self.painter.render_damage(
             frame.resources,
             &frame.list.words,
             surface,
-            requested,
+            requested.as_ref(),
             &mut self.device,
         )?;
         Ok(())

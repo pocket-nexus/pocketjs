@@ -1,7 +1,7 @@
 //! Explicit PPA composition bridge. The default SDK contains no device driver.
 #![allow(clippy::missing_safety_doc)]
 use crate::{
-    damage_clip, Painter, PpaError, PpaOps, QuarterTurn, Rect, RendererConfig, SrmTransform,
+    damage_clips, Painter, PpaError, PpaOps, QuarterTurn, Rect, RendererConfig, SrmTransform,
 };
 use alloc::{boxed::Box, vec::Vec};
 use core::{
@@ -403,10 +403,10 @@ unsafe fn render_inner(
         ..
     } = &mut *instance;
     unsafe { collect_damage(frame.damage, frame.damage_count, damage) }?;
-    let requested = damage_clip(damage.iter().copied(), region, painter.config().scale);
+    let requested = damage_clips(damage.iter().copied(), region, painter.config().scale);
     painter.set_frame(frame.frame);
     painter
-        .render_clipped(&resources, words, &mut surface, requested, device)
+        .render_damage(&resources, words, &mut surface, requested.as_ref(), device)
         .map_err(|e| match e {
             RenderError::Unsupported => AdapterError::Unsupported,
             RenderError::InvalidFrame => AdapterError::Invalid,
