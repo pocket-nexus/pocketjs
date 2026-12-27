@@ -15,12 +15,13 @@
 // M ≪ N (measured: 2 frames over 481 ticks).
 import { mkdirSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { $ } from "bun";
 import { resolveAppPlan } from "../framework/compiler/app-plan.ts";
 import { exportProfile } from "./profile-export.ts";
 import { loadHostConfig } from "./profile-resolver.ts";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2).filter((a) => a !== "--");
 const proof = args.includes("--proof");
 const pass = args.filter((f) => f !== "--proof");

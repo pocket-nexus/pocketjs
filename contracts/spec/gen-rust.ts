@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { POCKET_BINDING_GENERATION } from "./binding-generation.ts";
 // Deterministic codegen: contracts/spec/{spec,audio,db,fs,pack,physics}.ts -> engine/spec/src/lib.rs.
 //
@@ -671,7 +672,7 @@ export function generateRust(): string {
 }
 
 if (import.meta.main) {
-  const out = new URL("../../engine/spec/src/lib.rs", import.meta.url).pathname;
+  const out = fileURLToPath(new URL("../../engine/spec/src/lib.rs", import.meta.url));
   await Bun.write(out, generateRust());
   console.log(`wrote ${out}`);
   for (const [path, source] of [
@@ -680,7 +681,7 @@ if (import.meta.main) {
     ["../../framework/src/std-microts.d.ts", generateMicroTsStdDeclarations()],
     ["../../framework/src/component-types-microts.ts", generateMicroTsComponentTypes()],
   ]) {
-    const target = new URL(path, import.meta.url).pathname;
+    const target = fileURLToPath(new URL(path, import.meta.url));
     await Bun.write(target, source);
     console.log(`wrote ${target}`);
   }

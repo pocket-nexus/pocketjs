@@ -19,11 +19,12 @@ import { $ } from "bun";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startDevServer, demoManifest } from "../tools/dev/web/server.ts";
 import { startBridge, type Bridge } from "./devtools-bridge.ts";
 import { pspDemoBundle } from "./psp.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 // ---- args -------------------------------------------------------------------
 

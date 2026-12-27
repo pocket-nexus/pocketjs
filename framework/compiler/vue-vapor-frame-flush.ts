@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 /** Locate Vue's scheduled flush from its nextTick export, including minified builds. */
@@ -27,6 +28,6 @@ export function exposeVaporFrameFlush(source: string): string {
   }
   if (pending) findCallback(file);
   if (!callback) throw new Error("PocketJS: the Vue runtime scheduler changed; cannot install the synchronous AOT frame flush");
-  const bridge = new URL("../src/vue-vapor-flush.ts", import.meta.url).pathname;
+  const bridge = fileURLToPath(new URL("../src/vue-vapor-flush.ts", import.meta.url));
   return `${source}\nimport { installVueFrameFlush as __pocketInstallFrameFlush } from ${JSON.stringify(bridge)};\n__pocketInstallFrameFlush(${callback});\n`;
 }

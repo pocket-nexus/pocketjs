@@ -20,6 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { bundleHash, fnv1a64 } from "./bundle-hash.ts";
 import { BUNDLE_SECTION, decodeBundle, decodeIdentity, findSection } from "../contracts/spec/bundle.ts";
 import { encodePNG } from "../tests/png.ts";
@@ -127,7 +128,7 @@ export function startBridge(opts: BridgeOptions): Bridge {
     return "data:image/png;base64," + encodePNG(rgba, w, h).toString("base64");
   }
 
-  const distDir = opts.dist ?? new URL("../dist", import.meta.url).pathname;
+  const distDir = opts.dist ?? fileURLToPath(new URL("../dist", import.meta.url));
 
   /** Stale-embed tripwire: compare the device's FNV-1a64 with the explicit
    *  bundle, or legacy dist JS/pak. A mismatch means the running EBOOT does

@@ -14,6 +14,7 @@
 // `--conditions=browser` (stages that eval wasm-host bundles); `env` is
 // added to every process of the stage. On failure the exact repro command
 // is printed before exiting 1.
+import { fileURLToPath } from "node:url";
 
 interface Stage {
   readonly name: string;
@@ -55,6 +56,7 @@ const SUITE: readonly Stage[] = [
       "tests/source-app.test.ts",
       "tests/driver-contracts.test.ts",
       "tests/generated-contracts.test.ts",
+      "tests/checkout-paths.test.ts",
       "tests/driver-kit-c.test.ts",
       "tests/driver-kit.test.ts",
       "tests/guest-web-bindings.test.ts",
@@ -393,7 +395,7 @@ if (skipFilter && !SUITE.some((s) => s.name.includes(skipFilter))) {
   process.exit(1);
 }
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 function fail(stage: string, cmd: readonly string[], captured?: string): never {
   if (captured) process.stderr.write(captured);

@@ -9,6 +9,7 @@
 // the committed header, so the C constants can never drift from spec.ts. Keep
 // this generator free of anything non-deterministic.
 
+import { fileURLToPath } from "node:url";
 import { ANALOG_CENTER, BTN, DRAW_LIST_VERSION, DRAW_OP, OP, POCKET_BINDING_GENERATION, TEX_FORMAT } from "./spec.ts";
 
 function hex(n: number, pad = 4): string {
@@ -61,7 +62,7 @@ export function generateC(): string {
 }
 
 if (import.meta.main) {
-  const out = new URL("../generated/pocket_spec.h", import.meta.url).pathname;
+  const out = fileURLToPath(new URL("../generated/pocket_spec.h", import.meta.url));
   await Bun.write(out, generateC());
   console.log(`wrote ${out}`);
 }

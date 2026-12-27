@@ -32,6 +32,7 @@ import { $ } from "bun";
 import { createHash } from "node:crypto";
 import { existsSync, unlinkSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseFramework, type PocketFramework } from "../framework/compiler/framework-choice.ts";
 import {
   extractHostBuildInputs,
@@ -49,7 +50,7 @@ import { exportProfile } from "./profile-export.ts";
 const softwareProfile = POCKET_PROFILES["psp"];
 const runtimeProfile = POCKET_PROFILES["psp-runtime"];
 
-const pspUiDir = new URL("..", import.meta.url).pathname; // PocketJS/
+const pspUiDir = fileURLToPath(new URL("..", import.meta.url)); // PocketJS/
 const pspTarget = resolvePath(pspUiDir, "tools/build/toolchains/psp/mipsel-sony-psp.json");
 
 /** A PSP program crate: a binary that composes the pocketjs-psp library. */

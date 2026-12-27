@@ -21,6 +21,7 @@ import { targetProfile } from "../hosts/contract.ts";
 import { $ } from "bun";
 import { mkdirSync, readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { demoApp, demoConfigPath } from "./build/programs/handheld-common.ts";
 import {
   POCKET_CAPABILITIES,
@@ -32,7 +33,7 @@ import type { ResolvedBuildPlan } from "../framework/compiler/plan.ts";
 import { exportProfile } from "./profile-export.ts";
 const softwareProfile = POCKET_PROFILES["macos-embedded"];
 
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 
 /** Transitional embedded target shared by the bundled PSP and iPod stages. */
 export const STAGE_TARGET_ID = softwareProfile.id;
