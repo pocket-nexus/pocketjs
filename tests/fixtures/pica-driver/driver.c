@@ -28,6 +28,10 @@ void pocket_host_boot_stage(int32_t s) { (void)s; }
 static uint8_t image[4] = {1, 2, 3, 255};
 static uint8_t font_pixels[8] = {10, 20, 30, 40, 50, 60, 70, 80};
 static uint64_t revision = 1;
+/* A face of the system font: 30x20 cells, 16 columns and 23 rows to a page. */
+enum { FACE_W = 30, FACE_H = 20, FACE_CELL = FACE_W * FACE_H };
+static uint8_t face_pixels[400 * FACE_CELL];
+static uint32_t face_count, face_starts;
 static int32_t texture(const void *context, int32_t handle,
                        pocket_texture_view *out) {
   (void)context;
@@ -48,6 +52,12 @@ static int32_t texture_revision(const void *context, int32_t handle,
 }
 static int32_t font(const void *context, uint8_t slot, pocket_font_view *out) {
   (void)context;
+  if (slot == POCKET_SYSTEM_FONT_SLOT) {
+    *out = (pocket_font_view){sizeof *out, face_pixels, face_count * FACE_CELL,
+                              FACE_W,      FACE_H,      1,
+                              face_count};
+    return 0;
+  }
   if (slot != 0)
     return POCKET_STATUS_INVALID;
   *out = (pocket_font_view){
@@ -56,8 +66,9 @@ static int32_t font(const void *context, uint8_t slot, pocket_font_view *out) {
 }
 static int32_t font_revision(const void *context, uint8_t slot, uint64_t *out) {
   (void)context;
-  (void)slot;
-  *out = revision;
+  *out = slot == POCKET_SYSTEM_FONT_SLOT
+             ? (uint64_t)face_starts << 32 | face_count
+             : revision;
   return 0;
 }
 static uint32_t xy(int x, int y) {
@@ -233,6 +244,105 @@ static void glyph_revision_clip_and_destroy_pending(void) {
   pocket_pica_renderer_destroy(r);
   assert(!tex_live && !linear_live && !native_open && !queued);
 }
+/* The two bytes of a texel, alpha first, where the GPU samples (x, y). */
+static const uint8_t *texel(const C3D_Tex *t, uint32_t x, uint32_t y) {
+  uint32_t row = FACE_PAGE - 1 - y;
+  uint32_t tile = row / 8 * (FACE_PAGE / 8) + x / 8;
+  return (const uint8_t *)t->data + (tile * 64 + morton_offset(x & 7, row & 7)) * 2;
+}
+/* The run's quads show the cells of these glyphs, each in an empty guard. */
+static void check_cells(const Submission *s, const uint32_t *gids, size_t n) {
+  size_t vertex = 0;
+  for (uint32_t c = 0; c < s->command_count; c++)
+    for (uint32_t i = 0; i < s->commands[c].count; i += 6, vertex++) {
+      const C3D_Tex *t = s->commands[c].texture;
+      const Vertex *v = &s->vertices[s->commands[c].first + i];
+      uint32_t x0 = (uint32_t)(v[0].u * FACE_PAGE), y0 = (uint32_t)(v[0].v * FACE_PAGE);
+      assert(v[2].u * FACE_PAGE == x0 + FACE_W && v[2].v * FACE_PAGE == y0 + FACE_H);
+      const uint8_t *cell = face_pixels + gids[vertex] * FACE_CELL;
+      for (uint32_t y = 0; y < FACE_H + 2; y++)
+        for (uint32_t x = 0; x < FACE_W + 2; x++) {
+          bool inside = x > 0 && y > 0 && x <= FACE_W && y <= FACE_H;
+          const uint8_t *got = texel(t, x0 + x - 1, y0 + y - 1);
+          assert(got[0] == (inside ? cell[(y - 1) * FACE_W + x - 1] : 0));
+          assert(got[1] == 0xff);
+        }
+    }
+  assert(vertex == n);
+}
+static void a_face_gains_cells_in_its_texture(void) {
+  C3D_RenderTarget target = {
+      .frameBuf = {.colorBuf = framebuffer, .width = 240, .height = 400}};
+  pocket_pica_renderer *r = create(4 * 1024 * 1024);
+  pocket_pica_display *top =
+      pocket_pica_display_create(r, 0, &target, NULL, 400, 240);
+  for (size_t i = 0; i < sizeof face_pixels; i++)
+    face_pixels[i] = (uint8_t)(i * 7 + i / FACE_CELL * 31 + 1);
+  enum { PAGE_BYTES = FACE_PAGE * FACE_PAGE * 2 };
+  static uint8_t before[PAGE_BYTES];
+  Cache *page = NULL;
+  /* 368 cells fill the first page. */
+  static const uint32_t counts[] = {18, 19, 19, 40, 368, 369, 400};
+  for (size_t step = 0; step < sizeof counts / sizeof *counts; step++) {
+    uint32_t old = face_count, gids[] = {0, 17, counts[step] - 1};
+    face_count = counts[step];
+    uint32_t words[] = {POCKET_DRAW_OP_GLYPH_RUN,
+                        3u << 16 | POCKET_SYSTEM_FONT_SLOT,
+                        ~0u,
+                        xy(0, 0),
+                        gids[0],
+                        xy(40, 0),
+                        gids[1],
+                        xy(80, 0),
+                        gids[2]};
+    flush_count = 0;
+    uint64_t id = submit(r, top, words, sizeof words / 4, 0);
+    check_cells(r->pending, gids, 3);
+    if (!page)
+      page = r->cache;
+    else {
+      /* The page is the same texture. A byte of it that changed was empty,
+       * is of a cell the face gained, and the GPU knows of it. */
+      const uint8_t *now = page->texture.data;
+      size_t changed = 0;
+      for (size_t i = 0; i < PAGE_BYTES; i++)
+        if (now[i] != before[i]) {
+          assert(before[i] == 0 && was_flushed(now + i));
+          changed++;
+        }
+      uint32_t gained = (face_count < 368 ? face_count : 368) - (old < 368 ? old : 368);
+      assert(changed <= gained * FACE_CELL && changed >= gained * (FACE_CELL - 4));
+      if (!gained)
+        assert(!was_flushed(now));
+    }
+    memcpy(before, page->texture.data, PAGE_BYTES);
+    /* A cell that is written is not read from the face again. */
+    face_pixels[3 * FACE_CELL + step] ^= 0xff;
+    finish(r, top, id);
+    size_t pages = 0;
+    for (Cache *p = r->cache; p; p = p->next)
+      pages++;
+    assert(pages == (face_count > 368 ? 2 : 1));
+  }
+  /* The face starts over while a frame is queued: its texture stays, and the
+   * same glyph id means another cell in a new one. */
+  uint32_t gid = 5, words[] = {POCKET_DRAW_OP_GLYPH_RUN,
+                               1u << 16 | POCKET_SYSTEM_FONT_SLOT, ~0u,
+                               xy(0, 0), gid};
+  uint64_t id = submit(r, top, words, 5, 0);
+  face_starts++;
+  face_count = 6;
+  for (size_t i = 0; i < 6 * FACE_CELL; i++)
+    face_pixels[i] ^= 0x5a;
+  assert(page->refs == 1 && !memcmp(before, page->texture.data, PAGE_BYTES));
+  finish(r, top, id);
+  id = submit(r, top, words, 5, 0);
+  assert(r->pending->commands[0].texture != &page->texture);
+  check_cells(r->pending, &gid, 1);
+  finish(r, top, id);
+  pocket_pica_renderer_destroy(r);
+  assert(!tex_live && !linear_live && !queued);
+}
 static void prefixes_targets_and_stereo(void) {
   C3D_RenderTarget targets[3] = {
       {.frameBuf = {.colorBuf = framebuffer, .width = 240, .height = 400}},
@@ -329,6 +439,7 @@ int main(void) {
   versioned_two_screen_submission();
   pressure_and_failure_recovery();
   glyph_revision_clip_and_destroy_pending();
+  a_face_gains_cells_in_its_texture();
   prefixes_targets_and_stereo();
   native_leases_survive_wait_until_retire();
   puts("PICA driver lifecycle, versioning, guarded fonts and real DrawList "
