@@ -157,10 +157,11 @@ const fn build_white_alpha_palette() -> [u128; TEX_PALETTE_BYTES / 16] {
 pub(crate) static WHITE_ALPHA_PALETTE: [u128; TEX_PALETTE_BYTES / 16] = build_white_alpha_palette();
 
 /// Where a package texture's pixels come from: the pak's storage, which the
-/// Ui keeps alive, and the raw pixel stream's position in it.
+/// Ui keeps alive, and the pixel stream's position in it, raw or QOI chunks.
 pub struct TextureSource {
     storage: alloc::rc::Rc<dyn AsRef<[u8]>>,
     stream: core::ops::Range<usize>,
+    qoi: bool,
 }
 
 impl Texture {
@@ -178,13 +179,16 @@ impl Texture {
         Some(unsafe { core::slice::from_raw_parts(data.as_ptr() as *const u8, self.byte_len) })
     }
 
-    /// The pixels copied from the package. None when the texture has no
+    /// The pixels copied or decoded from the package. None when the texture has no
     /// source, the storage no longer holds the stream, or the arena has no
     /// room for the copy: the texture draws nothing until a later frame
     /// decodes it (`try_copy_aligned`).
     fn decode(&self) -> Option<Vec<u128>> {
         let source = self.source.as_ref()?;
         let bytes = (*source.storage).as_ref().get(source.stream.clone())?;
+        if source.qoi {
+            return try_decode_qoi(bytes, self.byte_len);
+        }
         if bytes.len() < self.byte_len {
             return None;
         }
@@ -376,6 +380,15 @@ fn try_copy_aligned(src: &[u8], byte_len: usize) -> Option<Vec<u128>> {
         core::ptr::copy_nonoverlapping(src.as_ptr(), chunks.as_mut_ptr() as *mut u8, byte_len);
     }
     Some(chunks)
+}
+
+/// The pixels of a QOI chunk stream; None too when it is malformed.
+fn try_decode_qoi(src: &[u8], byte_len: usize) -> Option<Vec<u128>> {
+    let mut chunks = try_zeroed_aligned(byte_len)?;
+    // SAFETY: the Vec<u128> owns at least byte_len initialized bytes.
+    let dst =
+        unsafe { core::slice::from_raw_parts_mut(chunks.as_mut_ptr() as *mut u8, byte_len) };
+    pocket_media::codec::qoi_decode(src, dst).then_some(chunks)
 }
 
 // ---- unaligned LE readers (asset blob parsing; overflow-proof offsets) ------
@@ -1201,7 +1214,8 @@ impl Ui {
     /// `upload_texture` honoring spec::img flags: FLAG_RLE marks the pixel
     /// stream (for `INDEXED8`: the index bytes AFTER the palette — the palette
     /// itself is never compressed) as PackBits-RLE, which must decode to
-    /// EXACTLY w*h*bpp bytes; FLAG_LINEAR requests bilinear sampling.
+    /// EXACTLY w*h*bpp bytes; FLAG_QOI marks an `RGBA8` stream as QOI chunks;
+    /// FLAG_LINEAR requests bilinear sampling.
     pub fn upload_texture_flags(
         &mut self,
         data: &[u8],
@@ -1235,7 +1249,16 @@ impl Ui {
             (None, data)
         };
         let byte_len = w as usize * h as usize * bpp;
-        let chunks = if flags & spec::img::FLAG_RLE != 0 {
+        let qoi = flags & spec::img::FLAG_QOI != 0;
+        if qoi && (format != spec::tex_format::RGBA8 || flags & spec::img::FLAG_RLE != 0) {
+            return -1;
+        }
+        let chunks = if qoi {
+            let Some(chunks) = try_decode_qoi(stream, byte_len) else {
+                return -1;
+            };
+            chunks
+        } else if flags & spec::img::FLAG_RLE != 0 {
             // Decode straight into the aligned backing store. The stream must
             // decode to EXACTLY byte_len bytes (codec contract) — anything
             // else is a malformed asset.
@@ -1278,9 +1301,10 @@ impl Ui {
     }
 
     /// `upload_texture_flags` for a pixel stream at `stream` of `storage`,
-    /// which the caller keeps alive. A raw stream is decoded when the texture
-    /// is first drawn and released again under `set_texture_budget`; an RLE
-    /// stream is decoded here and stays.
+    /// which the caller keeps alive. A raw or QOI stream is decoded when the
+    /// texture is first drawn and released again under `set_texture_budget`; an
+    /// RLE stream is decoded here and stays. A malformed QOI stream draws
+    /// nothing.
     pub fn upload_texture_from(
         &mut self,
         storage: alloc::rc::Rc<dyn AsRef<[u8]>>,
@@ -1309,6 +1333,10 @@ impl Ui {
             return -1;
         }
         let byte_len = w as usize * h as usize * bpp;
+        let qoi = flags & spec::img::FLAG_QOI != 0;
+        if qoi && format != spec::tex_format::RGBA8 {
+            return -1;
+        }
         let (palette, pixels) = {
             let Some(data) = (*storage).as_ref().get(stream.clone()) else {
                 return -1;
@@ -1325,7 +1353,7 @@ impl Ui {
                     stream.start + TEX_PALETTE_BYTES..stream.end,
                 )
             } else {
-                if data.len() < byte_len {
+                if data.len() < if qoi { 1 } else { byte_len } {
                     return -1;
                 }
                 (None, stream)
@@ -1336,6 +1364,7 @@ impl Ui {
             source: Some(TextureSource {
                 storage,
                 stream: pixels,
+                qoi,
             }),
             used: core::cell::Cell::new(0),
             byte_len,

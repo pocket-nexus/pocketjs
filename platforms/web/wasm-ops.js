@@ -203,22 +203,16 @@ export function contactFacts(touches, surfaces) {
 }
 
 /**
- * Upload every `ui:img.*` pak entry through ops.uploadTexture and return a
+ * Upload every `ui:img.*` pak entry through ops.uploadImgEntry and return a
  * Map of image name (the JSX `src` key) -> texture handle. Blob layout is the
- * framework/compiler/pak.ts IMG entry: 8-byte header {u16 w, u16 h, u8 format, 3B pad} +
- * raw pixels. `getEntry(key)` / `listEntries(prefix)` come from the runtime's
+ * framework/compiler/pak.ts IMG entry. `getEntry(key)` / `listEntries(prefix)` come from the runtime's
  * pak reader (or any equivalent).
  */
 export function uploadPackImages(ops, listEntries, getEntry) {
   const IMG_PREFIX = "ui:img.";
   const handles = new Map();
   for (const key of listEntries(IMG_PREFIX)) {
-    const blob = getEntry(key);
-    const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
-    const w = dv.getUint16(0, true);
-    const h = dv.getUint16(2, true);
-    const format = blob[4];
-    const handle = ops.uploadTexture(blob.subarray(8), w, h, format);
+    const handle = ops.uploadImgEntry(getEntry(key));
     if (handle >= 0) handles.set(key.slice(IMG_PREFIX.length), handle);
   }
   return handles;

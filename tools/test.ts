@@ -129,6 +129,7 @@ const SUITE: readonly Stage[] = [
       "tests/font-bake.test.ts",
       "tests/build-font-flags.test.ts",
       "tests/indexed-image.test.ts",
+      "tests/image-codec.test.ts",
       "tests/svg-texture-size.test.ts",
       "tests/touch.test.ts",
       "tests/desktop-pointer.test.ts",

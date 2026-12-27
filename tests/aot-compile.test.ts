@@ -387,8 +387,8 @@ export default function App(){return <View class="w-full h-full layout-baked bg-
       const slots = files(out).flatMap(file => /font-(\d+)\.bin$/.exec(file)?.[1] ?? []);
       expect(slots.length).toBeGreaterThan(0);
       writeFileSync(join(directory, "harness/Cargo.toml"), `[package]\nname = "aot-include-in-place"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n[dependencies]\nmicrots = { path = ${JSON.stringify(resolve(ROOT, "engine/microts-runtime"))} }\n`);
-      writeFileSync(join(directory, "harness/src/lib.rs"), `#![no_std]\n#![deny(warnings)]\nextern crate alloc;\ninclude!(${JSON.stringify(result.includeFile)});\npub const FONT_SLOTS: [u8; ${slots.length}] = [${slots.join(", ")}];\npub static IMAGE: &[u8] = include_bytes!(${JSON.stringify(join(out, "images/image-0.img"))});\npub struct Model;\nimpl generated::AppViewModel for Model {}\npub type App = generated::AppApp<Model>;\npub fn mount(copy: bool) -> App {\n    let mut ui = microts::Ui::new();\n    ui.core_mut().set_viewport(240.0, 160.0);\n    assert!(ui.load_styles(include_bytes!(${JSON.stringify(join(out, "styles.bin"))})));\n    if copy {\n        load_fonts(&mut ui);\n        load_images(&mut ui);\n    } else {\n        load_fonts_in_place(&mut ui);\n        load_images_in_place(&mut ui);\n    }\n    App::new(ui, generated::AppProps {}, Model)\n}\n`);
-      writeFileSync(join(directory, "harness/tests/load.rs"), `use aot_include_in_place::{mount, FONT_SLOTS, IMAGE};
+      writeFileSync(join(directory, "harness/src/lib.rs"), `#![no_std]\n#![deny(warnings)]\nextern crate alloc;\ninclude!(${JSON.stringify(result.includeFile)});\npub const FONT_SLOTS: [u8; ${slots.length}] = [${slots.join(", ")}];\npub struct Model;\nimpl generated::AppViewModel for Model {}\npub type App = generated::AppApp<Model>;\npub fn mount(copy: bool) -> App {\n    let mut ui = microts::Ui::new();\n    ui.core_mut().set_viewport(240.0, 160.0);\n    assert!(ui.load_styles(include_bytes!(${JSON.stringify(join(out, "styles.bin"))})));\n    if copy {\n        load_fonts(&mut ui);\n        load_images(&mut ui);\n    } else {\n        load_fonts_in_place(&mut ui);\n        load_images_in_place(&mut ui);\n    }\n    App::new(ui, generated::AppProps {}, Model)\n}\n`);
+      writeFileSync(join(directory, "harness/tests/load.rs"), `use aot_include_in_place::{mount, FONT_SLOTS};
 use microts::Input;
 
 #[test]
@@ -404,9 +404,9 @@ fn in_place_loaders_read_the_included_bytes() {
         assert_eq!(core.texture_resident(0), Some(copy));
         app.frame(&Input::default());
         app.ui_mut().core_mut().draw();
-        // The Image node drew the texture registered under "logo.png": its pixels are the IMG entry's payload.
+        // The Image node drew the texture registered under "logo.png": its pixels are the picture's.
         assert_eq!(app.ui().core().texture_resident(0), Some(true));
-        assert_eq!(app.ui().core().texture(0).expect("texture").pixels, &IMAGE[8..]);
+        assert_eq!(app.ui().core().texture(0).expect("texture").pixels, &[0x80u8; 16 * 16 * 4][..]);
     }
 }
 `);

@@ -80,6 +80,7 @@ import {
   ANIM_SEGMENT_SIZE,
   BTN,
   IMG_FLAG_LINEAR,
+  IMG_FLAG_QOI,
   IMG_FLAG_RLE,
   PAK_ALIGN,
   PAK_DTYPE,
@@ -375,6 +376,7 @@ export function generateRust(): string {
   put("pub mod img {");
   put(`    pub const FLAG_RLE: u8 = ${IMG_FLAG_RLE}; // pixel stream is PackBits-RLE`);
   put(`    pub const FLAG_LINEAR: u8 = ${IMG_FLAG_LINEAR}; // bilinear sampling`);
+  put(`    pub const FLAG_QOI: u8 = ${IMG_FLAG_QOI}; // RGBA8 pixel stream is a QOI chunk stream`);
   put("}");
   put("");
 

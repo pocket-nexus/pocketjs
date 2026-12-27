@@ -3898,6 +3898,34 @@ fn upload_texture_flags_decodes_rle_and_marks_linear() {
 }
 
 #[test]
+fn a_qoi_stream_decodes_at_upload_and_when_a_package_texture_is_drawn() {
+    // Two pixels of one colour: three bytes, then a run.
+    let stream = [0xfe, 10, 20, 30, 0xc0];
+    let pixels = [10, 20, 30, 255, 10, 20, 30, 255];
+    let (rgba8, qoi) = (spec::tex_format::RGBA8, spec::img::FLAG_QOI);
+    let mut ui = Ui::new();
+    let eager = ui.upload_texture_flags(&stream, 2, 1, rgba8, qoi);
+    assert_eq!(ui.texture(eager).unwrap().pixels, &pixels[..]);
+    let bad = [
+        ui.upload_texture_flags(&stream[..4], 2, 1, rgba8, qoi),
+        ui.upload_texture_flags(&stream, 2, 1, spec::tex_format::ABGR4444, qoi),
+        ui.upload_texture_flags(&stream, 2, 1, rgba8, qoi | spec::img::FLAG_RLE),
+    ];
+    assert_eq!(bad, [-1; 3]);
+
+    let mut blob = alloc::vec![2, 0, 1, 0, rgba8 as u8, qoi, 0, 0];
+    blob.extend_from_slice(&stream);
+    let cut = blob.len() - 1;
+    let storage: alloc::rc::Rc<dyn AsRef<[u8]>> = alloc::rc::Rc::new(blob);
+    let lazy = ui.upload_img_entry_from(storage.clone(), 0..cut + 1);
+    assert_eq!(ui.texture_resident(lazy), Some(false));
+    assert_eq!(ui.texture(lazy).unwrap().pixels, &pixels[..]);
+    // A stream that ends early is found when it is drawn, and draws nothing.
+    let short = ui.upload_img_entry_from(storage, 0..cut);
+    assert!(short >= 0 && ui.texture(short).is_none());
+}
+
+#[test]
 fn img_entry_uploads_v1_and_v2_blobs_and_rejects_malformed() {
     let mut ui = Ui::new();
     // v2 INDEXED8 entry: header (w, h, format, flags, reserved) + palette + RLE stream.

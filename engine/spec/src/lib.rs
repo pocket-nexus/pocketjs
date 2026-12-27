@@ -385,6 +385,7 @@ pub mod tex_format {
 pub mod img {
     pub const FLAG_RLE: u8 = 1; // pixel stream is PackBits-RLE
     pub const FLAG_LINEAR: u8 = 2; // bilinear sampling
+    pub const FLAG_QOI: u8 = 4; // RGBA8 pixel stream is a QOI chunk stream
 }
 
 /// TILESET pak entry (deep-zoom tile grids; full layout in spec.ts).

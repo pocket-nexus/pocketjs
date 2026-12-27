@@ -501,3 +501,34 @@ fn ram_stream_decodes_rle_slots_and_rejects_bad_geometry() {
     let h = crate::stream::parse_header_block(ram.buf()).unwrap();
     assert_eq!(h.video.latest_seq, 1);
 }
+
+#[test]
+fn qoi_decodes_every_chunk_and_refuses_malformed_streams() {
+    use crate::codec::qoi_decode;
+    // tests/image-codec.test.ts writes the same stream for these pixels.
+    let stream = [
+        0xc1, 0xfe, 10, 20, 30, 0x79, 0xa8, 0xa9, 0xff, 1, 2, 3, 4, 9, 0xc1,
+    ];
+    let pixels: [[u8; 4]; 9] = [
+        [0, 0, 0, 255],
+        [0, 0, 0, 255],
+        [10, 20, 30, 255],
+        [11, 20, 29, 255],
+        [21, 28, 38, 255],
+        [1, 2, 3, 4],
+        [10, 20, 30, 255],
+        [10, 20, 30, 255],
+        [10, 20, 30, 255],
+    ];
+    let mut out = [0u8; 36];
+    assert!(qoi_decode(&stream, &mut out));
+    assert_eq!(out[..], pixels.concat()[..]);
+    for cut in 0..stream.len() {
+        assert!(!qoi_decode(&stream[..cut], &mut out), "{cut} bytes");
+    }
+    assert!(!qoi_decode(&stream, &mut out[..32]));
+    let mut long = stream.to_vec();
+    long.push(0xc0);
+    assert!(!qoi_decode(&long, &mut out));
+    assert!(qoi_decode(&[], &mut []));
+}

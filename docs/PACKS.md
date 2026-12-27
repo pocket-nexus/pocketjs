@@ -35,7 +35,8 @@ if (fh === -2) return; // call again next frame
 
 `loadImg` takes the layout `uploadImgEntry` takes (`framework/compiler/pak.ts`): `u16 w, u16 h, u8 format,
 u8 flags, u16 reserved`, then the payload. `INDEXED8` with or without `IMG_FLAG_RLE`, `RGB565`, `BGR565`, `ABGR4444` and `RGBA8` all work,
-as does `IMG_FLAG_LINEAR`. Release the texture with the ui op `freeTexture`. A stale or closed handle
+as do `IMG_FLAG_LINEAR` and, for `RGBA8`, `IMG_FLAG_QOI` (the chunks of the QOI format without its header and end marker; a build
+stores a `RGBA8` image this way when that is smaller). Release the texture with the ui op `freeTexture`. A stale or closed handle
 makes every op return -1 and `close` a no-op.
 
 A host without the module leaves `globalThis.pack` unset. `framework/src/game2d/music.ts` checks with a
