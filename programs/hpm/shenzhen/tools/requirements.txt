@@ -1,0 +1,10 @@
+# Asset compiler and HPM SDK build tools (CPython 3.12)
+cmake==3.31.10
+Jinja2==3.1.6
+ninja==1.13.2
+numpy==2.5.5
+osmium==4.4.0
+pillow==13.0.0
+pycairo==1.29.2
+PyYAML==6.0.4
+shapely==2.2.0

@@ -1,0 +1,4 @@
+{
+  "fallback": ["../target/generated/hud.otf"],
+  "characterFiles": ["../target/generated/street-names.txt"]
+}

@@ -1,0 +1,32 @@
+{
+  "title": "Kyoto",
+  "local": "京都",
+  "language": "ja",
+  "source": "asia/japan/kansai",
+  "boundary": "京都市",
+  "districts": ["北区", "上京区", "左京区", "中京区", "東山区", "下京区", "南区", "右京区", "伏見区", "山科区", "西京区"],
+  "origin": [135.5, 35.22, 91280, 110940],
+  "bounds": [135.64, 34.91, 135.88, 35.11],
+  "atlas": [15570, 16500, 0.04],
+  "labels": [
+    ["北区", "Kita", 212, 119],
+    ["左京区", "Sakyo", 470, 161],
+    ["上京区", "Kamigyo", 340, 161],
+    ["右京区", "Ukyo", 106, 240],
+    ["中京区", "Nakagyo", 282, 242],
+    ["東山区", "Higashiyama", 492, 319],
+    ["下京区", "Shimogyo", 236, 326],
+    ["南区", "Minami", 252, 401]
+  ],
+  "stops": [
+    ["京都駅", 135.7594, 34.9877, 90, "", "Kyoto Station"],
+    ["三十三間堂", 135.7733, 34.9892, 0, "", "Sanjusangendo"],
+    ["祇園", 135.7781, 35.0037, 0, "", "Gion"],
+    ["平安神宮", 135.7828, 35.0125, 270, "", "Heian Shrine"],
+    ["京都御苑", 135.7693, 35.0244, 0, "", "Imperial Palace"],
+    ["金閣寺", 135.7336, 35.0399, 180, "", "Kinkaku-ji"],
+    ["二条城", 135.7505, 35.0139, 180, "", "Nijo Castle"],
+    ["東寺", 135.7487, 34.9788, 90, "", "Toji Temple"]
+  ],
+  "names": {"京都市": "Kyoto", "京都駅": "Kyoto Station", "烏丸通": "Karasuma St", "東大路通": "Higashioji St", "河原町通": "Kawaramachi St", "西大路通": "Nishioji St", "七条通": "Shichijo St", "五条通": "Gojo St", "九条通": "Kujo St", "堀川通": "Horikawa St", "塩小路通": "Shiokoji St", "丸太町通": "Marutamachi St", "今出川通": "Imadegawa St", "四条通": "Shijo St"}
+}

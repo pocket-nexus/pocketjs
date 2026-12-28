@@ -273,26 +273,35 @@ impl Encoder {
                     };
                     device.bind(Some(binding));
                     if opcode == spec::draw_op::TEX_QUAD {
-                        let v = self.textured(count * 2);
-                        for (k, w) in data.as_chunks::<9>().0.iter().enumerate() {
+                        let quads = data.as_chunks::<9>().0;
+                        let mut pairs = 0;
+                        for w in quads {
+                            pairs += sprite_count(w, binding.width)?;
+                        }
+                        let vertices = self.textured(pairs * 2);
+                        let mut out = vertices.as_chunks_mut::<2>().0.iter_mut();
+                        for w in quads {
                             let (x, y) = xy(w[2]);
                             let (x1, y1) = end_xy(x, y, w[3])?;
-                            v[k * 2] = VertTC::new(
-                                w[8],
-                                x,
-                                y,
-                                uv(w[4], binding.width)?,
-                                uv(w[5], binding.height)?,
-                            );
-                            v[k * 2 + 1] = VertTC::new(
-                                w[8],
-                                x1,
-                                y1,
-                                uv(w[6], binding.width)?,
-                                uv(w[7], binding.height)?,
-                            );
+                            let u = uv(w[4], binding.width)?;
+                            let v = uv(w[5], binding.height)?;
+                            let u1 = uv(w[6], binding.width)?;
+                            let v1 = uv(w[7], binding.height)?;
+                            let count = sprite_count(w, binding.width)?;
+                            for i in 0..count {
+                                let offset = (i * STRIP) as i16;
+                                let (right, end) = if i + 1 == count {
+                                    (x1, u1)
+                                } else {
+                                    (x + offset + STRIP as i16, u + offset + STRIP as i16)
+                                };
+                                *out.next().unwrap() = [
+                                    VertTC::new(w[8], x + offset, y, u + offset, v),
+                                    VertTC::new(w[8], right, y1, end, v1),
+                                ];
+                            }
                         }
-                        device.draw(Primitive::Sprites, Vertices::Textured(v));
+                        device.draw(Primitive::Sprites, Vertices::Textured(vertices));
                     } else {
                         let v = self.textured(count * 3);
                         for (k, w) in data.as_chunks::<12>().0.iter().enumerate() {
@@ -542,6 +551,20 @@ fn uv(word: u32, dimension: u32) -> Result<i16, RenderError> {
     } else {
         Ok(value as i16)
     }
+}
+// A wide sprite can evict the next scanline from the GE texture cache.
+// Split on integer texel boundaries when the horizontal scale is 1:1.
+// Keep scaled and flipped UVs intact, including the last pixel.
+const STRIP: usize = 32;
+fn sprite_count(w: &[u32; 9], texture_width: u32) -> Result<usize, RenderError> {
+    let (width, height) = pocket_render::wh(w[3]);
+    if width >= 64 && width as u32 <= texture_width && height >= 16 {
+        let du = i32::from(uv(w[6], texture_width)?) - i32::from(uv(w[4], texture_width)?);
+        if du == width {
+            return Ok((width as usize).div_ceil(STRIP));
+        }
+    }
+    Ok(1)
 }
 fn validate_texture(view: TexView<'_>) -> Result<(), RenderError> {
     if view.w == 0

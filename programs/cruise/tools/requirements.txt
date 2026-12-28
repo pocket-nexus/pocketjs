@@ -1,0 +1,9 @@
+# Offline city compiler and PSP texture / font tools, CPython 3.12
+numpy==2.5.5
+osmium==4.4.0
+pillow==13.0.0
+pycairo==1.29.2
+shapely==2.2.0
+fonttools==4.69.1
+pypinyin==0.55.0
+pykakasi==2.3.0

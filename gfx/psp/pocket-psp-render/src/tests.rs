@@ -158,6 +158,75 @@ fn texture() -> Vec<u32> {
     ]
 }
 #[test]
+fn wide_sprites_preserve_texels_clipping_and_batch_order() {
+    struct Panel;
+    impl RenderResources for Panel {
+        fn viewport(&self) -> (f32, f32) {
+            (480., 272.)
+        }
+        fn raster_revision(&self) -> u64 {
+            1
+        }
+        fn texture(&self, _: i32) -> Option<TexView<'_>> {
+            Some(TexView {
+                pixels: &[0; 128 * 32 * 4],
+                w: 128,
+                h: 32,
+                psm: 3,
+                palette: None,
+                linear: true,
+            })
+        }
+        fn font_atlas(&self, _: u8) -> Option<FontView<'_>> {
+            None
+        }
+    }
+    let (mut r, state) = create();
+    let mut words = vec![];
+    // A cropped negative origin, a partial last strip, a scale and a flip.
+    for (x, u, u1) in [(-19, 8., 89.), (114, 0., 128.), (224, 89., 8.)] {
+        words.extend([
+            pocket_spec::draw_op::TEX_QUAD,
+            7,
+            xy(x, 13),
+            xy(81, 32),
+            (u / 128f32).to_bits(),
+            0,
+            (u1 / 128f32).to_bits(),
+            1f32.to_bits(),
+            0x80aabbcc,
+        ]);
+    }
+    let words = list(words);
+    let mut frame = FrameInput::new(&words, &Panel, &[], Target::DeviceOwned(r.target()));
+    let id = r.render(&mut frame).unwrap();
+    {
+        let s = state.borrow();
+        assert_eq!(s.draws.len(), 1);
+        assert_eq!(s.draws[0].0, Primitive::Sprites);
+        let want = [
+            (-19, 13, 8, 0),
+            (13, 45, 40, 32),
+            (13, 13, 40, 0),
+            (45, 45, 72, 32),
+            (45, 13, 72, 0),
+            (62, 45, 89, 32),
+            (114, 13, 0, 0),
+            (195, 45, 128, 32),
+            (224, 13, 89, 0),
+            (305, 45, 8, 32),
+        ];
+        let vertices = s.draws[0].1.as_chunks::<16>().0;
+        assert_eq!(vertices.len(), want.len());
+        for (data, (x, y, u, v)) in vertices.iter().zip(want) {
+            let vertex = unsafe { data.as_ptr().cast::<VertTC>().read_unaligned() };
+            assert_eq!(vertex, VertTC::new(0x80aabbcc, x, y, u, v));
+        }
+    }
+    r.wait(&id).unwrap();
+    r.retire(id);
+}
+#[test]
 fn normal_render_owns_texture_and_geometry_until_terminal_retirement() {
     let (mut r, state) = create();
     let mut resources = Resources::default();

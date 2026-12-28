@@ -1,0 +1,17 @@
+.section .rodata.cruise,"a",@progbits
+.balign 64
+.global city_start
+.type city_start,@object
+city_start:
+.incbin "@DATA_DIR@/city.bin"
+.global city_end
+city_end:
+.size city_start, city_end - city_start
+.balign 64
+.global art_start
+.type art_start,@object
+art_start:
+.incbin "@DATA_DIR@/art.bin"
+.global art_end
+art_end:
+.size art_start, art_end - art_start
