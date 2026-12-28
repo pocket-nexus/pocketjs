@@ -10,7 +10,7 @@ import { analyzeAot } from "../microts/compiler/aot-build.ts";
 import { AOT_CARGO_ENV } from "../microts/compiler/cargo-target.ts";
 import { parsePocketProfile } from "../framework/src/profile.ts";
 import { decodePng, encodeImageEntry } from "../framework/compiler/pak.ts";
-import { IMG_FLAG_LINEAR, TEX_FORMAT } from "../contracts/spec/spec.ts";
+import { IMG_FLAG_LINEAR, IMG_FLAG_RLE, TEX_FORMAT } from "../contracts/spec/spec.ts";
 import { encodePNG } from "../tools/png.ts";
 import { missingHostWasm } from "../tools/wasm.ts";
 const gba = POCKET_PROFILES["gba"];
@@ -130,6 +130,14 @@ import {label} from './App';
       expect(dependencies.outputs.find((output: { file: string }) => output.file === "images/image-0.img").sources)
         .toEqual(expect.arrayContaining([join(project, "logo.png"), join(project, "logo@2x.png"), join(project, "images.json")]));
       expect(readFileSync(join(out, "dependencies.d"), "utf8")).toContain(join(project, "logo@2x.png"));
+
+      const mono = { ...profile, capabilities: [...profile.capabilities, "display.grayscale"] };
+      const gray = resolveAppPlan(app, { target: mono.id }, profileRegistry(mono));
+      if (!gray.ok) throw new Error(JSON.stringify(gray.diagnostics));
+      await compileAot({ plan: gray.plan, projectRoot: project, outdir: out });
+      const cooked = readFileSync(join(out, "images/image-0.img"));
+      expect([cooked[4], cooked[5]]).toEqual([TEX_FORMAT.INDEXED8, IMG_FLAG_LINEAR | IMG_FLAG_RLE]);
+      expect([...cooked.subarray(8, 12)]).toEqual([192, 192, 192, 192]);
 
       png("logo@2x.png", 60, 60, 0xc0);
       await expect(compileAot({ plan: resolved.plan, projectRoot: project, outdir: out })).rejects.toThrow(`density asset ${join(project, "logo@2x.png")} is 60x60; expected 64x64`);

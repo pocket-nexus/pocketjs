@@ -17,6 +17,15 @@ impl RenderResources for Ui {
     fn texture(&self, handle: i32) -> Option<TexView<'_>> {
         Ui::texture(self, handle)
     }
+    fn is_glyph_texture(&self, handle: i32) -> bool {
+        let Some(slot) = crate::tex_resolve(&self.textures, handle) else {
+            return false;
+        };
+        self.textures[slot as usize]
+            .tex
+            .as_ref()
+            .is_some_and(|tex| matches!(tex.palette, Some(crate::TexturePalette::Glyph)))
+    }
     fn texture_revision(&self, handle: i32) -> Option<u64> {
         Ui::texture_revision(self, handle)
     }

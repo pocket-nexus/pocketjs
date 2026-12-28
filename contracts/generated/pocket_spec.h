@@ -47,6 +47,9 @@
 #define POCKET_TEX_FORMAT_ABGR4444 2U
 #define POCKET_TEX_FORMAT_INDEXED8 3U
 #define POCKET_TEX_FORMAT_RGB565 4U
+#define POCKET_TEX_FORMAT_GRAY8 5U
+#define POCKET_TEX_FORMAT_GRAY_ALPHA8 6U
+#define POCKET_TEX_FORMAT_A8 7U
 
 /* The first of the font slots after the applications', whose atlases are the
  * faces of the system font (docs/SYSTEM-FONT.md). */

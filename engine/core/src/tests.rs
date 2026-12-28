@@ -2665,6 +2665,7 @@ fn static_glyph_warmup_respects_budget_and_skips_multi_page_fonts() {
     assert_eq!(ui.warm_static_glyph_pages(256), 256);
     assert_eq!(ui.texture_slot_count(), 1);
     let first = ui.prepare_glyph_page(0, 0).unwrap().handle;
+    assert!(crate::resources::RenderResources::is_glyph_texture(&ui, first as i32));
     assert_eq!(ui.warm_static_glyph_pages(1024 * 1024), 512);
     assert_eq!(
         ui.texture_slot_count(),
@@ -6373,4 +6374,58 @@ fn procedural_masks_use_t8_and_evict_when_unused_under_budget() {
         raster_rev_before,
         "evicting an unused mask bumps raster_revision so backend caches drop stale handles"
     );
+}
+
+#[test]
+fn shared_packbits_images_validate_then_decode_and_evict_without_losing_edits() {
+    use alloc::rc::Rc;
+    use spec::{img, tex_format as fmt};
+    let mut ui = Ui::new();
+    for (format, bpp) in [(fmt::GRAY8, 1), (fmt::GRAY_ALPHA8, 2), (fmt::A8, 1), (fmt::INDEXED8, 1)] {
+        let mut data = alloc::vec![4, 0, 4, 0, format as u8, img::FLAG_RLE | img::FLAG_LINEAR, 0, 0];
+        if format == fmt::INDEXED8 {
+            data.resize(8 + 1024, 91);
+        }
+        let size = 16 * bpp;
+        data.extend_from_slice(&[126 + size as u8, 87]);
+        let len = data.len();
+        let source: Rc<dyn AsRef<[u8]>> = Rc::new(data.clone());
+        let handle = ui.upload_img_entry_from(source.clone(), 0..len);
+        assert!(handle >= 0);
+        assert_eq!(ui.texture_resident(handle), Some(false));
+        assert_eq!(ui.upload_img_entry_from(source, 0..len - 1), -1);
+        let tex = ui.texture(handle).unwrap();
+        assert!(tex.linear);
+        assert_eq!(tex.pixels, &[87; 32][..size]);
+        assert_eq!(ui.texture_resident(handle), Some(true));
+        ui.set_texture_budget(1);
+        for _ in 0..3 {
+            ui.tick();
+            ui.draw();
+        }
+        assert_eq!(ui.texture_resident(handle), Some(false));
+        assert_eq!(ui.texture(handle).unwrap().pixels, &[87; 32][..size]);
+        if format == fmt::INDEXED8 {
+            assert_eq!(ui.texture(handle).unwrap().palette.unwrap(), &[91; 1024]);
+            assert!(ui.update_texture_t8(handle, &[42; 1024], &[77; 16]));
+        } else {
+            assert!(!ui.update_texture_rect(handle, 0, 0, 1, 1, &[]));
+            assert!(ui.update_texture_rect(handle, 0, 0, 1, 1, &[77; 2][..bpp]));
+        }
+        for _ in 0..3 {
+            ui.tick();
+            ui.draw();
+        }
+        assert_eq!(ui.texture_resident(handle), Some(true));
+        assert_eq!(&ui.texture(handle).unwrap().pixels[..bpp], &[77; 2][..bpp]);
+        ui.free_texture(handle);
+        for bad in [125 + size as u8, 127 + size as u8] {
+            data[len - 2] = bad;
+            assert_eq!(ui.upload_img_entry(&data), -1);
+            assert_eq!(ui.upload_img_entry_from(Rc::new(data.clone()), 0..len), -1);
+        }
+        data[len - 2] = 126 + size as u8;
+        data[5] |= img::FLAG_QOI;
+        assert_eq!(ui.upload_img_entry_from(Rc::new(data), 0..len), -1);
+    }
 }

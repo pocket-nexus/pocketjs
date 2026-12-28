@@ -364,3 +364,33 @@ describe.each(["solid", "vue-vapor"] as const)("%s input capability contract", (
     }
   });
 });
+
+test("grayscale plans upload luminance and preserve transparent padding on dynamic textures", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pocket-gray-"));
+  try {
+    const entry = join(directory, "textures.ts");
+    const runtime = (name: string) => JSON.stringify(join(import.meta.dir, "../framework/src", name));
+    await Bun.write(entry, `
+      import { installHost } from ${runtime("host.ts")};
+      import { uploadIndexedImage } from ${runtime("indexed-image.ts")};
+      import { markTexture } from ${runtime("pocketui/ui/raster.ts")};
+      export const uploads = [];
+      installHost({ops: {
+        uploadTexture(data, w, h, format) { uploads.push([format, data.length, ...data.slice(0, 4)]); return 1; },
+        uploadImgEntry(data) { uploads.push([data[4], data.length - 8, ...data.slice(8, 10)]); return 2; },
+      }});
+      uploadIndexedImage({width: 1, height: 1, palette: "ff0000", pixels: "AA=="});
+      uploadIndexedImage({width: 8, height: 8, palette: "0000ff", pixels: "A".repeat(43) + "="});
+      markTexture({w: 4, h: 4, shapes: [{x: 0, y: 0, w: 4, h: 4}]}, "#00ff0080");
+    `);
+    const result = await Bun.build({
+      entrypoints: [entry], target: "bun", format: "esm",
+      define: { __POCKET_FEATURES__: JSON.stringify({ "display.grayscale": true }), __POCKET_PIXEL_RATIO__: "2" },
+    });
+    const source = await result.outputs[0]!.text();
+    const { uploads } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+    expect(uploads).toEqual([[6, 128, 54, 255, 0, 0], [5, 64, 19, 19, 19, 19], [6, 128, 182, 128]]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

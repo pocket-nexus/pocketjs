@@ -796,3 +796,17 @@ describe("the input.scroll capability", () => {
       .toEqual([["registry.scrollWithoutPointer", "/targets/widget-scroll/capabilities"]]);
   });
 });
+
+test("display.grayscale is a package requirement even when the app does not query it", () => {
+  const color = POCKET_PROFILES["macos-widget"];
+  const gray = { ...color, id: "test-gray", capabilities: [...color.capabilities, "display.grayscale"] };
+  const app = { ...portableApp(), viewport: { dynamic: { default: [800, 600] } } };
+  const on = resolveAppPlan(app, { target: gray.id }, profileRegistry(gray));
+  const off = resolveAppPlan(app, { target: color.id }, profileRegistry(color));
+  if (!on.ok || !off.ok) throw new Error(JSON.stringify([codes(on), codes(off)]));
+  expect(on.plan.features["display.grayscale"]).toBe(true);
+  expect(off.plan.features["display.grayscale"]).toBeUndefined();
+  expect(admitPlan(admissionHost(gray, "sha256:gray"), POCKET_BINDING_GENERATION, on.plan).ok).toBe(true);
+  expect(admitPlan(admissionHost(color, "sha256:color"), POCKET_BINDING_GENERATION, on.plan))
+    .toEqual({ ok: false, items: ["capability"], capability: "display.grayscale" });
+});

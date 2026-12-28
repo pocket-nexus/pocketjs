@@ -16,6 +16,15 @@
 /// Never panics on malformed input — every read/write is bounds-checked
 /// before it happens.
 pub fn packbits_decode(src: &[u8], dst: &mut [u8]) -> bool {
+    walk_packbits(src, dst.len(), Some(dst))
+}
+
+/// Check a package stream at admission without allocating its decoded size.
+pub fn packbits_valid(src: &[u8], byte_len: usize) -> bool {
+    walk_packbits(src, byte_len, None)
+}
+
+fn walk_packbits(src: &[u8], byte_len: usize, mut dst: Option<&mut [u8]>) -> bool {
     let mut i = 0usize; // src cursor
     let mut o = 0usize; // dst cursor
     while i < src.len() {
@@ -24,27 +33,29 @@ pub fn packbits_decode(src: &[u8], dst: &mut [u8]) -> bool {
         if c < 128 {
             // Literal copy: next c+1 bytes verbatim.
             let n = c as usize + 1;
-            if i + n > src.len() || o + n > dst.len() {
+            if i + n > src.len() || o + n > byte_len {
                 return false;
             }
-            dst[o..o + n].copy_from_slice(&src[i..i + n]);
+            if let Some(out) = &mut dst {
+                out[o..o + n].copy_from_slice(&src[i..i + n]);
+            }
             i += n;
             o += n;
         } else {
             // Run: repeat the next byte (c - 126) times [2..129].
             let n = c as usize - 126;
-            if i >= src.len() || o + n > dst.len() {
+            if i >= src.len() || o + n > byte_len {
                 return false;
             }
             let b = src[i];
             i += 1;
-            for d in dst[o..o + n].iter_mut() {
-                *d = b;
+            if let Some(out) = &mut dst {
+                out[o..o + n].fill(b);
             }
             o += n;
         }
     }
-    o == dst.len()
+    o == byte_len
 }
 
 /// Decode a QOI chunk stream (spec.ts "QOI chunk stream") into `dst`, RGBA8

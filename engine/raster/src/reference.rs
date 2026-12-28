@@ -647,6 +647,15 @@ fn glyph_run<T: RenderTarget>(
 #[inline]
 pub(crate) fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> {
     match view.format {
+        spec::tex_format::GRAY8 => {
+            let y = view.pixels[idx] as u32;
+            Some((y, y, y, 255))
+        }
+        spec::tex_format::GRAY_ALPHA8 => {
+            let y = view.pixels[idx * 2] as u32;
+            Some((y, y, y, view.pixels[idx * 2 + 1] as u32))
+        }
+        spec::tex_format::A8 => Some((255, 255, 255, view.pixels[idx] as u32)),
         spec::tex_format::BGR565 => {
             // BGR565: u16 LE, B5:G6:R5 (red in the low bits). Always
             // opaque — there is no alpha channel to expand.

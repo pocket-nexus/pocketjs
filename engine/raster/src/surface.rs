@@ -21,8 +21,8 @@ use super::{
     blend_rgba_fill_span, blend_rgba_span_colors, blit_psm5650_to_rgba_span,
     blit_psm8888_to_rgb565_bytes, blit_psm8888_to_rgb565_words, blit_psm8888_to_rgba_span,
     blit_rgb565_to_rgba_span, channels, fast, fill_opaque_rgb565_bytes, fill_opaque_span,
-    is_white_alpha_clut, pack_rgb565, render_record, render_rect_batch, Clip, RenderTarget,
-    use_rgb565_lut, Rgb565BlendLut, Rgb565Target, RgbaTarget, Shading, MAX_RENDER_SCALE,
+    pack_rgb565, render_record, render_rect_batch, use_rgb565_lut, Clip, PaletteKind, RenderTarget,
+    Rgb565BlendLut, Rgb565Target, RgbaTarget, Shading, MAX_RENDER_SCALE,
 };
 #[cfg(test)]
 use super::{clear_black_rect, render_scaled_clipped};
@@ -86,12 +86,11 @@ impl RenderState {
     }
 }
 
-/// Whether the palettes of recently drawn textures are white with alpha equal
-/// to the index: rounded corners and shadows. Reading a palette costs as much
+/// Classify white-alpha masks and gray palettes. Reading a palette costs as much
 /// as drawing a small corner, and each strip a texture crosses asks again.
 struct PaletteCache {
     /// Texture handle, content revision, and answer, by low handle bits.
-    entries: [Cell<Option<(i32, u64, bool)>>; 8],
+    entries: [Cell<Option<(i32, u64, PaletteKind)>>; 8],
 }
 
 impl PaletteCache {
@@ -101,9 +100,9 @@ impl PaletteCache {
         }
     }
 
-    fn is_white_alpha(&self, handle: i32, revision: Option<u64>, palette: &[u8]) -> bool {
+    fn classify(&self, handle: i32, revision: Option<u64>, palette: &[u8]) -> PaletteKind {
         let Some(revision) = revision else {
-            return is_white_alpha_clut(palette);
+            return PaletteKind::of(palette);
         };
         let entry = &self.entries[handle as usize % self.entries.len()];
         if let Some((known, at, answer)) = entry.get() {
@@ -111,7 +110,7 @@ impl PaletteCache {
                 return answer;
             }
         }
-        let answer = is_white_alpha_clut(palette);
+        let answer = PaletteKind::of(palette);
         entry.set(Some((handle, revision, answer)));
         answer
     }
@@ -374,6 +373,13 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<'_, T> {
     #[inline(always)]
     fn fast(&self) -> bool {
         T::FAST && self.fast
+    }
+    #[inline(always)]
+    fn is_gray(&self) -> bool {
+        self.inner.is_gray()
+    }
+    fn draw_gray(&mut self, start: usize, row: super::gray_texture::Row<'_>) {
+        self.inner.draw_gray(start - self.base, row);
     }
     #[inline(always)]
     fn pixel_len(&self) -> usize {
@@ -711,7 +717,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                                         target,
                                         stride,
                                         scale_i,
-                                        op_res.white_alpha,
+                                        op_res.palette_kind,
                                     );
                                     true
                                 }
@@ -737,7 +743,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                                     target,
                                     stride,
                                     scale_i,
-                                    op_res.white_alpha,
+                                    op_res.palette_kind,
                                 );
                                 return Ok(());
                             }
@@ -761,7 +767,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                         target,
                         stride,
                         scale_i,
-                        op_res.white_alpha,
+                        op_res.palette_kind,
                     );
                     if multi_root || (can_repeat && draw.y1 < indexed.y1) {
                         if stack_cache_len < STACK_CACHE {
@@ -821,7 +827,7 @@ fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
             target,
             stride,
             scale_i,
-            op_res.white_alpha,
+            op_res.palette_kind,
         );
     } else {
         execute_strip_draw(
@@ -842,7 +848,7 @@ fn execute_strip_draw<T: RenderTarget>(
     target: &mut T,
     stride: i32,
     scale_i: i32,
-    white_alpha: Option<bool>,
+    palette_kind: Option<PaletteKind>,
 ) {
     if rect_count > 1 {
         if draw.has_hole() {
@@ -864,8 +870,8 @@ fn execute_strip_draw<T: RenderTarget>(
     }
     if draw.has_hole() {
         let (left, right) = draw.left_right_clips();
-        render_record(resources, words, at, target, stride, scale_i, left, white_alpha);
-        render_record(resources, words, at, target, stride, scale_i, right, white_alpha);
+        render_record(resources, words, at, target, stride, scale_i, left, palette_kind);
+        render_record(resources, words, at, target, stride, scale_i, right, palette_kind);
     } else {
         render_record(
             resources,
@@ -875,7 +881,7 @@ fn execute_strip_draw<T: RenderTarget>(
             stride,
             scale_i,
             draw.full_clip(),
-            white_alpha,
+            palette_kind,
         );
     }
 }
@@ -1087,7 +1093,7 @@ pub struct OperationResources<'a, R: RenderResources + ?Sized> {
     font: Option<FontView<'a>>,
     /// Whether an indexed texture's palette is white with alpha equal to the
     /// index, when a renderer looked it up.
-    white_alpha: Option<bool>,
+    palette_kind: Option<PaletteKind>,
 }
 
 impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
@@ -1103,7 +1109,7 @@ impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
             source,
             texture: None,
             font: None,
-            white_alpha: None,
+            palette_kind: None,
         }
     }
 
@@ -1145,7 +1151,7 @@ impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
                         }
                     }
                     if let (Some(palettes), Some(palette)) = (palettes, view.palette) {
-                        self.white_alpha = Some(palettes.is_white_alpha(
+                        self.palette_kind = Some(palettes.classify(
                             handle,
                             self.source.texture_revision(handle),
                             palette,
@@ -1186,6 +1192,9 @@ impl<R: RenderResources + ?Sized> RenderResources for OperationResources<'_, R> 
     fn font_atlas(&self, _: u8) -> Option<FontView<'_>> {
         self.font
     }
+    fn is_glyph_texture(&self, handle: i32) -> bool {
+        self.source.is_glyph_texture(handle)
+    }
     fn texture_revision(&self, handle: i32) -> Option<u64> {
         self.source.texture_revision(handle)
     }
@@ -1198,11 +1207,8 @@ impl<R: RenderResources + ?Sized> RenderResources for OperationResources<'_, R> 
 }
 
 fn validate_texture(view: &TexView<'_>) -> Result<bool, RenderError> {
-    let bpp = match view.format {
-        tex_format::RGBA8 => 4,
-        tex_format::BGR565 | tex_format::RGB565 | tex_format::ABGR4444 => 2,
-        tex_format::INDEXED8 => 1,
-        _ => return Ok(false),
+    let Some(bpp) = tex_format::bytes_per_pixel(view.format) else {
+        return Ok(false);
     };
     let pixels = view
         .w
@@ -1446,6 +1452,14 @@ macro_rules! gray_span {
 }
 
 impl RenderTarget for SurfaceTarget<'_> {
+    fn is_gray(&self) -> bool {
+        matches!(self.format, PixelFormat::Gray8 | PixelFormat::Gray8Class)
+    }
+    fn draw_gray(&mut self, start: usize, row: super::gray_texture::Row<'_>) {
+        gray_span!(self, start, row.len(), |target| target.draw_gray(0, row));
+        unreachable!()
+    }
+
     fn pixel_len(&self) -> usize {
         self.geometry.width as usize * self.geometry.height as usize
     }

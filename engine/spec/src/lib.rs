@@ -375,12 +375,26 @@ pub enum Easing {
 /// preserves zero-copy PSP GE DMA while naming bit order explicitly).
 /// `INDEXED8` uploads as: 1024-byte palette (256 x RGBA8), then
 /// w*h index bytes.
+/// Grayscale hosts also accept GRAY8 (Y), GRAY_ALPHA8 (Y, straight alpha)
+/// and A8 (white with alpha). These are independent of surface formats.
 pub mod tex_format {
     pub const RGBA8: u32 = 0;
     pub const BGR565: u32 = 1;
     pub const ABGR4444: u32 = 2;
     pub const INDEXED8: u32 = 3;
     pub const RGB565: u32 = 4;
+    pub const GRAY8: u32 = 5;
+    pub const GRAY_ALPHA8: u32 = 6;
+    pub const A8: u32 = 7;
+    /// Bytes per texel, excluding the palette of an indexed texture.
+    pub const fn bytes_per_pixel(format: u32) -> Option<usize> {
+        match format {
+            INDEXED8 | GRAY8 | A8 => Some(1),
+            BGR565 | RGB565 | ABGR4444 | GRAY_ALPHA8 => Some(2),
+            RGBA8 => Some(4),
+            _ => None,
+        }
+    }
 }
 
 /// IMG entry flags (framework/compiler/pak.ts IMG entry byte 5; v1 wrote 0).

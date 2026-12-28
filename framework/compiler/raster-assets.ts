@@ -107,6 +107,6 @@ export function loadRasterImage(path: string, rasterDensity: number, inputs: Ras
 /** The IMG entry of a static image with its `images.json` format and
  *  sampling. Throws for a size the core rejects (not power-of-two, or above
  *  TEX_MAX_DIM). */
-export function encodeStaticImage(image: DecodedImage, meta: ImageMeta | undefined): Uint8Array {
-  return encodeImageEntry(image, resolveTexFormatName(meta?.format, "images.json"), meta?.linear ? IMG_FLAG_LINEAR : 0);
+export function encodeStaticImage(image: DecodedImage, meta: ImageMeta | undefined, grayscale = false): Uint8Array {
+  return encodeImageEntry(image, resolveTexFormatName(meta?.format, "images.json"), meta?.linear ? IMG_FLAG_LINEAR : 0, grayscale);
 }

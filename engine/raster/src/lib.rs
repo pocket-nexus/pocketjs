@@ -28,6 +28,7 @@ use pocket_spec::{self as spec, draw_op};
 pub mod abi;
 pub(crate) mod fast;
 pub(crate) mod gray;
+mod gray_texture;
 pub mod incremental;
 pub(crate) mod rgb565;
 pub(crate) mod scene;
@@ -1078,6 +1079,14 @@ pub(crate) trait RenderTarget {
     #[inline(always)]
     fn fast(&self) -> bool {
         false
+    }
+
+    /// Gray surfaces accept luminance rows and straight (Y, A) samples.
+    fn is_gray(&self) -> bool {
+        false
+    }
+    fn draw_gray(&mut self, _start: usize, _row: gray_texture::Row<'_>) {
+        unreachable!()
     }
 
     fn pixel_len(&self) -> usize;
@@ -2682,7 +2691,7 @@ fn render_scaled_clipped_unindexed<T: RenderTarget>(
 }
 
 /// Draw the record at `words[at..]`, which is not a scissor, under `clip`.
-/// `white_alpha` is what the caller knows of the record's texture; see
+/// `palette_kind` is what the caller knows of the record's texture; see
 /// [`Texels::new`].
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -2694,7 +2703,7 @@ pub(crate) fn render_record<T: RenderTarget>(
     width: i32,
     scale: i32,
     clip: Clip,
-    white_alpha: Option<bool>,
+    palette_kind: Option<PaletteKind>,
 ) -> Option<usize> {
     let i = at;
     match words[i] {
@@ -2761,7 +2770,7 @@ pub(crate) fn render_record<T: RenderTarget>(
             if i + 9 > words.len() {
                 return None;
             }
-            tex_quad(ui, target, width, scale, clip, &words[i + 1..i + 9], white_alpha);
+            tex_quad(ui, target, width, scale, clip, &words[i + 1..i + 9], palette_kind);
             Some(i + 9)
         }
         draw_op::TRI => {
@@ -2775,7 +2784,7 @@ pub(crate) fn render_record<T: RenderTarget>(
             if i + 12 > words.len() {
                 return None;
             }
-            tex_tri(ui, target, width, scale, clip, &words[i + 1..i + 12], white_alpha);
+            tex_tri(ui, target, width, scale, clip, &words[i + 1..i + 12], palette_kind);
             Some(i + 12)
         }
         draw_op::TEXT_RUN | draw_op::TEXT_RUN_XF => {
@@ -3683,6 +3692,15 @@ fn glyph_run<T: RenderTarget>(
 #[inline]
 pub fn texel(view: &TexView, idx: usize) -> Option<(u32, u32, u32, u32)> {
     match view.format {
+        spec::tex_format::GRAY8 => {
+            let y = view.pixels[idx] as u32;
+            Some((y, y, y, 255))
+        }
+        spec::tex_format::GRAY_ALPHA8 => {
+            let y = view.pixels[idx * 2] as u32;
+            Some((y, y, y, view.pixels[idx * 2 + 1] as u32))
+        }
+        spec::tex_format::A8 => Some((255, 255, 255, view.pixels[idx] as u32)),
         spec::tex_format::BGR565 => {
             let o = idx * 2;
             let px16 = view.pixels[o] as u32 | ((view.pixels[o + 1] as u32) << 8);
@@ -3827,6 +3845,34 @@ pub(crate) fn is_white_alpha_clut(palette: &[u8]) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaletteKind {
+    WhiteAlpha,
+    GrayRamp,
+    GrayAlpha,
+    Color,
+}
+
+impl PaletteKind {
+    fn of(palette: &[u8]) -> Self {
+        if is_white_alpha_clut(palette) {
+            return Self::WhiteAlpha;
+        }
+        let mut ramp = true;
+        for (i, c) in palette.as_chunks::<4>().0.iter().take(256).enumerate() {
+            if c[0] != c[1] || c[0] != c[2] {
+                return Self::Color;
+            }
+            ramp &= c[0] == i as u8 && c[3] == 255;
+        }
+        if ramp {
+            Self::GrayRamp
+        } else {
+            Self::GrayAlpha
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Texels<'a> {
     Bgr565(&'a [u8]),
@@ -3838,9 +3884,8 @@ enum Texels<'a> {
 }
 
 impl<'a> Texels<'a> {
-    /// `white_alpha` states whether an indexed texture's palette is white
-    /// with alpha equal to the index; `None` reads the palette.
-    fn new(view: &TexView<'a>, white_alpha: Option<bool>) -> Option<Self> {
+    /// Use the cached palette classification when one is available.
+    fn new(view: &TexView<'a>, palette_kind: Option<PaletteKind>) -> Option<Self> {
         let texels = (view.w as usize).checked_mul(view.h as usize)?;
         if texels == 0 || texels > i32::MAX as usize {
             return None;
@@ -3857,7 +3902,11 @@ impl<'a> Texels<'a> {
             spec::tex_format::INDEXED8 => {
                 let pixels = slice_for(1)?;
                 let palette = view.palette.and_then(|pal| pal.get(..1024))?;
-                if white_alpha.unwrap_or_else(|| is_white_alpha_clut(palette)) {
+                let white_alpha = palette_kind.map_or_else(
+                    || is_white_alpha_clut(palette),
+                    |kind| kind == PaletteKind::WhiteAlpha,
+                );
+                if white_alpha {
                     Some(Self::WhiteAlpha(pixels))
                 } else {
                     Some(Self::Indexed(pixels, palette))
@@ -4224,7 +4273,7 @@ fn tex_tri<T: RenderTarget>(
     scale: i32,
     clip: Clip,
     p: &[u32],
-    white_alpha: Option<bool>,
+    palette_kind: Option<PaletteKind>,
 ) {
     let handle = p[0] as i32;
     let (x0, y0) = xy(p[1], scale);
@@ -4270,8 +4319,52 @@ fn tex_tri<T: RenderTarget>(
     let (tw_max, th_max) = (view.w as i32 - 1, view.h as i32 - 1);
     let inv_area = 1.0f32 / area as f32;
     let narrow = area <= i32::MAX as i64;
+    let gray = if target.is_gray() {
+        gray_texture::Image::new(&view, palette_kind, [mr, mg, mb, ma])
+    } else {
+        None
+    };
     if narrow {
-        if let Some(texels) = Texels::new(&view, white_alpha) {
+        let triangle = || {
+            let rows = if TriangleRows32::can_use(
+                x0, y0, x1, y1, x2, y2, min_x, max_x, min_y, max_y,
+            ) {
+                TexTriRows::Rows32(TriangleRows32::new(
+                    (2 * x0, 2 * y0),
+                    (2 * x1, 2 * y1),
+                    (2 * x2, 2 * y2),
+                    min_y,
+                    min_x,
+                    max_x,
+                ))
+            } else {
+                TexTriRows::Rows64(TriangleRows::new(
+                    (ax, ay),
+                    (bx, by),
+                    (cx, cy),
+                    min_y,
+                    min_x,
+                    max_x,
+                ))
+            };
+            TexTriangle {
+                rows,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                u: [u0, u1, u2],
+                v: [v0, v1, v2],
+                inv_area,
+                width: view.w,
+                height: view.h,
+            }
+        };
+        if let Some(image) = gray {
+            image.triangle(target, stride, triangle());
+            return;
+        }
+        if let Some(texels) = Texels::new(&view, palette_kind) {
             let fixed_input = FixedTriInput {
                 x0,
                 y0,
@@ -4356,45 +4449,14 @@ fn tex_tri<T: RenderTarget>(
                     _ => {}
                 }
             }
-            let rows = if TriangleRows32::can_use(
-                x0, y0, x1, y1, x2, y2, min_x, max_x, min_y, max_y,
-            ) {
-                TexTriRows::Rows32(TriangleRows32::new(
-                    (2 * x0, 2 * y0),
-                    (2 * x1, 2 * y1),
-                    (2 * x2, 2 * y2),
-                    min_y,
-                    min_x,
-                    max_x,
-                ))
-            } else {
-                TexTriRows::Rows64(TriangleRows::new(
-                    (ax, ay),
-                    (bx, by),
-                    (cx, cy),
-                    min_y,
-                    min_x,
-                    max_x,
-                ))
-            };
-            let triangle = TexTriangle {
-                rows,
-                min_x,
-                max_x,
-                min_y,
-                max_y,
-                u: [u0, u1, u2],
-                v: [v0, v1, v2],
-                inv_area,
-                width: view.w,
-                height: view.h,
-            };
+            let triangle = triangle();
             let mod_opt = (!identity).then_some([mr, mg, mb, ma]);
             if let Texels::WhiteAlpha(alphas) = texels {
+                let text = target.is_gray() && ui.is_glyph_texture(handle);
                 if view.linear {
-                    tex_tri_white_alpha_linear(target, stride, triangle, alphas, [mr, mg, mb, ma]);
+                    tex_tri_white_alpha_linear(target, stride, triangle, alphas, [mr, mg, mb, ma], text);
                 } else {
-                    tex_tri_white_alpha_nearest(target, stride, triangle, alphas, [mr, mg, mb, ma]);
+                    tex_tri_white_alpha_nearest(target, stride, triangle, alphas, [mr, mg, mb, ma], text);
                 }
                 return;
             }
@@ -4459,6 +4521,9 @@ fn tex_tri<T: RenderTarget>(
             return;
         }
     }
+    // Coordinates can span more than the 32-bit triangle kernels accept.
+    // Keep glyph coverage in the wide-coordinate path as well.
+    let text = target.is_gray() && ui.is_glyph_texture(handle);
     for py in min_y..max_y {
         for (px, [w0, w1, w2]) in TriangleRow::new((ax, ay), (bx, by), (cx, cy), py, min_x, max_x) {
             let (f0, f1, f2) = if narrow {
@@ -4476,6 +4541,13 @@ fn tex_tri<T: RenderTarget>(
             };
             let u = u0 * f0 + u1 * f1 + u2 * f2;
             let v = v0 * f0 + v1 * f1 + v2 * f2;
+            if let Some(image) = &gray {
+                target.draw_gray(
+                    (py * stride + px) as usize,
+                    gray_texture::Row::GrayAlpha(&[image.sample(u, v)]),
+                );
+                continue;
+            }
             let sample = if view.linear {
                 sample_linear(&view, u, v)
             } else {
@@ -4486,6 +4558,10 @@ fn tex_tri<T: RenderTarget>(
             let Some((mut r, mut g, mut b, mut a)) = sample else {
                 return;
             };
+            if text {
+                target.blend_text((py * stride + px) as usize, &[a as u8], mr, mg, mb, ma);
+                continue;
+            }
             if !identity {
                 r = div255(r * mr);
                 g = div255(g * mg);
@@ -4698,14 +4774,31 @@ impl TexTriangle {
 
     #[inline(always)]
     fn draw_coverage<T: RenderTarget>(
-        mut self,
+        self,
         target: &mut T,
         stride: i32,
         [mr, mg, mb, ma]: [u32; 4],
+        text: bool,
         sample_alpha: impl Fn(f32, f32) -> u8,
     ) {
+        self.draw_samples(stride, sample_alpha, |start, row| {
+            if text {
+                target.blend_text(start, row, mr, mg, mb, ma);
+            } else {
+                target.blend_coverage(start, row, mr, mg, mb, ma);
+            }
+        });
+    }
+
+    #[inline(always)]
+    fn draw_samples<S: Copy + Default>(
+        mut self,
+        stride: i32,
+        sample: impl Fn(f32, f32) -> S,
+        mut blend: impl FnMut(usize, &[S]),
+    ) {
         let step = self.rows.step32();
-        let mut covs = [0u8; SPAN];
+        let mut samples = [S::default(); SPAN];
         for py in self.min_y..self.max_y {
             let row = self.rows.next_row32();
             if row.x >= row.end {
@@ -4715,14 +4808,14 @@ impl TexTriangle {
             let mut px = row.x;
             while px < row.end {
                 let count = ((row.end - px) as usize).min(SPAN);
-                for cov in &mut covs[..count] {
+                for pixel in &mut samples[..count] {
                     let (u, v) = self.uv(w);
-                    *cov = sample_alpha(u, v);
+                    *pixel = sample(u, v);
                     w[0] = w[0].wrapping_add(step[0]);
                     w[1] = w[1].wrapping_add(step[1]);
                     w[2] = w[2].wrapping_add(step[2]);
                 }
-                target.blend_coverage((py * stride + px) as usize, &covs[..count], mr, mg, mb, ma);
+                blend((py * stride + px) as usize, &samples[..count]);
                 px += count as i32;
             }
         }
@@ -5835,6 +5928,7 @@ fn tex_tri_white_alpha_nearest<T: RenderTarget>(
     triangle: TexTriangle,
     alphas: &[u8],
     modulate: [u32; 4],
+    text: bool,
 ) {
     let (twf, thf) = (triangle.width as f32, triangle.height as f32);
     let (tw_max, th_max) = (triangle.width as i32 - 1, triangle.height as i32 - 1);
@@ -5843,6 +5937,7 @@ fn tex_tri_white_alpha_nearest<T: RenderTarget>(
         target,
         stride,
         modulate,
+        text,
         #[inline(always)]
         |u, v| {
             let tx = ((u * twf) as i32).clamp(0, tw_max);
@@ -5858,6 +5953,7 @@ fn tex_tri_white_alpha_linear<T: RenderTarget>(
     triangle: TexTriangle,
     alphas: &[u8],
     modulate: [u32; 4],
+    text: bool,
 ) {
     let (width, height) = (triangle.width, triangle.height);
     let row = width as usize;
@@ -5865,6 +5961,7 @@ fn tex_tri_white_alpha_linear<T: RenderTarget>(
         target,
         stride,
         modulate,
+        text,
         #[inline(always)]
         |u, v| {
             let s = linear_sample_unchecked(width, height, u, v);
@@ -5891,7 +5988,7 @@ fn tex_quad<T: RenderTarget>(
     scale: i32,
     clip: Clip,
     p: &[u32],
-    white_alpha: Option<bool>,
+    palette_kind: Option<PaletteKind>,
 ) {
     let handle = p[0] as i32;
     let (x, y) = xy(p[1], scale);
@@ -5926,28 +6023,35 @@ fn tex_quad<T: RenderTarget>(
     let inv_w = 1.0f32 / w as f32;
     let inv_h = 1.0f32 / h as f32;
 
-    if let Some(texels) = Texels::new(&view, white_alpha) {
-        let quad = TexQuad {
-            clip: c,
-            x,
-            y,
-            w,
-            h,
-            u0,
-            v0,
-            u1,
-            v1,
-            inv_w,
-            inv_h,
-            width: view.w,
-            height: view.h,
-        };
+    let quad = TexQuad {
+        clip: c,
+        x,
+        y,
+        w,
+        h,
+        u0,
+        v0,
+        u1,
+        v1,
+        inv_w,
+        inv_h,
+        width: view.w,
+        height: view.h,
+    };
+    if target.is_gray() {
+        if let Some(image) = gray_texture::Image::new(&view, palette_kind, [mr, mg, mb, ma]) {
+            image.quad(target, stride, &quad);
+            return;
+        }
+    }
+    if let Some(texels) = Texels::new(&view, palette_kind) {
         let mod_opt = (!identity).then_some([mr, mg, mb, ma]);
         if let Texels::WhiteAlpha(alphas) = texels {
+            let text = target.is_gray() && ui.is_glyph_texture(handle);
             if view.linear {
-                tex_quad_white_alpha_linear(target, stride, &quad, alphas, [mr, mg, mb, ma]);
+                tex_quad_white_alpha_linear(target, stride, &quad, alphas, [mr, mg, mb, ma], text);
             } else {
-                tex_quad_white_alpha_nearest(target, stride, &quad, alphas, [mr, mg, mb, ma]);
+                tex_quad_white_alpha_nearest(target, stride, &quad, alphas, [mr, mg, mb, ma], text);
             }
             return;
         }
@@ -6676,9 +6780,11 @@ fn tex_quad_white_alpha_nearest<T: RenderTarget>(
     quad: &TexQuad,
     alphas: &[u8],
     color: [u32; 4],
+    text: bool,
 ) {
     let c = quad.clip;
     let mut sink = CoverageSink::new(target, stride, c, color);
+    sink.text = text;
     if tex_quad_white_alpha_unit(&mut sink, quad, alphas, false) {
         return;
     }
@@ -6709,9 +6815,11 @@ fn tex_quad_white_alpha_linear<T: RenderTarget>(
     quad: &TexQuad,
     alphas: &[u8],
     color: [u32; 4],
+    text: bool,
 ) {
     let c = quad.clip;
     let mut sink = CoverageSink::new(target, stride, c, color);
+    sink.text = text;
     if tex_quad_white_alpha_unit(&mut sink, quad, alphas, true) {
         return;
     }
