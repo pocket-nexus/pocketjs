@@ -1300,4 +1300,117 @@ mod tests {
             assert!(levels.iter().all(|&level| level < 16));
         }
     }
+
+    #[test]
+    fn draw_cache_respects_pending_extension_text_groups_and_shown_prefixes() {
+        let mut ui = ui(true);
+        let group = ui.create_node(spec::NodeType::View as u8);
+        ui.set_prop(group, spec::prop::TEXT_GROUP, 1.0);
+        ui.set_prop(group, spec::prop::WIDTH, 400.0);
+        ui.insert_before(spec::ROOT_ID, group, 0);
+
+        let add_line = |ui: &mut Ui, parent: i32, top: f64, run: &str| {
+            let node = ui.create_node(spec::NodeType::Text as u8);
+            ui.set_prop(node, spec::prop::POS_TYPE, spec::PosType::Absolute as u8 as f64);
+            ui.set_prop(node, spec::prop::INSET_L, 10.0);
+            ui.set_prop(node, spec::prop::INSET_T, top);
+            ui.set_prop(node, spec::prop::FONT_SLOT, 2.0);
+            ui.set_text(node, run);
+            ui.insert_before(parent, node, 0);
+            node
+        };
+
+        let line1 = add_line(&mut ui, group, 10.0, "中文");
+        let line2 = add_line(&mut ui, group, 40.0, "a中");
+        let standalone = add_line(&mut ui, spec::ROOT_ID, 80.0, "a");
+
+        // Warm DrawCache: Draw 1 settles '中'/'文' into the system face; Draw 2
+        // passes the stability gate; Draw 3 caches the settled tree.
+        ui.tick();
+        let initial = ui.draw().words.clone();
+        assert_eq!(initial, ui.draw_uncached().words);
+        assert_eq!(ui.draw().words, initial);
+        assert_eq!(ui.draw().words, initial);
+        assert!(ui.draw_cache_info().1 > 0);
+
+        // Grow line1 to a ready string and line2 to include a pending extension glyph ('龘').
+        // Even across multiple draws while waiting, DrawCache must not cache the rolled-back
+        // or prefix output, and must show the previously shown prefix (not full line1).
+        ui.set_text(line1, "中文a");
+        ui.set_text(line2, "a中龘");
+        ui.set_text(standalone, "aก");
+        ui.tick();
+        for _ in 0..3 {
+            let cached = ui.draw().words.clone();
+            let uncached = ui.draw_uncached().words.clone();
+            assert_eq!(cached, uncached, "waiting text group and standalone must match uncached");
+            assert_eq!(cached, initial, "waiting pass must replay previously shown prefixes only");
+        }
+
+        // Answer the extension requests; cache must invalidate via system_epoch / raster_revision
+        // and draw the complete updated lines.
+        let file = FontPackFile::open(&mut read).unwrap();
+        let mut record = Vec::new();
+        for request in ui.take_font_requests() {
+            assert_eq!(file.read_record(&mut read, request, &mut record), Ok(true));
+            ui.answer_font_request(request, Some(&record));
+        }
+        ui.tick();
+        let resolved = ui.draw().words.clone();
+        assert_ne!(resolved, initial);
+        assert_eq!(resolved, ui.draw_uncached().words);
+        // Settled group can now cache cleanly (Draw 1 above settled '龘'/'ก').
+        assert_eq!(ui.draw().words, resolved);
+        assert_eq!(ui.draw().words, resolved);
+        assert!(ui.draw_cache_info().1 > 0);
+    }
+
+    #[test]
+    fn draw_cache_handles_unsettled_transformed_system_font_retries_and_auxiliary() {
+        let mut ui = ui(false);
+        let aux_root = ui.create_auxiliary_surface(160.0, 120.0);
+
+        let first = text(&mut ui, "a中");
+        ui.set_prop(first, spec::prop::ROTATE, 30.0);
+
+        // First draw settles '中' on retry; DrawCache must not cache the unsettled attempt.
+        ui.tick();
+        let w1 = ui.draw().words.clone();
+        assert!(!w1.is_empty());
+        assert_eq!(w1, ui.draw_uncached().words);
+        // Warm cache on second frame so `first` is cached with page revision 2.
+        assert_eq!(ui.draw().words, w1);
+        assert!(ui.draw_cache_info().1 > 0);
+
+        // Now add a second transformed system-font text after `first` with an undecoded glyph '文'.
+        // Attempt 1 settles '文' (growing system_revision), invalidating DrawCache so `first`
+        // does not replay a vacated glyph-page handle on Attempt 2.
+        let second = text(&mut ui, "文");
+        ui.set_prop(second, spec::prop::INSET_T, 50.0);
+        ui.set_prop(second, spec::prop::SCALE, 1.5);
+        ui.tick();
+        let w2 = ui.draw().words.clone();
+        assert_eq!(w2, ui.draw_uncached().words);
+        // Verify every texture handle in the DrawList resolves cleanly during rasterization.
+        let mut frame = alloc::vec![0u8; spec::SCREEN_W as usize * spec::SCREEN_H as usize * 4];
+        pocket_raster::render(&ui, &w2, &mut frame);
+        let mut ref_frame = alloc::vec![0u8; frame.len()];
+        let uncached = ui.draw_uncached().words.clone();
+        pocket_raster::render(&ui, &uncached, &mut ref_frame);
+        assert_eq!(frame, ref_frame);
+
+        // Auxiliary surface transformed system-font retry with brand-new glyph 'é'.
+        let aux_text = ui.create_node(spec::NodeType::Text as u8);
+        ui.set_text(aux_text, "é");
+        ui.set_prop(aux_text, spec::prop::POS_TYPE, spec::PosType::Absolute as u8 as f64);
+        ui.set_prop(aux_text, spec::prop::INSET_L, 10.0);
+        ui.set_prop(aux_text, spec::prop::INSET_T, 10.0);
+        ui.set_prop(aux_text, spec::prop::FONT_SLOT, 2.0);
+        ui.set_prop(aux_text, spec::prop::ROTATE, 20.0);
+        ui.insert_before(aux_root, aux_text, 0);
+        ui.tick();
+        let aux_words = ui.draw_auxiliary().unwrap().words.clone();
+        assert!(!aux_words.is_empty());
+        assert_eq!(aux_words, ui.draw_auxiliary_uncached().unwrap().words);
+    }
 }

@@ -49,6 +49,7 @@ pub mod anim;
 #[cfg(feature = "counters")]
 pub mod counters;
 pub mod draw;
+mod draw_cache;
 pub mod fmath;
 pub mod layout;
 mod physics;
@@ -656,6 +657,7 @@ impl Ui {
     }
 
     fn bump_raster_revision(&mut self) {
+        self.paint_cache.invalidate_draw_cache();
         self.raster_revision = self.raster_revision.wrapping_add(1);
         self.resource_revision = self.resource_revision.wrapping_add(1);
     }
@@ -786,6 +788,7 @@ impl Ui {
     }
 
     fn mark_layout_style(&mut self, slot: u32) {
+        self.tree.mark_paint(slot);
         match self.tree.slots[slot as usize].layout_mode {
             tree::LAYOUT_STATIC => return,
             tree::LAYOUT_FORMULA => {
@@ -924,6 +927,7 @@ impl Ui {
             return;
         }
         let was_live = self.tree.slots[slot as usize].layout_mode == tree::LAYOUT_LIVE;
+        self.tree.mark_paint(slot);
         self.tree.slots[slot as usize].layout_mode = mode;
         match mode {
             tree::LAYOUT_STATIC => {
@@ -1229,6 +1233,8 @@ impl Ui {
                 self.refresh_region(slot);
             }
             self.mark_layout_style(slot);
+        } else {
+            self.tree.mark_paint(slot);
         }
     }
 
@@ -1250,6 +1256,7 @@ impl Ui {
         // non-empty flip is structural: empty runs are excluded from the
         // taffy tree entirely, so the leaf has to (dis)appear.
         self.tree.mark_ink(slot);
+        self.tree.mark_paint(slot);
         let root_slot = self.text_layout_root(slot);
         if self.tree.slots[root_slot as usize].layout_mode != tree::LAYOUT_LIVE {
             // An externally placed cell: the run never sizes the box.
@@ -1546,6 +1553,7 @@ impl Ui {
         }
         if vacated_mask {
             self.paint_cache.prune_dead_masks(&self.textures);
+            self.paint_cache.invalidate_draw_cache();
             // Bump `raster_revision` (for backend texture caches and per-handle
             // `DamageTracker::updated_textures` checks) without bumping
             // `resource_revision`, so evicting a mask unused in `last_draw`
@@ -1808,6 +1816,7 @@ impl Ui {
         if node.node_type == spec::NodeType::Image as u8 {
             node.tex = if tex < 0 { -1 } else { tex };
             node.sprite_frames = 0; // set_image reverts a sprite to a static image
+            self.tree.mark_paint(slot);
         }
     }
 
@@ -1832,6 +1841,7 @@ impl Ui {
         if frames == 0 || atlas < 0 {
             node.sprite_frames = 0;
             node.tex = -1;
+            self.tree.mark_paint(slot);
             return;
         }
         node.tex = atlas;
@@ -1839,6 +1849,7 @@ impl Ui {
         node.sprite_cols = cols.clamp(1, u16::MAX as u32) as u16;
         node.sprite_step = step.clamp(1, u16::MAX as u32) as u16;
         node.sprite_start = frame;
+        self.tree.mark_paint(slot);
     }
 
     /// Parse a styles.bin blob (spec.ts STYLE TABLE format). Replaces the
@@ -2000,6 +2011,8 @@ impl Ui {
                 self.mark_ink(slot, prop);
                 if spec::is_layout_dirtying(prop) {
                     self.mark_layout_style(slot);
+                } else {
+                    self.tree.mark_paint(slot);
                 }
                 return -1;
             }
@@ -2020,6 +2033,7 @@ impl Ui {
             let node = &mut self.tree.slots[slot as usize];
             tree::Node::put_entry(&mut node.anim_values, prop, from);
             self.mark_ink(slot, prop);
+            self.tree.mark_paint(slot);
         }
         anim_id
     }
@@ -2048,6 +2062,7 @@ impl Ui {
             if let Some(cur) = tree::Node::find_entry(&node.anim_values, prop) {
                 tree::Node::put_entry(&mut node.overrides, prop, cur);
                 tree::Node::remove_entry(&mut node.anim_values, prop);
+                self.tree.mark_paint(slot);
             }
         }
         self.anims.kill(tslot);
@@ -2401,6 +2416,8 @@ impl Ui {
             self.mark_ink(slot, prop);
             if spec::is_layout_dirtying(prop) {
                 self.mark_layout_style(slot);
+            } else {
+                self.tree.mark_paint(slot);
             }
         }
         self.anims.publish_completions();
@@ -2465,6 +2482,7 @@ impl Ui {
             physics.destroy(handle, &mut self.tree);
             // Its views are back at the pose their style gives them.
             self.tree.mark_all_ink();
+            self.paint_cache.invalidate_draw_cache();
         }
     }
 
@@ -2591,6 +2609,7 @@ impl Ui {
             }
             let mut layout_changed = false;
             let mut moved = false;
+            let mut paint_changed = false;
             {
                 let node = &mut self.tree.slots[slot as usize];
                 for &(prop, value) in &writes {
@@ -2601,6 +2620,7 @@ impl Ui {
                                 tree::Node::put_entry(&mut node.anim_values, prop, bits);
                                 layout_changed |= spec::is_layout_dirtying(prop);
                                 moved |= ink::follows(prop);
+                                paint_changed = true;
                             }
                         }
                         None => {
@@ -2608,6 +2628,7 @@ impl Ui {
                                 tree::Node::remove_entry(&mut node.anim_values, prop);
                                 layout_changed |= spec::is_layout_dirtying(prop);
                                 moved |= ink::follows(prop);
+                                paint_changed = true;
                             }
                         }
                     }
@@ -2618,6 +2639,8 @@ impl Ui {
             }
             if layout_changed {
                 self.mark_layout_style(slot);
+            } else if paint_changed {
+                self.tree.mark_paint(slot);
             }
             i = end;
         }
@@ -2672,6 +2695,27 @@ impl Ui {
                 );
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draw_uncached(&mut self) -> &DrawList {
+        self.paint_cache.set_draw_cache_bypass(true);
+        self.draw();
+        self.paint_cache.set_draw_cache_bypass(false);
+        &self.draw_list
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draw_auxiliary_uncached(&mut self) -> Option<&DrawList> {
+        self.paint_cache.set_draw_cache_bypass(true);
+        let has_aux = self.draw_auxiliary().is_some();
+        self.paint_cache.set_draw_cache_bypass(false);
+        has_aux.then(|| self.current_auxiliary_draw_list().unwrap())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draw_cache_info(&self) -> (bool, usize, u32, usize) {
+        self.paint_cache.draw_cache_info()
     }
 
     /// Walk the tree into the DrawList (spec.ts DRAWLIST format) and return
@@ -2742,6 +2786,13 @@ impl Ui {
                 cursor,
             );
             let settled = self.settle_fonts();
+            if settled {
+                // Decoding new system glyphs grows atlas.glyph_count and
+                // bumps system_revision, so cached transformed glyph pages
+                // must refresh instead of replaying handles vacated later in
+                // the same walk.
+                self.paint_cache.invalidate_draw_cache();
+            }
             attempt += 1;
             if attempt == 3 || !(built.provider_stale || built.unsettled && settled) {
                 debug_assert!(
@@ -2808,6 +2859,9 @@ impl Ui {
                 .fonts
                 .system_mut()
                 .is_some_and(|system| system.settle());
+            if settled {
+                self.paint_cache.invalidate_draw_cache();
+            }
             attempt += 1;
             if attempt == 3 || !(built.provider_stale || built.unsettled && settled) {
                 debug_assert!(
@@ -2846,6 +2900,7 @@ impl Ui {
     /// unaffected.
     pub fn set_text_measure(&mut self, f: Option<text::MeasureFn>) {
         self.fonts.set_native_measure(f);
+        self.paint_cache.invalidate_draw_cache();
         self.mark_layout_dirty();
     }
 

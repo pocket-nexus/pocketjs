@@ -9,8 +9,8 @@
 //!   tracks and timelines advance, with layout of the primary and auxiliary
 //!   surfaces current. It skips the call, and the relayout before it, while
 //!   [`Physics::is_idle`] is true.
-//! - An implementation writes only [`crate::tree::Node::physics_values`], and
-//!   only on nodes it poses. `style::resolve` applies that layer after
+//! - An implementation writes only [`crate::tree::Node::physics_values`]
+//!   through [`crate::tree::Tree::get_mut`], and only on nodes it poses. `style::resolve` applies that layer after
 //!   `anim_values`; `style::resolve_animated` stops before it, so `animate()`
 //!   and `cancel_anim` never capture a physics pose.
 //! - Releasing a view, by [`Physics::destroy`] or otherwise, clears that
