@@ -239,3 +239,60 @@ fn what_follows_a_parent_is_measured_again() {
         ui.destroy_node(page);
     }
 }
+
+/// An AbsoluteLeaf anchored by bottom/right insets moves when its parent
+/// resizes without its own props changing; place_absolute must call mark_ink
+/// so draw culling and hit testing see the new position.
+#[test]
+fn absolute_leaf_updates_ink_for_draw_and_hit_test_on_parent_resize() {
+    let mut ui = Ui::new();
+    ui.set_viewport(240.0, 160.0);
+    let page = ui.create_node(spec::NodeType::View as u8);
+    for (p, v) in [
+        (prop::POS_TYPE, 1.0),
+        (prop::INSET_L, 0.0),
+        (prop::INSET_T, 0.0),
+        (prop::WIDTH, 240.0),
+        (prop::HEIGHT, 1000.0),
+    ] {
+        ui.set_prop(page, p, v);
+    }
+    ui.insert_before(spec::ROOT_ID, page, 0);
+
+    let leaf = ui.create_node(spec::NodeType::View as u8);
+    for (p, v) in [
+        (prop::POS_TYPE, 1.0),
+        (prop::INSET_R, 10.0),
+        (prop::INSET_B, 10.0),
+        (prop::WIDTH, 30.0),
+        (prop::HEIGHT, 20.0),
+        (prop::BG_COLOR, 0xff00_ff00u32 as f64),
+    ] {
+        ui.set_prop(leaf, p, v);
+    }
+    ui.insert_before(page, leaf, 0);
+    ui.tick();
+    assert_eq!(ui.layout_counters().taffy_nodes, 2, "leaf stays on AbsoluteLeaves fast path");
+    assert!(ui.draw().words.is_empty(), "initially offscreen at y=970");
+    assert_eq!(ui.hit_test(215.0, 80.0), 0);
+
+    // Shrinking the parent moves the bottom-anchored leaf into view at (200, 70).
+    ui.set_prop(page, prop::HEIGHT, 100.0);
+    ui.tick();
+    let culled = ui.draw().words.clone();
+    assert!(!culled.is_empty(), "moved absolute leaf must not stay culled");
+    assert_eq!(ui.hit_test(215.0, 80.0), leaf);
+    ui.walk_everything(true);
+    assert_eq!(culled, ui.draw().words);
+    assert_eq!(ui.hit_test(215.0, 80.0), leaf);
+    ui.walk_everything(false);
+
+    // Moving the absolute leaf in-place via restyle also updates Ink.
+    ui.set_prop(leaf, prop::INSET_B, 500.0);
+    ui.tick();
+    assert!(ui.draw().words.is_empty(), "leaf moved offscreen above viewport");
+    assert_eq!(ui.hit_test(215.0, 80.0), 0);
+    ui.set_prop(leaf, prop::INSET_B, 10.0);
+    ui.tick();
+    assert_eq!(ui.hit_test(215.0, 80.0), leaf);
+}
