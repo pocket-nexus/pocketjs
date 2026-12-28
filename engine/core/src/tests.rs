@@ -6429,3 +6429,71 @@ fn shared_packbits_images_validate_then_decode_and_evict_without_losing_edits() 
         assert_eq!(ui.upload_img_entry_from(Rc::new(data), 0..len), -1);
     }
 }
+
+#[test]
+fn destroying_absolute_text_leaf_in_contain_region_retires_measurement() {
+    let mut ui = Ui::new();
+    ui.set_viewport(160.0, 120.0);
+    let region = ui.create_node(0);
+    ui.set_prop(region, spec::prop::WIDTH, 80.0);
+    ui.set_prop(region, spec::prop::HEIGHT, 40.0);
+    ui.set_prop(region, spec::prop::CONTAIN, spec::Contain::Strict as u8 as f64);
+    ui.insert_before(spec::ROOT_ID, region, 0);
+    let leaf = ui.create_node(1);
+    ui.set_text(leaf, "hello");
+    ui.set_prop(leaf, spec::prop::POS_TYPE, spec::PosType::Absolute as u8 as f64);
+    ui.set_prop(leaf, spec::prop::INSET_L, 4.0);
+    ui.set_prop(leaf, spec::prop::INSET_T, 6.0);
+    ui.insert_before(region, leaf, 0);
+    ui.tick();
+    assert_eq!(ui.layout.absolute_leaf_count(), 1);
+
+    // Region-only update path must sweep destroyed absolute leaves.
+    ui.destroy_node(leaf);
+    ui.tick();
+    assert_eq!(ui.layout.absolute_leaf_count(), 0);
+}
+
+#[test]
+fn absolute_leaf_transitions_with_contain_placed_stay_consistent() {
+    let mut ui = Ui::new();
+    ui.set_viewport(160.0, 120.0);
+    let box_view = ui.create_node(0);
+    ui.set_prop(box_view, spec::prop::WIDTH, 100.0);
+    ui.set_prop(box_view, spec::prop::HEIGHT, 80.0);
+    ui.insert_before(spec::ROOT_ID, box_view, 0);
+
+    let leaf = ui.create_node(0);
+    ui.set_prop(leaf, spec::prop::POS_TYPE, spec::PosType::Absolute as u8 as f64);
+    ui.set_prop(leaf, spec::prop::INSET_R, 10.0);
+    ui.set_prop(leaf, spec::prop::INSET_B, 12.0);
+    ui.set_prop(leaf, spec::prop::WIDTH, 20.0);
+    ui.set_prop(leaf, spec::prop::HEIGHT, 16.0);
+    ui.insert_before(box_view, leaf, 0);
+    ui.tick();
+    assert_eq!(ui.layout.absolute_leaf_count(), 1);
+    assert_eq!(ui.layout_of(leaf), Some((70.0, 52.0, 20.0, 16.0)));
+
+    // Switching parent to Contain::Placed promotes leaf to LAYOUT_FORMULA and retires AbsoluteLeaf.
+    ui.set_prop(box_view, spec::prop::CONTAIN, spec::Contain::Placed as u8 as f64);
+    ui.tick();
+    assert_eq!(ui.layout.absolute_leaf_count(), 0);
+    assert_eq!(ui.layout_of(leaf), Some((70.0, 52.0, 20.0, 16.0)));
+
+    // Resizing Placed parent still moves its placed child via place_children.
+    ui.set_prop(box_view, spec::prop::WIDTH, 120.0);
+    ui.tick();
+    assert_eq!(ui.layout_of(leaf), Some((90.0, 52.0, 20.0, 16.0)));
+
+    // Switching parent back to Contain::None restores AbsoluteLeaf fast path.
+    ui.set_prop(box_view, spec::prop::CONTAIN, spec::Contain::None as u8 as f64);
+    ui.tick();
+    assert_eq!(ui.layout.absolute_leaf_count(), 1);
+    assert_eq!(ui.layout_of(leaf), Some((90.0, 52.0, 20.0, 16.0)));
+
+    // An empty Contain::Placed node itself must never enter AbsoluteLeaves.
+    ui.set_prop(leaf, spec::prop::CONTAIN, spec::Contain::Placed as u8 as f64);
+    ui.tick();
+    assert_eq!(ui.layout.absolute_leaf_count(), 0);
+    assert_eq!(ui.layout_of(leaf), Some((90.0, 52.0, 20.0, 16.0)));
+}
