@@ -229,6 +229,10 @@ impl Node {
 pub struct Tree {
     pub slots: Vec<Node>,
     free: Vec<u32>,
+    pub(crate) structure_revision: u64,
+    pub(crate) paint_epoch: u32,
+    paint_clock: u32,
+    paint_versions: Vec<u32>,
     /// The measure `Node::ink` has to be from. Fonts, styles and poses change
     /// what every node paints: they start another.
     pub(crate) ink_epoch: u32,
@@ -247,6 +251,10 @@ impl Tree {
         let mut t = Tree {
             slots: Vec::new(),
             free: Vec::new(),
+            structure_revision: 1,
+            paint_epoch: 1,
+            paint_clock: 1,
+            paint_versions: alloc::vec![0, 1],
             ink_epoch: 1,
             walk_all: false,
             #[cfg(feature = "counters")]
@@ -288,6 +296,24 @@ impl Tree {
         self.ink_epoch = self.ink_epoch.wrapping_add(1).max(1);
     }
 
+    pub(crate) fn paint_revision(&self, slot: u32) -> u32 {
+        self.paint_versions[slot as usize]
+    }
+
+    pub(crate) fn mark_paint(&mut self, slot: u32) {
+        self.paint_clock = self.paint_clock.wrapping_add(1);
+        if self.paint_clock == 0 {
+            self.paint_clock = 1;
+            self.paint_versions.fill(0);
+            self.paint_epoch = self.paint_epoch.wrapping_add(1);
+        }
+        let mut current = Some(slot);
+        while let Some(index) = current {
+            self.paint_versions[index as usize] = self.paint_clock;
+            current = self.resolve(self.slots[index as usize].parent);
+        }
+    }
+
     /// Resolve an id to its arena slot; `None` for 0, stale or dead ids.
     pub fn resolve(&self, id: i32) -> Option<u32> {
         if id <= 0 {
@@ -310,6 +336,7 @@ impl Tree {
     #[inline]
     pub fn get_mut(&mut self, id: i32) -> Option<&mut Node> {
         let s = self.resolve(id)?;
+        self.mark_paint(s);
         Some(&mut self.slots[s as usize])
     }
 
@@ -322,6 +349,7 @@ impl Tree {
                     return 0;
                 }
                 self.slots.push(Node::empty(0));
+                self.paint_versions.push(0);
                 (self.slots.len() - 1) as u32
             }
         };
@@ -330,11 +358,15 @@ impl Tree {
         *node = Node::empty(generation);
         node.node_type = node_type;
         node.alive = true;
+        self.structure_revision = self.structure_revision.wrapping_add(1);
+        self.mark_paint(slot);
         make_id(generation, slot)
     }
 
     /// Free one slot (bump generation so outstanding ids go stale).
     pub fn free_slot(&mut self, slot: u32) {
+        self.mark_paint(slot);
+        self.structure_revision = self.structure_revision.wrapping_add(1);
         let node = &mut self.slots[slot as usize];
         let next_gen = (node.generation + 1) & GEN_MASK;
         *node = Node::empty(next_gen);
@@ -349,8 +381,10 @@ impl Tree {
             if let Some(pslot) = self.resolve(parent_id) {
                 self.slots[pslot as usize].children.retain(|&c| c != child_id);
                 self.mark_ink(pslot);
+                self.mark_paint(pslot);
             }
             self.slots[cslot as usize].parent = 0;
+            self.structure_revision = self.structure_revision.wrapping_add(1);
         }
     }
 
@@ -416,6 +450,8 @@ impl Tree {
         }
         if let Some(cslot) = self.resolve(child_id) {
             self.slots[cslot as usize].parent = parent_id;
+            self.mark_paint(cslot);
+            self.structure_revision = self.structure_revision.wrapping_add(1);
         }
         self.mark_ink(pslot);
         true

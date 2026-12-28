@@ -494,6 +494,7 @@ pub fn place(tree: &mut Tree, styles: &StyleTable, slot: u32) {
     let followed = node.followed;
     if moved {
         tree.mark_ink(slot);
+        tree.mark_paint(slot);
     }
     if resized && followed {
         place_children(tree, styles, slot);
@@ -935,7 +936,10 @@ fn sync_node(
         declares_transform,
     });
     if is_text {
-        tree.slots[slot as usize].text_native = native;
+        if tree.slots[slot as usize].text_native != native {
+            tree.slots[slot as usize].text_native = native;
+            tree.mark_paint(slot);
+        }
     } else if tree.slots[slot as usize].region_root {
         // A leaf in this projection: the region's own root holds the children
         // (`sync_region`).
@@ -1028,14 +1032,19 @@ fn assign_rect(
     }
     node.taffy = handle;
     let moved = node.layout != rect;
+    let native_before = node.text_native;
     node.layout = rect;
     if node.node_type == spec::NodeType::Text as u8 {
         node.text_native = handle
             .and_then(|handle| eng.taffy.get_node_context(handle))
             .is_some_and(|context| context.native);
     }
+    let native_changed = native_before != node.text_native;
     if moved {
         tree.mark_ink(slot);
+    }
+    if moved || native_changed {
+        tree.mark_paint(slot);
     }
     (child_cum, size)
 }

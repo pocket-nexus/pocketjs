@@ -485,6 +485,7 @@ pub struct PaintCache {
     /// Soft-wrapped runs (PROP textWrap) by node slot: the source run, its
     /// typographic key and the run with breaks inserted (`None`: it fits).
     wraps: BTreeMap<u32, CachedWrap>,
+    subtrees: crate::draw_cache::DrawCache,
 }
 
 struct CachedWrap {
@@ -523,7 +524,22 @@ impl PaintCache {
             borders: Vec::new(),
             layouts: BTreeMap::new(),
             wraps: BTreeMap::new(),
+            subtrees: crate::draw_cache::DrawCache::new(),
         }
+    }
+
+    pub(crate) fn invalidate_draw_cache(&mut self) {
+        self.subtrees.invalidate();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_draw_cache_bypass(&mut self, bypass: bool) {
+        self.subtrees.bypass = bypass;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draw_cache_info(&self) -> (bool, usize, u32, usize) {
+        self.subtrees.info()
     }
 
     /// Resident bytes and evictable `(age, slot_index, is_mask)` candidates for
@@ -575,6 +591,7 @@ impl PaintCache {
     #[cfg(test)]
     pub(crate) fn clear_text_layouts(&mut self) {
         self.layouts.clear();
+        self.subtrees.invalidate();
     }
 
     #[cfg(test)]
@@ -1294,6 +1311,10 @@ struct Walker<'a> {
     /// the whole group is.
     whole: Vec<(u32, Shown)>,
     in_group: bool,
+    /// Set when a node in the current cached subtree took a frame-dependent
+    /// or fallback path (for example a large corner disc counting draws before
+    /// baking), so the subtree waits to cache until its DrawList stabilizes.
+    unstable_paint: bool,
     /// Core texture slots + free list (baked corner discs allocate lazily
     /// during the walk, through the same slot storage as uploads).
     textures: &'a mut Vec<crate::TexSlot>,
@@ -1393,6 +1414,20 @@ pub fn build_root(
     } else {
         u32::MAX
     };
+    let cache_allowed = inspect_id == 0
+        && dl.capture_texts == 0
+        && !fonts.native_active()
+        && (0..spec::MAX_FONT_SLOTS).all(|slot| {
+            fonts
+                .atlas(slot as u8)
+                .is_none_or(|atlas| atlas.stream.is_none())
+        });
+    paint_cache.subtrees.prepare(
+        tree,
+        cache_allowed,
+        dl.stable_motion_paint,
+        fonts.system_epoch(),
+    );
     let mut w = Walker {
         tree,
         styles,
@@ -1424,6 +1459,7 @@ pub fn build_root(
         waiting: false,
         whole: Vec::new(),
         in_group: false,
+        unstable_paint: false,
     };
     let Some(root_slot) = tree.resolve(root_id) else {
         return Built {
@@ -1512,6 +1548,11 @@ pub fn build_root(
 }
 
 impl<'a> Walker<'a> {
+    #[inline]
+    fn record_texture(&mut self, handle: u32) {
+        self.paint_cache.subtrees.record_texture(handle);
+    }
+
     fn paint(
         &mut self,
         slot: u32,
@@ -1521,6 +1562,76 @@ impl<'a> Walker<'a> {
         in_transform: bool,
         dl: &mut DrawList,
     ) {
+        let node = &self.tree.slots[slot as usize];
+        if !self.in_group
+            && !self.waiting
+            && self.paint_cache.subtrees.can_cache(slot)
+            && ((node.node_type == spec::NodeType::Text as u8
+                && (!node.text.is_empty() || !node.children.is_empty()))
+                || (node.node_type == spec::NodeType::View as u8 && !node.children.is_empty()))
+        {
+            let context = [
+                parent_world.a.to_bits(),
+                parent_world.b.to_bits(),
+                parent_world.c.to_bits(),
+                parent_world.d.to_bits(),
+                parent_world.tx.to_bits(),
+                parent_world.ty.to_bits(),
+                opacity.to_bits(),
+                clip.x0.to_bits(),
+                clip.y0.to_bits(),
+                clip.x1.to_bits(),
+                clip.y1.to_bits(),
+                self.screen.0.to_bits(),
+                self.screen.1.to_bits(),
+            ];
+            let version = self.tree.paint_revision(slot);
+            let textures = &self.textures;
+            let frame = self.frame;
+            if self.paint_cache.subtrees.replay(
+                slot,
+                version,
+                context,
+                &mut dl.words,
+                |handle| {
+                    crate::tex_resolve(textures, handle).is_some()
+                        && crate::touch_texture(textures, handle as u32, frame)
+                },
+            ) {
+                return;
+            }
+            let prev_unstable = self.unstable_paint;
+            let prev_unsettled = self.unsettled;
+            let prev_provider_stale = self.provider_stale;
+            self.unstable_paint = false;
+            self.unsettled = false;
+            self.provider_stale = false;
+            let start = dl.words.len();
+            let mark = self.paint_cache.subtrees.begin_subtree();
+            let misses = self.fonts.misses.get();
+            let pending = self.fonts.pending();
+            self.paint_node(slot, parent_world, opacity, clip, in_transform, dl);
+            let child_unstable = self.unstable_paint;
+            let child_unsettled = self.unsettled;
+            let child_provider_stale = self.provider_stale;
+            self.unstable_paint = prev_unstable || child_unstable;
+            self.unsettled = prev_unsettled || child_unsettled;
+            self.provider_stale = prev_provider_stale || child_provider_stale;
+            let may_store = !child_provider_stale
+                && !child_unsettled
+                && !child_unstable
+                && self.fonts.misses.get() == misses
+                && self.fonts.pending() == pending;
+            self.paint_cache.subtrees.finish_subtree(
+                slot,
+                version,
+                context,
+                &dl.words[start..],
+                mark,
+                may_store,
+            );
+            return;
+        }
         // A text capture reads one subtree: the walk is inside it from its
         // root down.
         if slot == self.capture_slot && !self.capturing {
@@ -2850,7 +2961,7 @@ impl<'a> Walker<'a> {
     /// clipped, with UVs re-interpolated over the visible part.
     #[allow(clippy::too_many_arguments)]
     fn emit_corner_quad(
-        &self,
+        &mut self,
         dl: &mut DrawList,
         tex: u32,
         x: f32,
@@ -2889,6 +3000,7 @@ impl<'a> Walker<'a> {
             cv1.to_bits(),
             color,
         ]);
+        self.record_texture(tex);
     }
 
     fn rounded_interval_at_row(
@@ -3626,6 +3738,13 @@ impl<'a> Walker<'a> {
                     self.emit_screen_rect(dl, qx0 + rf, qy1 - rf, qx1 - rf, qy1, mid, clip);
                     return;
                 }
+                self.unstable_paint = true;
+            } else if r_px > DISC_MAX_R
+                && r_px
+                    .checked_mul(2 * self.raster_density)
+                    .is_some_and(|diameter| diameter <= DISC_LARGE_DIAMETER)
+            {
+                self.unstable_paint = true;
             }
         }
         // At high raster density, logical-pixel coverage spans magnify the
@@ -3925,7 +4044,7 @@ impl<'a> Walker<'a> {
     /// (rotated, skewed, mirrored) emits clipped TEX_TRIs.
     #[allow(clippy::too_many_arguments)]
     fn emit_tex_quad(
-        &self,
+        &mut self,
         dl: &mut DrawList,
         world: &Affine,
         w: f32,
@@ -3945,6 +4064,7 @@ impl<'a> Walker<'a> {
             // Rotated image: transform corners with their UVs, clip, fan into
             // TEX_TRIs (affine screen-space sampling).
             let modulate = scale_alpha(0xffff_ffff, op);
+            let before = dl.words.len();
             emit_affine_tex(
                 dl,
                 world,
@@ -3955,6 +4075,9 @@ impl<'a> Walker<'a> {
                 [fu0, fv0, fu1, fv1],
                 self.screen,
             );
+            if dl.words.len() > before {
+                self.record_texture(tex);
+            }
             return;
         }
         let (sx0, sy0) = world.apply(0.0, 0.0);
@@ -3988,6 +4111,7 @@ impl<'a> Walker<'a> {
         dl.words.push(u1.to_bits());
         dl.words.push(v1.to_bits());
         dl.words.push(scale_alpha(0xffff_ffff, op));
+        self.record_texture(tex);
     }
 
     /// Emit the inline text run of a text element as one GLYPH_RUN.
@@ -4319,6 +4443,7 @@ impl<'a> Walker<'a> {
                 if !crate::touch_texture(&self.textures[..], page.handle, self.frame) {
                     continue;
                 }
+                let before = dl.words.len();
                 emit_affine_tex(
                     dl,
                     world,
@@ -4329,6 +4454,9 @@ impl<'a> Walker<'a> {
                     page.uv(g.gid),
                     self.screen,
                 );
+                if dl.words.len() > before {
+                    self.record_texture(page.handle);
+                }
             }
             return;
         }
