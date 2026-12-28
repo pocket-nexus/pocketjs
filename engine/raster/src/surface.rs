@@ -380,6 +380,10 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<'_, T> {
         self.total_len
     }
     #[inline(always)]
+    fn rgba8888_span(&mut self, start: usize, len: usize) -> Option<(&mut [[u8; 4]], bool)> {
+        self.inner.rgba8888_span(start - self.base, len)
+    }
+    #[inline(always)]
     fn rgb565_span(&mut self, start: usize, len: usize) -> Option<&mut [u16]> {
         self.inner.rgb565_span(start - self.base, len)
     }
@@ -1448,6 +1452,17 @@ macro_rules! gray_span {
 impl RenderTarget for SurfaceTarget<'_> {
     fn pixel_len(&self) -> usize {
         self.geometry.width as usize * self.geometry.height as usize
+    }
+
+    fn rgba8888_span(&mut self, start: usize, len: usize) -> Option<(&mut [[u8; 4]], bool)> {
+        let argb = match self.format {
+            PixelFormat::Rgba8888 => false,
+            PixelFormat::Argb8888 => true,
+            _ => return None,
+        };
+        let offset = self.local_offset(start, len);
+        let span = &mut self.pixels[offset..offset + 4 * len];
+        Some((span.as_chunks_mut::<4>().0, argb))
     }
 
     fn rgb565_span(&mut self, start: usize, len: usize) -> Option<&mut [u16]> {
