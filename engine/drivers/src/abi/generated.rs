@@ -125,6 +125,7 @@ pub const POCKET_DISPLAY_QUEUED_FLUSH: u32 = 128;
 pub const POCKET_DISPLAY_RETAINED_MOVE: u32 = 256;
 pub const POCKET_DISPLAY_FILTERED_SCALING: u32 = 512;
 pub const POCKET_DISPLAY_SHOWN_COPY: u32 = 1024;
+pub const POCKET_DISPLAY_GRAY_BLIT: u32 = 2048;
 pub const POCKET_STATUS_OK: i32 = 0;
 pub const POCKET_STATUS_UNSUPPORTED: i32 = -1;
 pub const POCKET_STATUS_INVALID: i32 = -2;
@@ -199,6 +200,9 @@ pub type PocketDisplayMoveFn = unsafe extern "C" fn(context: *mut c_void, destin
 
 /// Optional. Called once per frame after frame_identity and the frame's move, before its first acquire: up to capacity physical rectangles the display needs repainted besides the frame's own damage, such as a host overlay whose face changed or whose pixels a move carried along. The runtime repaints them this frame.
 pub type PocketDisplayHostDamageFn = unsafe extern "C" fn(context: *mut c_void, out: *mut PocketRect, capacity: usize, count: *mut usize) -> i32;
+
+/// GRAY_BLIT displays only, whose targets are CPU_VISIBLE and GRAY8 or GRAY8_CLASS. Called between acquire and flush where the software rasterizer is about to draw a luminance texture one texel per pixel, untinted and at full opacity. The display writes the bytes the rasterizer writes and returns when they are written: a texel of alpha 255 sets the luminance of its pixel and, in GRAY8_CLASS, the class POCKET_PIXEL_CLASS_TONE; a texel of alpha 0 leaves its pixel. A GRAY8 texel has alpha 255; an INDEXED8 texel has the luminance and alpha of its palette entry. UNSUPPORTED declines the rows before one of their pixels is written, and the rasterizer draws them: a display declines rows too few to gain from it and a palette with an alpha between 0 and 255 that it cannot blend as the rasterizer does.
+pub type PocketDisplayBlitFn = unsafe extern "C" fn(context: *mut c_void, blit: *const PocketGrayBlit) -> i32;
 
 pub type PocketRendererDescriptorFn = unsafe extern "C" fn(context: *mut c_void, out: *mut PocketRendererDescriptor) -> i32;
 
@@ -384,6 +388,26 @@ abi_record! {
         pub palette_byte_length: usize,
         pub revision: u64,
         pub linear: u32,
+    }
+}
+
+abi_record! {
+    /// Rows of a luminance texture for a display that draws them itself. pixels is the first of height rows of width pixels in the acquired surface, stride_bytes apart, in pixel_format (GRAY8 or GRAY8_CLASS). texels is the whole texture, texel_byte_length bytes, one byte a texel in rows of texel_width. The first pixel shows the texel in column x of row y, and a pixel that lies dx columns and dy rows from it the texel in column x + dx of row y + dy. format is POCKET_TEX_FORMAT_GRAY8, or POCKET_TEX_FORMAT_INDEXED8 with a palette of 256 RGBA entries whose color channels are equal. Texels and a palette that keep their address and revision keep their bytes; revision changes when a texture of the application changes.
+    pub struct PocketGrayBlit {
+        pub struct_size: usize,
+        pub pixels: *mut u8,
+        pub stride_bytes: usize,
+        pub pixel_format: u32,
+        pub width: u32,
+        pub height: u32,
+        pub texels: *const u8,
+        pub texel_byte_length: usize,
+        pub texel_width: u32,
+        pub x: u32,
+        pub y: u32,
+        pub format: u32,
+        pub palette: *const u8,
+        pub revision: u64,
     }
 }
 
@@ -622,6 +646,7 @@ abi_record! {
         pub frame_identity: Option<PocketDisplayFrameIdentityFn>,
         pub move_pixels: Option<PocketDisplayMoveFn>,
         pub host_damage: Option<PocketDisplayHostDamageFn>,
+        pub blit: Option<PocketDisplayBlitFn>,
     }
 }
 

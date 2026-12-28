@@ -16,6 +16,21 @@ pub(crate) enum Row<'a> {
     Indexed(&'a [u8], &'a Palette),
 }
 
+/// The rows of a quad that draws one texel per pixel, untinted and at full
+/// opacity, for [`RenderTarget::blit_gray`].
+pub(crate) struct Rows<'a> {
+    /// The whole texture, in rows of `texel_width`.
+    pub texels: &'a [u8],
+    pub texel_width: u32,
+    /// The texel of the first pixel.
+    pub x: u32,
+    pub y: u32,
+    pub width: usize,
+    pub height: usize,
+    pub palette: Option<&'a Palette>,
+    pub revision: u64,
+}
+
 impl Row<'_> {
     pub(crate) fn len(&self) -> usize {
         match self {
@@ -131,10 +146,46 @@ impl<'a> Image<'a> {
         self.modulate(ya)
     }
 
-    pub(super) fn quad<T: RenderTarget>(&self, target: &mut T, stride: i32, quad: &TexQuad) {
+    /// `revision` is that of the resources the texture comes from.
+    pub(super) fn quad<T: RenderTarget>(
+        &self,
+        target: &mut T,
+        stride: i32,
+        quad: &TexQuad,
+        revision: u64,
+    ) {
         let c = quad.clip;
         let width = (c.x1 - c.x0) as usize;
         let unit = unit_texel(target, quad, self.linear);
+        if let (Some((tx, ty)), [255, 255, 255], 255) = (unit, self.tint, self.alpha) {
+            let source = match self.source {
+                Source::Gray(texels) => Some((texels, None)),
+                Source::Indexed(texels, palette) => Some((texels, Some(palette))),
+                Source::GrayAlpha(_) | Source::Alpha(_) => None,
+            };
+            let height = (c.y1 - c.y0) as usize;
+            // The rows that follow index the same texels.
+            let fits = tx >= 0
+                && ty >= 0
+                && tx as usize + width <= self.width as usize
+                && ty as usize + height <= self.height as usize;
+            if let (Some((texels, palette)), true) = (source, fits) {
+                let rows = Rows {
+                    texels,
+                    texel_width: self.width,
+                    x: tx as u32,
+                    y: ty as u32,
+                    width,
+                    height,
+                    palette,
+                    revision,
+                };
+                let start = (c.y0 * stride + c.x0) as usize;
+                if target.blit_gray(start, stride as usize, rows) {
+                    return;
+                }
+            }
+        }
         let mut samples = [[0; 2]; SPAN];
         for y in c.y0..c.y1 {
             let start = (y * stride + c.x0) as usize;

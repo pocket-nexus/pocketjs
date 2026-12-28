@@ -1,9 +1,45 @@
 use super::*;
 use crate::{
     BufferIdentity, DeviceTarget, DisplayDescriptor, DisplayError, DisplayOutput, DisplayRole,
-    Rect, Surface, Target, TargetOwnership, VsyncSource, HOST_DAMAGE_RECTS,
+    GrayBlit, GrayBlitter, PixelFormat, Rect, Surface, Target, TargetOwnership, VsyncSource,
+    HOST_DAMAGE_RECTS,
 };
 use core::ffi::c_void;
+
+/// The display's `blit` callback.
+struct CBlitter {
+    callback: PocketDisplayBlitFn,
+    context: *mut c_void,
+}
+
+impl GrayBlitter for CBlitter {
+    fn blit(&mut self, blit: GrayBlit<'_>) -> bool {
+        let raw = PocketGrayBlit {
+            struct_size: core::mem::size_of::<PocketGrayBlit>(),
+            pixels: blit.pixels.as_mut_ptr(),
+            stride_bytes: blit.stride_bytes,
+            pixel_format: blit.format as u32,
+            width: blit.width,
+            height: blit.height,
+            texels: blit.texels.as_ptr(),
+            texel_byte_length: blit.texels.len(),
+            texel_width: blit.texel_width,
+            x: blit.x,
+            y: blit.y,
+            format: if blit.palette.is_some() {
+                pocket_spec::tex_format::INDEXED8
+            } else {
+                pocket_spec::tex_format::GRAY8
+            },
+            palette: blit
+                .palette
+                .map_or(core::ptr::null(), |palette| palette.as_ptr().cast()),
+            revision: blit.revision,
+        };
+        // The callback writes through `raw.pixels`, which borrows the rows.
+        unsafe { (self.callback)(self.context, &raw) == POCKET_STATUS_OK }
+    }
+}
 
 struct PendingTransfer {
     id: u64,
@@ -19,6 +55,7 @@ pub struct CDisplay {
     pending: alloc::vec::Vec<PendingTransfer>,
     acquired_range: Option<(usize, usize)>,
     next: u64,
+    blitter: Option<CBlitter>,
 }
 impl CDisplay {
     /// # Safety
@@ -91,6 +128,14 @@ impl CDisplay {
         {
             return Err(AdapterError::Invalid);
         }
+        descriptor.gray_blit = raw.flags & POCKET_DISPLAY_GRAY_BLIT != 0;
+        if descriptor.gray_blit
+            && (table.blit.is_none()
+                || own != TargetOwnership::CpuVisible
+                || !matches!(format, PixelFormat::Gray8 | PixelFormat::Gray8Class))
+        {
+            return Err(AdapterError::Invalid);
+        }
         if descriptor.pipelined_acquire
             && (descriptor.effective_buffer_count() < 2
                 || !descriptor.device_frame_storage
@@ -117,6 +162,10 @@ impl CDisplay {
         descriptor.window_alignment =
             [positive!(window_x_alignment), positive!(window_y_alignment)];
         descriptor.vsync = vsync(raw.vsync_source)?;
+        let blitter = table
+            .blit
+            .filter(|_| descriptor.gray_blit)
+            .map(|callback| CBlitter { callback, context });
         Ok(Self {
             table,
             context,
@@ -125,6 +174,7 @@ impl CDisplay {
             pending: alloc::vec::Vec::new(),
             acquired_range: None,
             next: 1,
+            blitter,
         })
     }
 }
@@ -220,12 +270,16 @@ impl DisplayOutput for CDisplay {
                 self.acquired_range = Some((start, end));
                 let bytes = unsafe { writable(surface.pixels, surface.byte_length) }
                     .map_err(display_error)?;
-                Target::CpuVisible(Surface::new(
+                let surface = Surface::new(
                     bytes,
                     acquired,
                     surface.stride_bytes,
                     self.descriptor.format,
-                )?)
+                )?;
+                Target::CpuVisible(match &mut self.blitter {
+                    Some(blitter) => surface.with_blitter(blitter),
+                    None => surface,
+                })
             }
             POCKET_TARGET_DEVICE_OWNED => Target::DeviceOwned(DeviceTarget::new(
                 output.device_handle,

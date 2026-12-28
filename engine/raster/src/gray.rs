@@ -7,7 +7,7 @@
 use super::{
     aligned_words_mut, channels, div255, expand_psm5650, expand_rgb565, Clip, RenderTarget,
 };
-use pocket_drivers::PixelClass;
+use pocket_drivers::{GrayBlit, GrayBlitter, PixelClass, PixelFormat};
 
 /// BT.709 luminance of gamma-encoded channels. The weights add up to 256, so
 /// a color of equal channels keeps its value.
@@ -27,6 +27,8 @@ const MIN_INK_CONTRAST: u32 = 32;
 /// `Gray8` pixels, or `Gray8Class` pixels with `CLASS`.
 pub(crate) struct GrayTarget<'a, const CLASS: bool> {
     pub bytes: &'a mut [u8],
+    /// The owner of `bytes`, when it draws luminance textures itself.
+    pub blitter: Option<&'a mut dyn GrayBlitter>,
 }
 
 /// Blend luminance `y` over a pixel.
@@ -145,6 +147,36 @@ impl<const CLASS: bool> RenderTarget for GrayTarget<'_, CLASS> {
                 }
             }
         }
+    }
+
+    fn blit_gray(
+        &mut self,
+        start: usize,
+        stride: usize,
+        rows: super::gray_texture::Rows<'_>,
+    ) -> bool {
+        let Some(blitter) = self.blitter.as_deref_mut() else {
+            return false;
+        };
+        let first = start * Self::BYTES;
+        let end = first + ((rows.height - 1) * stride + rows.width) * Self::BYTES;
+        blitter.blit(GrayBlit {
+            pixels: &mut self.bytes[first..end],
+            stride_bytes: stride * Self::BYTES,
+            format: if CLASS {
+                PixelFormat::Gray8Class
+            } else {
+                PixelFormat::Gray8
+            },
+            width: rows.width as u32,
+            height: rows.height as u32,
+            texels: rows.texels,
+            texel_width: rows.texel_width,
+            x: rows.x,
+            y: rows.y,
+            palette: rows.palette,
+            revision: rows.revision,
+        })
     }
 
     #[inline]
@@ -277,7 +309,10 @@ mod tests {
     const LIGHT: u8 = PixelClass::LightInk as u8;
 
     fn target(bytes: &mut [u8]) -> GrayTarget<'_, true> {
-        GrayTarget { bytes }
+        GrayTarget {
+            bytes,
+            blitter: None,
+        }
     }
 
     #[test]

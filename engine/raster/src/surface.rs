@@ -3,8 +3,9 @@
 use alloc::vec::Vec;
 use core::cell::Cell;
 use pocket_drivers::{
-    DamageRect, FontView, FrameInput, PixelFormat, Rect, RenderError, RenderResources, Renderer,
-    RendererDescriptor, Surface, Synchronization, Target, TargetOwnership, TexView,
+    DamageRect, FontView, FrameInput, GrayBlitter, PixelFormat, Rect, RenderError,
+    RenderResources, Renderer, RendererDescriptor, Surface, Synchronization, Target,
+    TargetOwnership, TexView,
 };
 use pocket_render::{word_len, Operation};
 use pocket_spec::{draw_op, tex_format};
@@ -381,6 +382,14 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<'_, T> {
     fn draw_gray(&mut self, start: usize, row: super::gray_texture::Row<'_>) {
         self.inner.draw_gray(start - self.base, row);
     }
+    fn blit_gray(
+        &mut self,
+        start: usize,
+        stride: usize,
+        rows: super::gray_texture::Rows<'_>,
+    ) -> bool {
+        self.inner.blit_gray(start - self.base, stride, rows)
+    }
     #[inline(always)]
     fn pixel_len(&self) -> usize {
         self.total_len
@@ -529,6 +538,16 @@ impl<T: RenderTarget> RenderTarget for OffsetTarget<'_, T> {
     }
 }
 
+/// A shorter borrow of a blitter that is held for longer.
+fn reborrow<'s>(
+    blitter: &'s mut Option<&mut dyn GrayBlitter>,
+) -> Option<&'s mut dyn GrayBlitter> {
+    match blitter {
+        Some(blitter) => Some(&mut **blitter),
+        None => None,
+    }
+}
+
 fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
     resources: &'a R,
     words: &[u32],
@@ -600,6 +619,7 @@ fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
                 let mut fast = OffsetTarget {
                     inner: GrayTarget::<false> {
                         bytes: &mut target.pixels[..row_pixels],
+                        blitter: reborrow(&mut target.blitter),
                     },
                     base: first,
                     total_len,
@@ -614,6 +634,7 @@ fn render_indexed_roots<'a, R: RenderResources + ?Sized>(
                 let mut fast = OffsetTarget {
                     inner: GrayTarget::<true> {
                         bytes: &mut target.pixels[..row_pixels * 2],
+                        blitter: reborrow(&mut target.blitter),
                     },
                     base: first,
                     total_len,
@@ -1332,6 +1353,9 @@ struct SurfaceTarget<'a> {
     bytes_per_pixel: usize,
     geometry: Geometry,
     rows: Option<(usize, usize)>,
+    /// The owner of the pixels, when it draws luminance textures itself. A
+    /// strip of whole rows asks it.
+    blitter: Option<&'a mut dyn GrayBlitter>,
 }
 
 impl<'a> SurfaceTarget<'a> {
@@ -1343,13 +1367,15 @@ impl<'a> SurfaceTarget<'a> {
         let region = geometry.region;
         let rows = (region.x0 == 0 && region.x1 == geometry.width && stride == width * bytes_per_pixel)
             .then(|| (region.y0 as usize * width, region.y1 as usize * width));
+        let (pixels, blitter) = surface.parts_mut();
         Self {
-            pixels: surface.pixels_mut(),
+            pixels,
             format,
             stride,
             bytes_per_pixel,
             geometry,
             rows,
+            blitter,
         }
     }
 
@@ -1436,6 +1462,7 @@ macro_rules! gray_span {
                 let at = $self.local_offset($start, $len);
                 let mut $target = GrayTarget::<false> {
                     bytes: &mut $self.pixels[at..at + $len],
+                    blitter: None,
                 };
                 return $draw;
             }
@@ -1443,6 +1470,7 @@ macro_rules! gray_span {
                 let at = $self.local_offset($start, $len);
                 let mut $target = GrayTarget::<true> {
                     bytes: &mut $self.pixels[at..at + 2 * $len],
+                    blitter: None,
                 };
                 return $draw;
             }
