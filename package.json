@@ -111,6 +111,7 @@
     "./hosts/ios-dev": "./hosts/ios-dev/pocket.host.json",
     "./hosts/ipodtouch-dev": "./hosts/ipodtouch-dev/pocket.host.json",
     "./hosts/ipodtouch4-dev": "./hosts/ipodtouch4-dev/pocket.host.json",
+    "./hosts/ipad2-ios9-dev": "./hosts/ipad2-ios9-dev/pocket.host.json",
     "./hosts/macos-embedded": "./hosts/macos-embedded/pocket.host.json",
     "./hosts/gba": "./hosts/gba/pocket.host.json",
     "./hosts/ipodnano": "./hosts/ipodnano/pocket.host.json",
