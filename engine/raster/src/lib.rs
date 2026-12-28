@@ -49,7 +49,7 @@ pub use surface::{
 };
 
 use rgb565::{ExactPair, FillBlender};
-use scene::{run_region, SceneIndex, StripDraw};
+use scene::{band_range_mask, run_region, SceneIndex, StripDraw};
 
 pub const MAX_RENDER_SCALE: u32 = 4;
 
@@ -2398,11 +2398,13 @@ pub(crate) fn render_rect_batch<T: RenderTarget>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline]
 fn draw_lenient_strip_op<T: RenderTarget>(
     ui: &(impl RenderResources + ?Sized),
     words: &[u32],
     scene: &SceneIndex,
+    palettes: &FramePaletteCache,
     draw: StripDraw,
     target: &mut T,
     stride: i32,
@@ -2429,12 +2431,22 @@ fn draw_lenient_strip_op<T: RenderTarget>(
         }
         return;
     }
+    let hint = PaletteHint::Cache(palettes);
     if draw.has_hole() {
         let (left, right) = draw.left_right_clips();
-        render_record(ui, words, at, target, stride, scale_i, left, None);
-        render_record(ui, words, at, target, stride, scale_i, right, None);
+        render_record(ui, words, at, target, stride, scale_i, left, hint);
+        render_record(ui, words, at, target, stride, scale_i, right, hint);
     } else {
-        render_record(ui, words, at, target, stride, scale_i, draw.full_clip(), None);
+        render_record(
+            ui,
+            words,
+            at,
+            target,
+            stride,
+            scale_i,
+            draw.full_clip(),
+            hint,
+        );
     }
 }
 
@@ -2450,7 +2462,8 @@ fn render_scaled_impl<T: RenderTarget>(
     if SceneIndex::can_index(width, height, words.len()) {
         let viewport = DamageRect::new(0, 0, width / scale_i, height / scale_i);
         let mut scene = SceneIndex::new();
-        scene.prepare_lenient(ui, words, viewport, scale);
+        scene.prepare_lenient_bands(ui, words, viewport, scale, u64::MAX);
+        let palettes = FramePaletteCache::new();
         let _ = run_region::<T, ()>(
             &scene,
             target,
@@ -2458,7 +2471,7 @@ fn render_scaled_impl<T: RenderTarget>(
             clear,
             screen,
             |target, draw| {
-                draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale_i);
+                draw_lenient_strip_op(ui, words, &scene, &palettes, draw, target, width, scale_i);
                 Ok(())
             },
         );
@@ -2545,43 +2558,10 @@ fn render_damage_regions<T: RenderTarget>(
         return;
     }
     let logical_screen = DamageRect::new(0, 0, width / scale, height / scale);
-    if SceneIndex::can_index(width, height, words.len()) {
-        let mut scene = SceneIndex::new();
-        scene.prepare_lenient(ui, words, logical_screen, scale as u32);
-        for &region in regions {
-            let region = region.intersect(logical_screen);
-            if region.is_empty() {
-                continue;
-            }
-            let physical = Clip {
-                x0: region.x0 * scale,
-                y0: region.y0 * scale,
-                x1: region.x1 * scale,
-                y1: region.y1 * scale,
-            }
-            .intersect(screen);
-            if physical.x0 >= physical.x1 || physical.y0 >= physical.y1 {
-                continue;
-            }
-            let _ = run_region::<T, ()>(
-                &scene,
-                target,
-                width,
-                true,
-                physical,
-                |target, draw| {
-                    draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale);
-                    Ok(())
-                },
-            );
-        }
-        return;
-    }
-
-    for &region in regions {
+    let physical_clip = |region: DamageRect| -> Option<Clip> {
         let region = region.intersect(logical_screen);
         if region.is_empty() {
-            continue;
+            return None;
         }
         let physical = Clip {
             x0: region.x0 * scale,
@@ -2590,9 +2570,49 @@ fn render_damage_regions<T: RenderTarget>(
             y1: region.y1 * scale,
         }
         .intersect(screen);
-        if physical.x0 >= physical.x1 || physical.y0 >= physical.y1 {
-            continue;
+        (physical.x0 < physical.x1 && physical.y0 < physical.y1).then_some(physical)
+    };
+    if SceneIndex::can_index(width, height, words.len()) {
+        let mut band_mask = 0u64;
+        for &region in regions {
+            if let Some(physical) = physical_clip(region) {
+                band_mask |= band_range_mask(
+                    (physical.y0 >> 5) as usize,
+                    ((physical.y1 - 1) >> 5) as usize,
+                );
+            }
         }
+        if band_mask == 0 {
+            return;
+        }
+        let mut scene = SceneIndex::new();
+        scene.prepare_lenient_bands(ui, words, logical_screen, scale as u32, band_mask);
+        let palettes = FramePaletteCache::new();
+        for &region in regions {
+            let Some(physical) = physical_clip(region) else {
+                continue;
+            };
+            let _ = run_region::<T, ()>(
+                &scene,
+                target,
+                width,
+                true,
+                physical,
+                |target, draw| {
+                    draw_lenient_strip_op(
+                        ui, words, &scene, &palettes, draw, target, width, scale,
+                    );
+                    Ok(())
+                },
+            );
+        }
+        return;
+    }
+
+    for &region in regions {
+        let Some(physical) = physical_clip(region) else {
+            continue;
+        };
         clear_black_rect(target, width, physical);
         render_scaled_clipped_unindexed(ui, words, target, width, scale, physical);
     }
@@ -2630,8 +2650,11 @@ pub(crate) fn render_scaled_clipped<T: RenderTarget>(
         && SceneIndex::can_index(width, phys_h, words.len())
     {
         let viewport = DamageRect::new(0, 0, vp_w, vp_h);
+        let band_mask =
+            band_range_mask((screen.y0 >> 5) as usize, ((screen.y1 - 1) >> 5) as usize);
         let mut scene = SceneIndex::new();
-        scene.prepare_lenient(ui, words, viewport, scale as u32);
+        scene.prepare_lenient_bands(ui, words, viewport, scale as u32, band_mask);
+        let palettes = FramePaletteCache::new();
         let _ = run_region::<T, ()>(
             &scene,
             target,
@@ -2639,7 +2662,7 @@ pub(crate) fn render_scaled_clipped<T: RenderTarget>(
             false,
             screen,
             |target, draw| {
-                draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale);
+                draw_lenient_strip_op(ui, words, &scene, &palettes, draw, target, width, scale);
                 Ok(())
             },
         );
@@ -2688,7 +2711,16 @@ fn render_scaled_clipped_unindexed<T: RenderTarget>(
                 }
                 i += 1;
             }
-            _ => match render_record(ui, words, i, target, width, scale, clip, None) {
+            _ => match render_record(
+                ui,
+                words,
+                i,
+                target,
+                width,
+                scale,
+                clip,
+                PaletteHint::Unknown,
+            ) {
                 Some(next) => i = next,
                 None => return,
             },
@@ -2696,9 +2728,64 @@ fn render_scaled_clipped_unindexed<T: RenderTarget>(
     }
 }
 
+/// Call-local `PaletteKind` CLUT cache scoped to a single immutable `&ui` draw.
+pub(crate) struct FramePaletteCache {
+    entries: [core::cell::Cell<Option<(i32, usize, PaletteKind)>>; 8],
+}
+
+impl FramePaletteCache {
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: [const { core::cell::Cell::new(None) }; 8],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn classify(&self, handle: i32, palette: &[u8]) -> PaletteKind {
+        let ptr = palette.as_ptr() as usize;
+        let entry = &self.entries[handle as usize % self.entries.len()];
+        if let Some((known_handle, known_ptr, kind)) = entry.get() {
+            if known_handle == handle && known_ptr == ptr {
+                return kind;
+            }
+        }
+        let kind = PaletteKind::of(palette);
+        entry.set(Some((handle, ptr, kind)));
+        kind
+    }
+}
+
+/// How [`Texels::new`] and [`gray_texture::Image::new`] classify an `INDEXED8`
+/// texture's palette.
+#[derive(Clone, Copy)]
+pub(crate) enum PaletteHint<'a> {
+    Unknown,
+    Known(PaletteKind),
+    Cache(&'a FramePaletteCache),
+}
+
+impl PaletteHint<'_> {
+    #[inline]
+    pub(crate) const fn from_known(known: Option<PaletteKind>) -> Self {
+        match known {
+            Some(value) => Self::Known(value),
+            None => Self::Unknown,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn classify(self, handle: i32, palette: &[u8]) -> PaletteKind {
+        match self {
+            Self::Known(kind) => kind,
+            Self::Cache(cache) => cache.classify(handle, palette),
+            Self::Unknown => PaletteKind::of(palette),
+        }
+    }
+}
+
 /// Draw the record at `words[at..]`, which is not a scissor, under `clip`.
-/// `palette_kind` is what the caller knows of the record's texture; see
-/// [`Texels::new`].
+/// `palette_hint` controls how an indexed texture's palette is classified;
+/// see [`Texels::new`] and [`gray_texture::Image::new`].
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn render_record<T: RenderTarget>(
@@ -2709,7 +2796,7 @@ pub(crate) fn render_record<T: RenderTarget>(
     width: i32,
     scale: i32,
     clip: Clip,
-    palette_kind: Option<PaletteKind>,
+    palette_hint: PaletteHint<'_>,
 ) -> Option<usize> {
     let i = at;
     match words[i] {
@@ -2776,7 +2863,7 @@ pub(crate) fn render_record<T: RenderTarget>(
             if i + 9 > words.len() {
                 return None;
             }
-            tex_quad(ui, target, width, scale, clip, &words[i + 1..i + 9], palette_kind);
+            tex_quad(ui, target, width, scale, clip, &words[i + 1..i + 9], palette_hint);
             Some(i + 9)
         }
         draw_op::TRI => {
@@ -2790,7 +2877,7 @@ pub(crate) fn render_record<T: RenderTarget>(
             if i + 12 > words.len() {
                 return None;
             }
-            tex_tri(ui, target, width, scale, clip, &words[i + 1..i + 12], palette_kind);
+            tex_tri(ui, target, width, scale, clip, &words[i + 1..i + 12], palette_hint);
             Some(i + 12)
         }
         draw_op::TEXT_RUN | draw_op::TEXT_RUN_XF => {
@@ -3851,7 +3938,7 @@ pub(crate) fn is_white_alpha_clut(palette: &[u8]) -> bool {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteKind {
     WhiteAlpha,
     GrayRamp,
@@ -3890,8 +3977,9 @@ enum Texels<'a> {
 }
 
 impl<'a> Texels<'a> {
-    /// Use the cached palette classification when one is available.
-    fn new(view: &TexView<'a>, palette_kind: Option<PaletteKind>) -> Option<Self> {
+    /// Classify `view`'s texels, using `palette_hint` to avoid re-scanning
+    /// an `INDEXED8` palette when a caller has already classified or cached it.
+    fn new(view: &TexView<'a>, handle: i32, palette_hint: PaletteHint<'_>) -> Option<Self> {
         let texels = (view.w as usize).checked_mul(view.h as usize)?;
         if texels == 0 || texels > i32::MAX as usize {
             return None;
@@ -3908,10 +3996,13 @@ impl<'a> Texels<'a> {
             spec::tex_format::INDEXED8 => {
                 let pixels = slice_for(1)?;
                 let palette = view.palette.and_then(|pal| pal.get(..1024))?;
-                let white_alpha = palette_kind.map_or_else(
-                    || is_white_alpha_clut(palette),
-                    |kind| kind == PaletteKind::WhiteAlpha,
-                );
+                let white_alpha = match palette_hint {
+                    PaletteHint::Known(kind) => kind == PaletteKind::WhiteAlpha,
+                    PaletteHint::Cache(cache) => {
+                        cache.classify(handle, palette) == PaletteKind::WhiteAlpha
+                    }
+                    PaletteHint::Unknown => is_white_alpha_clut(palette),
+                };
                 if white_alpha {
                     Some(Self::WhiteAlpha(pixels))
                 } else {
@@ -4279,7 +4370,7 @@ fn tex_tri<T: RenderTarget>(
     scale: i32,
     clip: Clip,
     p: &[u32],
-    palette_kind: Option<PaletteKind>,
+    palette_hint: PaletteHint<'_>,
 ) {
     let handle = p[0] as i32;
     let (x0, y0) = xy(p[1], scale);
@@ -4326,7 +4417,7 @@ fn tex_tri<T: RenderTarget>(
     let inv_area = 1.0f32 / area as f32;
     let narrow = area <= i32::MAX as i64;
     let gray = if target.is_gray() {
-        gray_texture::Image::new(&view, palette_kind, [mr, mg, mb, ma])
+        gray_texture::Image::new(&view, handle, palette_hint, [mr, mg, mb, ma])
     } else {
         None
     };
@@ -4370,7 +4461,7 @@ fn tex_tri<T: RenderTarget>(
             image.triangle(target, stride, triangle());
             return;
         }
-        if let Some(texels) = Texels::new(&view, palette_kind) {
+        if let Some(texels) = Texels::new(&view, handle, palette_hint) {
             let fixed_input = FixedTriInput {
                 x0,
                 y0,
@@ -5994,7 +6085,7 @@ fn tex_quad<T: RenderTarget>(
     scale: i32,
     clip: Clip,
     p: &[u32],
-    palette_kind: Option<PaletteKind>,
+    palette_hint: PaletteHint<'_>,
 ) {
     let handle = p[0] as i32;
     let (x, y) = xy(p[1], scale);
@@ -6045,12 +6136,13 @@ fn tex_quad<T: RenderTarget>(
         height: view.h,
     };
     if target.is_gray() {
-        if let Some(image) = gray_texture::Image::new(&view, palette_kind, [mr, mg, mb, ma]) {
+        if let Some(image) = gray_texture::Image::new(&view, handle, palette_hint, [mr, mg, mb, ma])
+        {
             image.quad(target, stride, &quad, ui.raster_revision());
             return;
         }
     }
-    if let Some(texels) = Texels::new(&view, palette_kind) {
+    if let Some(texels) = Texels::new(&view, handle, palette_hint) {
         let mod_opt = (!identity).then_some([mr, mg, mb, ma]);
         if let Texels::WhiteAlpha(alphas) = texels {
             let text = target.is_gray() && ui.is_glyph_texture(handle);
