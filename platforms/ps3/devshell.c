@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define DEVSHELL_MAX_BUNDLE (16u * 1024u * 1024u)
+#define DEVSHELL_MAX_BUNDLE (48u * 1024u * 1024u)
 #define DEVSHELL_LOG_PATH   "/dev_hdd0/tmp/pocketjs.log"
 
 static int send_all(int fd, const void *buf, size_t len) {

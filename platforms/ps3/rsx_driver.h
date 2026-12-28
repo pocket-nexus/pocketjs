@@ -45,6 +45,31 @@ bool pocket_rsx_display_front_buffer(const pocket_rsx_display *display,
                                      uint32_t *height,
                                      uint32_t *stride);
 
+/* Active backbuffer surface descriptor passed to the 3D scene pass so post-process
+ * passes (e.g. offscreen quarter-res HDR Bloom) can sample and restore it cleanly. */
+typedef struct {
+  u32 color_offset;
+  u32 color_pitch;
+  u32 depth_offset;
+  u32 depth_pitch;
+  u32 width;
+  u32 height;
+} pocket_rsx_surface_info;
+
+/* Optional 3D scene pass executed into the active RSX backbuffer before the
+ * PocketJS 2D UI DrawList is composited over it. Returning true indicates the
+ * 3D pass cleared and painted the backbuffer, so the UI pass skips clearing
+ * color and alpha-blends directly on top. */
+typedef bool (*pocket_rsx_scene_fn)(void *ctx, gcmContextData *gcm,
+                                    const pocket_rsx_surface_info *surface);
+
+void pocket_rsx_renderer_set_scene_callback(pocket_rsx_renderer *renderer,
+                                            pocket_rsx_scene_fn fn,
+                                            void *ctx);
+
+/* Access underlying RSX command context for sibling 3D engine modules. */
+gcmContextData *pocket_rsx_renderer_gcm_context(pocket_rsx_renderer *renderer);
+
 /* Frame statistics for DevShell STATUS diagnostics. */
 uint32_t pocket_rsx_renderer_vertices(const pocket_rsx_renderer *renderer);
 uint32_t pocket_rsx_renderer_commands(const pocket_rsx_renderer *renderer);

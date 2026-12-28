@@ -1,0 +1,15 @@
+[
+  { "key": "helmet:mesh",     "file": "assets/helmet.mesh.bin" },
+  { "key": "helmet:albedo",   "file": "assets/helmet.albedo.png",   "format": "rgb" },
+  { "key": "helmet:mrao",     "file": "assets/helmet.mrao.png",     "format": "rgb" },
+  { "key": "helmet:emissive", "file": "assets/helmet.emissive.png", "format": "rgb" },
+  { "key": "helmet:normal",   "file": "assets/helmet.normal.png",   "format": "rgb" },
+  { "key": "helmet:env",      "file": "assets/helmet.env.png",      "format": "rgb" },
+  { "key": "env:sunset",      "file": "assets/env.sunset.png",      "format": "rgb" },
+  { "key": "env:studio",      "file": "assets/env.studio.png",      "format": "rgb" },
+  { "key": "earth:day",       "file": "assets/earth.day.png",       "format": "rgb" },
+  { "key": "earth:night",     "file": "assets/earth.night.png",     "format": "rgb" },
+  { "key": "earth:brc",       "file": "assets/earth.brc.png",       "format": "rgb" },
+  { "key": "earth:normal",    "file": "assets/earth.normal.png",    "format": "rgb" },
+  { "key": "moon:albedo",     "file": "assets/moon.albedo.png",     "format": "rgb" }
+]

@@ -1,0 +1,56 @@
+!!VP2.0
+# PlayStation 3 RSX 3D PBR + Tangent-Space Normal Mapping Vertex Program (NV40 VP2.0).
+# v[0] = pos.xyz, v[2] = normal.xyz, v[3] = color.rgba, v[8] = uv.xy, v[9] = tangent.xyzw
+# c[0..3]  = MVP matrix (row-major)
+# c[4..7]  = Model matrix (row-major)
+# c[8..10] = Normal matrix (3x3 in xyz of rows 8..10)
+# c[11]    = uBaseColor (r, g, b, opacity)
+# c[12]    = uEmissive (er, eg, eb, unlitFlag)
+# c[13]    = uMaterial (roughness, metalness, envIntensity, normalVis)
+# c[14]    = uUvXform (repeatX, repeatY, offsetX, offsetY)
+
+DP4 R0.x, v[0], c[0];
+DP4 R0.y, v[0], c[1];
+DP4 R0.z, v[0], c[2];
+DP4 R0.w, v[0], c[3];
+MOV o[HPOS], R0;
+
+DP4 R1.x, v[0], c[4];
+DP4 R1.y, v[0], c[5];
+DP4 R1.z, v[0], c[6];
+DP4 R1.w, v[0], c[7];
+MOV o[TEX1], R1;
+
+DP3 R2.x, v[2], c[8];
+DP3 R2.y, v[2], c[9];
+DP3 R2.z, v[2], c[10];
+DP3 R2.w, R2, R2;
+RSQ R2.w, R2.w;
+MUL R2.xyz, R2, R2.w;
+MOV R2.w, v[0].w;
+MOV o[TEX2], R2;
+
+DP3 R3.x, v[9], c[8];
+DP3 R3.y, v[9], c[9];
+DP3 R3.z, v[9], c[10];
+DP3 R3.w, R3, R3;
+RSQ R3.w, R3.w;
+MUL R3.xyz, R3, R3.w;
+MOV R3.w, v[9].w;
+MOV o[TEX5], R3;
+
+MUL R4.xyz, R2.yzxw, R3.zxyw;
+MAD R4.xyz, -R2.zxyw, R3.yzxw, R4;
+MUL R4.xyz, R4, v[9].w;
+MOV R4.w, v[0].w;
+MOV o[TEX6], R4;
+
+MUL o[COL0], v[3], c[11];
+MOV o[TEX3], c[12];
+MOV o[TEX4], c[13];
+
+MOV R0, c[14];
+MAD R1.xy, v[8], R0.xyxy, R0.zwzw;
+MOV R1.zw, v[0].zwzw;
+MOV o[TEX0], R1;
+END
