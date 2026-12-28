@@ -11,17 +11,25 @@ use pocket_drivers::{
 use pocket_raster::RasterRenderer;
 use support::{fixture, random_list, Fixture, Rng};
 
-const FORMATS: [PixelFormat; 3] = [
+const FORMATS: [PixelFormat; 5] = [
     PixelFormat::Rgb565,
     PixelFormat::Rgba8888,
     PixelFormat::Argb8888,
+    PixelFormat::Gray8,
+    PixelFormat::Gray8Class,
 ];
 
 fn bytes_per_pixel(format: PixelFormat) -> usize {
-    match format {
-        PixelFormat::Rgb565 => 2,
-        _ => 4,
-    }
+    format.bits_per_pixel() / 8
+}
+
+fn physical(rect: &DamageRect, scale: u32) -> Rect {
+    Rect::new(
+        rect.x0 as u32 * scale,
+        rect.y0 as u32 * scale,
+        (rect.x1 - rect.x0) as u32 * scale,
+        (rect.y1 - rect.y0) as u32 * scale,
+    )
 }
 
 /// The full-frame entry point of `format`: all of the frame cleared and
@@ -57,6 +65,28 @@ fn full_frame(
                 .iter()
                 .flat_map(|pixel| pixel.to_le_bytes())
                 .collect();
+        }
+        // Gray formats have no full-frame entry point: one surface of the
+        // whole frame.
+        PixelFormat::Gray8 | PixelFormat::Gray8Class => {
+            let (width, height) = (fixture.width as u32 * scale, fixture.height as u32 * scale);
+            let stride = width as usize * bytes_per_pixel(format);
+            let screen = Rect::new(0, 0, width, height);
+            let mut surface = Surface::new(&mut bytes, screen, stride, format).unwrap();
+            match damage {
+                Some(regions) => {
+                    let regions: Vec<Rect> = regions.iter().map(|r| physical(r, scale)).collect();
+                    pocket_raster::render_surface_regions(
+                        fixture,
+                        words,
+                        &mut surface,
+                        scale,
+                        &regions,
+                    )
+                }
+                None => pocket_raster::render_surface(fixture, words, &mut surface, scale),
+            }
+            .unwrap();
         }
         PixelFormat::Rgba8888 => match damage {
             Some(regions) => {
@@ -154,14 +184,7 @@ fn strips_of_every_height_match_the_full_frame_in_every_format() {
                     .collect();
                 let physical: Vec<Rect> = logical
                     .iter()
-                    .map(|rect| {
-                        Rect::new(
-                            rect.x0 as u32 * scale,
-                            rect.y0 as u32 * scale,
-                            (rect.x1 - rect.x0) as u32 * scale,
-                            (rect.y1 - rect.y0) as u32 * scale,
-                        )
-                    })
+                    .map(|rect| physical(rect, scale))
                     .collect();
                 let expected = full_frame(
                     &fixture,

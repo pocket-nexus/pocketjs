@@ -84,6 +84,11 @@ extern "C" {
 #define POCKET_PIXEL_FORMAT_GRAY8 4U
 #define POCKET_PIXEL_FORMAT_GRAY4 5U
 #define POCKET_PIXEL_FORMAT_MONO1 6U
+#define POCKET_PIXEL_FORMAT_GRAY8_CLASS 7U
+#define POCKET_PIXEL_CLASS_TONE 0U
+#define POCKET_PIXEL_CLASS_EDGE 1U
+#define POCKET_PIXEL_CLASS_DARK_INK 2U
+#define POCKET_PIXEL_CLASS_LIGHT_INK 3U
 #define POCKET_DISPLAY_ROLE_PRIMARY 0U
 #define POCKET_DISPLAY_ROLE_AUXILIARY 1U
 #define POCKET_TARGET_CPU_VISIBLE 0U
@@ -295,7 +300,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_buffer_identity, struct_size) == PO
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_buffer_identity, buffer) == POCKET_LAYOUT_POCKET_BUFFER_IDENTITY_1_OFFSET, "pocket_buffer_identity.buffer");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_buffer_identity, generation) == POCKET_LAYOUT_POCKET_BUFFER_IDENTITY_2_OFFSET, "pocket_buffer_identity.generation");
 
-/* CPU-writable storage for region; row stride is in bytes, including packed Gray4/Mono1 rows. */
+/* CPU-writable storage for region; row stride is in bytes, including packed Gray4/Mono1 rows. A Gray8Class pixel is two bytes: its Gray8 luminance, then the POCKET_PIXEL_CLASS_* of the content that set it. */
 struct pocket_surface {
   size_t struct_size;
   uint8_t * pixels;

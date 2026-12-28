@@ -296,6 +296,31 @@ fn a_static_translucent_bar_keeps_the_rows_under_it_moving() {
     assert!(motion.destination.y0 <= 10 && motion.destination.y1 >= 27);
 }
 
+/// A list whose rows are two operations of the same kind, like a title and a
+/// note, and no two rows alike.
+fn notes(scroll: i32) -> Vec<u32> {
+    let mut words = rect(0, 0, W, H, 0xffff_ffff);
+    for row in 0..10 {
+        let y = row * 12 - scroll;
+        words.extend(rect(2, y + 1, 40 + row, 5, 0xff00_0000));
+        words.extend(rect(2, y + 7, 60 - row, 4, 0xff00_0000));
+    }
+    words
+}
+
+#[test]
+fn a_row_of_several_operations_leaves_a_list_and_the_rest_moves() {
+    let ui = screen_ui();
+    // Both operations of row 0 leave at the top in one frame, or enter there.
+    for (from, to) in [(5, 11), (11, 5), (0, 12), (12, 0)] {
+        let plan = motion_plan(&ui, &notes(from), &notes(to), 2);
+        let motion = plan.motion().unwrap_or_else(|| panic!("{from} to {to}: no motion"));
+        assert_eq!((motion.dx, motion.dy), (0, from - to));
+        let uncovered = (from - to).unsigned_abs() as u64 + 12;
+        assert!(plan.area() <= uncovered * W as u64, "{from} to {to}: {plan:?}");
+    }
+}
+
 #[test]
 fn a_motion_plan_is_not_promoted_to_a_full_redraw() {
     let ui = screen_ui();

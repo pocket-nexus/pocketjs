@@ -168,7 +168,7 @@ crate root, `glyph_pages`, and `tex_cache` at their former paths for one
 release; no crate in this repository depends on them.
 
 `pocket-raster::RasterRenderer` implements the driver trait for RGBA8888,
-ARGB8888, and RGB565 CPU targets. **It writes only the acquired region and
+ARGB8888, RGB565, Gray8 and Gray8Class CPU targets. **It writes only the acquired region and
 honors its byte stride**, including RGB565 slices without word alignment.
 **Inside that region it clears and replays the DrawList within each frame
 damage rectangle; an empty damage list redraws the whole region.** A
@@ -181,6 +181,23 @@ and color ramps on RGB565 targets with fewer levels and samples.
 over the existing pixels, after the caller has completed earlier accelerator
 work and made the target cache visible. Native text and surface composition
 remain separate host responsibilities.
+
+**The gray targets hold BT.709 luminance**, `(54 R + 183 G + 19 B + 128) >> 8`
+of the gamma-encoded channels, computed before a color is blended: content of
+equal channels gets the bytes of one RGBA8888 channel. Gray8 has one byte per
+pixel. **Gray8Class adds a second byte, the class of the content that set the
+pixel**, for a panel that shows black and white before it settles on gray:
+
+| Class | Set by |
+| --- | --- |
+| `TONE` | A fill, gradient or image at an opacity of one half or more |
+| `EDGE` | Partial coverage of a mask, or less than half coverage of a glyph |
+| `DARK_INK`, `LIGHT_INK` | At least half coverage of a glyph darker or lighter than the pixel below it |
+
+Color of less than half opacity keeps the class. Text whose contrast with the
+pixel below it, times its alpha, is under 32 of 255 levels is classed like a
+mask, except over ink, which stays ink. The class depends on the operations at
+that pixel in list order, not on strips or damage rectangles.
 
 **The GLES, GXM, and wgpu renderers share one DrawList walk from
 `pocket-render`; each supplies its vertex type, texture and clip keys, fill

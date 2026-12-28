@@ -13,12 +13,32 @@ pub enum PixelFormat {
     Gray8 = abi::POCKET_PIXEL_FORMAT_GRAY8,
     Gray4 = abi::POCKET_PIXEL_FORMAT_GRAY4,
     Mono1 = abi::POCKET_PIXEL_FORMAT_MONO1,
+    /// Two bytes per pixel: the luminance that `Gray8` holds, then the
+    /// [`PixelClass`] of the content that set the pixel. A panel that first
+    /// shows black and white needs the class to choose between them.
+    Gray8Class = abi::POCKET_PIXEL_FORMAT_GRAY8_CLASS,
+}
+
+/// What kind of content set a `Gray8Class` pixel. The class follows from the
+/// operations drawn at that pixel in list order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum PixelClass {
+    /// Colors that cover an area: fills, gradients and images.
+    Tone = abi::POCKET_PIXEL_CLASS_TONE as u8,
+    /// A pixel that antialiasing covered in part.
+    Edge = abi::POCKET_PIXEL_CLASS_EDGE as u8,
+    /// A text stroke darker than the background it covers.
+    DarkInk = abi::POCKET_PIXEL_CLASS_DARK_INK as u8,
+    /// A text stroke lighter than the background it covers.
+    LightInk = abi::POCKET_PIXEL_CLASS_LIGHT_INK as u8,
 }
 
 impl PixelFormat {
     pub const fn bits_per_pixel(self) -> usize {
         match self {
-            Self::Rgb565 => 16,
+            Self::Rgb565 | Self::Gray8Class => 16,
             Self::Rgba8888 | Self::Argb8888 => 32,
             Self::Bgr888 => 24,
             Self::Gray8 => 8,

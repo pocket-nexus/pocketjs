@@ -152,7 +152,9 @@ fn descriptor_and_configuration_advertise_only_implemented_targets() {
         &[
             PixelFormat::Rgba8888,
             PixelFormat::Argb8888,
-            PixelFormat::Rgb565
+            PixelFormat::Rgb565,
+            PixelFormat::Gray8,
+            PixelFormat::Gray8Class
         ]
     );
     assert_eq!(descriptor.target_ownership(), TargetOwnership::CpuVisible);
@@ -368,7 +370,7 @@ fn unsupported_and_invalid_targets_are_rejected_before_writes() {
 
     let mut pixels = [0x37; 64];
     let mut surface =
-        Surface::new(&mut pixels, Rect::new(0, 0, 8, 6), 8, PixelFormat::Gray8).unwrap();
+        Surface::new(&mut pixels, Rect::new(0, 0, 8, 6), 4, PixelFormat::Gray4).unwrap();
     assert_eq!(
         render_surface(&resources, &[], &mut surface, 1),
         Err(RenderError::Unsupported)
