@@ -49,8 +49,13 @@ function(pocketjs_link_native component_dir crate archive override)
         set(native_archive "${cargo_target}/prepared/${rust_target}/lib${archive}.a")
         set(prepare "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/prepare_archive.cmake")
         set(unstable)
+        set(encoded_rustflags "")
         if(IDF_TARGET STREQUAL "esp32s3")
             list(APPEND unstable "-Zbuild-std=core,alloc")
+            # Work around Xtensa LLVM 22 SLP vectorization bug on vector comparisons
+            # (stale boolean register read). Remove once upstream toolchain fixes:
+            # https://github.com/espressif/llvm-project/issues/151
+            set(encoded_rustflags "-Cno-vectorize-slp")
         endif()
         set(features)
         if(POCKETJS_FAST_RASTER)
@@ -58,7 +63,7 @@ function(pocketjs_link_native component_dir crate archive override)
         endif()
         add_custom_command(OUTPUT "${native_archive}"
             COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_target}" "RUSTC=${POCKETJS_RUSTC}"
-                "CARGO_ENCODED_RUSTFLAGS=" "RUSTFLAGS=" "RUSTC_WRAPPER=" "RUSTC_WORKSPACE_WRAPPER="
+                "CARGO_ENCODED_RUSTFLAGS=${encoded_rustflags}" "RUSTFLAGS=" "RUSTC_WRAPPER=" "RUSTC_WORKSPACE_WRAPPER="
                 "CARGO_PROFILE_RELEASE_PANIC=abort" "CARGO_PROFILE_RELEASE_LTO=false"
                 "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" "CARGO_PROFILE_RELEASE_OPT_LEVEL=3"
                 "${POCKETJS_CARGO}" build ${unstable} --release --locked --no-default-features ${features}

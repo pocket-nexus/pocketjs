@@ -45,11 +45,15 @@ for (const spec of specs) for (const set of NATIVE_SETS) {
   const cargoTarget = join(ROOT, "dist/esp-idf-native/cargo", spec.crate, target);
   const native = join(ROOT, "programs/esp-idf/archive");
   mkdirSync(cargoTarget, { recursive: true });
+  // Work around Xtensa LLVM 22 SLP vectorization bug on vector comparisons
+  // (stale boolean register read). Remove once upstream toolchain fixes:
+  // https://github.com/espressif/llvm-project/issues/151
+  const encodedRustflags = target === "esp32s3" ? "-Cno-vectorize-slp" : "";
   run([cargo, "build", ...(target === "esp32s3" ? ["-Zbuild-std=core,alloc"] : []),
     "--release", "--locked", "--no-default-features", ...set.features.flatMap(name => ["--features", name]),
     "--target", RUST_TARGETS[target],
     "--manifest-path", join(native, "Cargo.toml")], { ...process.env, RUSTC: rustc,
-      RUSTFLAGS: "", CARGO_ENCODED_RUSTFLAGS: "", CARGO_TARGET_DIR: cargoTarget,
+      RUSTFLAGS: "", CARGO_ENCODED_RUSTFLAGS: encodedRustflags, CARGO_TARGET_DIR: cargoTarget,
       CARGO_PROFILE_RELEASE_PANIC: "abort", CARGO_PROFILE_RELEASE_LTO: "false",
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16", CARGO_PROFILE_RELEASE_OPT_LEVEL: "3",
       RUSTC_WRAPPER: "", RUSTC_WORKSPACE_WRAPPER: "",
