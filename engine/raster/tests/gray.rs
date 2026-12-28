@@ -265,3 +265,180 @@ fn transformed_glyphs_keep_ink_class_without_reclassifying_other_masks() {
         }
     }
 }
+
+/// A display that draws luminance rows as [`pocket_drivers::GrayBlitter`]
+/// documents, or declines them.
+struct Blitter {
+    draws: bool,
+    calls: usize,
+    pixels: usize,
+}
+
+impl pocket_drivers::GrayBlitter for Blitter {
+    fn blit(&mut self, blit: pocket_drivers::GrayBlit<'_>) -> bool {
+        self.calls += 1;
+        assert_eq!(blit.revision, 1);
+        let bytes = blit.format.bits_per_pixel() / 8;
+        let (width, height) = (blit.width as usize, blit.height as usize);
+        assert_eq!(
+            blit.pixels.len(),
+            (height - 1) * blit.stride_bytes + width * bytes
+        );
+        let blends = blit
+            .palette
+            .is_some_and(|palette| palette.iter().any(|entry| entry[3] != 0 && entry[3] != 255));
+        if !self.draws || blends {
+            return false;
+        }
+        self.pixels += width * height;
+        for dy in 0..height {
+            for dx in 0..width {
+                let texel = blit.texels
+                    [(blit.y as usize + dy) * blit.texel_width as usize + blit.x as usize + dx];
+                let (y, a) = match blit.palette {
+                    Some(palette) => (palette[texel as usize][0], palette[texel as usize][3]),
+                    None => (texel, 255),
+                };
+                if a == 255 {
+                    let at = dy * blit.stride_bytes + dx * bytes;
+                    blit.pixels[at] = y;
+                    if bytes == 2 {
+                        blit.pixels[at + 1] = pocket_drivers::PixelClass::Tone as u8;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// The frame in strips of whole rows, as a display that keeps no frame
+/// acquires it.
+fn strips(
+    image: &Image,
+    words: &[u32],
+    format: PixelFormat,
+    mut blitter: Option<&mut Blitter>,
+) -> Vec<u8> {
+    let stride = 80 * format.bits_per_pixel() / 8;
+    let mut bytes = vec![0x5a; stride * 22];
+    for (y, rows) in [(0, 8), (8, 8), (16, 6)] {
+        let rect = Rect::new(0, y as u32, 80, rows);
+        let surface = Surface::new(&mut bytes[y * stride..], rect, stride, format).unwrap();
+        let mut surface = match blitter.as_deref_mut() {
+            Some(blitter) => surface.with_blitter(blitter),
+            None => surface,
+        };
+        render_surface(image, words, &mut surface, 1).unwrap();
+    }
+    bytes
+}
+
+#[test]
+fn a_display_draws_the_rows_of_unscaled_luminance_textures() {
+    use pocket_drivers::TexView;
+    use pocket_spec::{draw_op as op, tex_format as tex};
+    let mut rng = Rng(460);
+    let luma = rng.bytes(128 * 16);
+    let pairs: Vec<_> = luma.iter().flat_map(|&y| [y, y ^ 151]).collect();
+    let ramp: Vec<_> = (0..=255).flat_map(|i| [i, i, i, 255]).collect();
+    let keyed: Vec<_> = (0..=255u8)
+        .flat_map(|i| [i ^ 77, i ^ 77, i ^ 77, if i % 3 == 0 { 0 } else { 255 }])
+        .collect();
+    let blended: Vec<_> = (0..=255).flat_map(|i| [i, i, i, i ^ 151]).collect();
+    let white = 0xffff_ffff;
+    // (format, texels, palette, tint, placement, whether the display is asked)
+    let unscaled = [xy(3, 2), xy(-17, 1), xy(-40, -5), xy(70, 9)];
+    let mut cases = Vec::new();
+    for at in unscaled {
+        cases.push((tex::GRAY8, &luma, None, white, at, wh(128, 16), true));
+        cases.push((
+            tex::INDEXED8,
+            &luma,
+            Some(ramp.as_slice()),
+            white,
+            at,
+            wh(128, 16),
+            true,
+        ));
+        cases.push((
+            tex::INDEXED8,
+            &luma,
+            Some(keyed.as_slice()),
+            white,
+            at,
+            wh(128, 16),
+            true,
+        ));
+        cases.push((
+            tex::INDEXED8,
+            &luma,
+            Some(blended.as_slice()),
+            white,
+            at,
+            wh(128, 16),
+            true,
+        ));
+        cases.push((
+            tex::GRAY_ALPHA8,
+            &pairs,
+            None,
+            white,
+            at,
+            wh(128, 16),
+            false,
+        ));
+        cases.push((tex::A8, &luma, None, white, at, wh(128, 16), false));
+        cases.push((tex::GRAY8, &luma, None, 0xff80_8080, at, wh(128, 16), false));
+        cases.push((tex::GRAY8, &luma, None, 0x80ff_ffff, at, wh(128, 16), false));
+        cases.push((tex::GRAY8, &luma, None, white, at, wh(78, 23), false));
+    }
+    for (format, pixels, palette, tint, at, size, asked) in cases {
+        let image = Image {
+            view: TexView {
+                pixels,
+                w: 128,
+                h: 16,
+                format,
+                palette,
+                linear: false,
+            },
+            glyph: false,
+        };
+        let mut words = vec![op::RECT, xy(0, 0), wh(80, 22), 0xff47_4747];
+        words.extend(quad(at, size, false, tint));
+        let blends = palette.is_some_and(|palette| palette == blended.as_slice());
+        for target in [PixelFormat::Gray8, PixelFormat::Gray8Class] {
+            let expected = strips(&image, &words, target, None);
+            for draws in [true, false] {
+                let mut blitter = Blitter {
+                    draws,
+                    calls: 0,
+                    pixels: 0,
+                };
+                let actual = strips(&image, &words, target, Some(&mut blitter));
+                let about = format!("texture {format}, {target:?}, tint {tint:#x}, draws={draws}");
+                assert!(actual == expected, "{about}");
+                assert_eq!(blitter.calls != 0, asked, "{about}");
+                assert_eq!(blitter.pixels != 0, asked && draws && !blends, "{about}");
+            }
+        }
+        // A surface of part of the rows draws them itself.
+        let mut blitter = Blitter {
+            draws: true,
+            calls: 0,
+            pixels: 0,
+        };
+        let stride = 73 * 2;
+        let mut bytes = vec![0x5a; stride * 7];
+        let rect = Rect::new(4, 5, 73, 7);
+        let mut surface = Surface::new(&mut bytes, rect, stride, PixelFormat::Gray8Class)
+            .unwrap()
+            .with_blitter(&mut blitter);
+        render_surface(&image, &words, &mut surface, 1).unwrap();
+        let mut plain = vec![0x5a; stride * 7];
+        let mut surface = Surface::new(&mut plain, rect, stride, PixelFormat::Gray8Class).unwrap();
+        render_surface(&image, &words, &mut surface, 1).unwrap();
+        assert!(bytes == plain);
+    }
+}

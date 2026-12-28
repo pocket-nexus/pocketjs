@@ -1088,6 +1088,12 @@ pub(crate) trait RenderTarget {
     fn draw_gray(&mut self, _start: usize, _row: gray_texture::Row<'_>) {
         unreachable!()
     }
+    /// Let the owner of a gray target draw `rows` from pixel `start`, in rows
+    /// `stride` pixels apart, as [`draw_gray`](Self::draw_gray) draws them
+    /// row by row. `false` when nothing is drawn.
+    fn blit_gray(&mut self, _start: usize, _stride: usize, _rows: gray_texture::Rows<'_>) -> bool {
+        false
+    }
 
     fn pixel_len(&self) -> usize;
     fn blend(&mut self, offset: usize, r: u32, g: u32, b: u32, a: u32);
@@ -6040,7 +6046,7 @@ fn tex_quad<T: RenderTarget>(
     };
     if target.is_gray() {
         if let Some(image) = gray_texture::Image::new(&view, palette_kind, [mr, mg, mb, ma]) {
-            image.quad(target, stride, &quad);
+            image.quad(target, stride, &quad, ui.raster_revision());
             return;
         }
     }

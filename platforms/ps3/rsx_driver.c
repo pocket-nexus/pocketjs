@@ -988,6 +988,7 @@ static const pocket_display_output_v1 display_api = {
   NULL,
   NULL,
   NULL,
+  NULL,
 };
 
 const pocket_renderer_v1 *pocket_rsx_renderer_vtable(void) { return &renderer_api; }

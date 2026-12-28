@@ -199,6 +199,14 @@ pixel below it, times its alpha, is under 32 of 255 levels is classed like a
 mask, except over ink, which stays ink. The class depends on the operations at
 that pixel in list order, not on strips or damage rectangles.
 
+**A display that declares `POCKET_DISPLAY_GRAY_BLIT` draws rows of luminance
+textures itself.** Where a `GRAY8` or `INDEXED8` texture shows one texel per
+pixel, untinted and at full opacity, the rasterizer passes the rows to the
+display's `blit` callback in place of drawing them. The display writes the
+bytes the rasterizer writes, or returns `POCKET_STATUS_UNSUPPORTED` and the
+rasterizer draws the rows. A surface offers rows when its region spans the
+target's width and its rows have no padding between them.
+
 **The GLES, GXM, and wgpu renderers share one DrawList walk from
 `pocket-render`; each supplies its vertex type, texture and clip keys, fill
 source, image and glyph lookup, record acceptance, and quad diagonal.** The

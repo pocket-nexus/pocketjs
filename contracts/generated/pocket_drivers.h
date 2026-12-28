@@ -108,6 +108,7 @@ extern "C" {
 #define POCKET_DISPLAY_RETAINED_MOVE 256U
 #define POCKET_DISPLAY_FILTERED_SCALING 512U
 #define POCKET_DISPLAY_SHOWN_COPY 1024U
+#define POCKET_DISPLAY_GRAY_BLIT 2048U
 #define POCKET_STATUS_OK (0)
 #define POCKET_STATUS_UNSUPPORTED (-1)
 #define POCKET_STATUS_INVALID (-2)
@@ -127,6 +128,7 @@ typedef struct pocket_draw_list pocket_draw_list;
 typedef struct pocket_logical_clip pocket_logical_clip;
 typedef struct pocket_draw_op pocket_draw_op;
 typedef struct pocket_texture_view pocket_texture_view;
+typedef struct pocket_gray_blit pocket_gray_blit;
 typedef struct pocket_font_view pocket_font_view;
 typedef struct pocket_render_resources pocket_render_resources;
 typedef struct pocket_frame_input pocket_frame_input;
@@ -186,6 +188,9 @@ typedef int32_t (*pocket_display_move_fn)(void * context, const pocket_rect * de
 
 /* Optional. Called once per frame after frame_identity and the frame's move, before its first acquire: up to capacity physical rectangles the display needs repainted besides the frame's own damage, such as a host overlay whose face changed or whose pixels a move carried along. The runtime repaints them this frame. */
 typedef int32_t (*pocket_display_host_damage_fn)(void * context, pocket_rect * out, size_t capacity, size_t * count);
+
+/* GRAY_BLIT displays only, whose targets are CPU_VISIBLE and GRAY8 or GRAY8_CLASS. Called between acquire and flush where the software rasterizer is about to draw a luminance texture one texel per pixel, untinted and at full opacity. The display writes the bytes the rasterizer writes and returns when they are written: a texel of alpha 255 sets the luminance of its pixel and, in GRAY8_CLASS, the class POCKET_PIXEL_CLASS_TONE; a texel of alpha 0 leaves its pixel. A GRAY8 texel has alpha 255; an INDEXED8 texel has the luminance and alpha of its palette entry. UNSUPPORTED declines the rows before one of their pixels is written, and the rasterizer draws them: a display declines rows too few to gain from it and a palette with an alpha between 0 and 255 that it cannot blend as the rasterizer does. */
+typedef int32_t (*pocket_display_blit_fn)(void * context, const pocket_gray_blit * blit);
 
 typedef int32_t (*pocket_renderer_descriptor_fn)(void * context, pocket_renderer_descriptor * out);
 
@@ -598,6 +603,71 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, palette) == POCKET_LA
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, palette_byte_length) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_7_OFFSET, "pocket_texture_view.palette_byte_length");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, revision) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_8_OFFSET, "pocket_texture_view.revision");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_texture_view, linear) == POCKET_LAYOUT_POCKET_TEXTURE_VIEW_9_OFFSET, "pocket_texture_view.linear");
+
+/* Rows of a luminance texture for a display that draws them itself. pixels is the first of height rows of width pixels in the acquired surface, stride_bytes apart, in pixel_format (GRAY8 or GRAY8_CLASS). texels is the whole texture, texel_byte_length bytes, one byte a texel in rows of texel_width. The first pixel shows the texel in column x of row y, and a pixel that lies dx columns and dy rows from it the texel in column x + dx of row y + dy. format is POCKET_TEX_FORMAT_GRAY8, or POCKET_TEX_FORMAT_INDEXED8 with a palette of 256 RGBA entries whose color channels are equal. Texels and a palette that keep their address and revision keep their bytes; revision changes when a texture of the application changes. */
+struct pocket_gray_blit {
+  size_t struct_size;
+  uint8_t * pixels;
+  size_t stride_bytes;
+  uint32_t pixel_format;
+  uint32_t width;
+  uint32_t height;
+  const uint8_t * texels;
+  size_t texel_byte_length;
+  uint32_t texel_width;
+  uint32_t x;
+  uint32_t y;
+  uint32_t format;
+  const uint8_t * palette;
+  uint64_t revision;
+};
+enum {
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_0_OFFSET = POCKET_ABI_ALIGN_UP(0, POCKET_ABI_ALIGNOF(size_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_0_ALIGN = POCKET_ABI_MAX(1, POCKET_ABI_ALIGNOF(size_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_1_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_0_OFFSET + sizeof(size_t), POCKET_ABI_ALIGNOF(uint8_t *)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_1_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_0_ALIGN, POCKET_ABI_ALIGNOF(uint8_t *)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_2_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_1_OFFSET + sizeof(uint8_t *), POCKET_ABI_ALIGNOF(size_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_2_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_1_ALIGN, POCKET_ABI_ALIGNOF(size_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_3_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_2_OFFSET + sizeof(size_t), POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_3_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_2_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_4_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_3_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_4_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_3_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_5_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_4_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_5_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_4_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_6_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_5_OFFSET + 4, POCKET_ABI_ALIGNOF(const uint8_t *)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_6_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_5_ALIGN, POCKET_ABI_ALIGNOF(const uint8_t *)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_7_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_6_OFFSET + sizeof(const uint8_t *), POCKET_ABI_ALIGNOF(size_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_7_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_6_ALIGN, POCKET_ABI_ALIGNOF(size_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_8_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_7_OFFSET + sizeof(size_t), POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_8_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_7_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_9_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_8_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_9_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_8_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_10_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_9_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_10_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_9_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_11_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_10_OFFSET + 4, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_11_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_10_ALIGN, POCKET_ABI_ALIGNOF(uint32_t)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_12_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_11_OFFSET + 4, POCKET_ABI_ALIGNOF(const uint8_t *)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_12_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_11_ALIGN, POCKET_ABI_ALIGNOF(const uint8_t *)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_13_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_12_OFFSET + sizeof(const uint8_t *), POCKET_ABI_OFFSETOF(pocket_abi_u64_alignment, value)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_13_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_GRAY_BLIT_12_ALIGN, POCKET_ABI_OFFSETOF(pocket_abi_u64_alignment, value)),
+  POCKET_LAYOUT_POCKET_GRAY_BLIT_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_GRAY_BLIT_13_OFFSET + 8, POCKET_LAYOUT_POCKET_GRAY_BLIT_13_ALIGN)
+};
+POCKET_ABI_ASSERT(sizeof(pocket_gray_blit) == POCKET_LAYOUT_POCKET_GRAY_BLIT_SIZE, "pocket_gray_blit size");
+POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_gray_blit) == POCKET_LAYOUT_POCKET_GRAY_BLIT_13_ALIGN, "pocket_gray_blit alignment");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, struct_size) == POCKET_LAYOUT_POCKET_GRAY_BLIT_0_OFFSET, "pocket_gray_blit.struct_size");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, pixels) == POCKET_LAYOUT_POCKET_GRAY_BLIT_1_OFFSET, "pocket_gray_blit.pixels");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, stride_bytes) == POCKET_LAYOUT_POCKET_GRAY_BLIT_2_OFFSET, "pocket_gray_blit.stride_bytes");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, pixel_format) == POCKET_LAYOUT_POCKET_GRAY_BLIT_3_OFFSET, "pocket_gray_blit.pixel_format");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, width) == POCKET_LAYOUT_POCKET_GRAY_BLIT_4_OFFSET, "pocket_gray_blit.width");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, height) == POCKET_LAYOUT_POCKET_GRAY_BLIT_5_OFFSET, "pocket_gray_blit.height");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, texels) == POCKET_LAYOUT_POCKET_GRAY_BLIT_6_OFFSET, "pocket_gray_blit.texels");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, texel_byte_length) == POCKET_LAYOUT_POCKET_GRAY_BLIT_7_OFFSET, "pocket_gray_blit.texel_byte_length");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, texel_width) == POCKET_LAYOUT_POCKET_GRAY_BLIT_8_OFFSET, "pocket_gray_blit.texel_width");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, x) == POCKET_LAYOUT_POCKET_GRAY_BLIT_9_OFFSET, "pocket_gray_blit.x");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, y) == POCKET_LAYOUT_POCKET_GRAY_BLIT_10_OFFSET, "pocket_gray_blit.y");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, format) == POCKET_LAYOUT_POCKET_GRAY_BLIT_11_OFFSET, "pocket_gray_blit.format");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, palette) == POCKET_LAYOUT_POCKET_GRAY_BLIT_12_OFFSET, "pocket_gray_blit.palette");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_gray_blit, revision) == POCKET_LAYOUT_POCKET_GRAY_BLIT_13_OFFSET, "pocket_gray_blit.revision");
 
 struct pocket_font_view {
   size_t struct_size;
@@ -1232,6 +1302,7 @@ struct pocket_display_output_v1 {
   pocket_display_frame_identity_fn frame_identity;
   pocket_display_move_fn move_pixels;
   pocket_display_host_damage_fn host_damage;
+  pocket_display_blit_fn blit;
 };
 enum {
   POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_0_OFFSET = POCKET_ABI_ALIGN_UP(0, POCKET_ABI_ALIGNOF(size_t)),
@@ -1252,10 +1323,12 @@ enum {
   POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_7_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_6_ALIGN, POCKET_ABI_ALIGNOF(pocket_display_move_fn)),
   POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_8_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_7_OFFSET + sizeof(pocket_display_move_fn), POCKET_ABI_ALIGNOF(pocket_display_host_damage_fn)),
   POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_8_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_7_ALIGN, POCKET_ABI_ALIGNOF(pocket_display_host_damage_fn)),
-  POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_8_OFFSET + sizeof(pocket_display_host_damage_fn), POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_8_ALIGN)
+  POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_9_OFFSET = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_8_OFFSET + sizeof(pocket_display_host_damage_fn), POCKET_ABI_ALIGNOF(pocket_display_blit_fn)),
+  POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_9_ALIGN = POCKET_ABI_MAX(POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_8_ALIGN, POCKET_ABI_ALIGNOF(pocket_display_blit_fn)),
+  POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_SIZE = POCKET_ABI_ALIGN_UP(POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_9_OFFSET + sizeof(pocket_display_blit_fn), POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_9_ALIGN)
 };
 POCKET_ABI_ASSERT(sizeof(pocket_display_output_v1) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_SIZE, "pocket_display_output_v1 size");
-POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_display_output_v1) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_8_ALIGN, "pocket_display_output_v1 alignment");
+POCKET_ABI_ASSERT(POCKET_ABI_ALIGNOF(pocket_display_output_v1) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_9_ALIGN, "pocket_display_output_v1 alignment");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_output_v1, struct_size) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_0_OFFSET, "pocket_display_output_v1.struct_size");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_output_v1, descriptor) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_1_OFFSET, "pocket_display_output_v1.descriptor");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_output_v1, acquire) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_2_OFFSET, "pocket_display_output_v1.acquire");
@@ -1265,6 +1338,7 @@ POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_output_v1, vsync) == POCKET
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_output_v1, frame_identity) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_6_OFFSET, "pocket_display_output_v1.frame_identity");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_output_v1, move_pixels) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_7_OFFSET, "pocket_display_output_v1.move_pixels");
 POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_output_v1, host_damage) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_8_OFFSET, "pocket_display_output_v1.host_damage");
+POCKET_ABI_ASSERT(POCKET_ABI_OFFSETOF(pocket_display_output_v1, blit) == POCKET_LAYOUT_POCKET_DISPLAY_OUTPUT_V1_9_OFFSET, "pocket_display_output_v1.blit");
 
 struct pocket_renderer_v1 {
   size_t struct_size;

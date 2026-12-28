@@ -552,6 +552,176 @@ fn c_display_propagates_buffer_count_and_rejects_invalid_values() {
     }
 }
 
+#[test]
+fn c_display_hands_luminance_rows_to_its_blit_callback() {
+    /// A strip of 8 by 2 `Gray8Class` pixels, and what its callback was asked.
+    struct Strip {
+        pixels: [u8; 32],
+        region: PocketRect,
+        surface: PocketSurface,
+        flags: u32,
+        format: u32,
+        status: i32,
+        asked: Vec<PocketGrayBlit>,
+    }
+    unsafe extern "C" fn describe(context: *mut c_void, out: *mut PocketDisplayDescriptor) -> i32 {
+        let strip = unsafe { &*context.cast::<Strip>() };
+        unsafe {
+            out.write(PocketDisplayDescriptor {
+                role: POCKET_DISPLAY_ROLE_PRIMARY,
+                width: 8,
+                height: 2,
+                pixel_format: strip.format,
+                stride_bytes: 16,
+                target_kind: POCKET_TARGET_CPU_VISIBLE,
+                flags: strip.flags,
+                refresh_width: 1,
+                refresh_height: 1,
+                window_x_alignment: 1,
+                window_y_alignment: 1,
+                ..PocketDisplayDescriptor::empty()
+            });
+        }
+        POCKET_STATUS_OK
+    }
+    unsafe extern "C" fn acquire(
+        context: *mut c_void,
+        region: *const PocketRect,
+        out: *mut PocketTarget,
+    ) -> i32 {
+        let strip = unsafe { &mut *context.cast::<Strip>() };
+        strip.region = unsafe { region.read() };
+        strip.surface = PocketSurface {
+            pixels: strip.pixels.as_mut_ptr(),
+            byte_length: strip.pixels.len(),
+            region: &strip.region,
+            stride_bytes: 16,
+            pixel_format: strip.format,
+            ..PocketSurface::empty()
+        };
+        unsafe {
+            out.write(PocketTarget {
+                kind: POCKET_TARGET_CPU_VISIBLE,
+                region: &strip.region,
+                pixel_format: strip.format,
+                surface: &mut strip.surface,
+                ..PocketTarget::empty()
+            });
+        }
+        POCKET_STATUS_OK
+    }
+    unsafe extern "C" fn blit(context: *mut c_void, blit: *const PocketGrayBlit) -> i32 {
+        let strip = unsafe { &mut *context.cast::<Strip>() };
+        strip.asked.push(unsafe { blit.read() });
+        strip.status
+    }
+    let mut table = PocketDisplayOutputV1 {
+        descriptor: Some(describe),
+        acquire: Some(acquire),
+        flush: Some(panel_flush),
+        wait: Some(panel_wait),
+        blit: Some(blit),
+        ..PocketDisplayOutputV1::empty()
+    };
+    let mut strip = Strip {
+        pixels: [0; 32],
+        region: PocketRect::empty(),
+        surface: PocketSurface::empty(),
+        flags: POCKET_DISPLAY_GRAY_BLIT,
+        format: POCKET_PIXEL_FORMAT_GRAY8_CLASS,
+        status: POCKET_STATUS_OK,
+        asked: Vec::new(),
+    };
+    let context: *mut c_void = (&mut strip as *mut Strip).cast();
+    let texels = [7u8; 64];
+    let palette = [[9u8, 9, 9, 255]; 256];
+    for (status, palette) in [
+        (POCKET_STATUS_OK, None),
+        (POCKET_STATUS_UNSUPPORTED, Some(&palette)),
+        (POCKET_STATUS_FAILED, None),
+    ] {
+        unsafe { (*context.cast::<Strip>()).status = status };
+        let mut display = unsafe { CDisplay::new(&table, context) }.unwrap();
+        assert!(display.descriptor().gray_blit);
+        let Target::CpuVisible(mut surface) = display.acquire(Rect::new(0, 0, 8, 2)).unwrap()
+        else {
+            panic!("a CPU-visible display acquired another target");
+        };
+        let (pixels, blitter) = surface.parts_mut();
+        let first = pixels[2..].as_ptr();
+        let drawn = blitter
+            .expect("a GRAY_BLIT display has a blitter")
+            .blit(GrayBlit {
+                pixels: &mut pixels[2..28],
+                stride_bytes: 16,
+                format: PixelFormat::Gray8Class,
+                width: 5,
+                height: 2,
+                texels: &texels,
+                texel_width: 16,
+                x: 3,
+                y: 1,
+                palette,
+                revision: 11,
+            });
+        assert_eq!(drawn, status == POCKET_STATUS_OK);
+        let asked = unsafe { (*context.cast::<Strip>()).asked.pop() }.unwrap();
+        assert_eq!(asked.struct_size, core::mem::size_of::<PocketGrayBlit>());
+        assert_eq!(asked.pixels.cast_const(), first);
+        assert_eq!(
+            (
+                asked.stride_bytes,
+                asked.pixel_format,
+                asked.width,
+                asked.height
+            ),
+            (16, POCKET_PIXEL_FORMAT_GRAY8_CLASS, 5, 2)
+        );
+        assert_eq!(
+            (
+                asked.texels,
+                asked.texel_byte_length,
+                asked.texel_width,
+                asked.x,
+                asked.y
+            ),
+            (texels.as_ptr(), 64, 16, 3, 1)
+        );
+        assert_eq!(asked.revision, 11);
+        match palette {
+            Some(palette) => {
+                assert_eq!(asked.format, pocket_spec::tex_format::INDEXED8);
+                assert_eq!(asked.palette, palette.as_ptr().cast());
+            }
+            None => {
+                assert_eq!(asked.format, pocket_spec::tex_format::GRAY8);
+                assert!(asked.palette.is_null());
+            }
+        }
+    }
+
+    // Without the flag the callback is not used.
+    strip.flags = 0;
+    let context: *mut c_void = (&mut strip as *mut Strip).cast();
+    let mut display = unsafe { CDisplay::new(&table, context) }.unwrap();
+    assert!(!display.descriptor().gray_blit);
+    let Target::CpuVisible(mut surface) = display.acquire(Rect::new(0, 0, 8, 2)).unwrap() else {
+        panic!("a CPU-visible display acquired another target");
+    };
+    assert!(surface.parts_mut().1.is_none());
+    drop(display);
+
+    // The flag needs the callback and a gray target the CPU sees.
+    strip.flags = POCKET_DISPLAY_GRAY_BLIT;
+    strip.format = POCKET_PIXEL_FORMAT_RGB565;
+    let context: *mut c_void = (&mut strip as *mut Strip).cast();
+    assert!(unsafe { CDisplay::new(&table, context) }.is_err());
+    strip.format = POCKET_PIXEL_FORMAT_GRAY8_CLASS;
+    table.blit = None;
+    let context: *mut c_void = (&mut strip as *mut Strip).cast();
+    assert!(unsafe { CDisplay::new(&table, context) }.is_err());
+}
+
 static TRANSFERRED: [u8; 4] = [1, 2, 3, 4];
 static RELEASED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 unsafe extern "C" fn package_length(_: *mut c_void, out: *mut usize) -> i32 {

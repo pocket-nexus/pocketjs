@@ -210,7 +210,10 @@ fn full_frame_targets_match_the_per_pixel_oracle() {
                             run(&fixture, &words, &mut target, pw, scale, clip, clear);
                         }
                         PixelFormat::Gray8 => {
-                            let mut target = GrayTarget::<false> { bytes: &mut actual };
+                            let mut target = GrayTarget::<false> {
+                                bytes: &mut actual,
+                                blitter: None,
+                            };
                             run(&fixture, &words, &mut target, pw, scale, clip, clear);
                         }
                         _ => {

@@ -157,6 +157,10 @@ pub struct DisplayDescriptor {
     /// since the older one the buffer still holds, and copies the rest. Only
     /// valid with `retained_move` and two buffers.
     pub shown_copy: bool,
+    /// The device draws rows of luminance textures into an acquired surface
+    /// itself ([`GrayBlitter`]). Only valid with CPU-visible `Gray8` or
+    /// `Gray8Class` targets.
+    pub gray_blit: bool,
     pub vsync: VsyncSource,
 }
 
@@ -189,6 +193,7 @@ impl DisplayDescriptor {
             filtered_scaling: false,
             retained_move: false,
             shown_copy: false,
+            gray_blit: false,
             vsync: VsyncSource::None,
         }
     }
@@ -225,6 +230,50 @@ pub struct Surface<'a> {
     region: Rect,
     stride_bytes: usize,
     format: PixelFormat,
+    blitter: Option<&'a mut dyn GrayBlitter>,
+}
+
+/// Rows of a luminance texture that the owner of a [`Surface`] may draw into
+/// it: `height` rows of `width` pixels, one texel each.
+pub struct GrayBlit<'a> {
+    /// From the first pixel to the last, rows `stride_bytes` apart.
+    pub pixels: &'a mut [u8],
+    pub stride_bytes: usize,
+    /// `Gray8` or `Gray8Class`.
+    pub format: PixelFormat,
+    pub width: u32,
+    pub height: u32,
+    /// The whole texture, one byte a texel in rows of `texel_width`.
+    pub texels: &'a [u8],
+    pub texel_width: u32,
+    /// The texel of the first pixel. A pixel that lies `dx` columns and `dy`
+    /// rows from the first shows the texel in column `x + dx` of row `y + dy`.
+    pub x: u32,
+    pub y: u32,
+    /// The RGBA colors of palette texels, whose color channels are equal;
+    /// `None` when the texels are luminance.
+    pub palette: Option<&'a [[u8; 4]; 256]>,
+    /// Texels and a palette that keep their address and revision keep their
+    /// bytes.
+    pub revision: u64,
+}
+
+/// A shorter borrow of a blitter that is held for longer.
+fn reborrow<'s>(blitter: &'s mut Option<&mut dyn GrayBlitter>) -> Option<&'s mut dyn GrayBlitter> {
+    match blitter {
+        Some(blitter) => Some(&mut **blitter),
+        None => None,
+    }
+}
+
+/// Draws the rows of a [`GrayBlit`] in place of the software rasterizer.
+pub trait GrayBlitter {
+    /// Write the bytes the rasterizer writes and return `true` when they are
+    /// written: a texel of alpha 255 sets the luminance of its pixel and, in
+    /// `Gray8Class`, [`PixelClass::Tone`]; a texel of alpha 0 leaves its
+    /// pixel. Luminance texels have alpha 255. `false` declines the rows
+    /// before one of their pixels is written.
+    fn blit(&mut self, blit: GrayBlit<'_>) -> bool;
 }
 
 impl<'a> Surface<'a> {
@@ -252,7 +301,20 @@ impl<'a> Surface<'a> {
             region,
             stride_bytes,
             format,
+            blitter: None,
         })
+    }
+
+    /// Let the owner of the pixels draw luminance textures itself. Only a
+    /// `Gray8` or `Gray8Class` surface asks it.
+    pub fn with_blitter(mut self, blitter: &'a mut dyn GrayBlitter) -> Self {
+        self.blitter = Some(blitter);
+        self
+    }
+
+    /// The pixels and the blitter, to hold both.
+    pub fn parts_mut(&mut self) -> (&mut [u8], Option<&mut dyn GrayBlitter>) {
+        (self.pixels, reborrow(&mut self.blitter))
     }
 
     pub fn pixels(&self) -> &[u8] {
