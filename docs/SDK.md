@@ -93,6 +93,9 @@ leaves toolchain selection to those executables and the environment. Repeat
 `--cargo-arg` for `-Z...`, `--offline`, `--frozen`, or inline
 `--config=key=value` arguments. Configuration file arguments are rejected.
 Repeat `--rustflag` for compiler arguments; the exporter appends `-C panic=abort`.
+For `xtensa-esp32s3-none-elf` pass `--rustflag=-Cno-vectorize-slp`, as the release
+matrix does: the `esp` toolchain otherwise compiles vector comparisons wrongly
+([espressif/llvm-project#151](https://github.com/espressif/llvm-project/issues/151)).
 Ambient `RUSTFLAGS`, `CARGO_PROFILE_*` overrides and compiler wrappers are cleared. A custom target JSON is
 accepted by `--triple`; its content hash is included in the manifest.
 
