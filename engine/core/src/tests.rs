@@ -6429,3 +6429,203 @@ fn shared_packbits_images_validate_then_decode_and_evict_without_losing_edits() 
         assert_eq!(ui.upload_img_entry_from(Rc::new(data), 0..len), -1);
     }
 }
+
+// ---- points -------------------------------------------------------------------
+
+/// A `cells`-glyph atlas of `w` x `h` cells in `slot`.
+fn point_atlas(slot: u8, cells: u16, w: u8, h: u8) -> Vec<u8> {
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&spec::font_atlas::MAGIC.to_le_bytes());
+    blob.extend_from_slice(&spec::font_atlas::VERSION.to_le_bytes());
+    blob.extend_from_slice(&cells.to_le_bytes());
+    blob.extend_from_slice(&[w, h, h, h, slot, 0, 1, h]);
+    for cell in 0..cells {
+        blob.extend_from_slice(&(0xf0000 + cell as u32).to_le_bytes());
+        blob.extend_from_slice(&cell.to_le_bytes());
+        blob.extend_from_slice(&[w, 0]);
+    }
+    blob.resize(blob.len() + cells as usize * w as usize * h as usize, 0xff);
+    blob
+}
+
+fn point_records(points: &[(i16, i16, u16)]) -> Vec<u8> {
+    points
+        .iter()
+        .flat_map(|&(x, y, cell)| {
+            let mut record = [0u8; 8];
+            record[0..2].copy_from_slice(&x.to_le_bytes());
+            record[2..4].copy_from_slice(&y.to_le_bytes());
+            record[4..6].copy_from_slice(&cell.to_le_bytes());
+            record
+        })
+        .collect()
+}
+
+/// The slot, color and `(x, y, cell)` of every glyph run.
+fn point_runs(words: &[u32]) -> Vec<(u8, u32, Vec<(i32, i32, u32)>)> {
+    validate_drawlist(words);
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        match words[i] {
+            spec::draw_op::RECT => i += 4,
+            spec::draw_op::SCISSOR => i += 3,
+            spec::draw_op::SCISSOR_POP => i += 1,
+            spec::draw_op::GLYPH_RUN => {
+                let n = (words[i + 1] >> 16) as usize;
+                let cells = words[i + 3..i + 3 + 2 * n]
+                    .chunks(2)
+                    .map(|pair| {
+                        let (x, y) = decode_xy(pair[0]);
+                        (x, y, pair[1])
+                    })
+                    .collect();
+                runs.push((words[i + 1] as u8, words[i + 2], cells));
+                i += 3 + 2 * n;
+            }
+            other => panic!("unexpected op {other}"),
+        }
+    }
+    runs
+}
+
+/// A view at (20, 30) of 100 x 80 with text color 0xff112233 and an 8 x 8
+/// atlas of four cells in slot 40.
+fn point_view(ui: &mut Ui) -> i32 {
+    assert!(ui.load_font_atlas(&point_atlas(40, 4, 8, 8)));
+    let view = ui.create_node(spec::NodeType::View as u8);
+    ui.insert_before(1, view, 0);
+    for (prop, value) in [
+        (spec::prop::POS_TYPE, spec::PosType::Absolute as u32 as f64),
+        (spec::prop::INSET_L, 20.0),
+        (spec::prop::INSET_T, 30.0),
+        (spec::prop::WIDTH, 100.0),
+        (spec::prop::HEIGHT, 80.0),
+        (spec::prop::TEXT_COLOR, 0xff112233u32 as f64),
+    ] {
+        ui.set_prop(view, prop, value);
+    }
+    view
+}
+
+#[test]
+fn points_draw_as_one_glyph_run_at_the_node() {
+    let mut ui = Ui::new();
+    let view = point_view(&mut ui);
+    ui.set_points(view, 40, &point_records(&[(0, 0, 1), (50, 7, 3), (-5, -6, 0)]));
+    ui.tick();
+    assert_eq!(
+        point_runs(&ui.draw().words),
+        [(40, 0xff112233, alloc::vec![(20, 30, 1), (70, 37, 3), (15, 24, 0)])]
+    );
+}
+
+#[test]
+fn points_are_replaced_and_cleared() {
+    let mut ui = Ui::new();
+    let view = point_view(&mut ui);
+    ui.set_points(view, 40, &point_records(&[(0, 0, 1), (9, 9, 1)]));
+    ui.set_points(view, 40, &point_records(&[(1, 2, 2)]));
+    ui.tick();
+    assert_eq!(point_runs(&ui.draw().words)[0].2, [(21, 32, 2)]);
+    // A slot out of range changes nothing.
+    ui.set_points(view, 64, &point_records(&[(5, 5, 2)]));
+    assert_eq!(point_runs(&ui.draw().words)[0].2, [(21, 32, 2)]);
+    ui.set_points(view, 40, &[]);
+    assert!(point_runs(&ui.draw().words).is_empty());
+}
+
+#[test]
+fn points_drop_cells_outside_the_screen_the_clip_and_the_atlas() {
+    let mut ui = Ui::new();
+    let view = point_view(&mut ui);
+    let off = [
+        (-21, 0, 1),             // left of the screen
+        (0, -31, 1),             // above it
+        (i16::MAX, i16::MAX, 1), // past its far corner
+        (0, 0, 4),               // no such cell
+    ];
+    ui.set_points(view, 40, &point_records(&off));
+    ui.tick();
+    assert!(point_runs(&ui.draw().words).is_empty());
+
+    // Under an overflow-hidden parent, a cell that touches the clip stays and
+    // the scissor cuts it; one outside is dropped.
+    let parent = ui.create_node(spec::NodeType::View as u8);
+    ui.insert_before(1, parent, 0);
+    for (prop, value) in [
+        (spec::prop::POS_TYPE, spec::PosType::Absolute as u32 as f64),
+        (spec::prop::INSET_L, 0.0),
+        (spec::prop::INSET_T, 0.0),
+        (spec::prop::WIDTH, 60.0),
+        (spec::prop::HEIGHT, 60.0),
+        (spec::prop::OVERFLOW, spec::Overflow::Hidden as u32 as f64),
+    ] {
+        ui.set_prop(parent, prop, value);
+    }
+    ui.insert_before(parent, view, 0);
+    ui.set_points(view, 40, &point_records(&[(39, 0, 1), (40, 0, 1), (0, 29, 2), (0, 30, 2)]));
+    ui.tick();
+    assert_eq!(point_runs(&ui.draw().words)[0].2, [(59, 30, 1), (20, 59, 2)]);
+}
+
+#[test]
+fn points_follow_the_transform_and_opacity_of_the_node() {
+    let mut ui = Ui::new();
+    let view = point_view(&mut ui);
+    ui.set_points(view, 40, &point_records(&[(0, 0, 1), (100, 80, 1)]));
+    ui.set_prop(view, spec::prop::SCALE, 0.5);
+    ui.set_prop(view, spec::prop::OPACITY, 0.5);
+    ui.tick();
+    let runs = point_runs(&ui.draw().words);
+    // Scaled about the center (70, 70); the cells keep their size.
+    assert_eq!(runs[0].2, [(45, 50, 1), (95, 90, 1)]);
+    assert_eq!(runs[0].1 & 0xff_ffff, 0x112233);
+    assert!((0x7f..=0x80).contains(&(runs[0].1 >> 24)));
+
+    ui.set_prop(view, spec::prop::OPACITY, 0.0);
+    assert!(point_runs(&ui.draw().words).is_empty());
+}
+
+#[test]
+fn a_reused_node_starts_without_points() {
+    let mut ui = Ui::new();
+    let view = point_view(&mut ui);
+    ui.set_points(view, 40, &point_records(&[(0, 0, 1)]));
+    ui.destroy_node(view);
+    point_view(&mut ui);
+    // A stale id reaches no node.
+    ui.set_points(view, 40, &point_records(&[(0, 0, 1)]));
+    ui.tick();
+    assert!(point_runs(&ui.draw().words).is_empty());
+}
+
+#[test]
+fn points_clip_to_their_own_overflow_hidden_and_reach_past_an_open_box() {
+    let mut ui = Ui::new();
+    let view = point_view(&mut ui);
+    // 100 x 80 at (20, 30): one cell inside, one past the right edge.
+    let records = point_records(&[(10, 10, 1), (120, 10, 1)]);
+    ui.set_points(view, 40, &records);
+    ui.tick();
+    assert_eq!(point_runs(&ui.draw().words)[0].2.len(), 2);
+    ui.set_prop(view, spec::prop::OVERFLOW, spec::Overflow::Hidden as u32 as f64);
+    ui.tick();
+    let words = ui.draw().words.clone();
+    assert_eq!(point_runs(&words)[0].2, [(30, 40, 1)]);
+    assert!(words.windows(2).any(|w| w[0] == spec::draw_op::SCISSOR && decode_xy(w[1]) == (20, 30)));
+}
+
+#[test]
+fn points_of_a_view_off_the_screen_draw_where_they_reach_it() {
+    let mut ui = Ui::new();
+    let view = point_view(&mut ui);
+    ui.set_prop(view, spec::prop::INSET_L, -300.0);
+    ui.tick();
+    assert!(point_runs(&ui.draw().words).is_empty());
+    // The box stays off the screen; the point is on it.
+    ui.set_points(view, 40, &point_records(&[(350, 0, 1)]));
+    assert_eq!(point_runs(&ui.draw().words)[0].2, [(50, 30, 1)]);
+    ui.set_points(view, 40, &point_records(&[(360, 0, 1)]));
+    assert_eq!(point_runs(&ui.draw().words)[0].2, [(60, 30, 1)]);
+}

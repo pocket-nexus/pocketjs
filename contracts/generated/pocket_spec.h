@@ -120,5 +120,6 @@
 #define POCKET_OP_setHover 62U
 #define POCKET_OP_layoutOf 63U
 #define POCKET_OP_hasSystemFont 64U
+#define POCKET_OP_setPoints 65U
 
 #endif

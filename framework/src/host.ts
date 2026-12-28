@@ -84,6 +84,12 @@ export interface HostOps {
     cols: number,
     step: number,
   ): void;
+  /**
+   * Draw cells of the font atlas in slot `atlas` at explicit positions on a
+   * node (spec op 65); framework/src/points.ts packs `records`. Optional:
+   * hosts that predate the op draw no points.
+   */
+  setPoints?(id: number, atlas: number, records: Uint8Array): void;
   /** from = current value; easing: spec ENUMS.Easing ordinal → animId. */
   animate(
     id: number,

@@ -148,6 +148,7 @@ export const SUBPATHS: Record<string, SubpathDecl> = {
     aliases: ALL,
   },
   hot: { file: "framework/src/hot.ts" },
+  points: { file: { solid: "framework/src/points.ts" } },
   input: {
     file: {
       solid: "framework/src/input-api.ts",

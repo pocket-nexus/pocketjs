@@ -6,6 +6,7 @@
 //! means "no node"); slot 1 is the pre-created root (`spec::ROOT_ID`), a
 //! full-screen flex column expressed through its dynamic overrides.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -92,6 +93,8 @@ pub struct Node {
     /// plays from frame 0 the moment the node is displayed, and is a pure
     /// function of (Ui.frame - sprite_start), so goldens stay byte-exact.
     pub sprite_start: u64,
+    /// Atlas cells drawn at explicit positions (`Ui::set_points`).
+    pub points: Option<Box<Points>>,
     pub focused: bool,
     pub active: bool,
     /// Under the pointer, or an ancestor of the node under it (`hover:`).
@@ -161,6 +164,13 @@ fn fnv1a(bytes: &[u8]) -> u32 {
     })
 }
 
+/// Cells of one font-atlas slot at positions relative to the node's box.
+pub struct Points {
+    pub slot: u8,
+    /// `xy, cell` word pairs, packed as a GLYPH_RUN packs its glyphs.
+    pub words: Vec<u32>,
+}
+
 impl Node {
     fn empty(generation: u32) -> Node {
         Node {
@@ -180,6 +190,7 @@ impl Node {
             sprite_cols: 0,
             sprite_step: 0,
             sprite_start: 0,
+            points: None,
             focused: false,
             active: false,
             hovered: false,

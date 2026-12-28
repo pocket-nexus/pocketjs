@@ -129,6 +129,7 @@
     "./themes/desktop": "./framework/src/themes/desktop.ts",
     "./lifecycle": "./framework/src/lifecycle.ts",
     "./hot": "./framework/src/hot.ts",
+    "./points": "./framework/src/points.ts",
     "./input": "./framework/src/input-api.ts",
     "./kinetics": "./framework/src/kinetics.ts",
     "./osk": "./framework/src/osk.tsx",

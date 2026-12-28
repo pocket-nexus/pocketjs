@@ -111,6 +111,9 @@ fn measure(tree: &Tree, styles: &StyleTable, fonts: &Fonts, slot: u32) -> Ink {
             local[1] = local[1].min(-row);
             local[3] = l.h.max(rows as f32 * row) + row;
         }
+    } else if !clips && node.points.is_some() {
+        // A frame loop moves them: not worth measuring again for each frame.
+        local = Ink::EVERYWHERE;
     } else if !clips {
         for &child in &node.children {
             let Some(child) = tree.resolve(child) else {

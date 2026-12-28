@@ -34,6 +34,7 @@ Framework-internal and tests/debug helpers are not exhaustive here. For conceptu
 | `@pocketjs/framework/audio` | `decodeWav`, `createWavPlayer`, `WavPcm` / `WavPlayer` types |
 | `@pocketjs/framework/devtools` | `initDevtools`, `wrapFrameHandler`, tape expanders — see [DevTools](/docs/devtools/) |
 | `@pocketjs/framework/hot` | `text`, `prop` |
+| `@pocketjs/framework/points` | `Points`, `loadPointAtlas`, `setPoints`, types `PointAtlas`, `PointsProps` (Solid) |
 | `@pocketjs/framework/host-config` | `defineHostConfig`, `isBuiltinHostId`, `cargo`, `cmake`, `make`, `compilerOnly`, types `AppConfig`, `AnimationTheme`, `AppViewport`, `SurfacesSpec`, `WorkerDeclarationSource` |
 | `@pocketjs/framework/plan` | `resolveAppPlan`, `ResolvedBuildPlan`, plan hashing and verification, `extractHostBuildInputs`, `hostBuildEnvironment`, `vitaTitleId` |
 
@@ -1341,6 +1342,45 @@ function prop(node: NodeMirror | undefined, name: PropName, value: number): void
 An imperative, last-value-gated escape hatch for high-frequency HUD updates.
 Do not bind the same value reactively as well. Prefer paint-only transforms to
 layout properties and keep hot text inside a fixed-size cell.
+
+## `@pocketjs/framework/points`
+
+```ts
+function Points(props: PointsProps): JSX.Element
+function loadPointAtlas(slot: number, cellWidth: number, cellHeight: number, coverage: Uint8Array): PointAtlas
+function setPoints(node: NodeMirror | undefined, atlas: PointAtlas, words: Int32Array, count?: number): void
+```
+
+Many small marks on one node: particles, a starfield, a waveform. A mark is a
+cell of a coverage atlas at a position, and **a node draws all of its marks as
+one glyph run in its text color**, so a frame costs one host call and one draw
+op whatever the number of marks.
+
+`loadPointAtlas` takes cells one after another, one alpha byte per pixel. The
+size and brightness of a mark are those of its cell. `slot` is a font slot from
+24 to 63 that the application has no text in.
+
+`setPoints` takes two words per point: the top-left corner of the cell in whole
+pixels from the node's, `(x & 0xffff) | (y << 16)`, then the cell number. The
+host copies the words, so one buffer serves every frame:
+
+```tsx
+const dots = loadPointAtlas(63, 8, 8, coverage);
+const words = new Int32Array(200 * 2);
+let field: NodeMirror | undefined;
+onFrame(() => {
+  move(words);
+  setPoints(field, dots, words);
+});
+return <Points atlas={dots} ref={(node) => (field = node)} class="w-full h-full text-white" />;
+```
+
+`Points` takes the props of `View` and paints its marks above its background and
+below its children. Its `points` prop sets the marks from reactive state. Cells
+stay upright and keep their size under a transform, which moves their positions.
+Marks may lie outside the box; `overflow-hidden` on the node clips them. A cell
+that begins left of or above the screen is not drawn. Marks take no pointer hits,
+and a subtree under a perspective root does not draw them.
 
 ## `@pocketjs/framework/host-config`
 

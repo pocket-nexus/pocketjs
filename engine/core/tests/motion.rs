@@ -220,3 +220,43 @@ fn a_texture_overwritten_in_place_repaints_only_its_quad_exactly() {
     }
     assert_eq!(partial, 3);
 }
+
+#[test]
+fn moving_points_repaint_exactly() {
+    const CELL: usize = 6;
+    let mut ui = screen();
+    // Four cells of rising coverage in slot 40, laid out as a font atlas.
+    let mut atlas = Vec::new();
+    atlas.extend_from_slice(&spec::font_atlas::MAGIC.to_le_bytes());
+    atlas.extend_from_slice(&spec::font_atlas::VERSION.to_le_bytes());
+    atlas.extend_from_slice(&4u16.to_le_bytes());
+    atlas.extend_from_slice(&[CELL as u8, CELL as u8, CELL as u8, CELL as u8, 40, 0, 1, CELL as u8]);
+    for cell in 0..4u16 {
+        atlas.extend_from_slice(&(0xf0000 + cell as u32).to_le_bytes());
+        atlas.extend_from_slice(&cell.to_le_bytes());
+        atlas.extend_from_slice(&[CELL as u8, 0]);
+    }
+    for cell in 0..4usize {
+        atlas.extend((0..CELL * CELL).map(|i| ((cell + 1) * 7 * (i % 9 + 1)) as u8));
+    }
+    assert!(ui.load_font_atlas(&atlas));
+
+    let behind = boxed(&mut ui, spec::ROOT_ID, 0.0, 0.0, W as f64, H as f64);
+    gradient(&mut ui, behind, abgr(10, 60, 220, 255), abgr(90, 20, 40, 255));
+    let field = boxed(&mut ui, spec::ROOT_ID, 0.0, 0.0, W as f64, H as f64);
+    ui.set_prop(field, spec::prop::TEXT_COLOR, abgr(255, 240, 200, 220));
+    play(&mut ui, 24, |ui, frame| {
+        // The count changes too, and some points leave the screen.
+        let mut records = Vec::new();
+        for i in 0..20 + frame % 5 {
+            let angle = i as f32 * 0.7 + frame as f32 * 0.11;
+            let x = (60.0 + angle.cos() * (20.0 + i as f32 * 2.5)) as i16;
+            let y = (40.0 + angle.sin() * (10.0 + i as f32 * 2.0)) as i16;
+            records.extend_from_slice(&x.to_le_bytes());
+            records.extend_from_slice(&y.to_le_bytes());
+            records.extend_from_slice(&((i + frame) as u16 % 4).to_le_bytes());
+            records.extend_from_slice(&[0, 0]);
+        }
+        ui.set_points(field, 40, if frame == 20 { &[] } else { &records });
+    });
+}

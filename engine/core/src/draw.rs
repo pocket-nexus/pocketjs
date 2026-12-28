@@ -1819,6 +1819,10 @@ impl<'a> Walker<'a> {
             scissored = true;
         }
 
+        if let Some(points) = &node.points {
+            self.emit_points(dl, points, &world, scale_alpha(r.text_color, op), &child_clip);
+        }
+
         if r.perspective > 0.0 {
             // 3D context root: the subtree composes 3x4 matrices, projects
             // through r.perspective about this node's center and painter-sorts.
@@ -4423,6 +4427,68 @@ impl<'a> Walker<'a> {
             dl.words.truncate(start);
         } else {
             dl.words[start + 1] = (slot as u32) | (n << 16);
+        }
+    }
+
+    /// Emit a node's points as one GLYPH_RUN. Cells stay axis-aligned and
+    /// keep their size; the transform moves only their positions. The rules
+    /// for cells at the edges are those of a baked text run.
+    fn emit_points(
+        &self,
+        dl: &mut DrawList,
+        points: &crate::tree::Points,
+        world: &Affine,
+        color: u32,
+        clip: &Clip,
+    ) {
+        let Some(atlas) = self.fonts.atlas(points.slot) else {
+            return;
+        };
+        if alpha(color) == 0 || clip.is_empty() {
+            return;
+        }
+        let (cell_w, cell_h) = (atlas.cell_w as i32, atlas.cell_h as i32);
+        let (screen_w, screen_h) = (self.screen.0 as i32, self.screen.1 as i32);
+        // Clips lie within the viewport, so truncation rounds down.
+        let (left, top) = (clip.x0 as i32, clip.y0 as i32);
+        let (right, bottom) = (ceilf(clip.x1) as i32, ceilf(clip.y1) as i32);
+        let translated = world.a == 1.0 && world.b == 0.0 && world.c == 0.0 && world.d == 1.0;
+        let (ox, oy) = world.apply(0.0, 0.0);
+        let (ox, oy) = (roundf(ox) as i32, roundf(oy) as i32);
+        let start = dl.words.len();
+        dl.words.reserve(3 + points.words.len());
+        dl.words.push(spec::draw_op::GLYPH_RUN);
+        dl.words.push(0); // patched below: slot | count << 16
+        dl.words.push(color);
+        let mut n: u32 = 0;
+        for point in points.words.as_chunks::<2>().0 {
+            let (px, py) = (point[0] as i16 as i32, (point[0] >> 16) as i16 as i32);
+            let (x, y) = if translated {
+                (ox + px, oy + py)
+            } else {
+                let (x, y) = world.apply(px as f32, py as f32);
+                (roundf(x) as i32, roundf(y) as i32)
+            };
+            if x < 0 || y < 0 || x > screen_w || y > screen_h {
+                continue;
+            }
+            if x + cell_w <= left || x >= right || y + cell_h <= top || y >= bottom {
+                continue;
+            }
+            if point[1] >= atlas.glyph_count as u32 {
+                continue;
+            }
+            if n == u16::MAX as u32 {
+                break;
+            }
+            dl.words.push(x as u32 | (y as u32) << 16);
+            dl.words.push(point[1]);
+            n += 1;
+        }
+        if n == 0 {
+            dl.words.truncate(start);
+        } else {
+            dl.words[start + 1] = points.slot as u32 | n << 16;
         }
     }
 

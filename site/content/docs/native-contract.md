@@ -43,6 +43,8 @@ Three rules constrain the surface:
    `Float64Array` of `[nodeId, propId, value]` triples with the semantics of
    repeated `setProp` calls. `framework/src/anim.ts` commits jump batches
    through it and falls back to a `setProp` loop on hosts without it.
+   `setPoints(id, atlas, records)` replaces every point of one node in one
+   call, 8 bytes per point.
 3. **The reconciler never reads tree structure across FFI.** The renderer keeps
    a **JS mirror tree**. Parent/child/sibling and node-kind reads are plain JS
    object walks; structural writes update both mirrors.
@@ -396,6 +398,7 @@ cases.
 | 51 | `appClose` — reserved with 39–41 | The same product hosts. |
 | 62 | `setHover` — the node under the pointer; it and its ancestors apply their `hover:` variant, 0 clears | `input.pointer`. The framework calls it once per frame with `hitTest` at the frame's pointer. |
 | 63 | `layoutOf` — a node's settled layout box as four little-endian f32 (x, y relative to the parent, w, h), empty for a missing node; pending layout settles first | A cold-path read (`nodeLayout` in `@pocketjs/framework/input`): the extent a scroll view clamps to, where a popover opens. |
+| 65 | `setPoints` — draw cells of the font atlas in slot `atlas` at explicit positions on a node, as one `GLYPH_RUN` in its text color; 8 bytes per point (x i16, y i16, cell u16, 0 u16), empty clears | Optional: a host without it draws no points. `@pocketjs/framework/points` packs the records. |
 | 52–56 | `physicsCreate`, `physicsApply`, `physicsDestroy`, `physicsEvents`, `physicsQuery` — worlds, bodies, colliders, zones and emitters stepped inside `tick()`; parameters, commands and events are little-endian f64 records (`contracts/spec/physics.ts`). `physicsApply` takes any number of `[handle, cmd, argc, arg*]` records in one crossing. `physicsEvents` drains every world's records once per frame and returns `undefined` when there are none; the framework calls it only while a world has handlers, which is also when the world records. `physicsQuery` is a cold-path read, one crossing per value | `ui.physics`. See [Physics](/docs/physics/). |
 
 For the meaning of `PROP` ids, `ENUMS`, and how a `class` string becomes a `styleId`, see [Styling](/docs/styling/) and the [API reference](/docs/api/). For `animate`/`easing` semantics see [Animation](/docs/animation/).

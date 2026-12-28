@@ -216,6 +216,7 @@ const SUITE: readonly Stage[] = [
       "tests/devtools.test.ts",
       "tests/devtools-bridge.test.ts",
       "tests/hot.test.ts",
+      "tests/points.test.ts",
       "tests/clock.test.ts",
       "tests/tiles.test.ts",
     ],

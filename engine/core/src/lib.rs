@@ -1841,6 +1841,46 @@ impl Ui {
         node.sprite_start = frame;
     }
 
+    /// Draw cells of the font atlas in `atlas` at explicit positions on a
+    /// node, in place of the points it had. `records` holds 8 bytes per point:
+    /// x and y as LE i16, logical pixels from the node's top-left corner to
+    /// the cell's, then the cell index as LE u16 and two zero bytes. Cells
+    /// paint in the node's text color, above its box and below its children;
+    /// the node's own overflow-hidden clips them. A text node draws none.
+    /// Empty `records` remove the points; an atlas slot out of range or a
+    /// stale id changes nothing.
+    pub fn set_points(&mut self, id: i32, atlas: u32, records: &[u8]) {
+        let Some(slot) = self.tree.resolve(id) else {
+            return;
+        };
+        if atlas as usize >= spec::MAX_FONT_SLOTS {
+            return;
+        }
+        let records = records.as_chunks::<8>().0;
+        if self.tree.slots[slot as usize].points.is_some() == records.is_empty() {
+            self.tree.mark_ink(slot);
+        }
+        let points = &mut self.tree.slots[slot as usize].points;
+        if records.is_empty() {
+            *points = None;
+            return;
+        }
+        // The buffer stays with the node: a frame loop rewrites it in place.
+        let points = points.get_or_insert_with(|| {
+            alloc::boxed::Box::new(tree::Points {
+                slot: 0,
+                words: Vec::new(),
+            })
+        });
+        points.slot = atlas as u8;
+        points.words.clear();
+        points.words.reserve_exact(records.len() * 2);
+        for r in records {
+            points.words.push(u32::from_le_bytes([r[0], r[1], r[2], r[3]]));
+            points.words.push(u16::from_le_bytes([r[4], r[5]]) as u32);
+        }
+    }
+
     /// Parse a styles.bin blob (spec.ts STYLE TABLE format). Replaces the
     /// current table. Returns false on bad magic/version.
     pub fn load_styles(&mut self, bytes: &[u8]) -> bool {

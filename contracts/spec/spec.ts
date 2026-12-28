@@ -301,6 +301,11 @@ export const OP = {
   //                      (contracts/spec/font-pack.ts), so every framework
   //                      font slot draws text in any script the pack covers
   //                      and a character it lacks as a box.
+  setPoints: 65, //      (id, atlas: font slot, records: u8[]) — draw cells of a
+  //                      font atlas at explicit positions on the node, as one
+  //                      GLYPH_RUN in its text color. 8 bytes per point:
+  //                      x i16, y i16 (px from the node's top-left corner to
+  //                      the cell's), cell u16, 0 u16. Empty records clear.
 } as const;
 
 // ---------------------------------------------------------------------------
