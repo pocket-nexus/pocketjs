@@ -169,7 +169,10 @@ impl<B: Scanout> Drop for Display<B> {
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
-pub use native::{open, open_outputs, select_output, NativeScanout, Output, Selection};
+pub use native::{
+    open, open_outputs, select_output, FlipQueue, FlipSample, FlipSubmission, NativeScanout,
+    Output, Selection,
+};
 
 #[cfg(test)]
 mod tests {
