@@ -96,7 +96,7 @@ pub struct Texture {
     pub format: u32,
     /// CLUT (`INDEXED8` only): exactly TEX_PALETTE_BYTES bytes (256 x RGBA8)
     /// in a 16-byte-aligned backing like `data`, so the PSP GE can point
-    /// sceGuClutLoad at it directly. None for BGR565/RGB565/ABGR4444/RGBA8.
+    /// sceGuClutLoad at it directly. None for non-indexed textures.
     pub(crate) palette: Option<TexturePalette>,
     /// Sample with bilinear filtering (spec::img::FLAG_LINEAR). Pure sampling
     /// hint for backends — the pixel bytes are identical either way.
@@ -113,7 +113,10 @@ pub struct Texture {
 /// shared in static read-only storage (`WHITE_ALPHA_PALETTE`).
 pub(crate) enum TexturePalette {
     Owned(Vec<u128>),
-    Static(&'static [u128; TEX_PALETTE_BYTES / 16]),
+    /// Both kinds borrow the same white-alpha palette. Their coverage has
+    /// distinct semantics on a Gray8Class target.
+    Glyph,
+    Mask,
 }
 
 impl TexturePalette {
@@ -121,17 +124,17 @@ impl TexturePalette {
     fn as_ptr(&self) -> *const u8 {
         match self {
             Self::Owned(vec) => vec.as_ptr() as *const u8,
-            Self::Static(arr) => arr.as_ptr() as *const u8,
+            Self::Glyph | Self::Mask => WHITE_ALPHA_PALETTE.as_ptr() as *const u8,
         }
     }
 
     fn as_mut_ptr(&mut self) -> *mut u8 {
-        if let Self::Static(arr) = *self {
-            *self = Self::Owned(arr.to_vec());
+        if matches!(self, Self::Glyph | Self::Mask) {
+            *self = Self::Owned(WHITE_ALPHA_PALETTE.to_vec());
         }
         match self {
             Self::Owned(vec) => vec.as_mut_ptr() as *mut u8,
-            Self::Static(_) => unreachable!(),
+            Self::Glyph | Self::Mask => unreachable!(),
         }
     }
 }
@@ -155,14 +158,48 @@ const fn build_white_alpha_palette() -> [u128; TEX_PALETTE_BYTES / 16] {
 /// Shared 16-byte-aligned white-RGB identity-alpha CLUT in static read-only
 /// memory, reused by glyph pages, corner discs and border masks without
 /// per-texture heap allocations.
-pub(crate) static WHITE_ALPHA_PALETTE: [u128; TEX_PALETTE_BYTES / 16] = build_white_alpha_palette();
+static WHITE_ALPHA_PALETTE: [u128; TEX_PALETTE_BYTES / 16] = build_white_alpha_palette();
 
 /// Where a package texture's pixels come from: the pak's storage, which the
-/// Ui keeps alive, and the pixel stream's position in it, raw or QOI chunks.
+/// Ui keeps alive, and the pixel stream's position and encoding.
 pub struct TextureSource {
     storage: alloc::rc::Rc<dyn AsRef<[u8]>>,
     stream: core::ops::Range<usize>,
-    qoi: bool,
+    codec: TextureCodec,
+}
+
+#[derive(Clone, Copy)]
+enum TextureCodec {
+    Raw,
+    PackBits,
+    Qoi,
+}
+
+impl TextureCodec {
+    fn from_flags(format: u32, flags: u8) -> Option<Self> {
+        match flags & (spec::img::FLAG_RLE | spec::img::FLAG_QOI) {
+            0 => Some(Self::Raw),
+            spec::img::FLAG_RLE => Some(Self::PackBits),
+            spec::img::FLAG_QOI if format == spec::tex_format::RGBA8 => Some(Self::Qoi),
+            _ => None,
+        }
+    }
+
+    fn decode(self, src: &[u8], byte_len: usize) -> Option<Vec<u128>> {
+        if matches!(self, Self::Raw) {
+            return try_copy_aligned(src.get(..byte_len)?, byte_len);
+        }
+        let mut chunks = try_zeroed_aligned(byte_len)?;
+        // SAFETY: the Vec<u128> owns at least byte_len initialized bytes.
+        let dst =
+            unsafe { core::slice::from_raw_parts_mut(chunks.as_mut_ptr() as *mut u8, byte_len) };
+        let ok = match self {
+            Self::PackBits => pocket_media::codec::packbits_decode(src, dst),
+            Self::Qoi => pocket_media::codec::qoi_decode(src, dst),
+            Self::Raw => unreachable!(),
+        };
+        ok.then_some(chunks)
+    }
 }
 
 impl Texture {
@@ -187,13 +224,7 @@ impl Texture {
     fn decode(&self) -> Option<Vec<u128>> {
         let source = self.source.as_ref()?;
         let bytes = (*source.storage).as_ref().get(source.stream.clone())?;
-        if source.qoi {
-            return try_decode_qoi(bytes, self.byte_len);
-        }
-        if bytes.len() < self.byte_len {
-            return None;
-        }
-        try_copy_aligned(bytes, self.byte_len)
+        source.codec.decode(bytes, self.byte_len)
     }
 
     /// The backing store, decoded first when released; None when `decode`
@@ -202,6 +233,9 @@ impl Texture {
         if self.data.get().is_none() {
             let _ = self.data.set(self.decode()?);
         }
+        // A subsequent eviction must never restore the original package bytes
+        // over a mutable update.
+        self.source = None;
         self.data.get_mut()
     }
 
@@ -381,15 +415,6 @@ fn try_copy_aligned(src: &[u8], byte_len: usize) -> Option<Vec<u128>> {
         core::ptr::copy_nonoverlapping(src.as_ptr(), chunks.as_mut_ptr() as *mut u8, byte_len);
     }
     Some(chunks)
-}
-
-/// The pixels of a QOI chunk stream; None too when it is malformed.
-fn try_decode_qoi(src: &[u8], byte_len: usize) -> Option<Vec<u128>> {
-    let mut chunks = try_zeroed_aligned(byte_len)?;
-    // SAFETY: the Vec<u128> owns at least byte_len initialized bytes.
-    let dst =
-        unsafe { core::slice::from_raw_parts_mut(chunks.as_mut_ptr() as *mut u8, byte_len) };
-    pocket_media::codec::qoi_decode(src, dst).then_some(chunks)
 }
 
 // ---- unaligned LE readers (asset blob parsing; overflow-proof offsets) ------
@@ -1306,13 +1331,11 @@ impl Ui {
         format: u32,
         flags: u8,
     ) -> i32 {
-        let bpp = match format {
-            spec::tex_format::BGR565 | spec::tex_format::RGB565 | spec::tex_format::ABGR4444 => {
-                2usize
-            }
-            spec::tex_format::RGBA8 => 4usize,
-            spec::tex_format::INDEXED8 => 1usize,
-            _ => return -1,
+        let Some(bpp) = spec::tex_format::bytes_per_pixel(format) else {
+            return -1;
+        };
+        let Some(codec) = TextureCodec::from_flags(format, flags) else {
+            return -1;
         };
         let pow2 = |v: u32| v > 0 && v <= spec::TEX_MAX_DIM && v & (v - 1) == 0;
         if !pow2(w) || !pow2(h) {
@@ -1331,37 +1354,8 @@ impl Ui {
             (None, data)
         };
         let byte_len = w as usize * h as usize * bpp;
-        let qoi = flags & spec::img::FLAG_QOI != 0;
-        if qoi && (format != spec::tex_format::RGBA8 || flags & spec::img::FLAG_RLE != 0) {
+        let Some(chunks) = codec.decode(stream, byte_len) else {
             return -1;
-        }
-        let chunks = if qoi {
-            let Some(chunks) = try_decode_qoi(stream, byte_len) else {
-                return -1;
-            };
-            chunks
-        } else if flags & spec::img::FLAG_RLE != 0 {
-            // Decode straight into the aligned backing store. The stream must
-            // decode to EXACTLY byte_len bytes (codec contract) — anything
-            // else is a malformed asset.
-            let Some(mut chunks) = try_zeroed_aligned(byte_len) else {
-                return -1;
-            };
-            let dst = unsafe {
-                core::slice::from_raw_parts_mut(chunks.as_mut_ptr() as *mut u8, byte_len)
-            };
-            if !pocket_media::codec::packbits_decode(stream, dst) {
-                return -1;
-            }
-            chunks
-        } else {
-            if stream.len() < byte_len {
-                return -1;
-            }
-            let Some(chunks) = try_copy_aligned(stream, byte_len) else {
-                return -1;
-            };
-            chunks
         };
         let tex = Texture {
             data: core::cell::OnceCell::from(chunks),
@@ -1383,10 +1377,9 @@ impl Ui {
     }
 
     /// `upload_texture_flags` for a pixel stream at `stream` of `storage`,
-    /// which the caller keeps alive. A raw or QOI stream is decoded when the
-    /// texture is first drawn and released again under `set_texture_budget`; an
-    /// RLE stream is decoded here and stays. A malformed QOI stream draws
-    /// nothing.
+    /// which the caller keeps alive. Decode on first draw, then release under
+    /// `set_texture_budget`. Check PackBits lengths up front without allocating
+    /// the decoded image. A malformed QOI stream draws nothing.
     pub fn upload_texture_from(
         &mut self,
         storage: alloc::rc::Rc<dyn AsRef<[u8]>>,
@@ -1396,57 +1389,47 @@ impl Ui {
         format: u32,
         flags: u8,
     ) -> i32 {
-        if flags & spec::img::FLAG_RLE != 0 {
-            let Some(data) = (*storage).as_ref().get(stream) else {
-                return -1;
-            };
-            return self.upload_texture_flags(data, w, h, format, flags);
-        }
-        let bpp = match format {
-            spec::tex_format::BGR565 | spec::tex_format::RGB565 | spec::tex_format::ABGR4444 => {
-                2usize
-            }
-            spec::tex_format::RGBA8 => 4usize,
-            spec::tex_format::INDEXED8 => 1usize,
-            _ => return -1,
+        let Some(bpp) = spec::tex_format::bytes_per_pixel(format) else {
+            return -1;
+        };
+        let Some(codec) = TextureCodec::from_flags(format, flags) else {
+            return -1;
         };
         let pow2 = |v: u32| v > 0 && v <= spec::TEX_MAX_DIM && v & (v - 1) == 0;
         if !pow2(w) || !pow2(h) {
             return -1;
         }
         let byte_len = w as usize * h as usize * bpp;
-        let qoi = flags & spec::img::FLAG_QOI != 0;
-        if qoi && format != spec::tex_format::RGBA8 {
+        let Some(data) = (*storage).as_ref().get(stream.clone()) else {
             return -1;
-        }
-        let (palette, pixels) = {
-            let Some(data) = (*storage).as_ref().get(stream.clone()) else {
+        };
+        let mut pixels = stream;
+        let (palette, bytes) = if format == spec::tex_format::INDEXED8 {
+            let Some((pal, indices)) = data.split_at_checked(TEX_PALETTE_BYTES) else {
                 return -1;
             };
-            if format == spec::tex_format::INDEXED8 {
-                if data.len() < TEX_PALETTE_BYTES + byte_len {
-                    return -1;
-                }
-                let Some(palette) = try_copy_aligned(data, TEX_PALETTE_BYTES) else {
-                    return -1;
-                };
-                (
-                    Some(TexturePalette::Owned(palette)),
-                    stream.start + TEX_PALETTE_BYTES..stream.end,
-                )
-            } else {
-                if data.len() < if qoi { 1 } else { byte_len } {
-                    return -1;
-                }
-                (None, stream)
-            }
+            let Some(palette) = try_copy_aligned(pal, TEX_PALETTE_BYTES) else {
+                return -1;
+            };
+            pixels.start += TEX_PALETTE_BYTES;
+            (Some(TexturePalette::Owned(palette)), indices)
+        } else {
+            (None, data)
         };
+        let valid = match codec {
+            TextureCodec::Raw => bytes.len() >= byte_len,
+            TextureCodec::PackBits => pocket_media::codec::packbits_valid(bytes, byte_len),
+            TextureCodec::Qoi => !bytes.is_empty(),
+        };
+        if !valid {
+            return -1;
+        }
         let tex = Texture {
             data: core::cell::OnceCell::new(),
             source: Some(TextureSource {
                 storage,
                 stream: pixels,
-                qoi,
+                codec,
             }),
             used: core::cell::Cell::new(0),
             byte_len,
@@ -1703,12 +1686,11 @@ impl Ui {
         let Some(tex) = self.textures[slot as usize].tex.as_mut() else {
             return false;
         };
-        let bpp = match tex.format {
-            spec::tex_format::BGR565 | spec::tex_format::RGB565 | spec::tex_format::ABGR4444 => {
-                2usize
-            }
-            spec::tex_format::RGBA8 => 4usize,
-            _ => return false,
+        if tex.format == spec::tex_format::INDEXED8 {
+            return false;
+        }
+        let Some(bpp) = spec::tex_format::bytes_per_pixel(tex.format) else {
+            return false;
         };
         if w == 0
             || h == 0
@@ -1805,7 +1787,7 @@ impl Ui {
             .map(|(_, texture)| {
                 let pal_bytes = match texture.palette.as_ref() {
                     Some(TexturePalette::Owned(_)) => TEX_PALETTE_BYTES,
-                    Some(TexturePalette::Static(_)) | None => 0,
+                    Some(TexturePalette::Glyph | TexturePalette::Mask) | None => 0,
                 };
                 texture.byte_len + pal_bytes
             })

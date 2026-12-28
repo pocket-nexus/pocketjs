@@ -612,7 +612,7 @@ export const ENUMS = {
 // ---------------------------------------------------------------------------
 // Portable texture pixel formats
 // ---------------------------------------------------------------------------
-// Contiguous 0..4 codes stored in IMG/SPRITE entries and passed to
+// Contiguous codes stored in IMG/SPRITE entries and passed to
 // `uploadTexture`. Little-endian bit layouts name channel order explicitly;
 // BGR565 preserves zero-copy DMA on PSP GE while RGB565 matches native RGB565
 // framebuffers without channel swapping.
@@ -628,7 +628,18 @@ export const TEX_FORMAT = {
   INDEXED8: 3,
   /** 16-bit opaque color, LE u16 R5:G6:B5 (red in bits 11..15). */
   RGB565: 4,
+  /** Opaque luminance, one byte per texel. Requires display.grayscale. */
+  GRAY8: 5,
+  /** Luminance and straight alpha, in that order. Requires display.grayscale. */
+  GRAY_ALPHA8: 6,
+  /** White with one alpha byte per texel. Requires display.grayscale. */
+  A8: 7,
 } as const;
+
+/** Same integer weights and rounding as pocket-raster, on encoded channels. */
+export function gray8(r: number, g: number, b: number): number {
+  return (54 * r + 183 * g + 19 * b + 128) >> 8;
+}
 
 export type TexFormat = (typeof TEX_FORMAT)[keyof typeof TEX_FORMAT];
 

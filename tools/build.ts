@@ -441,6 +441,7 @@ const buttonMarks = [...Object.values(BUTTON_GLYPHS[(buildPlan?.modality ?? PORT
 // A host with text.layout.native draws every run outside a 3D transform with its own text system:
 // its build bakes atlases only when the app declares characters (fonts.json) for text under 3D
 // transforms, and then only those, ASCII and the button marks; otherwise no atlases at all.
+const grayscale = buildPlan?.features?.["display.grayscale"] === true;
 const nativeText = buildPlan?.features?.["text.layout.native"] === true;
 const atlases = nativeText && fontConfig.codepoints.length === 0 && !extraChars
   ? []
@@ -541,6 +542,7 @@ for (const name of imageNames) {
           rgba: img.rgba,
         },
         resolveTexFormatName(sp.format, `sprites.json (${name})`),
+        grayscale,
       ),
     });
     console.log(`  sprite: ${name} (${sp.frames} frames, ${sp.cols} cols, step ${sp.step}, format ${sp.format ?? "rgba8"})`);
@@ -549,7 +551,7 @@ for (const name of imageNames) {
     blobs.push({
       key: keyImage(name),
       dtype: PAK_DTYPE.u8,
-      data: encodeStaticImage(img, meta),
+      data: encodeStaticImage(img, meta, grayscale),
     });
     if (meta?.linear) console.log(`  image: ${name} sampled linear (images.json)`);
   }

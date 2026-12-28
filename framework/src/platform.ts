@@ -15,7 +15,8 @@ export interface PocketPlatform {
   /** Target raster samples per logical pixel. Use for dynamic texture producers. */
   readonly pixelRatio: number;
   /** Availability of the features the application lists in `app.features`:
-   *  registered ids and ids the host contract defines. */
+   *  registered ids and ids the host contract defines. Grayscale builds
+   *  also include display.grayscale for dynamic textures. */
   readonly features: Readonly<Partial<Record<FeatureId, boolean>>>;
   /** The largest response body one worker `http` request may ask for
    *  (`maxBytes`) on the target: its profile's `worker.http.responseBytes`,

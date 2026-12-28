@@ -25,6 +25,9 @@ export function defineCapabilityRegistry<const T extends CapabilityRegistry>(reg
 export type CapabilityId<T extends CapabilityRegistry> = T[number];
 
 export const POCKET_CAPABILITIES = defineCapabilityRegistry([
+  // All displays use luminance. The compiler can discard chroma in assets
+  // and the program accepts the resulting single-channel textures.
+  "display.grayscale",
   "runtime.worker",
   "io.i2c",
   "io.uart",

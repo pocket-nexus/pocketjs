@@ -544,6 +544,9 @@ export function resolveAppPlan(
   const known = new Set<string>([...registry.capabilities, ...provided]);
   const features = new Set(app.features ?? []);
   const featureAvailability = new Map<string, boolean>();
+  // The package may contain textures only this host class can read. Record
+  // the requirement for admission even when the app never tests the feature.
+  if (provided.has("display.grayscale")) featureAvailability.set("display.grayscale", true);
   (app.features ?? []).forEach((capability, index) => {
     if (!known.has(capability)) {
       diagnostics.push({

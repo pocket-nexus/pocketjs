@@ -396,7 +396,7 @@ in `assets/images/`, then in `assets/`:
   build still succeeds (with a warning).
 
 Each image is packed as `ui:img.<name>`, encoded `TEX_FORMAT.RGBA8` (`"rgba8"`,
-32-bit RGBA) unless the app overrides it. An optional `images.json` next to the
+32-bit RGBA) unless the app overrides it or the host declares `display.grayscale`. An optional `images.json` next to the
 entry maps an asset name to `{ linear, format }`: **`format: "rgba4"` selects
 `TEX_FORMAT.ABGR4444` and halves that texture's memory**, **`format: "rgb565"`
 selects `TEX_FORMAT.RGB565` for opaque 16-bit art in native RGB565 bit order**,
@@ -408,6 +408,31 @@ samples it with bilinear filtering (rotated or scaled art). A name listed in the
 app's `sprites.json` becomes a `ui:sprite.<name>` atlas entry instead; its
 `format` accepts `"rgba8"`, `"rgba4"`, `"rgb565"`, or `"bgr565"`. Texture dimensions must be
 power-of-two and within the hardware limit.
+
+A host with **`display.grayscale`** accepts luminance textures on every display.
+The build records this requirement in `plan.features` even when the app omits it
+from `app.features`. The package loader checks it at admission. For static images
+and sprite atlases the compiler converts the source channels before color
+quantization, using `Y = (54R + 183G + 19B + 128) >> 8`. A 565 declaration
+still requires opaque input. Sampling and sprite frame metadata stay in the entry.
+
+| Source | Texture on a grayscale host | Decoded bytes |
+|---|---|---|
+| Opaque | `GRAY8` | One per pixel |
+| White with alpha | `A8` | One per pixel |
+| Static image with at most 256 distinct (Y, alpha) pairs and more than 1024 pixels, after the cases above | `INDEXED8` with a grayscale palette | One per pixel plus 1024 for the palette |
+| Other transparency | `GRAY_ALPHA8` | Two per pixel, luminance then straight alpha |
+
+The compiler uses **PackBits** when the pixel stream of a grayscale IMG entry
+shrinks. The palette stays outside the stream. The core validates the decoded
+length at upload. For a shared package it decodes the pixels on first draw and
+can release them under the texture budget. Sprite atlas pixels stay uncompressed.
+
+A grayscale texture loses its source chroma. A subsequent color tint multiplies
+the baked luminance in each channel. For art that needs a specific color mix,
+apply the tint to the source before the build. The `Gray8Class` render surface
+stores a class byte alongside luminance. A transformed glyph carries its text
+classification through the sampler. Other masks retain their shape coverage.
 
 For density-2 targets the compiler prefers a sibling `@2x` PNG and otherwise
 falls back to the base bitmap. SVGs and rounded masks rasterize directly at the

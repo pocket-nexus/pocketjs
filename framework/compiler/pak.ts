@@ -10,12 +10,13 @@
 // IMG entry layout (PocketJS addition — the container itself is unchanged):
 //   off 0  u16  width   (texture dims; pow2, <= TEX_MAX_DIM)
 //   off 2  u16  height
-//   off 4  u8   format  (spec.ts TEX_FORMAT: 0 = RGBA8, 1 = BGR565, 2 = ABGR4444, 3 = INDEXED8, 4 = RGB565)
+//   off 4  u8   format  (spec.ts TEX_FORMAT)
 //   off 5  u8   flags   (IMG_FLAG_*)
 //   off 6  u16  reserved (0)
 //   off 8  ...  raw pixel rows (RGBA8: RGBA bytes == ABGR u32 LE; BGR565: u16 LE
 //               B5:G6:R5; RGB565: u16 LE R5:G6:B5; ABGR4444: u16 LE A4:B4:G4:R4;
-//               INDEXED8: 256 RGBA8 palette entries, then one index byte per pixel)
+//               INDEXED8: 256 RGBA8 palette entries, then one index byte per pixel;
+//               GRAY8: Y; GRAY_ALPHA8: Y, A; A8: white with alpha)
 //
 // Also here: a minimal PNG decoder (8-bit RGB/RGBA/gray, non-interlaced —
 // zlib via node:zlib inflateSync) for baking demo images. Palette/16-bit/
@@ -29,6 +30,8 @@ import {
   PAK_ENTRY_SIZE,
   PAK_FNV1A_OFFSET_BASIS,
   IMG_FLAG_QOI,
+  IMG_FLAG_RLE,
+  gray8,
   PAK_FNV1A_PRIME,
   PAK_HEADER_SIZE,
   PAK_MAGIC,
@@ -152,6 +155,60 @@ export interface DecodedImage {
   rgba: Uint8Array;
 }
 
+// Convert once, before any RGB quantization or dithering. Keep the luminance
+// of transparent texels too: the sampler filters straight alpha and Y separately.
+function grayPixels(rgba: Uint8Array, requested: number, indexed: boolean): {
+  format: number;
+  pixels: Uint8Array;
+  palette?: Uint8Array;
+} {
+  const count = rgba.length / 4;
+  const y = new Uint8Array(count);
+  let opaque = true, white = true;
+  for (let i = 0; i < count; i++) {
+    y[i] = gray8(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
+    if (rgba[i * 4 + 3] !== 255) opaque = false;
+    if (y[i] !== 255) white = false;
+  }
+  if (opaque) return { format: TEX_FORMAT.GRAY8, pixels: y };
+  if (requested === TEX_FORMAT.BGR565 || requested === TEX_FORMAT.RGB565) {
+    throw new Error("565 textures require fully opaque pixels");
+  }
+  if (white) {
+    for (let i = 0; i < count; i++) y[i] = rgba[i * 4 + 3];
+    return { format: TEX_FORMAT.A8, pixels: y };
+  }
+  // Prefer a lossless table only if it saves resident bytes, including the
+  // 256-entry palette. The palette stays outside the compressed stream.
+  if (indexed && count > 1024) {
+    const palette = new Uint8Array(1024), pixels = new Uint8Array(count);
+    const slots = new Map<number, number>();
+    for (let i = 0; i < count; i++) {
+      const a = rgba[i * 4 + 3], key = (y[i] << 8) | a;
+      let slot = slots.get(key);
+      if (slot === undefined) {
+        slot = slots.size;
+        if (slot === 256) return grayAlphaPixels(y, rgba);
+        slots.set(key, slot);
+        palette.fill(y[i], slot * 4, slot * 4 + 3);
+        palette[slot * 4 + 3] = a;
+      }
+      pixels[i] = slot;
+    }
+    return { format: TEX_FORMAT.INDEXED8, palette, pixels };
+  }
+  return grayAlphaPixels(y, rgba);
+}
+
+function grayAlphaPixels(y: Uint8Array, rgba: Uint8Array) {
+  const pixels = new Uint8Array(y.length * 2);
+  for (let i = 0; i < y.length; i++) {
+    pixels[i * 2] = y[i];
+    pixels[i * 2 + 1] = rgba[i * 4 + 3];
+  }
+  return { format: TEX_FORMAT.GRAY_ALPHA8, pixels };
+}
+
 /** Encode an IMG entry blob (see layout at the top of this file).
  *  `flags`: spec IMG_FLAG_* — IMG_FLAG_LINEAR requests bilinear sampling
  *  (default nearest; the flag byte has always been in the layout, this is
@@ -161,6 +218,7 @@ export function encodeImageEntry(
   img: DecodedImage,
   format: number = TEX_FORMAT.RGBA8,
   flags: number = 0,
+  grayscale = false,
 ): Uint8Array {
   const { width: w, height: h, rgba } = img;
   const pow2 = (n: number) => n > 0 && (n & (n - 1)) === 0;
@@ -168,6 +226,23 @@ export function encodeImageEntry(
     throw new Error(`pak image: dims must be pow2 <= ${TEX_MAX_DIM}, got ${w}x${h}`);
   }
   if (rgba.length !== w * h * 4) throw new Error("pak image: rgba length mismatch");
+  if (grayscale) {
+    const gray = grayPixels(rgba, format, true);
+    const { palette } = gray;
+    const packed = packbitsEncode(gray.pixels);
+    const rle = packed.length < gray.pixels.length;
+    const pixels = rle ? packed : gray.pixels;
+    const start = 8 + (palette?.length ?? 0);
+    const entry = new Uint8Array(start + pixels.length);
+    const header = new DataView(entry.buffer);
+    header.setUint16(0, w, true);
+    header.setUint16(2, h, true);
+    entry[4] = gray.format;
+    entry[5] = flags | (rle ? IMG_FLAG_RLE : 0);
+    if (palette) entry.set(palette, 8);
+    entry.set(pixels, start);
+    return entry;
+  }
   const bpp = format === TEX_FORMAT.RGBA8 ? 4 : 2;
   const out = new Uint8Array(8 + (format === TEX_FORMAT.INDEXED8 ? 1024 + w * h : w * h * bpp));
   const dv = new DataView(out.buffer);
@@ -237,7 +312,7 @@ export interface SpriteAtlas {
 
 /**
  * Encode a SPRITE ATLAS pak entry — an animation the core auto-plays by
- * cycling UV sub-rects of one atlas texture. Header (16 bytes) then RGBA pixels:
+ * cycling UV sub-rects of one atlas texture. Header (16 bytes) then raw pixels:
  *   off 0  u16  atlasW      (pow2)
  *   off 2  u16  atlasH      (pow2)
  *   off 4  u8   format      (spec TEX_FORMAT; 0 = RGBA8)
@@ -249,7 +324,7 @@ export interface SpriteAtlas {
  *   off 14 u16  reserved (0)
  *   off 16 ...  atlas pixels (RGBA8: RGBA bytes == ABGR u32 LE)
  */
-export function encodeSpriteEntry(a: SpriteAtlas, format: number = TEX_FORMAT.RGBA8): Uint8Array {
+export function encodeSpriteEntry(a: SpriteAtlas, format: number = TEX_FORMAT.RGBA8, grayscale = false): Uint8Array {
   const { atlasW: w, atlasH: h, rgba } = a;
   const pow2 = (n: number) => n > 0 && (n & (n - 1)) === 0;
   if (!pow2(w) || !pow2(h) || w > TEX_MAX_DIM || h > TEX_MAX_DIM) {
@@ -280,15 +355,18 @@ export function encodeSpriteEntry(a: SpriteAtlas, format: number = TEX_FORMAT.RG
     throw new Error(`pak sprite: frameCount ${a.frameCount} exceeds grid ${a.cols}x${rows}`);
   }
   const bpp = format === TEX_FORMAT.RGBA8 ? 4 : 2;
-  const out = new Uint8Array(16 + w * h * bpp);
+  const gray = grayscale ? grayPixels(rgba, format, false) : undefined;
+  const out = new Uint8Array(16 + (gray?.pixels.length ?? w * h * bpp));
   const dv = new DataView(out.buffer);
   dv.setUint16(0, w, true);
   dv.setUint16(2, h, true);
-  out[4] = format;
+  out[4] = gray?.format ?? format;
   dv.setUint16(6, a.frameCount, true);
   dv.setUint16(8, a.cols, true);
   dv.setUint16(10, a.frameStep, true);
-  if (format === TEX_FORMAT.RGBA8) {
+  if (gray) {
+    out.set(gray.pixels, 16);
+  } else if (format === TEX_FORMAT.RGBA8) {
     out.set(rgba, 16); // RGBA byte order IS the ABGR u32 LE layout
   } else if (format === TEX_FORMAT.ABGR4444) {
     // ABGR4444 (16-bit) — halves atlas texture memory; LE A4:B4:G4:R4 nibble layout.

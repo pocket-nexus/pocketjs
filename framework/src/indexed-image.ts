@@ -1,4 +1,5 @@
-import { TEX_FORMAT } from "../../contracts/spec/spec.ts";
+import { hasFeature } from "./platform.ts";
+import { gray8, TEX_FORMAT } from "../../contracts/spec/spec.ts";
 import { getOps, type HostOps } from "./host.ts";
 
 /** A bounded, opaque 16-color image. Low nibble is the first pixel. */
@@ -37,8 +38,14 @@ export function uploadIndexedImage(image: IndexedImage, ops: Pick<HostOps, "uplo
   let w = 8, h = 8;
   while (w < width) w *= 2;
   while (h < height) h *= 2;
-  const rgba = new Uint8Array(w * h * 4), colors: number[] = [];
-  for (let i = 0; i < palette.length; i += 6) colors.push(parseInt(palette.slice(i, i + 6), 16));
+  const grayscale = hasFeature("display.grayscale");
+  const padded = width !== w || height !== h;
+  const bpp = grayscale ? (padded ? 2 : 1) : 4;
+  const out = new Uint8Array(w * h * bpp), colors: number[] = [];
+  for (let i = 0; i < palette.length; i += 6) {
+    const rgb = parseInt(palette.slice(i, i + 6), 16);
+    colors.push(grayscale ? gray8(rgb >> 16, (rgb >> 8) & 255, rgb & 255) : rgb);
+  }
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   let accumulator = 0, bits = 0, pixel = 0, bytes = 0;
   for (let i = 0; i < pixels.length && pixels[i] !== "="; i++) {
@@ -48,13 +55,19 @@ export function uploadIndexedImage(image: IndexedImage, ops: Pick<HostOps, "uplo
     for (let shift = 0; shift <= 4 && pixel < width * height; shift += 4) {
       const index = (packed >> shift) & 15;
       if (index >= colors.length) throw new Error("Indexed image palette overflow");
-      const color = colors[index], at = (Math.floor(pixel / width) * w + pixel % width) * 4;
-      rgba[at] = color >> 16; rgba[at + 1] = color >> 8; rgba[at + 2] = color; rgba[at + 3] = 255;
+      const color = colors[index], at = (Math.floor(pixel / width) * w + pixel % width) * bpp;
+      if (grayscale) {
+        out[at] = color;
+        if (padded) out[at + 1] = 255;
+      } else {
+        out[at] = color >> 16; out[at + 1] = color >> 8; out[at + 2] = color; out[at + 3] = 255;
+      }
       pixel++;
     }
   }
   if (bytes !== Math.ceil(width * height / 2)) throw new Error("Invalid indexed image length");
-  const handle = ops.uploadTexture(rgba, w, h, TEX_FORMAT.RGBA8);
+  const format = grayscale ? (padded ? TEX_FORMAT.GRAY_ALPHA8 : TEX_FORMAT.GRAY8) : TEX_FORMAT.RGBA8;
+  const handle = ops.uploadTexture(out, w, h, format);
   if (handle < 0) throw new Error("Indexed image upload failed");
   return { handle, width: w, height: h };
 }

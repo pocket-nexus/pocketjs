@@ -170,7 +170,7 @@ export async function compileAot(options: AotCompileOptions): Promise<AotCompile
     if (!source) throw imageError(`image ${JSON.stringify(name)} not found; searched ${candidates.join(", ")}`);
     const loaded = loadRasterImage(source, plan.viewport.rasterDensity, inputs);
     const file = `images/image-${index}.img`;
-    write(file, encodeStaticImage(loaded.image, imageMeta[name]), [...new Set([source, loaded.source]), ...(existsSync(imageManifest) ? [imageManifest] : []),
+    write(file, encodeStaticImage(loaded.image, imageMeta[name], plan.features["display.grayscale"] === true), [...new Set([source, loaded.source]), ...(existsSync(imageManifest) ? [imageManifest] : []),
       ...settingsFiles, ...(options.dependencyFiles ?? []).map(path => resolve(path))]);
     imageCode.push(`{ let id = ui.core_mut().upload_img_entry(include_bytes!(${JSON.stringify(file)})); assert!(id >= 0); ui.register_image(${JSON.stringify(name)}, id); }`);
     imageInPlaceCode.push(`{ let bytes: &'static [u8] = include_bytes!(${JSON.stringify(file)}); let id = ui.core_mut().upload_img_entry_from(alloc::rc::Rc::new(bytes), 0..bytes.len()); assert!(id >= 0); ui.register_image(${JSON.stringify(name)}, id); }`);

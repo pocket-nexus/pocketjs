@@ -2,8 +2,9 @@
 // decoder agree, and the engine decodes the same bytes
 // (engine/modules/media/src/tests.rs holds the vector below).
 import { expect, test } from "bun:test";
-import { IMG_FLAG_LINEAR, IMG_FLAG_QOI, qoiDecode, qoiEncode, TEX_FORMAT } from "../contracts/spec/spec.ts";
-import { encodeImageEntry } from "../framework/compiler/pak.ts";
+import { IMG_FLAG_LINEAR, IMG_FLAG_QOI, IMG_FLAG_RLE, packbitsDecode, qoiDecode, qoiEncode, TEX_FORMAT } from "../contracts/spec/spec.ts";
+import { encodeImageEntry, encodeSpriteEntry } from "../framework/compiler/pak.ts";
+import { encodeStaticImage } from "../framework/compiler/raster-assets.ts";
 
 const VECTOR = [
   [0, 0, 0, 255], [0, 0, 0, 255], // a run from the start
@@ -49,4 +50,43 @@ test("an RGBA8 entry takes the smaller stream", () => {
   const noise = new Uint8Array([7, 9, 200, 1, 90, 3, 5, 250]);
   const entry = encodeImageEntry({ width: 2, height: 1, rgba: noise }, TEX_FORMAT.RGBA8);
   expect([entry[5], [...entry.subarray(8)]]).toEqual([0, [...noise]]);
+});
+
+test("grayscale baking preserves sampling, luminance and straight alpha without RGB quantization", () => {
+  const rgba = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 91, 91, 91, 255]);
+  const img = { width: 2, height: 2, rgba };
+  expect(encodeStaticImage(img, undefined)[4]).toBe(TEX_FORMAT.RGBA8);
+  expect([...encodeStaticImage(img, { linear: true, format: "indexed8" }, true)]).toEqual([
+    2, 0, 2, 0, TEX_FORMAT.GRAY8, IMG_FLAG_LINEAR, 0, 0, 54, 182, 19, 91,
+  ]);
+  rgba[3] = 0;
+  rgba[7] = 129;
+  expect([...encodeStaticImage(img, { linear: true }, true)]).toEqual([
+    2, 0, 2, 0, TEX_FORMAT.GRAY_ALPHA8, IMG_FLAG_LINEAR, 0, 0, 54, 0, 182, 129, 19, 255, 91, 255,
+  ]);
+  expect(() => encodeStaticImage(img, { format: "rgb565" }, true)).toThrow(/opaque/);
+  const atlas = { atlasW: 2, atlasH: 2, frameCount: 4, cols: 2, frameStep: 7, rgba };
+  const sprite = encodeSpriteEntry(atlas, TEX_FORMAT.RGBA8, true);
+  expect([...sprite.slice(4, 16)]).toEqual([TEX_FORMAT.GRAY_ALPHA8, 0, 4, 0, 2, 0, 7, 0, 0, 0, 0, 0]);
+  expect(sprite.slice(16)).toEqual(encodeStaticImage(img, undefined, true).slice(8));
+  rgba.fill(255);
+  rgba[3] = 7;
+  expect([...encodeStaticImage(img, undefined, true).slice(4)]).toEqual([TEX_FORMAT.A8, 0, 0, 0, 7, 255, 255, 255]);
+});
+
+test("grayscale packs only smaller streams and chooses an indexed image only for a lossless memory saving", () => {
+  const rgba = new Uint8Array(64 * 32 * 4).fill(255);
+  const img = { width: 64, height: 32, rgba };
+  const opaque = encodeStaticImage(img, { linear: true }, true);
+  expect(opaque[4]).toBe(TEX_FORMAT.GRAY8);
+  expect(opaque[5]).toBe(IMG_FLAG_RLE | IMG_FLAG_LINEAR);
+  expect(packbitsDecode(opaque.subarray(8), 2048)).toEqual(new Uint8Array(2048).fill(255));
+  rgba.fill(0, 0, 1024 * 4);
+  const indexed = encodeStaticImage(img, undefined, true);
+  expect(indexed[4]).toBe(TEX_FORMAT.INDEXED8);
+  expect(indexed[5]).toBe(IMG_FLAG_RLE);
+  expect([...indexed.slice(8, 16)]).toEqual([0, 0, 0, 0, 255, 255, 255, 255]);
+  expect(packbitsDecode(indexed.subarray(1032), 2048)).toEqual(new Uint8Array(2048).fill(1, 1024));
+  for (let y = 0; y < 256; y++) rgba.set([y, y, y, 128], y * 4);
+  expect(encodeStaticImage(img, { format: "indexed8" }, true)[4]).toBe(TEX_FORMAT.GRAY_ALPHA8);
 });

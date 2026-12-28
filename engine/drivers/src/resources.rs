@@ -53,6 +53,11 @@ pub trait RenderResources {
         self.raster_revision()
     }
     fn texture(&self, handle: i32) -> Option<TexView<'_>>;
+    /// Coverage from a glyph page, including text drawn through a transform.
+    /// Other masks with the same white-alpha palette remain area coverage.
+    fn is_glyph_texture(&self, _handle: i32) -> bool {
+        false
+    }
     fn font_atlas(&self, slot: u8) -> Option<FontView<'_>>;
     /// Version of a live texture's content. The default invalidates on any
     /// raster mutation; drivers must pair this with the generation-tagged handle.

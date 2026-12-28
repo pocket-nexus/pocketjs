@@ -5,7 +5,7 @@
 // of the core in steps a logical pixel high (three device pixels on a dense
 // panel), which reads as mosaic. So anything with a slope or a curve is
 // rasterized here instead: its coverage sampled sixteen times a texel into a
-// small RGBA picture, uploaded once (host op uploadImgEntry, sampled
+// small texture, uploaded once (host op uploadImgEntry, sampled
 // bilinearly) and shown by an image node. The picture has the panel's own
 // grain (platform.pixelRatio texels to the point), so the smoothing is the
 // picture's and the sampler has little to add.
@@ -17,9 +17,9 @@
 //
 // Textures are shared by what they draw and how (the art and its ink), and
 // counted: one nobody shows is freed once there are more than a few.
-import { IMG_FLAG_LINEAR, TEX_FORMAT } from "../../../../contracts/spec/spec.ts";
+import { gray8, IMG_FLAG_LINEAR, TEX_FORMAT } from "../../../../contracts/spec/spec.ts";
 import { getOps } from "../../host.ts";
-import { platform } from "../../platform.ts";
+import { hasFeature, platform } from "../../platform.ts";
 import type { GlyphArt, GlyphShape } from "./theme.ts";
 
 /** texels to the point: the panel's pixels to the point */
@@ -113,16 +113,22 @@ function inside(shape: GlyphShape, px: number, py: number): boolean {
   return true;
 }
 
-/** An RGBA picture `side` texels square of `shapes`, whose box is `w` x `h` points, as a host image entry. */
+/** A picture `side` texels square of `shapes`, whose box is `w` x `h` points, as a host image entry. */
 function entryOf(shapes: readonly GlyphShape[], w: number, h: number, side: number, ink: string): Uint8Array {
-  const out = new Uint8Array(8 + side * side * 4);
+  const grayscale = hasFeature("display.grayscale");
+  const bpp = grayscale ? 2 : 4;
+  const out = new Uint8Array(8 + side * side * bpp);
   out[0] = side & 0xff;
   out[1] = side >> 8;
   out[2] = side & 0xff;
   out[3] = side >> 8;
-  out[4] = TEX_FORMAT.RGBA8;
+  out[4] = grayscale ? TEX_FORMAT.GRAY_ALPHA8 : TEX_FORMAT.RGBA8;
   out[5] = IMG_FLAG_LINEAR;
-  const colours = shapes.map((shape) => rgba(shape.color ?? ink));
+  const colours = shapes.map((shape) => {
+    const colour = rgba(shape.color ?? ink);
+    if (grayscale) colour[0] = gray8(colour[0], colour[1], colour[2]);
+    return colour;
+  });
   // each shape's box in texels: a texel outside it takes no samples of it
   const boxes = shapes.map((shape) => {
     const [x0, y0, x1, y1] = boundsOf(shape);
@@ -151,15 +157,19 @@ function entryOf(shapes: readonly GlyphShape[], w: number, h: number, side: numb
         const under = a * (1 - alpha);
         const total = alpha + under;
         r = (colour[0] * alpha + r * under) / total;
-        g = (colour[1] * alpha + g * under) / total;
-        b = (colour[2] * alpha + b * under) / total;
+        if (!grayscale) {
+          g = (colour[1] * alpha + g * under) / total;
+          b = (colour[2] * alpha + b * under) / total;
+        }
         a = total;
       }
-      const at = 8 + (ty * side + tx) * 4;
+      const at = 8 + (ty * side + tx) * bpp;
       out[at] = Math.round(r);
-      out[at + 1] = Math.round(g);
-      out[at + 2] = Math.round(b);
-      out[at + 3] = Math.round(a * 255);
+      if (!grayscale) {
+        out[at + 1] = Math.round(g);
+        out[at + 2] = Math.round(b);
+      }
+      out[at + bpp - 1] = Math.round(a * 255);
     }
   }
   return out;

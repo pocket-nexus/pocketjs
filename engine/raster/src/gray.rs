@@ -109,6 +109,44 @@ impl<const CLASS: bool> GrayTarget<'_, CLASS> {
 }
 
 impl<const CLASS: bool> RenderTarget for GrayTarget<'_, CLASS> {
+    fn is_gray(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn draw_gray(&mut self, start: usize, row: super::gray_texture::Row<'_>) {
+        use super::gray_texture::Row;
+        let paint = |pixel: &mut [u8], y: u8, a: u8| {
+            if a == 255 {
+                pixel[0] = y;
+                Self::classify(pixel, PixelClass::Tone);
+            } else if a != 0 {
+                Self::tone(pixel, y as u32, a as u32);
+            }
+        };
+        match row {
+            Row::Gray(values) if !CLASS => {
+                self.bytes[start..start + values.len()].copy_from_slice(values);
+            }
+            Row::Gray(values) => {
+                for (pixel, &y) in self.pixels(start, values.len()).zip(values) {
+                    pixel.copy_from_slice(&[y, PixelClass::Tone as u8]);
+                }
+            }
+            Row::GrayAlpha(samples) => {
+                for (pixel, &[y, a]) in self.pixels(start, samples.len()).zip(samples) {
+                    paint(pixel, y, a);
+                }
+            }
+            Row::Indexed(indices, palette) => {
+                for (pixel, &index) in self.pixels(start, indices.len()).zip(indices) {
+                    let [y, _, _, a] = palette[index as usize];
+                    paint(pixel, y, a);
+                }
+            }
+        }
+    }
+
     #[inline]
     fn pixel_len(&self) -> usize {
         self.bytes.len() / Self::BYTES

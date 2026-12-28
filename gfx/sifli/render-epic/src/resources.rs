@@ -91,6 +91,9 @@ impl RenderResources for Resources<'_> {
     fn font_atlas(&self, slot: u8) -> Option<FontView<'_>> {
         self.font(slot).view
     }
+    fn is_glyph_texture(&self, handle: i32) -> bool {
+        self.core.is_glyph_texture(handle)
+    }
     fn texture_revision(&self, handle: i32) -> Option<u64> {
         self.lookup(handle).revision
     }

@@ -35,6 +35,7 @@
 //     press of the classic model are suppressed; onButtonPress hooks are
 //     untouched (they run in frame.ts before this module).
 
+import { hasFeature } from "./platform.ts";
 import { BTN, IMG_FLAG_QOI, IMG_FLAG_RLE, SCREEN_H, SCREEN_W, TEX_FORMAT } from "../../contracts/spec/spec.ts";
 import { ticksPerFrame, TICKS_PER_SECOND } from "./clock.ts";
 import { analogX, analogY } from "./frame.ts";
@@ -602,19 +603,17 @@ const ARROW_FILL = [
   0x0fe, 0x1fe, 0x03e, 0x036, 0x062, 0x060, 0x0c0, 0x000,
 ];
 
-function defaultArrowRGBA(): Uint8Array {
-  const px = new Uint8Array(16 * 16 * 4);
+function defaultArrow(grayscale: boolean): Uint8Array {
+  const bpp = grayscale ? 2 : 4;
+  const px = new Uint8Array(16 * 16 * bpp);
   for (let y = 0; y < 16; y++) {
     for (let x = 0; x < 16; x++) {
       const outline = (ARROW_OUTLINE[y] >> x) & 1;
       const fill = (ARROW_FILL[y] >> x) & 1;
       if (!outline && !fill) continue;
-      const i = (y * 16 + x) * 4;
-      const v = fill ? 255 : 0;
-      px[i] = v;
-      px[i + 1] = v;
-      px[i + 2] = v;
-      px[i + 3] = 255;
+      const i = (y * 16 + x) * bpp;
+      px.fill(fill ? 255 : 0, i, i + bpp - 1);
+      px[i + bpp - 1] = 255;
     }
   }
   return px;
@@ -716,7 +715,8 @@ function cursorInitSprite(c: CursorState, ops: HostOps): void {
     }
   }
   if (tex < 0) {
-    tex = ops.uploadTexture(defaultArrowRGBA(), 16, 16, TEX_FORMAT.RGBA8);
+    const grayscale = hasFeature("display.grayscale");
+    tex = ops.uploadTexture(defaultArrow(grayscale), 16, 16, grayscale ? TEX_FORMAT.GRAY_ALPHA8 : TEX_FORMAT.RGBA8);
   }
   c.tex = tex;
   ops.setCursor!(tex, sprite.hotspot[0], sprite.hotspot[1], sprite.size[0], sprite.size[1]);

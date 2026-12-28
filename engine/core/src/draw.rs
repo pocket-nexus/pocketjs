@@ -665,7 +665,7 @@ pub(crate) fn glyph_page(
                 w: width,
                 h: height,
                 format: spec::tex_format::INDEXED8,
-                palette: Some(crate::TexturePalette::Static(&crate::WHITE_ALPHA_PALETTE)),
+                palette: Some(crate::TexturePalette::Glyph),
                 linear: true,
                 revision: 0,
             },
@@ -857,7 +857,7 @@ fn disc_texture(
             w: dim,
             h: dim,
             format: spec::tex_format::INDEXED8,
-            palette: Some(crate::TexturePalette::Static(&crate::WHITE_ALPHA_PALETTE)),
+            palette: Some(crate::TexturePalette::Mask),
             // Linear: GL hosts sample the AA coverage smoothly under the
             // fixed-function interpolators' sub-texel drift (SGX-class ES1.1
             // parts turn NEAREST drift into staircased corners); at exact
@@ -3153,7 +3153,7 @@ impl<'a> Walker<'a> {
                 w: tw,
                 h: th,
                 format: spec::tex_format::INDEXED8,
-                palette: Some(crate::TexturePalette::Static(&crate::WHITE_ALPHA_PALETTE)),
+                palette: Some(crate::TexturePalette::Mask),
                 linear: true,
                 revision: 0,
             },

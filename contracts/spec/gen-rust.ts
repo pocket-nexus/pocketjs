@@ -365,10 +365,21 @@ export function generateRust(): string {
   put("/// preserves zero-copy PSP GE DMA while naming bit order explicitly).");
   put("/// `INDEXED8` uploads as: 1024-byte palette (256 x RGBA8), then");
   put("/// w*h index bytes.");
+  put("/// Grayscale hosts also accept GRAY8 (Y), GRAY_ALPHA8 (Y, straight alpha)");
+  put("/// and A8 (white with alpha). These are independent of surface formats.");
   put("pub mod tex_format {");
   for (const [name, v] of Object.entries(TEX_FORMAT)) {
     put(`    pub const ${name}: u32 = ${v};`);
   }
+  put("    /// Bytes per texel, excluding the palette of an indexed texture.");
+  put("    pub const fn bytes_per_pixel(format: u32) -> Option<usize> {");
+  put("        match format {");
+  put("            INDEXED8 | GRAY8 | A8 => Some(1),");
+  put("            BGR565 | RGB565 | ABGR4444 | GRAY_ALPHA8 => Some(2),");
+  put("            RGBA8 => Some(4),");
+  put("            _ => None,");
+  put("        }");
+  put("    }");
   put("}");
   put("");
 
