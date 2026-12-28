@@ -4,7 +4,7 @@ import { analyzeModel } from "../microts/compiler/aot-model-frontend.ts";
 import { generateModelJavaScript } from "../microts/compiler/aot-model-js.ts";
 import { ModelRegion, capacity } from "../framework/src/model-reactive.ts";
 import { ModelTasks, resumeModelTasks, resetModelTaskClock } from "../framework/src/model-tasks.ts";
-import { fill, fillRange, fillRect } from "../framework/src/std-microts.ts";
+import { fill, fillRange, fillRect, len } from "../framework/src/std-microts.ts";
 import { interpretModel } from "../microts/compiler/model-interp.ts";
 
 const storage = <T>(value: T): [() => T, (next: T) => void] => [() => value, next => { value = next; }];
@@ -99,4 +99,19 @@ export const [zero,setZero]=createSignal<f64>(5);export const [positive,setPosit
 export function flip():void {setValue(-TILT);setTwice(-(-value()));setZero(ZERO);setPositive(-ZERO);}`);
   module.flip(); expect(module.value()).toBe(24); expect(module.twice()).toBe(24);
   expect(Object.is(module.zero(), -0)).toBe(true); expect(Object.is(module.positive(), 0)).toBe(true);
+});
+test("std len counts UTF-16 code points and preserves unpaired surrogates", () => {
+  for (const [text, count] of [
+    ["", 0],
+    ["A", 1],
+    ["Enter", 5],
+    ["汉字", 2],
+    ["A😀B", 3],
+    ["\ud800x", 2],
+    ["\udc00", 1],
+    ["\ud800\ud800\udc00", 2],
+  ] as const) {
+    expect(len(text)).toBe(count);
+  }
+  expect(len([1, 2, 3])).toBe(3);
 });

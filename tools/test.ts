@@ -201,6 +201,7 @@ const SUITE: readonly Stage[] = [
     browser: true,
     tests: [
       "tests/tailwind.test.ts",
+      "tests/solid-conditionals.test.ts",
       "tests/renderer.test.ts",
       "tests/resource.test.ts",
       "tests/resource-view.test.ts",
