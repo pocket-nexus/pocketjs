@@ -1,0 +1,157 @@
+// The copy of one function for the type arguments of one instance.
+
+import { bug } from "../support/assert.ts";
+import type { DefId, ExprId, LocalId, TyId } from "../support/ids.ts";
+import type { Span } from "../support/span.ts";
+import { Substitution } from "../types/substitute.ts";
+import { type HirCallee, HirCloner, type HirExprDraft } from "../hir/clone.ts";
+import type { HirExpr, HirFnDef, HirLocal, HirOptChainExpr, HirProgram, HirStmt } from "../hir/nodes.ts";
+import type { TypeQuery } from "../hir/verify-types.ts";
+import { absent, after, concreteForm, displayed, type FormContext, type FormProblem } from "./instantiate-forms.ts";
+
+/** One function definition of the result. */
+export interface Instance {
+  readonly id: DefId;
+  /** The generic definition. */
+  readonly source: HirFnDef;
+  /** The arguments for the type parameters of `source` itself. */
+  readonly typeArgs: readonly TyId[];
+  /** The instance that contains this lambda or thunk. */
+  readonly parent: Instance | null;
+  /** What every type parameter in scope stands for: those of `source` and of the functions around it. */
+  readonly mapping: ReadonlyMap<DefId, TyId>;
+  /** The reference that asked for the instance first; null for a root. */
+  readonly reached: { readonly from: Instance; readonly span: Span } | null;
+  /** The locals of the activation: original to copy. */
+  readonly locals: Map<LocalId, LocalId>;
+}
+
+/** The tables and the work list an instance is built in. */
+export interface InstanceHost {
+  readonly program: HirProgram;
+  readonly query: TypeQuery;
+  /** The instance of a function, or the definition of an extern function. Null when it was rejected. */
+  reach(def: DefId, typeArgs: readonly TyId[], from: Instance, span: Span): DefId | null;
+  /** A module-level binding. */
+  keep(def: DefId): DefId;
+  addLocal(local: Omit<HirLocal, "id">): LocalId;
+  nextExpr(): ExprId;
+  /** Reports a program error found in an instance, once per expression of the source. */
+  report(at: Instance, source: HirExpr, problem: FormProblem): void;
+}
+
+export class InstanceCloner extends HirCloner implements FormContext {
+  readonly query: TypeQuery;
+  private readonly substitution: Substitution;
+
+  constructor(
+    private readonly host: InstanceHost,
+    private readonly instance: Instance,
+  ) {
+    super(host.query.types);
+    this.query = host.query;
+    this.substitution = new Substitution(this.types, instance.mapping);
+  }
+
+  copy(): HirFnDef {
+    const { id, source, parent } = this.instance;
+    // The host of the program calls functions by name, and no name denotes one instance.
+    const exported = source.exported && source.typeParams.length === 0;
+    return this.fn(source, { id, parent: parent?.id ?? null, typeParams: [], exported });
+  }
+
+  // References
+
+  protected override ty(id: TyId): TyId {
+    return this.substitution.ty(id);
+  }
+
+  protected override local(id: LocalId): LocalId {
+    const local = this.host.program.locals.get(id);
+    const owner = enclosing(this.instance, local.owner);
+    const known = owner.locals.get(id);
+    return known ?? this.addLocal(owner, local);
+  }
+
+  /** The functions around the instance are built first, so a captured local has its copy and the types in scope here are those of the owner. */
+  private addLocal(owner: Instance, local: HirLocal, origin = local.origin): LocalId {
+    const { name, mutable, span } = local;
+    const copy = this.host.addLocal({ name, ty: this.ty(local.ty), mutable, owner: owner.id, origin, span });
+    owner.locals.set(local.id, copy);
+    return copy;
+  }
+
+  protected override global(id: DefId): DefId {
+    return this.host.keep(id);
+  }
+
+  protected override callee(def: DefId, typeArgs: readonly TyId[], source: HirExpr): HirCallee | null {
+    const target = this.host.reach(def, typeArgs, this.instance, source.span);
+    return target === null ? null : { def: target, typeArgs: [] };
+  }
+
+  protected override nextId(): ExprId {
+    return this.host.nextExpr();
+  }
+
+  // Forms
+
+  protected override node(draft: HirExprDraft, source: HirExpr): HirExpr {
+    if (this.instance.mapping.size > 0) return concreteForm(this, draft, source);
+    // The function is not generic: its nodes are in the form its types ask for.
+    return this.issue(draft.kind === "intrinsic" ? { ...draft, typeArgs: [] } : draft);
+  }
+
+  protected override stmt(stmt: HirStmt): HirStmt {
+    const copy = super.stmt(stmt);
+    if (copy.kind !== "throw" || stmt.kind !== "throw" || this.instance.mapping.size === 0) return copy;
+    return { ...copy, value: displayed(this, copy.value, stmt.value) };
+  }
+
+  protected override optChain(expr: HirOptChainExpr): HirExpr {
+    if (this.instance.mapping.size === 0) return super.optChain(expr);
+    const { kind, span } = expr;
+    const ty = this.ty(expr.ty);
+    const base = this.expr(expr.base);
+    // The base is an option of `undefined`: the rest of the chain is never evaluated.
+    if (base.ty === this.types.unit) return after(this, [base], absent(this, ty, span));
+
+    const declared = this.host.program.locals.get(expr.binder);
+    const present = this.query.optionInner(base.ty);
+    if (present === null || present === this.ty(declared.ty)) return this.issue({ kind, ty, span, base, binder: this.local(expr.binder), body: this.expr(expr.body) });
+
+    // The binder has the type `T` for an argument that contains `undefined`, and the value
+    // of a chain that goes on is present: the binder is a local initialised from it.
+    const binder = this.host.addLocal({ ...withoutId(declared), ty: present, owner: this.instance.id });
+    const local = this.addLocal(this.instance, declared, "temp");
+    const value = this.issue({ kind: "local", ty: present, span, local: binder });
+    const init = concreteForm(this, { kind: "coerce", ty: this.ty(declared.ty), span, how: "some", value }, expr);
+    const rest = this.expr(expr.body);
+    const body = this.issue({ kind: "seq", ty: rest.ty, span, stmts: [{ kind: "let", local, init, span }], value: rest });
+    return this.issue({ kind, ty, span, base, binder, body });
+  }
+
+  override issue(draft: HirExprDraft): HirExpr {
+    return super.issue(draft);
+  }
+
+  constraint(param: DefId): TyId | null {
+    const def = this.host.program.defs.get(param);
+    return def.kind !== "typeParam" || def.constraint === null ? null : this.ty(def.constraint);
+  }
+
+  reject(source: HirExpr, problem: FormProblem): HirExpr {
+    this.host.report(this.instance, source, problem);
+    return this.rejected(source);
+  }
+}
+
+/** The instance of `def` that `instance` is, or is nested in. */
+export function enclosing(instance: Instance, def: DefId): Instance {
+  for (let at: Instance | null = instance; at !== null; at = at.parent) if (at.source.id === def) return at;
+  return bug(`${instance.source.name} is not nested in definition ${def}`);
+}
+
+function withoutId({ name, ty, mutable, owner, origin, span }: HirLocal): Omit<HirLocal, "id"> {
+  return { name, ty, mutable, owner, origin, span };
+}

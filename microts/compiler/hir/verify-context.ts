@@ -1,7 +1,7 @@
 // State and services shared by the parts of the HIR verifier.
 
-import { unreachable } from "../support/assert.ts";
-import type { DefId, LocalId, TyId } from "../support/ids.ts";
+import { CompilerBug, unreachable } from "../support/assert.ts";
+import type { DefId, LocalId, ModuleId, TyId } from "../support/ids.ts";
 import { NO_SPAN, Span } from "../support/span.ts";
 import type { FieldDef } from "../types/defs.ts";
 import type { TypeInterner } from "../types/interner.ts";
@@ -61,7 +61,13 @@ export class VerifyContext {
 
   tyText(id: TyId): string {
     const paramName = (def: DefId): string => this.defAt(def)?.name ?? `?@${def}`;
-    return printTy(this.types, id, { paramName });
+    try {
+      return printTy(this.types, id, { paramName });
+    } catch (error) {
+      // The id, or one the type is built from, is in no table.
+      if (error instanceof CompilerBug) return `type ${id}`;
+      throw error;
+    }
   }
 
   private sentence(what: string, law: string, found: TyId | undefined): string {
@@ -93,6 +99,21 @@ export class VerifyContext {
     return { fn, enclosing, sfc };
   }
 
+  private readonly imported = new Map<ModuleId, ReadonlySet<ModuleId>>();
+
+  /** Whether `to` is `from` or a module it imports, directly or through others. */
+  reaches(from: ModuleId, to: ModuleId): boolean {
+    let known = this.imported.get(from);
+    if (known === undefined) {
+      // The iteration visits the entries that are added while it runs.
+      const seen = new Set([from]);
+      for (const id of seen) for (const next of this.program.modules.get(id).imports) seen.add(next);
+      known = seen;
+      this.imported.set(from, known);
+    }
+    return known.has(to);
+  }
+
   // Types
 
   /**
@@ -112,6 +133,9 @@ export class VerifyContext {
         return false;
       case "undefined-shape":
         this.report("type-undefined", subject, span, `the type ${this.tyText(id)} contains a shape that is reserved and not defined`);
+        return false;
+      case "unknown":
+        this.report("type-undefined", subject, span, `the type ${id} and what it is built from are in the tables`);
         return false;
       default:
         return unreachable(defect, "type defect");
@@ -144,16 +168,29 @@ export class VerifyContext {
       if (ty === null || seen.has(at)) return at;
       seen.add(at);
       const def = this.defAt(ty.def);
-      if (def?.kind !== "typeParam" || def.constraint === null) return at;
+      if (def?.kind !== "typeParam" || def.constraint === null || !this.isSound(def.constraint)) return at;
       at = def.constraint;
     }
   }
 
   // Deferred positions
 
+  /** The expressions a rule took for the value of a position that may hold a thunk. */
+  private readonly positioned = new Set<HirExpr>();
+
+  isThunk(expr: HirExpr): boolean {
+    return expr.kind === "lambda" && this.fnAt(expr.def)?.role === "thunk";
+  }
+
+  /** A thunk in a position whose rule never asks for one. */
+  isStrayThunk(expr: HirExpr): boolean {
+    return this.isThunk(expr) && !this.positioned.has(expr);
+  }
+
   /** The result type of a `lambda` of a thunk definition; null for any other expression. */
   private thunkResult(expr: HirExpr): TyId | null {
-    return expr.kind === "lambda" && this.fnAt(expr.def)?.role === "thunk" ? this.q.getterValue(expr.ty) : null;
+    this.positioned.add(expr);
+    return this.isThunk(expr) ? this.q.getterValue(expr.ty) : null;
   }
 
   /**
@@ -162,7 +199,8 @@ export class VerifyContext {
    */
   deferred(value: HirExpr, what: string): TyId | null {
     const result = this.thunkResult(value);
-    this.expr(value, "deferred", result !== null, `${what} is evaluated apart from its parent, so it is a thunk`);
+    // A thunk of another form is reported with its definition.
+    this.expr(value, "deferred", result !== null || this.isThunk(value), `${what} is evaluated apart from its parent, so it is a thunk`);
     return result;
   }
 
@@ -172,7 +210,8 @@ export class VerifyContext {
    */
   valueOf(value: HirExpr, deferred: boolean, what: string): TyId | null {
     if (deferred) return this.deferred(value, what);
-    const inPlace = this.thunkResult(value) === null;
+    this.positioned.add(value);
+    const inPlace = !this.isThunk(value);
     this.expr(value, "deferred", inPlace, `${what} is evaluated once in place, so it is no thunk`);
     return inPlace ? value.ty : null;
   }
@@ -190,6 +229,7 @@ export class VerifyContext {
         return { params: replaced.slice(0, -1), ret: replaced[replaced.length - 1] ?? def.ret, async: def.async };
       }
       case "externFn":
+        if (![...def.params.map((p) => p.ty), def.ret].every((ty) => this.isSound(ty))) return null;
         return { params: def.params.map((p) => p.ty), ret: def.ret, async: def.async };
       case "global":
       case "externGlobal":

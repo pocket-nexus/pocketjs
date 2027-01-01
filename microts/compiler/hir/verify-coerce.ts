@@ -33,6 +33,7 @@ const COERCE_KINDS = [
   "map-array",
   "map-fixed",
   "map-tuple",
+  "to-constraint",
 ] as const satisfies readonly HirCoerceKind[];
 
 const NARROW_KINDS = ["never", "some", "variant", "subunion", "subenum", "int-to-enum", "str-to-enum", "map-array"] as const satisfies readonly HirNarrowKind[];
@@ -41,6 +42,11 @@ type Nothing<T extends never> = T;
 /** These fail to compile while a kind is missing from the lists above. */
 export type MissingCoerceKinds = Nothing<Exclude<HirCoerceKind, (typeof COERCE_KINDS)[number]>>;
 export type MissingNarrowKinds = Nothing<Exclude<HirNarrowKind, (typeof NARROW_KINDS)[number]>>;
+
+/** The constraint of a type parameter; any other type, and a parameter without one, itself. */
+export type ConstraintOf = (ty: TyId) => TyId;
+
+const noConstraint: ConstraintOf = (ty) => ty;
 
 /**
  * Whether `coerce` of kind `how` takes a value of type `from` to type `to`.
@@ -52,14 +58,17 @@ export type MissingNarrowKinds = Nothing<Exclude<HirNarrowKind, (typeof NARROW_K
  * further step is a second node. `bool` is the set of both booleans, so `enum-widen` and the
  * narrowing `subenum` relate it to the type of `true`. Two equal types need no coercion, so
  * none is legal. A function type converts to no other function type.
+ *
+ * `constraintOf` is for code with type parameters in scope. After monomorphisation no type
+ * contains one.
  */
-export function coercionIsLegal(types: TypeInterner, how: HirCoerceKind, from: TyId, to: TyId): boolean {
-  return new Coercions(types).legal(how, from, to);
+export function coercionIsLegal(types: TypeInterner, how: HirCoerceKind, from: TyId, to: TyId, constraintOf: ConstraintOf = noConstraint): boolean {
+  return new Coercions(types, constraintOf).legal(how, from, to);
 }
 
 /** The kind of the coercion from `from` to `to`, or null when the types are equal or none exists. */
-export function findCoercion(types: TypeInterner, from: TyId, to: TyId): HirCoerceKind | null {
-  return new Coercions(types).find(from, to);
+export function findCoercion(types: TypeInterner, from: TyId, to: TyId, constraintOf: ConstraintOf = noConstraint): HirCoerceKind | null {
+  return new Coercions(types, constraintOf).find(from, to);
 }
 
 /** Whether `narrow` of kind `how` takes a value of type `from` to type `to`. Each narrowing is one step. */
@@ -82,7 +91,10 @@ class Coercions {
    */
   private readonly assumed: { readonly from: ShapeId; readonly to: ShapeId }[] = [];
 
-  constructor(types: TypeInterner) {
+  constructor(
+    types: TypeInterner,
+    private readonly constraintOf: ConstraintOf,
+  ) {
     this.q = new TypeQuery(types);
   }
 
@@ -115,7 +127,8 @@ class Coercions {
       case "enum-to-int":
         return source.kind === "enum" && isInteger(target) && q.types.enumDef(source.def).variants.every((v) => typeof v === "number" && fits(v, target));
       case "newtype-wrap":
-        return target.kind === "newtype" && this.converts(from, q.types.newtype(target.def).base);
+        // A value in another unit is no value of this one: `Deg` to `Px` is two conversions.
+        return target.kind === "newtype" && (source.kind === "newtype" ? q.types.newtype(target.def).base === from : this.converts(from, q.types.newtype(target.def).base));
       case "newtype-unwrap":
         return source.kind === "newtype" && q.types.newtype(source.def).base === to;
       case "fixed-to-array":
@@ -151,6 +164,11 @@ class Coercions {
           const into = targets[i];
           return into !== undefined && this.converts(elem, into);
         });
+      }
+      case "to-constraint": {
+        const bound = this.constraintOf(from);
+        // The kinds that build a container take a type parameter as they take any other part.
+        return bound !== from && this.converts(bound, to) && !COERCE_KINDS.some((other) => other !== how && this.legal(other, from, to));
       }
       default:
         return unreachable(how, "coercion");

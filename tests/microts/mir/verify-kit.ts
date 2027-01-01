@@ -62,12 +62,21 @@ export class Kit {
     { params = [], ret = this.t.unit, async = false, phase = "built" }: BodyOptions = {},
   ): MirProgram {
     const named = params.map((param, i) => ({ name: `p${i}`, ...(typeof param === "number" ? { ty: param } : param) }));
-    this.fn({ name: "f", params: named, ret, async }, fill);
+    if (async) this.task({ name: "f", params: named, ret }, fill);
+    else this.fn({ name: "f", params: named, ret }, fill);
     return this.finish(phase);
   }
 
   fn(spec: Omit<FnSpec, "role" | "ret"> & Partial<Pick<FnSpec, "role" | "ret">>, fill: (f: FnBuilder, ...params: MirLocalId[]) => void = () => {}): FnId {
     return this.b.addFn({ role: "function", ret: this.t.unit, ...spec }, fill);
+  }
+
+  /** An async function with its task, in a module unit of its own. `fill` receives the parameters after the instance. */
+  task(spec: Pick<FnSpec, "name" | "params" | "ret">, fill: (f: FnBuilder, ...params: MirLocalId[]) => void = () => {}): FnId {
+    const unit = this.module(`${spec.name}.module`);
+    const fn = this.fn({ ...spec, role: "task-start", async: true, params: [...this.self(unit), ...(spec.params ?? [])] }, (f, _self, ...rest) => fill(f, ...rest));
+    this.b.addTask({ name: spec.name, unit, fn, result: spec.ret });
+    return fn;
   }
 
   /** A module unit with its setup and dispose functions. */

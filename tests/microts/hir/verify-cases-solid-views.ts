@@ -22,6 +22,9 @@ const test = (k: Kit, f: FnKit): HirExpr => f.thunk("test", () => bool(k));
 /** A render function whose parameters have the given types. */
 const render = (k: Kit, f: FnKit, ...params: TyId[]): HirExpr => f.arrow("render", params.map((ty, i) => [`p${i}`, ty]), k.t.view, () => view(k));
 
+/** A function value that is no lambda node. */
+const held = (k: Kit, f: FnKit, fn: HirExpr): HirExpr => k.local(f.const("held", fn));
+
 /** `<Show when={…}>` over a `string | undefined`. */
 function show(k: Kit, f: FnKit, children: HirExpr, fields: Partial<HirExprFields<"solid.show">> = {}): HirExpr {
   const when = f.thunk("when", () => k.b.none(k.t.option(k.t.str), SPAN));
@@ -60,6 +63,8 @@ function component(props: (k: Kit, f: FnKit) => SolidPropInit[]): () => Sample {
 
 const give = (name: string, value: HirExpr, getter = false): SolidPropInit => ({ kind: "prop", name, value, getter, span: SPAN });
 const spread = (value: HirExpr): SolidPropInit => ({ kind: "spread", value, span: SPAN });
+/** An object with the property `title`. */
+const titled = (k: Kit, value: HirExpr): HirExpr => k.object(object(k.t, [field("title", value.ty)]), { title: value });
 const withTitle = component((k) => [give("title", k.str("a"))]);
 const withGetter = component((k, f) => [give("title", f.thunk("title", () => k.str("a")), true)]);
 
@@ -90,6 +95,21 @@ const componentCases: readonly RuleCase[] = [
   { rule: "solid.component", when: "a getter gives another type", valid: withGetter, broken: component((k, f) => [give("title", f.thunk("title", () => k.i32(1)), true)]) },
   { rule: "solid.component", when: "a prop is not declared", valid: withTitle, broken: component((k) => [give("title", k.str("a")), give("color", k.i32(1))]) },
   { rule: "solid.component", when: "a spread value is a number", valid: component((k) => [spread(k.object(object(k.t, [field("title", k.t.str)]), { title: k.str("a") }))]), broken: component((k) => [spread(k.i32(1))]) },
+  { rule: "solid.component", when: "a prop is written twice", valid: withTitle, broken: component((k) => [give("title", k.str("a")), give("title", k.str("b"))]) },
+  { rule: "solid.component", when: "a spread gives a prop another type", valid: component((k) => [spread(titled(k, k.str("a")))]), broken: component((k) => [give("title", k.str("a")), spread(titled(k, k.i32(1)))]) },
+  {
+    rule: "solid.component",
+    when: "a spread may lack a required prop",
+    valid: component((k) => [give("title", k.str("a")), spread(k.object(object(k.t, [optional("title", k.t.str)]), {}))]),
+    broken: component((k) => [spread(k.object(object(k.t, [optional("title", k.t.str)]), {}))]),
+  },
+  {
+    rule: "solid.component",
+    when: "the value of a required prop may be absent",
+    // The component has no property `color`, which a spread may bring.
+    valid: component((k) => [give("title", k.str("a")), give("size", k.b.none(k.t.option(k.t.i32), SPAN)), spread(k.object(object(k.t, [field("color", k.t.i32)]), { color: k.i32(1) }))]),
+    broken: component((k) => [give("title", k.b.none(k.t.option(k.t.str), SPAN))]),
+  },
   exprCase(
     "solid.component",
     "the callee is a number",
@@ -104,6 +124,7 @@ const regionCases: readonly RuleCase[] = [
   exprCase("solid.show", "the children take the value of a region that is not keyed", (k, f) => show(k, f, render(k, f, accessor(k, k.t.str))), (k, f) => show(k, f, render(k, f, k.t.str))),
   exprCase("solid.show", "the children of a keyed region take an accessor", (k, f) => show(k, f, render(k, f, k.t.str), { keyed: true }), (k, f) => show(k, f, render(k, f, accessor(k, k.t.str)), { keyed: true })),
   exprCase("solid.show", "the children take the value with its absent case", (k, f) => show(k, f, render(k, f, k.t.str), { keyed: true }), (k, f) => show(k, f, render(k, f, k.t.option(k.t.str)), { keyed: true })),
+  exprCase("solid.show", "the children are a variable that holds a function", (k, f) => show(k, f, render(k, f, accessor(k, k.t.str))), (k, f) => show(k, f, held(k, f, render(k, f, accessor(k, k.t.str))))),
   exprCase("solid.show", "the children give nothing", (k, f) => show(k, f, content(k, f)), (k, f) => show(k, f, f.arrow("render", [["item", accessor(k, k.t.str)]], k.t.unit, () => unit(k)))),
   exprCase("solid.show", "the fallback gives a number", (k, f) => show(k, f, content(k, f), { fallback: content(k, f) }), (k, f) => show(k, f, content(k, f), { fallback: f.thunk("fallback", () => k.i32(1)) })),
   exprCase("deferred", "the condition of a region is a value", (k, f) => show(k, f, content(k, f)), (k, f) => show(k, f, content(k, f), { when: bool(k) })),
@@ -121,6 +142,8 @@ const regionCases: readonly RuleCase[] = [
   exprCase("deferred", "the condition of a match is a value", (k, f) => match(k, f, content(k, f)), (k, f) => match(k, f, content(k, f), bool(k))),
 
   exprCase("solid.for", "a keyed list has no key function", (k, f) => list(k, f, "keyed", key(k, f), rowOf(k, f, "keyed")), (k, f) => list(k, f, "keyed", null, rowOf(k, f, "keyed"))),
+  exprCase("solid.for", "the key is a list", (k, f) => list(k, f, "keyed", key(k, f), rowOf(k, f, "keyed")), (k, f) => list(k, f, "keyed", f.arrow("by", [["item", k.t.str]], k.t.array(k.t.str), () => k.array(k.t.str)), rowOf(k, f, "keyed"))),
+  exprCase("solid.for", "the rows are a variable that holds a function", (k, f) => list(k, f, "for", null, rowOf(k, f, "for")), (k, f) => list(k, f, "for", null, held(k, f, rowOf(k, f, "for")))),
   exprCase("solid.for", "a list by item has a key function", (k, f) => list(k, f, "for", null, rowOf(k, f, "for")), (k, f) => list(k, f, "for", key(k, f), rowOf(k, f, "for"))),
   exprCase("solid.for", "the key function takes another type", (k, f) => list(k, f, "keyed", key(k, f), rowOf(k, f, "keyed")), (k, f) => list(k, f, "keyed", key(k, f, k.t.i32), rowOf(k, f, "keyed"))),
   exprCase("solid.for", "the rows of a list by position take the item", (k, f) => list(k, f, "index", null, rowOf(k, f, "index")), (k, f) => list(k, f, "index", null, render(k, f, k.t.str, k.t.i32))),

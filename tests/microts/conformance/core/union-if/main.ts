@@ -1,4 +1,4 @@
-import type { f64, i32 } from "@pocketjs/framework/solid/std";
+import { f64, type i32 } from "@pocketjs/framework/solid/std";
 
 type Result = { status: "ok"; value: i32 } | { status: "error"; message: string };
 
@@ -55,7 +55,7 @@ export function case_logical_guard(): boolean[] {
 
 export function case_narrowed_to_two_members(): f64[] {
   const widthOf = (node: Node): f64 => {
-    if (node.kind === "text") return node.content.length * 8;
+    if (node.kind === "text") return f64(node.content.length * 8);
     return node.width;
   };
   return [

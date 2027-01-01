@@ -184,8 +184,8 @@ function inRange(value: bigint, suffix: IntSuffix): boolean {
 }
 
 /** Values without a literal become the constants of the primitive type. */
-function float(value: number, suffix: "f32" | "f64"): PatConst {
-  const constant = (name: string): PathExpr => path(`core::${suffix}::${name}`);
+function float(value: number, suffix: "f32" | "f64" | null): PatConst {
+  const constant = (name: string): PathExpr => path(`core::${suffix ?? "f64"}::${name}`);
   if (Number.isNaN(value)) return constant("NAN");
   // A finite number beyond the range of f32 rounds to infinity; as a literal it is an error.
   const stored = suffix === "f32" ? Math.fround(value) : value;
@@ -211,6 +211,8 @@ export const lit = {
   usize: (value: IntValue): PatConst => int(value, "usize"),
   f32: (value: number): PatConst => float(value, "f32"),
   f64: (value: number): PatConst => float(value, "f64"),
+  /** A float literal without a suffix, for a position that gives the type: an `f64`, or what rustc infers. */
+  float: (value: number): PatConst => float(value, null),
   bool: (value: boolean): LitExpr => litExpr({ kind: "bool", value }),
   char: (value: string): LitExpr => litExpr({ kind: "char", value }),
   str: (value: string): LitExpr => litExpr({ kind: "str", value }),
@@ -287,6 +289,10 @@ export function macroCall(name: PathLike, ...args: readonly (Expr | MacroArg)[])
 /** `name! { … }`. */
 export function macroBraces(name: PathLike, ...args: readonly (Expr | MacroArg)[]): MacroCall {
   return macro(name, "brace", args);
+}
+/** `name![…]`. */
+export function macroBrackets(name: PathLike, ...args: readonly (Expr | MacroArg)[]): MacroCall {
+  return macro(name, "bracket", args);
 }
 /** `alloc::vec![…]`. */
 export function vec(...elems: readonly Expr[]): MacroCall {
@@ -372,6 +378,10 @@ export function letStmt(target: Pattern | string, value: Expr | null = null, typ
 }
 export function letMut(name: string, value: Expr | null = null, type: Type | null = null): Stmt {
   return letStmt(pat.bindMut(name), value, type);
+}
+/** `let pattern = value else { … };` */
+export function letElse(pattern: Pattern, value: Expr, orElse: Block): Stmt {
+  return { kind: "letElse", pat: pattern, init: value, orElse };
 }
 /** An expression statement; a block-like one, of type `()`, takes no semicolon. */
 export function stmt(expr: Expr): Stmt {

@@ -5,7 +5,7 @@ import type { TyId } from "../support/ids.ts";
 import type { HirAssignExpr, HirExpr } from "./nodes.ts";
 import type { VerifyContext } from "./verify-context.ts";
 import { binaryDomain } from "./verify-operators.ts";
-import { placeRoot } from "./visit.ts";
+import { isPlaceExpr, placeRoot } from "./visit.ts";
 
 export function verifyAssign(cx: VerifyContext, expr: HirAssignExpr): void {
   const { place, op, value, ty } = expr;
@@ -54,33 +54,41 @@ export function verifyAssign(cx: VerifyContext, expr: HirAssignExpr): void {
   }
 }
 
-/**
- * Checks that `place` can be written and returns whether it is a place at all. A path
- * below a `const` binding is writable: `mutable` is about the binding.
- */
+/** Checks that `place` can be written and returns whether it is a place at all. */
 function verifyTarget(cx: VerifyContext, expr: HirAssignExpr, place: HirExpr): boolean {
+  const isPlace = isPlaceExpr(place);
+  cx.expr(expr, "assign-place", isPlace, `the target is a place, not a "${place.kind}"`);
+  const law = isPlace ? readOnly(cx, place, "value") : null;
+  if (law !== null) cx.expr(expr, "assign-mutable", false, law);
+  return isPlace;
+}
+
+/**
+ * What must hold for a write to a place and does not, or null. A write of the "value"
+ * replaces what the place holds, and one of its "content" changes the object it holds. A
+ * path below a `const` binding, and the object the binding holds, can be written:
+ * `mutable` is about the binding.
+ */
+export function readOnly(cx: VerifyContext, place: HirExpr, write: "value" | "content"): string | null {
   const root = placeRoot(place);
-  cx.expr(expr, "assign-place", root !== null, `the target is a place, not a "${place.kind}"`);
-  if (root === null) return false;
+  if (root === null) return null;
+  const rebinds = write === "value" && isBare(place);
   switch (root.kind) {
     case "local": {
       const local = cx.localAt(root.local);
-      if (local !== null && isBare(place)) cx.expr(expr, "assign-mutable", local.mutable, `the local ${local.name} is mutable`);
-      return true;
+      return rebinds && local?.mutable === false ? `the local ${local.name} is mutable` : null;
     }
     case "global": {
       const def = cx.defAt(root.def);
-      if (isBare(place) && (def?.kind === "global" || def?.kind === "externGlobal")) cx.expr(expr, "assign-mutable", def.mutable, `the binding ${def.name} is mutable`);
-      return true;
+      const binding = def?.kind === "global" || def?.kind === "externGlobal" ? def : null;
+      return rebinds && binding?.mutable === false ? `the binding ${binding.name} is mutable` : null;
     }
-    case "vue.refValue": {
-      const cell = cx.q.as(root.ref.ty, "cell");
-      if (cell !== null) cx.expr(expr, "assign-mutable", cell.access !== "read", "the ref can be written", root.ref.ty);
-      return true;
-    }
+    case "vue.refValue":
+      // The ref is below the place, so the place may be sound and the type of the ref not.
+      return cx.isSound(root.ref.ty) && cx.q.as(root.ref.ty, "cell")?.access === "read" ? "the ref can be written" : null;
     case "vue.reactiveValue":
       // `vue.reactiveValue` admits cells that can be written and no others.
-      return true;
+      return null;
     default:
       return unreachable(root, "place root");
   }

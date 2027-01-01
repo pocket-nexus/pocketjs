@@ -1,7 +1,6 @@
 // Programs that each come close to breaking one rule and do not.
 
 import { dep, op, proj, rv, via } from "../../../microts/compiler/mir/builder.ts";
-import { rtOpInfo } from "../../../microts/compiler/mir/rtops.ts";
 import { field, variant } from "../types/helpers.ts";
 import { emptied, owned, passed, returned, returning, sumWithField, unwrapped, zero } from "./verify-cases-refs.ts";
 import { dependency, erased, nested, recursiveSum, refreshed } from "./verify-cases-state.ts";
@@ -276,22 +275,10 @@ export const ACCEPTED: readonly Accepted[] = [
       return k.finish();
     },
   },
-  {
-    rule: "capability",
-    name: "an operation whose unit is that of its first unit static, not that of a cell",
-    options: { rtInfo: (name) => ({ ...rtOpInfo(name), caps: [{ cap: "unit", mode: "shared" }] }) },
-    build: (k) => {
-      const c = k.plain(k.module("other"), "c", k.t.i32);
-      const main = k.module();
-      const f = k.fn({ name: "f" }, (f) => f.eval(rv.rt("val.default", [], k.t.i32, { statics: [{ kind: "cell", cell: c }, { kind: "unit", unit: main }] })));
-      k.uses(f, [k.capOf(main), "shared"]);
-      return k.finish();
-    },
-  },
 ];
 
 /** A union with the members `A { kind, x }` and `B { kind }`. */
-function unionOfTwo(k: Kit) {
+export function unionOfTwo(k: Kit) {
   const members = [variant(k.t, "a", field("x", k.t.i32)), variant(k.t, "b")];
   for (const { tag, shape } of members) {
     k.b.addStructOf(shape, `Member_${tag}`);

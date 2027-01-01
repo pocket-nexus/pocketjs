@@ -10,7 +10,8 @@ import { assert } from "../support/assert.ts";
  * `rustModule`, so they resolve names as the module does, private items included. These
  * bindings are in scope:
  *
- *   host: &mut Host            in `setup` and `call`; `host.log(&str)` is the log command
+ *   host: &mut Host            in `setup` and `call`; `host.log(&str)` is the log command, and
+ *                              `*host`, a copy that reports to the same place, is a `microts::Host`
  *   state: &mut <type of setup>   in `call`
  *   state: &<type of setup>       in `probes[].read`
  */
@@ -141,6 +142,7 @@ ${reads.join("")}    }
   });
   return `${rustModule.trimEnd()}
 
+#[allow(warnings)]
 pub(crate) fn conformance_run(reporter: &mut crate::harness::Reporter) {
     let Some(mut state) = reporter.init(|host| { ${setup} }) else {
         return;
@@ -154,9 +156,17 @@ const HARNESS = `//! Runs the functions of a case and prints one observation per
 use microts::canon::{Canon, to_string};
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 static PRINTED: AtomicUsize = AtomicUsize::new(0);
+/// The function that is running, which a log line names.
+static RUNNING: Mutex<&'static str> = Mutex::new("init");
+static RANDOM: AtomicU32 = AtomicU32::new(1);
+
+fn running() -> &'static str {
+    *RUNNING.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 /// Prints one observation of the function \`name\`.
 fn line(name: &str, line: &str) {
@@ -170,14 +180,29 @@ fn line(name: &str, line: &str) {
     let _ = stdout.flush();
 }
 
-/// The host commands of generated code.
-pub struct Host {
-    running: &'static str,
-}
+/// The host commands of generated code. Every copy reports for the function that is running.
+#[derive(Clone, Copy)]
+pub struct Host;
 
 impl Host {
     pub fn log(&mut self, message: &str) {
-        line(self.running, &format!("log {} {}", self.running, to_string(message)));
+        let name = running();
+        line(name, &format!("log {name} {}", to_string(message)));
+    }
+}
+
+/// The random numbers are the same in every run, and the clock stands still.
+impl microts::Host for Host {
+    fn log(&mut self, message: &str) {
+        Host::log(self, message);
+    }
+    fn random(&mut self) -> f64 {
+        let state = RANDOM.load(Ordering::Relaxed).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        RANDOM.store(state, Ordering::Relaxed);
+        f64::from(state) / 4_294_967_296.0
+    }
+    fn now(&self) -> f64 {
+        0.0
     }
 }
 
@@ -187,7 +212,7 @@ pub struct Reporter {
 
 impl Reporter {
     pub fn new() -> Self {
-        Reporter { host: Host { running: "init" } }
+        Reporter { host: Host }
     }
 
     /// The module state, or \`None\` when a module initialiser panicked.
@@ -212,7 +237,7 @@ impl Reporter {
     }
 
     fn guarded<R>(&mut self, name: &'static str, run: impl FnOnce(&mut Host) -> R) -> Option<R> {
-        self.host.running = name;
+        *RUNNING.lock().unwrap_or_else(|error| error.into_inner()) = name;
         match catch_unwind(AssertUnwindSafe(|| run(&mut self.host))) {
             Ok(value) => Some(value),
             Err(payload) => {

@@ -1,4 +1,4 @@
-// The element leaves the array while a local that names it is still written.
+// An element is written through a local, and it leaves the array while the local is in use.
 import type { i32 } from "@pocketjs/framework/solid/std";
 
 interface Point {
@@ -16,10 +16,12 @@ const units = (): Unit[] => [
   { name: "b", at: { x: 2, y: 2 } },
 ];
 
-export function case_written_after_the_removal(): Unit[] {
+
+export function case_read_after_the_removal(): i32[] {
   const list = units();
   const first = list[0]!;
+  first.at.x = 9;
+  const sum = list.reduce((total, unit) => total + unit.at.x, 0);
   list.shift(); // @error MT7030
-  first.name = "gone";
-  return list;
+  return [sum, list.length, first.at.x];
 }

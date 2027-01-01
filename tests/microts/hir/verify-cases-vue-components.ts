@@ -6,20 +6,27 @@ import type { HirExpr } from "../../../microts/compiler/hir/nodes.ts";
 import type { VueModelDecl, VuePropBind, VuePropDecl, VueSfcInfo, VueSlotContent } from "../../../microts/compiler/hir/ops-vue.ts";
 import { hostVocab } from "../../../microts/compiler/hir/vocab.ts";
 import type { TyId } from "../../../microts/compiler/support/ids.ts";
-import { field, object } from "../types/helpers.ts";
+import { field, object, optional } from "../types/helpers.ts";
 import { classAttr, eventAttr, FnKit, Kit, propAttr, refAttr, type Sample, SPAN } from "./kit.ts";
-import type { RuleCase } from "./verify-kit.ts";
+import { inFn, type RuleCase } from "./verify-kit.ts";
 
 const NOTHING: VueSfcInfo = { props: [], emits: [], models: [], slots: [], expose: [] };
 const text = (k: Kit): HirExpr => k.b.expr("vue.text", { parts: [] }, k.t.view, SPAN);
+
+/** The type of the props object: a prop that can be absent is an optional property. */
+function propsOf(k: Kit, { props }: VueSfcInfo): TyId {
+  return object(k.t, props.map(({ name, ty, required, absent }) => field(name, ty, { optional: !required && absent === "none" })));
+}
 
 /** A component with the given macros. `body` runs before its template is returned. */
 function sample(macros: (k: Kit, f: FnKit) => VueSfcInfo, body: (k: Kit, f: FnKit) => void = () => {}): Sample {
   const k = new Kit("vue");
   const m = k.module("App");
-  const params = [["props", object(k.t, [])]] as const;
-  const root = m.declare("App", { role: "sfc-setup", params, ret: k.t.view });
-  k.define(root, m.id, params, macros(k, new FnKit(k, m.id, root)), (f) => {
+  const root = m.item("App", false, k.b.declareFn({ name: "App", module: m.id, span: SPAN, role: "sfc-setup", parent: null, async: false, exported: false }));
+  const vue = macros(k, new FnKit(k, m.id, root));
+  const props = propsOf(k, vue);
+  k.b.setSignature(root, { typeParams: [], params: [props], ret: k.t.view });
+  k.define(root, m.id, [["props", props]], vue, (f) => {
     body(k, f);
     f.return(text(k));
   });
@@ -79,13 +86,9 @@ const spread = (value: HirExpr): VuePropBind => ({ kind: "spread", value, span: 
 /** A thunk of an object with one property. */
 const oneProp = (k: Kit, f: FnKit, name: string, value: HirExpr): HirExpr => f.thunk("bind", () => k.object(object(k.t, [field(name, value.ty)]), { [name]: value }));
 
-/** `$slots.footer` in a function of a module, outside any component. */
-function slotOutside(): Sample {
-  const k = new Kit("vue");
-  const m = k.module("m");
-  m.fn("helper", {}, (f) => f.do(hasSlot(k, "footer")));
-  m.finish();
-  return k.sample("slot-outside", { kind: "headless", module: m.id });
+/** An expression in a function of a module, outside any component. */
+function outside(build: (k: Kit) => HirExpr): Sample {
+  return inFn((_, k) => build(k), {}, "vue");
 }
 
 const insideCases: readonly RuleCase[] = [
@@ -93,12 +96,20 @@ const insideCases: readonly RuleCase[] = [
   { rule: "vue.emit", when: "an argument has another type", valid: inside((k) => emit(k, "update:size", k.i32(1))), broken: inside((k) => emit(k, "change", k.str("1"))) },
   { rule: "vue.model", when: "the model is not declared", valid: inside((k) => model(k, "size")), broken: inside((k) => model(k, "color")) },
   { rule: "vue.hasSlot", when: "the slot is not declared", valid: inside((k) => hasSlot(k, "footer")), broken: inside((k) => hasSlot(k, "header")) },
-  { rule: "vue.hasSlot", when: "the result is a view", valid: inside((k, f) => f.thunk("cond", () => hasSlot(k, "row"))), broken: inside((k) => hasSlot(k, "row", k.t.view)) },
-  { rule: "vue.hasSlot", when: "the function is in no component", valid: inside((k, f) => f.arrow("has", [], k.t.bool, () => hasSlot(k, "footer"))), broken: slotOutside },
+  { rule: "vue.hasSlot", when: "the result is a view", valid: inside((k) => hasSlot(k, "row")), broken: inside((k) => hasSlot(k, "row", k.t.view)) },
+  { rule: "vue.hasSlot", when: "the function is in no component", valid: inside((k, f) => f.arrow("has", [], k.t.bool, () => hasSlot(k, "footer"))), broken: () => outside((k) => hasSlot(k, "footer")) },
   { rule: "vue.slotOutlet", when: "the slot has no such prop", valid: inside((k) => outlet(k, [bind("index", k.i32(1))])), broken: inside((k) => outlet(k, [bind("color", k.i32(1))])) },
   { rule: "vue.slotOutlet", when: "a spread prop has another type", valid: inside((k, f) => outlet(k, [spread(oneProp(k, f, "index", k.i32(1)))])), broken: inside((k, f) => outlet(k, [spread(oneProp(k, f, "index", k.str("1")))])) },
-  { rule: "vue.slotOutlet", when: "the fallback gives a string", valid: inside((k, f) => outlet(k, [], f.thunk("fallback", () => text(k)))), broken: inside((k, f) => outlet(k, [], f.thunk("fallback", () => k.str("a")))) },
-  { rule: "deferred", when: "the fallback of a slot is a view", valid: inside((k, f) => outlet(k, [], f.thunk("fallback", () => text(k)))), broken: inside((k) => outlet(k, [], text(k))) },
+  { rule: "vue.slotOutlet", when: "a prop of the slot is not given", valid: inside((k) => outlet(k, [bind("index", k.i32(1))])), broken: inside((k) => outlet(k, [])) },
+  {
+    rule: "vue.slotOutlet",
+    when: "the function is in no component",
+    // `defineSlots` is optional: a slot without a declaration takes any props.
+    valid: inside((k) => k.b.expr("vue.slotOutlet", { name: "header", props: [bind("any", k.i32(1))], fallback: null }, k.t.view, SPAN)),
+    broken: () => outside((k) => outlet(k, [])),
+  },
+  { rule: "vue.slotOutlet", when: "the fallback gives a string", valid: inside((k, f) => outlet(k, [bind("index", k.i32(0))], f.thunk("fallback", () => text(k)))), broken: inside((k, f) => outlet(k, [bind("index", k.i32(0))], f.thunk("fallback", () => k.str("a")))) },
+  { rule: "deferred", when: "the fallback of a slot is a view", valid: inside((k, f) => outlet(k, [bind("index", k.i32(0))], f.thunk("fallback", () => text(k)))), broken: inside((k) => outlet(k, [bind("index", k.i32(0))], text(k))) },
 ];
 
 // The use of a component
@@ -106,14 +117,18 @@ const insideCases: readonly RuleCase[] = [
 type ComponentFields = Partial<HirExprFields<"vue.component">>;
 
 /** `App`, whose setup evaluates a `<Child>` with the given fields. */
-const use = (fields: (k: Kit, f: FnKit) => ComponentFields) => (): Sample => {
+const use = (fields: (k: Kit, f: FnKit) => ComponentFields, omit: readonly string[] = []) => (): Sample => {
   const k = new Kit("vue");
   const m = k.module("App");
-  const setup = { role: "sfc-setup", params: [["props", object(k.t, [])]], ret: k.t.view } as const;
-  const component = m.fn("Child", { ...setup, vue: declarations(k) }, (f) => f.return(text(k)));
-  const root = m.fn("App", { ...setup, vue: NOTHING }, (f) => {
-    const none = { component, typeArgs: [], props: [], listeners: [], slots: [], attrs: [], key: null, show: null, ref: null };
-    f.do(k.b.expr("vue.component", { ...none, ...fields(k, f) }, k.t.view, SPAN));
+  const setup = (vue: VueSfcInfo) => ({ role: "sfc-setup", params: [["props", propsOf(k, vue)]], ret: k.t.view, vue }) as const;
+  const component = m.fn("Child", setup(declarations(k)), (f) => f.return(text(k)));
+  const root = m.fn("App", setup(NOTHING), (f) => {
+    const none = { component, typeArgs: [], listeners: [], slots: [], attrs: [], key: null, show: null, ref: null };
+    const { props = [], ...rest } = fields(k, f);
+    // What the child requires and the case does not name.
+    const named = (name: string): boolean => omit.includes(name) || props.some((p) => p.kind === "prop" && p.name === name);
+    const required = [...(named("label") ? [] : [bind("label", k.str(""))]), ...(named("size") ? [] : [bind("size", k.i32(0))])];
+    f.do(k.b.expr("vue.component", { ...none, ...rest, props: [...required, ...props] }, k.t.view, SPAN));
     f.return(text(k));
   });
   m.finish();
@@ -127,8 +142,27 @@ const content = (name: string, value: HirExpr, when: HirExpr | null = null): Vue
 /** Slot content that takes an object with the property `index` of each given type. */
 const scoped = (k: Kit, f: FnKit, ...index: TyId[]): HirExpr => f.arrow("slot", index.map((ty, i) => [`p${i}`, object(k.t, [field("index", ty)])]), k.t.view, () => text(k));
 
-/** A variable that holds an object with one property of the exposed values, or nothing. */
-const instance = (k: Kit, f: FnKit, name: string): HirExpr => k.local(f.var("child", k.b.none(k.t.option(object(k.t, [field(name, k.t.i32)])), SPAN)));
+/** A variable that holds an object with the property `name`, or nothing. */
+const instance = (k: Kit, f: FnKit, name: string, ty = k.t.i32): HirExpr => k.local(f.var("child", k.b.none(k.t.option(object(k.t, [field(name, ty)])), SPAN)));
+
+/** `<List<i32>>` whose slot has the prop `item: T`, with content that takes `{ item: ty }`. */
+const genericSlot = (ty: (k: Kit) => TyId) => (): Sample => {
+  const k = new Kit("vue");
+  const m = k.module("App");
+  const component = m.item("List", false, k.b.declareFn({ name: "List", module: m.id, span: SPAN, role: "sfc-setup", parent: null, async: false, exported: false }));
+  const param = k.b.typeParam({ name: "T", span: SPAN, owner: component, constraint: null });
+  const props = object(k.t, []);
+  k.b.setSignature(component, { typeParams: [param], params: [props], ret: k.t.view });
+  const slots = [{ name: "row", props: k.t.internShape([field("item", k.t.param(param))]), span: SPAN }];
+  k.define(component, m.id, [["props", props]], { ...NOTHING, slots }, (f) => f.return(text(k)));
+  const root = m.fn("App", { role: "sfc-setup", params: [["props", props]], ret: k.t.view, vue: NOTHING }, (f) => {
+    const value = f.arrow("slot", [["props", object(k.t, [field("item", ty(k))])]], k.t.view, () => text(k));
+    f.do(k.b.expr("vue.component", { component, typeArgs: [k.t.i32], props: [], listeners: [], slots: [content("row", value)], attrs: [], key: null, show: null, ref: null }, k.t.view, SPAN));
+    f.return(text(k));
+  });
+  m.finish();
+  return k.sample("generic-slot", { kind: "app", module: m.id, component: root });
+};
 
 const useCases: readonly RuleCase[] = [
   { rule: "vue.component", when: "a prop has another type", valid: use((k) => prop(bind("label", k.str("a")))), broken: use((k) => prop(bind("label", k.i32(1)))) },
@@ -137,6 +171,22 @@ const useCases: readonly RuleCase[] = [
   { rule: "vue.component", when: "a prop is not declared", valid: use((k) => prop(bind("size", k.i32(1)))), broken: use((k) => prop(bind("color", k.i32(1)))) },
   { rule: "vue.component", when: "a spread has a property that is not declared", valid: use((k, f) => prop(spread(oneProp(k, f, "label", k.str("a"))))), broken: use((k, f) => prop(spread(oneProp(k, f, "color", k.i32(1))))) },
   { rule: "vue.component", when: "a spread value is a number", valid: use((k, f) => prop(spread(oneProp(k, f, "label", k.str("a"))))), broken: use((k, f) => prop(spread(f.thunk("bind", () => k.i32(1))))) },
+  { rule: "vue.component", when: "a required prop is not given", valid: use(() => ({})), broken: use(() => ({}), ["label"]) },
+  { rule: "vue.component", when: "a required model is not given", valid: use(() => ({})), broken: use(() => ({}), ["size"]) },
+  { rule: "vue.component", when: "a prop is written twice", valid: use((k) => prop(bind("wide", k.b.bool(true, SPAN)))), broken: use((k) => prop(bind("wide", k.b.bool(true, SPAN)), bind("wide", k.b.bool(true, SPAN)))) },
+  {
+    rule: "vue.component",
+    when: "a spread may lack a required prop",
+    valid: use((k, f) => prop(bind("label", k.str("a")), spread(f.thunk("bind", () => k.object(object(k.t, [optional("label", k.t.str)]), {}))))),
+    broken: use((k, f) => prop(spread(f.thunk("bind", () => k.object(object(k.t, [optional("label", k.t.str)]), {})))), ["label"]),
+  },
+  {
+    rule: "vue.component",
+    when: "a spread replaces a required prop by an absent value",
+    // The later part gives the value, and it is present.
+    valid: use((k, f) => prop(spread(oneProp(k, f, "label", k.b.none(k.t.option(k.t.str), SPAN))), bind("label", k.str("a")))),
+    broken: use((k, f) => prop(bind("label", k.str("a")), spread(oneProp(k, f, "label", k.b.none(k.t.option(k.t.str), SPAN))))),
+  },
   { rule: "deferred", when: "a bound prop is a value", valid: use((k) => prop(bind("label", k.str("a")))), broken: use((k) => prop(bind("label", k.str("a"), true))) },
   { rule: "deferred", when: "a literal prop is a thunk", valid: use((k) => prop(bind("label", k.str("a")))), broken: use((k, f) => prop(bind("label", f.thunk("label", () => k.str("a"))))) },
   { rule: "deferred", when: "a spread is an object", valid: use((k, f) => prop(spread(oneProp(k, f, "label", k.str("a"))))), broken: use((k) => prop(spread(k.object(object(k.t, [field("label", k.t.str)]), { label: k.str("a") })))) },
@@ -148,6 +198,8 @@ const useCases: readonly RuleCase[] = [
   { rule: "vue.component", when: "slot content takes other props", valid: use((k, f) => ({ slots: [content("row", scoped(k, f, k.t.i32))] })), broken: use((k, f) => ({ slots: [content("row", scoped(k, f, k.t.str))] })) },
   { rule: "vue.component", when: "content of a slot with props takes nothing", valid: use((k, f) => ({ slots: [content("footer", scoped(k, f))] })), broken: use((k, f) => ({ slots: [content("row", scoped(k, f))] })) },
   { rule: "vue.component", when: "content of a slot without props takes some", valid: use((k, f) => ({ slots: [content("footer", scoped(k, f))] })), broken: use((k, f) => ({ slots: [content("footer", scoped(k, f, k.t.i32))] })) },
+  { rule: "vue.component", when: "a slot has two contents", valid: use((k, f) => ({ slots: [content("row", scoped(k, f, k.t.i32)), content("footer", scoped(k, f))] })), broken: use((k, f) => ({ slots: [content("footer", scoped(k, f)), content("footer", scoped(k, f))] })) },
+  { rule: "vue.component", when: "the slot of a generic component takes the props of another instance", valid: genericSlot((k) => k.t.i32), broken: genericSlot((k) => k.t.str) },
   {
     rule: "vue.component",
     when: "the condition of slot content is a number",
@@ -176,6 +228,9 @@ const useCases: readonly RuleCase[] = [
   { rule: "vue.component", when: "v-show tests a number", valid: use((k, f) => ({ show: f.thunk("show", () => k.b.bool(true, SPAN)) })), broken: use((k, f) => ({ show: f.thunk("show", () => k.i32(1)) })) },
   { rule: "deferred", when: "the key of a component is a value", valid: use((k, f) => ({ key: f.thunk("key", () => k.i32(1)) })), broken: use((k) => ({ key: k.i32(1) })) },
   { rule: "vue.component", when: "ref names no place", valid: use((k, f) => ({ ref: instance(k, f, "version") })), broken: use((k) => ({ ref: k.b.none(k.t.option(object(k.t, [field("version", k.t.i32)])), SPAN) })) },
+  { rule: "vue.component", when: "the key of a component is a list", valid: use((k, f) => ({ key: f.thunk("key", () => k.i32(1)) })), broken: use((k, f) => ({ key: f.thunk("key", () => k.array(k.t.i32)) })) },
+  { rule: "vue.component", when: "ref is a constant", valid: use((k, f) => ({ ref: instance(k, f, "version") })), broken: use((k, f) => ({ ref: k.local(f.const("child", k.b.none(k.t.option(object(k.t, [field("version", k.t.i32)])), SPAN))) })) },
+  { rule: "vue.component", when: "ref holds an exposed value at another type", valid: use((k, f) => ({ ref: instance(k, f, "version") })), broken: use((k, f) => ({ ref: instance(k, f, "version", k.t.str) })) },
   { rule: "vue.component", when: "ref holds a value that is not exposed", valid: use((k, f) => ({ ref: instance(k, f, "version") })), broken: use((k, f) => ({ ref: instance(k, f, "color") })) },
 ];
 

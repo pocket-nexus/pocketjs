@@ -83,7 +83,7 @@ export interface HirModule {
 export type HirDef = HirFnDef | HirGlobalDef | HirTypeParamDef | HirExternFnDef | HirExternGlobalDef;
 
 export type HirFnRole =
-  /** A function declaration at module level. Referenced by `fnRef`. */
+  /** A function declaration at module level, or a module-level `const` bound to a function expression and never reassigned. Referenced by `fnRef`. */
   | "function"
   /** An arrow, function expression, nested function declaration or object-literal method. Created by `lambda`. */
   | "lambda"
@@ -190,7 +190,7 @@ export type HirLocalOrigin =
   | "let"
   /** The variable of a `for (let …; …; …)` header. JavaScript gives each iteration its own copy. */
   | "loop"
-  /** A `for…of` variable, an optional-chain binder, a `v-for` alias or a slot parameter. */
+  /** A `for…of` variable or an optional-chain binder. (A `v-for` alias and a slot parameter are parameters of their lambda.) */
   | "binder"
   /** Introduced by desugaring; has no name in the source. */
   | "temp";
@@ -232,7 +232,11 @@ export type HirStmt =
   | HirBlockStmt
   | HirLabeledStmt;
 
-/** Declares a local. Type and mutability are in the local table. Destructuring is desugared to several of these. */
+/**
+ * Declares a local. Type and mutability are in the local table. Destructuring is desugared
+ * to several of these. With a null `init` a local of option type is absent and any other
+ * local has no value until it is assigned.
+ */
 export interface HirLetStmt {
   readonly kind: "let";
   readonly local: LocalId;
@@ -456,7 +460,7 @@ export interface HirFnRefExpr extends HirExprBase {
 export interface HirLambdaExpr extends HirExprBase {
   readonly kind: "lambda";
   readonly def: DefId;
-  /** Type arguments for a generic nested function; empty otherwise. */
+  /** Type arguments for a generic nested function; empty otherwise, and empty after monomorphisation. */
   readonly typeArgs: readonly TyId[];
 }
 
@@ -538,6 +542,7 @@ export interface HirCallExpr extends HirExprBase {
 export interface HirIntrinsicExpr extends HirExprBase {
   readonly kind: "intrinsic";
   readonly op: IntrinsicId;
+  /** The types a generic intrinsic is applied at, as the checker resolved them; empty after monomorphisation, where the argument and node types carry the same information. */
   readonly typeArgs: readonly TyId[];
   /** An argument at a position listed in `IntrinsicInfo.mutates` is a place expression. */
   readonly args: readonly HirExpr[];
@@ -697,6 +702,11 @@ export type HirCoerceKind =
    * in expression position) where a value of the target type is expected.
    */
   | "from-never"
+  /**
+   * A value of a type parameter as its constraint, or as a type the constraint converts to.
+   * An instance has the conversion between the concrete types in its place.
+   */
+  | "to-constraint"
   /** The same conversion applied to the value of an option, or to every element. */
   | "map-option"
   | "map-array"

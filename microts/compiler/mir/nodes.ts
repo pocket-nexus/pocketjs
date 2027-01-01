@@ -134,7 +134,7 @@ export interface StructField {
   /**
    * The field is the back edge of a recursive shape and is stored behind a box. For a
    * field of type `option(T)` the box is inside the option, so an absent value
-   * allocates nothing.
+   * allocates nothing. Every cycle of inline storage has at least one boxed field.
    */
   readonly boxed: boolean;
 }
@@ -469,7 +469,16 @@ export interface HandlerDef {
 
 export type ConstTree =
   | { readonly kind: "scalar"; readonly value: MirConst }
-  /** A struct, tuple, fixed array or array: the fields or elements in order. */
+  /**
+   * The parts of a value of the static's type, in order:
+   * - a struct, tuple, fixed array, array or capacity buffer: `variant` is null and the
+   *   items are the fields or elements;
+   * - a union: `variant` names the member and the one item is the member's struct;
+   * - a sum: `variant` names the variant and the items are its fields;
+   * - a present option: `variant` is "some" and the one item is the value (an absent
+   *   option is the scalar `none`);
+   * - a newtype: `variant` is null and the one item is the value.
+   */
   | { readonly kind: "aggregate"; readonly variant: string | null; readonly items: readonly ConstTree[] };
 
 export type StaticValue =
@@ -548,7 +557,11 @@ export type Binding = "value" | "ref" | "mut";
 export interface MirLocal {
   name: string;
   ty: TyId;
-  /** Assigned after its initialisation, or mutated in place. For a reference binding: the binding itself is assigned. */
+  /**
+   * Assigned after its initialisation, or mutated in place. False for a reference
+   * binding: it names one place from its declaration on, and an assignment to the local
+   * is a write to that place.
+   */
   mutable: boolean;
   binding: Binding;
   span: Span;
@@ -566,7 +579,7 @@ export interface MirFn {
   name: string;
   readonly role: MirFnRole;
   readonly origin: { readonly def: DefId | null; readonly span: Span };
-  /** Suspends at `await`. False for every function from the phase "tasks-lowered" on. */
+  /** Suspends at `await`. False for every function with a body from the phase "tasks-lowered" on; an extern function keeps it. */
   async: boolean;
   /** Filled by the effect analysis and kept up to date by every pass that changes a body. */
   caps: CapUse[];
@@ -673,7 +686,11 @@ export type Operand =
    * place itself.
    */
   | { readonly kind: "read"; readonly place: Place }
-  /** The modes below exist in the phase "owned" only. */
+  /**
+   * The modes below exist in the phase "owned" only. Within one statement a `copy` or
+   * `move` operand yields its value before a `borrow` or `borrowMut` operand of the same
+   * statement takes effect, so `push(borrowMut xs, copy xs[0])` is well formed.
+   */
   | { readonly kind: "copy"; readonly place: Place }
   /**
    * Takes the value out of the place; the place is not read again before it is written.
@@ -786,7 +803,10 @@ export type Rvalue =
   | { readonly kind: "call"; readonly fn: FnId; readonly args: readonly Operand[] }
   /**
    * A runtime operation with the result type `ty`. `mir/rtops.ts` gives its operand
-   * modes, its capabilities and the phases it may appear in.
+   * modes, its capabilities and the phases it may appear in. `tyArgs` are the types a
+   * generic operation is applied at where the operands and the result do not determine
+   * them (the element type of an empty array); it is empty otherwise. Lengths, positions
+   * and character codes are `i32` operands.
    */
   | { readonly kind: "rt"; readonly op: RtOp; readonly tyArgs: readonly TyId[]; readonly statics: readonly RtStatic[]; readonly args: readonly Operand[]; readonly ty: TyId }
   /** Suspends until the wait settles; yields its result. Async functions before "tasks-lowered" only. */

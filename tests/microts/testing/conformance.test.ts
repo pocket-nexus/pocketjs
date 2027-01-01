@@ -125,6 +125,34 @@ describe("runSuite", () => {
     expect([...outcomes.values()].map((outcome) => outcome.kind === "failed" && outcome.message)).toEqual(["not an error object", "not an error object"]);
   });
 
+  test("a pending case fails on the compiler and runs on the guest", async () => {
+    const listed = temporarySuite({
+      "a/main.ts": "export function case_x() {}",
+      "pending.json": '{ "a": "MT2004: no dispatch" }',
+    });
+    const refused = (name: RunnerName) => fixed(name, { a: { kind: "failed", message: "error[MT2004]", observations: [] } });
+    const ran = (name: RunnerName, line = "result case_x 1") => fixed(name, { a: [line] });
+    try {
+      const report = (...runners: readonly CaseRunner[]) => runSuite(listed.directory, runners);
+      const still = await report(ran("guest"), refused("interp"), refused("native"));
+      expect(still).toMatchObject({ ok: true, cases: [{ status: "pending", pending: "MT2004: no dispatch", failures: [] }] });
+      expect(formatReport(still)).toContain("pending a\n  MT2004: no dispatch\n");
+      expect(formatReport(still)).toEndWith("on guest, interp, native: 0 passed, 0 failed, 0 skipped, 1 pending\n");
+
+      expect(await report(ran("guest"))).toMatchObject({ ok: true, cases: [{ status: "passed" }] });
+      expect(await report(refused("guest"), refused("interp"))).toMatchObject({ ok: false, cases: [{ status: "failed" }] });
+      expect(await report(ran("guest"), refused("interp"), ran("native"))).toMatchObject({
+        ok: false,
+        cases: [{ status: "failed", failures: ["native: the case runs, so it must be removed from the pending list"] }],
+      });
+      // A wrong result is shown next to the demand to take the case off the list.
+      const wrong = await report(ran("guest"), ran("interp", "result case_x 2"));
+      expect(wrong.cases[0]).toMatchObject({ status: "failed", mismatches: [{ fn: "case_x" }] });
+    } finally {
+      listed.remove();
+    }
+  });
+
   test("a suite without cases is not a success", async () => {
     const empty = temporarySuite();
     try {

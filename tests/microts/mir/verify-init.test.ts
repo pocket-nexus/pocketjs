@@ -261,6 +261,47 @@ describe("overwrites", () => {
   });
 });
 
+describe("nested loops", () => {
+  /** Each level declares a local that the level below it assigns, so each level has a turn that differs from the first. */
+  const nest = (f: FnBuilder, levels: number, outer: MirLocalId): void =>
+    f.forRange({ name: "i", from: f.i32(0), to: f.i32(3) }, () => {
+      const own = f.let(k.t.i32, null, "own");
+      if (levels > 1) nest(f, levels - 1, own);
+      set(f, outer);
+    });
+
+  test("the cost grows with the size of the body, not with two to the power of the depth", () => {
+    const { overwrites } = analyse((f, x) => nest(f, 200, x));
+    expect(overwrites).toHaveLength(200);
+  });
+
+  test("what an inner turn assigns is there when a jump leaves the outer loop", () => {
+    const { overwrites, facts } = analyse((f, x, flag) => {
+      f.loop((outer) =>
+        f.loop((inner) => {
+          f.if_(f.read(flag), () => f.break_(outer));
+          f.if_(f.read(flag), () => f.break_(inner));
+          set(f, x);
+        }),
+      );
+      set(f, x);
+    });
+    expect(overwrites.map(Number)).toEqual([1, 1]);
+    expect(facts.uninitialised).toEqual([]);
+  });
+
+  test("a jump out of a loop that assigned nothing before it carries nothing", () => {
+    const { overwrites } = analyse((f, x, flag) => {
+      f.block((out) => {
+        f.if_(f.read(flag), () => f.break_(out));
+        f.loop(() => f.ret());
+      });
+      set(f, x);
+    });
+    expect(overwrites).toEqual([]);
+  });
+});
+
 describe("reachability", () => {
   test("the end is reachable unless every path leaves", () => {
     expect(analyse(() => {}).end).toBe(true);

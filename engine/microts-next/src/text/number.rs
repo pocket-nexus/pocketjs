@@ -110,13 +110,17 @@ const INTEGER_DIGITS: usize = 27;
 /// `digits` fraction digits with a half away from zero, so `to_fixed(1.005, 2)` is `1.00`.
 /// A magnitude of 1e21 or more, an infinity and NaN print as `String(value)`.
 ///
-/// JavaScript throws a `RangeError` for `digits` outside 0..=100; this function takes the
-/// nearest bound.
-///
 /// The expansion is computed by exact multi-word arithmetic. `ryu_js::format_to_fixed`
 /// gives the same text from tables; a program that calls it is 12 KB larger on thumbv8m.
+///
+/// # Panics
+///
+/// For `digits` outside 0..=100, in every build: JavaScript throws a `RangeError`.
 pub fn to_fixed<T: crate::num::Float>(value: T, digits: i32) -> String {
-    fixed(value.to_f64(), digits.clamp(0, 100) as usize)
+    match digits {
+        0..=100 => fixed(value.to_f64(), digits as usize),
+        _ => panic!("toFixed() digits must be between 0 and 100"),
+    }
 }
 
 fn fixed(value: f64, digits: usize) -> String {

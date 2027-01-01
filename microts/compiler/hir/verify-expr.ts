@@ -2,7 +2,7 @@
 
 import { unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
-import type { UnionDef } from "../types/defs.ts";
+import type { FieldDef, UnionDef } from "../types/defs.ts";
 import type { LiteralValue } from "../types/keys.ts";
 import { isInteger } from "../types/ty.ts";
 import { intrinsicInfo } from "./intrinsics.ts";
@@ -19,9 +19,10 @@ import type {
   HirOptChainExpr,
   HirTupleFieldExpr,
 } from "./nodes.ts";
-import { verifyAssign } from "./verify-assign.ts";
+import { readOnly, verifyAssign } from "./verify-assign.ts";
 import { coercionIsLegal, integerFits, narrowIsLegal } from "./verify-coerce.ts";
 import type { FnScope, VerifyContext } from "./verify-context.ts";
+import { verifyIntrinsicTypes } from "./verify-intrinsics.ts";
 import { verifyBinary, verifyLogical, verifyUnary } from "./verify-operators.ts";
 import { verifyReference } from "./verify-refs.ts";
 import { isPlaceExpr } from "./visit.ts";
@@ -84,7 +85,7 @@ export function verifyCoreExpr(cx: VerifyContext, scope: FnScope, expr: HirCoreE
     case "assign":
       return verifyAssign(cx, expr);
     case "coerce":
-      return cx.expr(expr, "coerce", coercionIsLegal(types, expr.how, expr.value.ty, expr.ty), `"${expr.how}" takes ${cx.tyText(expr.value.ty)} to the type of the node`, expr.ty);
+      return cx.expr(expr, "coerce", coercionIsLegal(types, expr.how, expr.value.ty, expr.ty, (ty) => cx.constraintOf(ty)), `"${expr.how}" takes ${cx.tyText(expr.value.ty)} to the type of the node`, expr.ty);
     case "narrow":
       return cx.expr(expr, "narrow", narrowIsLegal(types, expr.how, expr.value.ty, expr.ty), `"${expr.how}" takes ${cx.tyText(expr.value.ty)} to the type of the node`, expr.ty);
     case "await":
@@ -140,15 +141,20 @@ function verifyIntrinsic(cx: VerifyContext, scope: FnScope, expr: HirIntrinsicEx
   const { op, args } = expr;
   const { arity, mutates, callbacks } = intrinsicInfo(op);
   const [min, max] = arity;
-  cx.expr(expr, "intrinsic-arity", args.length >= min && args.length <= max, `${op} takes ${min === max ? min : `${min} to ${max}`} arguments, not ${args.length}`);
+  const fits = args.length >= min && args.length <= max;
+  cx.expr(expr, "intrinsic-arity", fits, `${op} takes ${min === max ? min : `${min} to ${max}`} arguments, not ${args.length}`);
   for (const i of mutates) {
     const arg = args[i];
-    if (arg !== undefined) cx.expr(arg, "intrinsic-place", isPlaceExpr(arg), `argument ${i} of ${op} is a place`);
+    if (arg === undefined) continue;
+    cx.expr(arg, "intrinsic-place", isPlaceExpr(arg), `argument ${i} of ${op} is a place`);
+    const law = readOnly(cx, arg, "content");
+    if (law !== null) cx.expr(arg, "intrinsic-place", false, law);
   }
   for (const i of callbacks) {
     const arg = args[i];
     if (arg !== undefined) cx.expr(arg, "intrinsic-callback", cx.q.is(arg.ty, "fn"), `argument ${i} of ${op} is a function`, arg.ty);
   }
+  if (fits) verifyIntrinsicTypes(cx, expr);
 }
 
 // ------------------------------------------------------------------------------------
@@ -267,7 +273,7 @@ function verifyObject(cx: VerifyContext, expr: HirObjectExpr): void {
         const overridden = (name: string): boolean => expr.parts.slice(i + 1).some((later) => later.kind === "field" && later.name === name);
         for (const source of sources) {
           const field = fields.find((f) => f.name === source.name);
-          const fits = field !== undefined && (overridden(source.name) || q.withoutOption(field.ty) === q.withoutOption(source.ty));
+          const fits = field !== undefined && (overridden(source.name) || spreadFits(cx, source, field));
           cx.expr(part.value, "object-part", fits, `the property ${source.name} of a spread value is a property of the shape, of the same type`, part.value.ty);
           // An optional property of the source may be absent, and then sets nothing.
           if (!source.optional) set.add(source.name);
@@ -279,6 +285,15 @@ function verifyObject(cx: VerifyContext, expr: HirObjectExpr): void {
     }
   });
   for (const field of fields) cx.expr(expr, "object-missing", field.optional || set.has(field.name), `the required property ${field.name} is set`);
+}
+
+/**
+ * Whether a property of a spread value may set `field`. A property of an option type sets
+ * an absent value; an optional one that is absent sets nothing.
+ */
+function spreadFits({ q }: VerifyContext, source: FieldDef, field: FieldDef): boolean {
+  if (q.withoutOption(field.ty) !== q.withoutOption(source.ty)) return false;
+  return !q.is(source.ty, "option") || field.optional || q.is(field.ty, "option");
 }
 
 function verifyArray(cx: VerifyContext, expr: HirArrayExpr): void {

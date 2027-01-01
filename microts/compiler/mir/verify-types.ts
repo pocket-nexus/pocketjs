@@ -5,10 +5,9 @@
 // `StructDef` are visited once, and they have the types of the shape.
 
 import { unreachable } from "../support/assert.ts";
-import type { MirLocalId, SumId, TyId } from "../support/ids.ts";
-import { OWNED_REPR, TypeFacts } from "../types/facts.ts";
+import type { MirLocalId, TyId } from "../support/ids.ts";
 import type { MirFn, MirStmt, Rvalue } from "./nodes.ts";
-import { type MirRule, sumFieldTypes, type VerifyContext } from "./verify-report.ts";
+import type { MirRule, VerifyContext } from "./verify-report.ts";
 import { forEachOperand, forEachStmt, rvalueOf } from "./walk.ts";
 
 interface Defect {
@@ -150,9 +149,11 @@ class TypeChecker {
         bad(`the shape of the struct "${name}" is not defined`);
         continue;
       }
-      const expected = new Set(types.shape(shape).declOrder);
+      const { declOrder } = types.shape(shape);
+      const expected = new Set(declOrder);
       const fits = fields.length === expected.size && fields.every((f) => expected.has(f.name));
       if (!fits) bad(`the struct "${name}" does not have the fields of its shape`);
+      else if (fields.some((f, i) => f.name !== declOrder[i])) bad(`the struct "${name}" does not have its fields in declaration order`);
       for (const field of fields) {
         const def = types.fieldOf(shape, field.name);
         const source = def && types.valueType(def);
@@ -175,30 +176,13 @@ function erases(value: Rvalue): boolean {
   return value.kind === "rt" && value.op === "unit.erase";
 }
 
-/** The rules about sums that need every sum of the program to exist. */
-export function checkSums(cx: VerifyContext): void {
-  const { sums } = cx.program.types;
-  const events = [...sums].filter((sum) => sum.origin === "input-event");
+export function checkInputEvents(cx: VerifyContext): void {
+  const events = [...cx.program.types.sums].filter((sum) => sum.origin === "input-event");
   for (const { name } of events.slice(1)) cx.report("input-event-sum", `"${name}" is a second sum with the origin input-event`);
-  if (cx.facts === null) return;
-  for (const { id, name, variants } of sums) {
-    if (!cx.facts.recursive(cx.types.sum(id))) continue;
-    for (const variant of variants) {
-      for (const field of variant.fields) {
-        if (!field.boxed && storesSum(cx, id, field.ty)) cx.report("sum-boxed", `the field "${name}::${variant.name}.${field.name}" stores a value of its own sum and is not boxed`);
-      }
-    }
-  }
-}
-
-/** Whether a value of the type `part` holds one of the sum inline: the sum with this field alone is recursive. */
-function storesSum({ program, types }: VerifyContext, sum: SumId, part: TyId): boolean {
-  const facts = new TypeFacts(types, OWNED_REPR, { fields: (id) => (id === sum ? [part] : sumFieldTypes(program, id)) });
-  return facts.recursive(types.sum(sum));
 }
 
 /** The types an rvalue names itself. Those of its places come from declarations. */
-function typesIn(value: Rvalue): readonly TyId[] {
+export function typesIn(value: Rvalue): readonly TyId[] {
   switch (value.kind) {
     case "cast":
       return [value.to];

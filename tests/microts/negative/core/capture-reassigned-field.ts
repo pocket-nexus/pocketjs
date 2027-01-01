@@ -8,8 +8,8 @@ interface Gauge {
 
 function createGauge(name: string): Gauge {
   let level: i32 = 1;
-  const gauge: Gauge = { name, read: () => level * 10 }; // @error MT7010
-  level = name.length;
+  const gauge: Gauge = { name, read: () => level * 10 };
+  level = name.length; // @error MT7010
   return gauge;
 }
 

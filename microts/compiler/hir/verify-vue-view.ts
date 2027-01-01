@@ -6,7 +6,8 @@ import { unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import type { VueExpr, VueForExpr, VueIfExpr } from "./ops-vue.ts";
 import type { FnScope, VerifyContext } from "./verify-context.ts";
-import { verifyChildren, verifyContent, verifyHostAttrs, verifyTest } from "./verify-view.ts";
+import { verifyHostAttrs } from "./verify-host.ts";
+import { verifyChildren, verifyContent, verifyKeyValue, verifyTest } from "./verify-view.ts";
 import { verifyComponent, verifySlotOutlet } from "./verify-vue-component.ts";
 
 export type VueViewKind = "vue.element" | "vue.text" | "vue.if" | "vue.for" | "vue.component" | "vue.slotOutlet" | "vue.fragment";
@@ -17,7 +18,7 @@ export function verifyVueView(cx: VerifyContext, scope: FnScope, expr: VueViewEx
   cx.expr(expr, expr.kind, expr.ty === types.view, "the result is a view", expr.ty);
   switch (expr.kind) {
     case "vue.element":
-      if (expr.key !== null) cx.deferred(expr.key, "the key");
+      if (expr.key !== null) verifyKeyValue(cx, expr, expr.key);
       verifyHostAttrs(cx, expr, expr.element, expr.attrs);
       if (expr.show !== null) verifyTest(cx, expr, expr.show, "the condition of v-show");
       return verifyChildren(cx, expr, expr.children);
@@ -63,7 +64,11 @@ function verifyFor(cx: VerifyContext, expr: VueForExpr): void {
   const item = itemOf(cx, sourceKind, source);
   if (item === null) return requires(false, sourceKind === "array" ? "the source is an array" : "the source is an integer", source);
   requires(q.isFn(row.ty, [item, types.i32], types.view), `the row is fn(${cx.tyText(item)}, i32) → view`, row.ty);
-  if (key !== null) requires(q.isFn(key.ty, [item, types.i32], null), `the key is fn(${cx.tyText(item)}, i32) → K`, key.ty);
+  if (key !== null) {
+    requires(q.isFn(key.ty, [item, types.i32], null), `the key is fn(${cx.tyText(item)}, i32) → K`, key.ty);
+    const result = q.as(key.ty, "fn")?.ret;
+    if (result !== undefined) requires(q.isComparable(result), "two keys can be compared", result);
+  }
 }
 
 function itemOf({ q }: VerifyContext, kind: VueForExpr["sourceKind"], source: TyId): TyId | null {

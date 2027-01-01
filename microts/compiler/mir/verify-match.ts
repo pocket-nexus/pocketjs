@@ -65,6 +65,9 @@ export function checkUnwrap(cx: VerifyContext, fn: MirFn, stmt: UnwrapStmt): voi
 function checkPattern(cx: VerifyContext, fn: MirFn, stmt: MirStmt, scrutinee: TyId, pattern: MatchPattern, binds: readonly MatchBind[]): void {
   const problem = patternProblem(cx, pattern, scrutinee);
   if (problem !== null) return cx.report("match-pattern", problem, fn, stmt);
+  // Two locals with one part would be two owners of it, or two names.
+  const again = binds.find(({ field }, i) => binds.findIndex((other) => other.field === field) !== i);
+  if (again !== undefined) cx.report("match-bind", `${again.field === null ? "the payload" : `the field "${again.field}"`} is bound twice`, fn, stmt);
   for (const { field, local } of binds) {
     const part = boundPart(cx, scrutinee, pattern, field);
     const { ty } = fn.locals.get(local);

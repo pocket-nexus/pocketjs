@@ -57,30 +57,53 @@ export function isPathSegment(text: string): boolean {
   return PATH_KEYWORDS.has(text) || isIdent(text);
 }
 
+/** The case rustc's naming lints expect of a scope: types and variants are in camel case. */
+export type NameStyle = "snake" | "camel";
+
 /**
  * Hands out identifiers that are unique within one Rust namespace: the first request for
- * a name gets it unchanged, later ones get `_2`, `_3`, … in request order.
+ * a name gets it unchanged, later ones get `_2`, `_3`, … in request order. In camel case
+ * the number follows the name directly, except after a digit: `Row2`, `V1_2`, and `Self2`
+ * after `Self_`.
  */
 export class NameScope {
   /** Without `r#`: `r#row` and `row` are one identifier. */
-  private readonly used = new Set<string>();
+  private readonly used: Set<string>;
   private readonly nextSuffix = new Map<string, number>();
+
+  /** The reserved names count as handed out. */
+  constructor(reserved: Iterable<string> = [], private readonly style: NameStyle = "snake") {
+    this.used = new Set(Array.from(reserved, plain));
+  }
 
   /** `wanted` is a Rust identifier, as returned by the functions above. */
   unique(wanted: string): string {
     assert(isIdent(wanted), `not a Rust identifier: ${wanted}`);
-    const base = wanted.startsWith(RAW) ? wanted.slice(RAW.length) : wanted;
+    const base = plain(wanted);
     if (!this.used.has(base)) {
       this.used.add(base);
       return wanted;
     }
     let suffix = this.nextSuffix.get(base) ?? 2;
-    while (this.used.has(`${base}_${suffix}`)) suffix++;
+    const stem = this.style === "snake" ? `${base}_` : camelStem(base);
+    while (this.used.has(`${stem}${suffix}`)) suffix++;
     this.nextSuffix.set(base, suffix + 1);
-    const name = `${base}_${suffix}`;
+    const name = `${stem}${suffix}`;
     this.used.add(name);
     return name;
   }
+}
+
+/** What a number can follow: `Self_` loses the underscore that made it an identifier. */
+function camelStem(name: string): string {
+  const last = name.length - 1;
+  if (isDigit(name.charCodeAt(last))) return `${name}_`;
+  return name.endsWith("_") && isLower(name.charCodeAt(last - 1)) ? name.slice(0, last) : name;
+}
+
+/** The identifier without the raw prefix. */
+function plain(name: string): string {
+  return name.startsWith(RAW) ? name.slice(RAW.length) : name;
 }
 
 function finish(name: string): string {

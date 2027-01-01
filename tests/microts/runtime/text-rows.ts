@@ -17,7 +17,8 @@ export function indexRow(table: Table, text: string, a: number, b: number): void
   table.add("text.chars", s, list([...text].map(str)));
   table.add("text.at", s, int(a), optional(text.at(a), str));
   table.add("text.charAt", s, int(a), str(text.charAt(a)));
-  table.add("text.charCodeAt", s, int(a), int(Number.isNaN(code) ? 0 : code));
+  // Outside the text the operation stops the program, which a row cannot state.
+  if (!Number.isNaN(code)) table.add("text.charCodeAt", s, int(a), int(code));
   table.add("text.codePointAt", s, int(a), optional(text.codePointAt(a), int));
   table.add("text.slice", s, int(a), int(b), str(text.slice(a, b)));
   table.add("text.substring", s, int(a), int(b), str(text.substring(a, b)));
@@ -62,7 +63,7 @@ function indexRows(table: Table): void {
       const code = text.charCodeAt(i);
       table.add("text.at", s, int(i), optional(text.at(i), str));
       table.add("text.charAt", s, int(i), str(text.charAt(i)));
-      table.add("text.charCodeAt", s, int(i), int(Number.isNaN(code) ? 0 : code));
+      if (!Number.isNaN(code)) table.add("text.charCodeAt", s, int(i), int(code));
       table.add("text.codePointAt", s, int(i), optional(text.codePointAt(i), int));
     }
     for (const a of RANGE_INDICES) for (const b of RANGE_INDICES) {

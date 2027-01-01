@@ -13,6 +13,7 @@ import type {
   HirBlock,
   HirExpr,
   HirLiteral,
+  HirLocalOrigin,
   HirLogicalOp,
   HirObjectPart,
   HirProgram,
@@ -27,12 +28,14 @@ import { floatText, propertyAccess, propertyKey, quote, templateText } from "./p
 export interface HirPrintOptions {
   /**
    * "decls": types on bindings, parameters and results. "all": every expression as
-   * `(e : T)` too. Default "decls".
+   * `(e : T)` too, and temporaries are told from the variables of the source. Default "decls".
    */
   readonly types?: "decls" | "all";
 }
 
 export class BodyPrinter {
+  /** The function whose parts are printed; null for a node that is printed alone. */
+  fn: DefId | null = null;
   private readonly annotate: boolean;
 
   constructor(
@@ -56,12 +59,17 @@ export class BodyPrinter {
     return `${locals.has(id) ? locals.get(id).name : "?"}#${id}`;
   }
 
-  /** A local where it is bound; `let` marks one that is written after that. */
-  binding(id: LocalId): string {
+  /**
+   * A local where it is bound; `let` marks one that is written after that. `origin` is the
+   * one the position gives: another one, and an owner that is not the function, are printed.
+   * A temporary may be in any position, and is marked in the form with every type.
+   */
+  binding(id: LocalId, origin: HirLocalOrigin): string {
     const { locals } = this.program;
     if (!locals.has(id)) return this.local(id);
-    const { mutable, ty } = locals.get(id);
-    return `${mutable ? "let " : ""}${this.local(id)}: ${this.ty(ty)}`;
+    const { mutable, ty, owner, origin: own } = locals.get(id);
+    const marks = [...(own === origin || (own === "temp" && !this.annotate) ? [] : [own]), ...(this.fn === null || this.fn === owner ? [] : [`of ${this.def(owner)}`])];
+    return `${mutable ? "let " : ""}${this.local(id)}${marks.length === 0 ? "" : ` (${marks.join(", ")})`}: ${this.ty(ty)}`;
   }
 
   ty(id: TyId): string {
@@ -90,14 +98,14 @@ export class BodyPrinter {
     }
   }
 
-  /** Leaves the last line open. */
-  stmt(stmt: HirStmt): void {
+  /** Leaves the last line open. `origin` is that of the variables a `let` declares. */
+  stmt(stmt: HirStmt, origin: "let" | "loop" = "let"): void {
     const { w } = this;
     switch (stmt.kind) {
       case "let": {
         const { locals } = this.program;
         const mutable = locals.has(stmt.local) && locals.get(stmt.local).mutable;
-        w.write(mutable ? this.binding(stmt.local) : `const ${this.binding(stmt.local)}`);
+        w.write(mutable ? this.binding(stmt.local, origin) : `const ${this.binding(stmt.local, origin)}`);
         if (stmt.init === null) return;
         w.write(" = ");
         return this.expr(stmt.init);
@@ -125,7 +133,7 @@ export class BodyPrinter {
         return;
       case "for":
         w.write("for (");
-        w.join(stmt.init, ", ", (init) => this.stmt(init));
+        w.join(stmt.init, ", ", (init) => this.stmt(init, "loop"));
         w.write("; ");
         if (stmt.cond !== null) this.expr(stmt.cond);
         w.write("; ");
@@ -133,7 +141,7 @@ export class BodyPrinter {
         w.write(") ");
         return this.block(stmt.body);
       case "forOf":
-        w.write(`for (${this.binding(stmt.binder)} of `);
+        w.write(`for (${this.binding(stmt.binder, "binder")} of `);
         this.expr(stmt.iterable);
         w.write(") ");
         return this.block(stmt.body);
@@ -282,7 +290,7 @@ export class BodyPrinter {
       case "optChain":
         w.write("optChain(");
         this.expr(expr.base);
-        w.write(`, ${this.binding(expr.binder)} => `);
+        w.write(`, ${this.binding(expr.binder, "binder")} => `);
         this.expr(expr.body);
         w.write(")");
         return;

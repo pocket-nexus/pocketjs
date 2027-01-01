@@ -50,7 +50,8 @@ test("every runtime operation has fixture rows", () => {
   expect([...new Set(ops.map(group))].filter((name) => !covered.includes(name))).toEqual(skipped);
 
   const rows = new Set([...generated.values()].flatMap((text) => text.trimEnd().split("\n").map((line) => line.split(/[\t:]/, 1)[0] ?? "")));
-  // Operations without a JavaScript counterpart. The Rust tests of the crate cover them.
-  const native = ["text.append", "text.enumName", "seq.withCapacity", "seq.capacity", "val.default"];
+  // Operations without a JavaScript counterpart. The Rust tests of the crate cover them. The
+  // copies within one array have the rows of the copy with the suffix "within".
+  const native = ["text.append", "text.toCap", "text.enumName", "seq.withCapacity", "seq.copyRangeWithin", "seq.copyRectWithin", "seq.toCap", "seq.fromCap", "seq.capacity", "val.default"];
   expect(ops.filter((op) => covered.includes(group(op)) && !rows.has(op))).toEqual(native);
 });

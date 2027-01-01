@@ -41,7 +41,13 @@ fn arrays_equal_the_guest() {
                 .or_else(|| copy_range::<f64>(row))
                 .expect("two arrays of one element type"),
             "seq.copyRange:within" => written(items(), |xs| {
-                seq::copy_range_within(xs, int(1), int(2), int(3), &row.arg(4))
+                seq::copy_range_within(
+                    xs,
+                    int(1),
+                    int(2),
+                    int(3),
+                    row.arg::<Option<i32>>(4).as_ref(),
+                )
             }),
             "seq.copyRect" => {
                 let source: Vec<i32> = row.arg(3);
@@ -55,7 +61,7 @@ fn arrays_equal_the_guest() {
                         int(5),
                         int(6),
                         int(7),
-                        &row.arg(8),
+                        row.arg::<Option<i32>>(8).as_ref(),
                     )
                 })
             }
@@ -68,7 +74,7 @@ fn arrays_equal_the_guest() {
                     int(4),
                     int(5),
                     int(6),
-                    &row.arg(7),
+                    row.arg::<Option<i32>>(7).as_ref(),
                 )
             }),
             _ => {
@@ -95,7 +101,14 @@ fn copy_range<T: Item + Clone + val::JsEq>(row: &Row) -> Option<Value> {
     let (target, source) = (row.try_arg(0)?, row.try_arg::<Vec<T>>(2)?);
     let (to, from, count) = (row.arg(1), row.arg(3), row.arg(4));
     Some(written(target, |xs| {
-        seq::copy_range(xs, to, &source, from, count, &row.arg(5))
+        seq::copy_range(
+            xs,
+            to,
+            &source,
+            from,
+            count,
+            row.arg::<Option<T>>(5).as_ref(),
+        )
     }))
 }
 
@@ -156,7 +169,7 @@ fn mutate<B: seq::SeqBuf<Item = i32> + std::ops::DerefMut<Target = [i32]>>(
         "seq.insert" => seq::insert(target, int(1), int(2)).value(),
         "seq.removeAt" => seq::remove_at(target, int(1)).value(),
         "seq.removeRange" => seq::remove_range(target, int(1), int(2)).value(),
-        "seq.splice" => seq::splice(target, int(1), int(2), row.arg(3)).value(),
+        "seq.splice" => seq::splice(target, int(1), int(2), row.arg::<Vec<i32>>(3)).value(),
         "seq.clear" => seq::clear(target).value(),
         "seq.truncate" => seq::truncate(target, int(1)).value(),
         "seq.reverse" => seq::reverse(target).value(),
@@ -238,6 +251,13 @@ fn capacity_and_relative_index() {
         [-9, -1, 0, 3, 9].map(|index| seq::relative_index(&items, index)),
         [0, 3, 0, 3, 4]
     );
+}
+
+#[test]
+fn a_buffer_becomes_a_plain_array() {
+    let items: heapless::Vec<String, 3> = seq::cap_from(vec!["a".into(), "b".into()]);
+    assert_eq!(seq::from_cap(items), ["a", "b"]);
+    assert!(seq::from_cap(Cap::<0>::new()).is_empty());
 }
 
 #[test]

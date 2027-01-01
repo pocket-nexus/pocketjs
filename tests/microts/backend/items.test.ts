@@ -1,0 +1,259 @@
+// Types with their traits, statics, the state, and the signatures of functions.
+
+import { describe, expect, test } from "bun:test";
+import { emitCaseUnit } from "../../../microts/compiler/backend/rust/emit-case.ts";
+import { emitted, expectRust, functions, withState } from "./kit.ts";
+import { programOf } from "./observe.ts";
+
+const PROGRAM = "mir phase=owned dialect=solid\n";
+const INIT = "entry init=@init\nfn @init() -> unit role=entry {}\n";
+
+describe("types", () => {
+  test("a struct is Copy only when every field is, and has Clone only when the program clones it", () => {
+    expectRust(`${PROGRAM}struct Point { x: i32, y: f32 }
+struct Job { name: str, at: Point }
+struct Log { job: Job }
+${INIT}
+fn @copy(_0:log: &Log) -> Job role=function {
+  let _1: Job = clone[borrowed-source](&_0.job)
+  return move _1
+}
+// CHECK:      #[derive(Clone, Copy)]
+// CHECK-NEXT: pub struct Point {
+// CHECK-NEXT:     pub x: i32,
+// CHECK-NEXT:     pub y: f32,
+// CHECK:      #[derive(Clone)]
+// CHECK-NEXT: pub struct Job {
+// CHECK-NEXT:     pub name: String,
+// CHECK-NEXT:     pub at: Point,
+// CHECK-NOT:  derive
+// CHECK:      pub struct Log {
+// CHECK:      fn copy(log: &Log) -> Job {
+// CHECK-NEXT:     log.job.clone()
+`);
+  });
+
+  test("an equality is implemented where values are compared, down to the fields", () => {
+    expectRust(`${PROGRAM}struct Inner { n: f64 }
+struct Outer { inner: Inner, names: [str] }
+struct Other { m: f64 }
+${INIT}
+fn @same(_0:a: &Outer, _1:b: &Outer, _2:c: Other) -> bool role=function {
+  let _3: bool = rt val.equals(&_0, &_1) : bool
+  return copy _3
+}
+// CHECK-DAG: impl microts::val::JsEq for Inner {
+// CHECK-DAG: impl microts::val::JsEq for Outer {
+// CHECK-NOT: for Other
+// CHECK: microts::val::equals(a, b)
+`);
+  });
+
+  test("a recursive field is boxed", () => {
+    expectRust(`${PROGRAM}recursive struct Node#0 { value: i32, boxed optional next: Node? }
+sum Expr closure-set { leaf, neg { boxed of: Expr } }
+${INIT}
+fn @push(_0:next: Node?, _1:e: Expr) -> Expr role=function {
+  let _2: Node = make struct Node { value = 1i32, next = move _0 }
+  let _3: Node? = make some Node? { move _2 }
+  let _4: Expr = make sum Expr::neg { of = move _1 }
+  return move _4
+}
+// CHECK:     use microts::Box;
+// CHECK:     pub next: Option<Box<Node>>,
+// CHECK:     Neg { of: Box<Expr> },
+// CHECK:     fn push(next: Option<Box<Node>>, e: Expr) -> Expr {
+// CHECK-NEXT:  Node { value: 1, next };
+// CHECK-NEXT:  Some(Box::new(t));
+// CHECK-NEXT:  Expr::Neg { of: Box::new(e) }
+`);
+  });
+
+  test("enums: a unit variant per literal, integers as discriminants", () => {
+    expectRust(`${PROGRAM}enum Level { low = "low", high = "very high" }
+enum Code { a = 3, b = -4 }
+${INIT}
+fn @text(_0:level: Level, _1:code: Code) -> str role=function {
+  let _2: str = rt text.format(&_0, &_1) : str
+  return move _2
+}
+// CHECK:      pub enum Level {
+// CHECK-NEXT:     Low,
+// CHECK-NEXT:     High,
+// CHECK:      impl microts::val::JsEnum for Level {
+// CHECK:      Self::High => "very high",
+// CHECK:      microts::js_enum!(Level);
+// CHECK:      A = 3,
+// CHECK-NEXT: B = -4,
+`);
+  });
+
+  test("a union holds the struct of each member, and a newtype its base", () => {
+    expectRust(`${PROGRAM}enum Tag_a { a = "a" }
+enum Tag_b { b = "b" }
+struct A { kind: Tag_a, x: i32 }
+struct B { kind: Tag_b, name: str }
+union Shape by kind { A = "a": A, B = "b": B }
+newtype Width = f32 unit px
+${INIT}
+fn @make(_0:w: Width, _1:x: i32) -> Shape role=function {
+  let _2: A = make struct A { kind = Tag_a::a, x = copy _1 }
+  let _3: Shape = make union Shape::A { move _2 }
+  return move _3
+}
+// CHECK:      pub struct Width(pub f32);
+// CHECK:      pub enum Shape {
+// CHECK-NEXT:     A(A),
+// CHECK-NEXT:     B(B),
+// CHECK:      let t: A = A { kind: TagA::A, x };
+// CHECK-NEXT: Shape::A(t)
+`);
+  });
+
+  test("names of the program that Rust gives a meaning get another spelling", () => {
+    expectRust(`${PROGRAM}struct String { "type": i32, self: i32 }
+struct App { ok: bool }
+${INIT}
+fn @match(_0:fn: String, _1:self: App) -> i32 role=function {
+  return copy _0."type"
+}
+// CHECK:     pub struct String2 {
+// CHECK-NEXT:   pub r#type: i32,
+// CHECK-NEXT:   pub self_: i32,
+// CHECK:     pub struct App2 {
+// CHECK:     pub struct App<H: microts::Host> {
+// CHECK:     fn r#match(r#fn: String2, self_: App2) -> i32 {
+// CHECK-NEXT:   r#fn.r#type
+`);
+  });
+});
+
+describe("statics and state", () => {
+  test("a static array and a static string are references, every other static is a value", () => {
+    expectRust(`${PROGRAM}struct Range { low: i32, high: i32 }
+static TABLE: [i32] = const [1, 2]
+static NAME: str = const "x"
+static RANGE: Range = const [3, 4]
+static BYTES: [u8] = bytes "data.bin"
+${INIT}
+fn @read(_0:i: i32) -> i32 role=function {
+  let _1: i32 = add copy static(TABLE)[copy _0], copy static(RANGE).high
+  return copy _1
+}
+// CHECK:      static TABLE: &[i32] = &[1, 2];
+// CHECK-NEXT: static NAME: &str = "x";
+// CHECK-NEXT: static RANGE: Range = Range { low: 3, high: 4 };
+// CHECK:      static BYTES: &[u8] = include_bytes!("/assets/data.bin");
+// CHECK:      TABLE[i as usize].wrapping_add(RANGE.high)
+`, { assetRoot: "/assets" });
+  });
+
+  test("the application owns the host and the units; an exported function is a method", () => {
+    expectRust(withState(`
+fn @add(_0:name: str) -> i32 role=function caps=[%main exclusive, %host exclusive] {
+  eval rt host.log("add ", &_0) : unit
+  eval rt seq.push(&mut cap(%main).unit(singleton<main>).cell(items), move _0) : unit
+  return copy cap(%main).unit(singleton<main>).cell(count)
+}
+fn @first() -> str role=function retref=cap(%main) caps=[%main shared] {
+  return &cap(%main).unit(singleton<main>).cell(items)[0i32]
+}
+// CHECK:      struct MainState {
+// CHECK-NEXT:     count: i32,
+// CHECK-NEXT:     items: Vec<String>,
+// CHECK-NEXT:     title: Option<String>,
+// CHECK:      pub struct App<H: microts::Host> {
+// CHECK-NEXT:     pub host: H,
+// CHECK-NEXT:     main: MainState,
+// CHECK:      impl<H: microts::Host> App<H> {
+// CHECK:          pub fn new(host: H) -> Self {
+// CHECK-NEXT:         let mut app = Self {
+// CHECK:              init(&mut app.main);
+// CHECK:          pub fn add(&mut self, name: String) -> i32 {
+// CHECK-NEXT:         add(&mut self.main, &mut self.host, name)
+// CHECK:          pub fn first(&mut self) -> &str {
+// CHECK-NEXT:         first(&self.main)
+// CHECK:      fn add(main: &mut MainState, host: &mut impl microts::Host, name: String) -> i32 {
+// CHECK-NEXT:     host.log(&microts::text::format(("add ", &name)));
+// CHECK-NEXT:     microts::seq::push(&mut main.items, name);
+// CHECK-NEXT:     main.count
+// CHECK:      fn first<'a>(main: &'a MainState) -> &'a str {
+// CHECK-NEXT:     &main.items[0]
+`, "export fn add = @add\nexport fn first = @first"));
+  });
+
+  test("a reference to the only instance of a unit is the unit value", () => {
+    expectRust(withState(`
+fn @get(_0:self: unitref<main>) -> i32 role=function caps=[%main shared] {
+  let _1:data: &unitdata<main> = ref cap(%main).unit(copy _0)
+  return copy _1.cell(count)
+}
+fn @call() -> i32 role=function caps=[%main shared] {
+  let _0: i32 = call @get(singleton<main>)
+  return copy _0
+}
+// CHECK:      fn get(main: &MainState, self_: ()) -> i32 {
+// CHECK-NEXT:     let data: &MainState = main;
+// CHECK-NEXT:     data.count
+// CHECK:      get(main, ())
+`));
+  });
+});
+
+describe("functions", () => {
+  test("a parameter is passed by its binding, and a returned reference has the lifetime of its source", () => {
+    expectRust(functions(`
+fn @pick(_0:xs: &[str], _1:out: &mut str, _2:own: [i32], _3:text: &str, _4:n: i32) -> str role=function retref=param(_0) {
+  return &_0[copy _4]
+}
+// CHECK:      fn pick<'a>(xs: &'a [String], out: &mut String, own: Vec<i32>, text: &str, n: i32) -> &'a str {
+// CHECK-NEXT:   &xs[n as usize]
+`));
+  });
+
+  test("a parameter that is written is mut, and a function without a value has no result type", () => {
+    expectRust(functions(`
+fn @count(mut _0:n: i32, _1:unchanged: i32) -> unit role=function {
+  _0 = add copy _0, copy _1
+}
+fn @stop() -> never role=function {
+  trap throw "no"
+}
+// CHECK: fn count(mut n: i32, unchanged: i32) {
+// CHECK: fn stop() -> ! {
+`));
+  });
+});
+
+describe("the output as a whole", () => {
+  test("names each allowed lint with its reason, and has no unsafe code", () => {
+    const text = emitted(functions(""));
+    expect(text.startsWith("//! Generated by the MicroTS compiler.\n#![allow(")).toBe(true);
+    for (const attribute of text.match(/#!\[allow\([^]*?\)\]/g) ?? []) expect(attribute).toContain("reason = ");
+    for (const word of ["warnings", "unsafe", "RefCell", "Rc<", "dyn "]) expect(text).not.toContain(word);
+  });
+
+  test("the unit of a case calls methods of the application and reads its state", () => {
+    const { program, types } = programOf(withState(`
+fn @case_a() -> [str] role=function caps=[%main exclusive] {
+  let _0: [str] = take cap(%main).unit(singleton<main>).cell(items)
+  return move _0
+}
+fn @case_b() -> never role=function {
+  trap throw "b"
+}
+`, "export fn case_a = @case_a\nexport fn case_b = @case_b\nexport state shown = items"));
+    const unit = emitCaseUnit(program, types, { name: "sample", functions: ["case_a", "case_b"], probes: ["shown"] });
+    expect({ ...unit, rustModule: "" }).toEqual({
+      name: "sample",
+      rustModule: "",
+      setup: "App::new(*host)",
+      entries: [
+        { fn: "case_a", call: "state.case_a()" },
+        { fn: "case_b", call: "{ let value: core::convert::Infallible = state.case_b(); value }" },
+      ],
+      probes: [{ name: "shown", read: "state.main.items" }],
+    });
+    expect(() => emitCaseUnit(program, types, { name: "sample", functions: ["case_c"], probes: [] })).toThrow('does not export the function "case_c"');
+  });
+});

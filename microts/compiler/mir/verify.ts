@@ -5,14 +5,13 @@
  *
  * The rules are in MIR_RULES (verify-report.ts). The checks run in stages, and a stage
  * is skipped when an earlier one found what makes its answers meaningless: nothing runs
- * past an entry with a wrong id or a dangling id, and a function whose places are
- * ill-typed has no typing.
+ * past a node at two positions, an entry with a wrong id or a dangling id, and a function
+ * whose places are ill-typed has no typing.
  *
  * Of the phase "owned" these checks cover the structure: operand modes exist, no place
- * contains a downcast, every reference has a declaration. Not checked: the ownership
- * discipline (a moved place is not read again, no overlapping borrow is live at a write,
- * the argument for a parameter that is not `mut` has the mode of the parameter), and the
- * constants of statics.
+ * contains a downcast, every reference has a declaration. Not checked here: the
+ * ownership discipline (a moved place is not read again, no overlapping borrow is live at
+ * a write, the argument for a parameter that is not `mut` has the mode of the parameter).
  */
 
 import { CompilerBug } from "../support/assert.ts";
@@ -21,13 +20,17 @@ import type { MirFn, MirProgram } from "./nodes.ts";
 import { printFn } from "./print.ts";
 import { checkBindings, checkRetRef } from "./verify-binding.ts";
 import { checkCapabilities } from "./verify-caps.ts";
+import { checkCellWrites } from "./verify-cells.ts";
 import { checkFlow } from "./verify-flow.ts";
 import { checkHandles } from "./verify-handles.ts";
+import { checkIterated } from "./verify-loops.ts";
 import { checkFnPhase, checkTablePhase } from "./verify-phase.ts";
 import { checkIds, checkReferences } from "./verify-refs.ts";
 import { type MirIssue, printDamaged, VerifyContext, type VerifyOptions } from "./verify-report.ts";
 import { checkDeclarations, checkLabels } from "./verify-scope.ts";
+import { checkShared } from "./verify-shared.ts";
 import { checkTables } from "./verify-tables.ts";
+import { checkTypeIds } from "./verify-type-ids.ts";
 import { checkTypes } from "./verify-types.ts";
 import { checkPlaces, checkStatements } from "./verify-typing.ts";
 import { forEachStmt } from "./walk.ts";
@@ -36,14 +39,19 @@ export { capModeCovers, requiredCaps } from "./verify-caps.ts";
 export { definiteInit, type InitFacts, type LocalUse } from "./verify-init.ts";
 export { coversEveryValue, type VariantTables } from "./verify-match.ts";
 export { type IssueSeverity, MIR_RULES, type MirIssue, type MirRule, type VerifyOptions } from "./verify-report.ts";
-export { RT_RESULT_RULES, type RtRule, type RtTyping } from "./verify-rt.ts";
+export { RT_RESULT_RULES, RT_STATICS, type RtRule, type RtTyping } from "./verify-rt.ts";
 
 /** Every issue of the program, those of the tables first. An empty list means the program is well formed. */
 export function verifyMir(program: MirProgram, types: TypeInterner, options: VerifyOptions = {}): MirIssue[] {
   const cx = new VerifyContext(program, types, options);
+  checkShared(cx);
+  if (cx.has("shared-node")) return cx.issues;
   checkIds(cx);
   if (cx.has("table-id")) return cx.issues;
   checkReferences(cx);
+  if (cx.has("dangling-id")) return cx.issues;
+  checkTypeIds(cx);
+  if (cx.has("dangling-id")) return cx.issues;
   checkTypes(cx);
   if (cx.has("dangling-id")) return cx.issues;
   checkTables(cx);
@@ -68,6 +76,8 @@ function checkBody(cx: VerifyContext, fn: MirFn): void {
   if (!cx.passes(() => checkPlaces(cx, fn, body))) return;
   checkStatements(cx, fn, body);
   checkBindings(cx, fn, body);
+  checkCellWrites(cx, fn, body);
+  checkIterated(cx, fn, body);
   forEachStmt(body, (stmt) => checkHandles(cx, fn, stmt));
   if (structured) checkFlow(cx, fn, body);
 }

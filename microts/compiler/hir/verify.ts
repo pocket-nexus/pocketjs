@@ -1,12 +1,13 @@
 /**
  * The HIR verifier. It runs on the output of a frontend and checks that the program has
  * the form `nodes.ts` and the operation files describe: ids resolve, references respect
- * the nesting of functions, control transfers have a target, and every node has the type
- * its parts give it. A failure is a bug in the frontend, not in the user's program.
+ * the nesting of functions and blocks, control transfers have a target, a local has a value
+ * where its function reads it, and every node has the type its parts give it. A failure is
+ * a bug in the frontend, not in the user's program.
  *
- * What the node definitions leave to a later analysis is not checked: the types of the
- * arguments of an intrinsic, whether a local is assigned before it is read, and whether a
- * function returns on every path.
+ * Not checked, since the tree does not show it: whether a function that captures a local
+ * runs before the local is assigned, and whether a module-level binding is read before its
+ * module has initialised it.
  *
  * A check uses the types of the parts of a node only when they have no defect, so one
  * mistake gives one issue and not a chain of them.
@@ -21,11 +22,15 @@ import { VerifyContext } from "./verify-context.ts";
 import type { HirIssue, HirVerifyOptions } from "./verify-rules.ts";
 import { verifyTables } from "./verify-tables.ts";
 
+export { completesNormally } from "./verify-flow.ts";
 export { coercionIsLegal, findCoercion, findNarrowing, narrowIsLegal } from "./verify-coerce.ts";
 export { HIR_CORE_RULES } from "./verify-rules.ts";
 export type { HirIssue, HirIssueSubject, HirOpRule, HirRule, HirVerifyOptions, HirVocab } from "./verify-rules.ts";
 
-/** Every issue of a program: those of the tables, then those of the functions in definition order. */
+/**
+ * Every issue of a program: those of the tables, then those of the functions in definition
+ * order, then those of the order in which their nodes run.
+ */
 export function verifyHir(program: HirProgram, types: TypeInterner, options: HirVerifyOptions = {}): HirIssue[] {
   const cx = new VerifyContext(program, types, options);
   if (verifyTables(cx)) verifyBodies(cx);
@@ -55,7 +60,17 @@ function describe(program: HirProgram, types: TypeInterner, issue: HirIssue): st
   return node === "" ? head : `${head}\n${node.trimEnd().replaceAll(/^/gm, "    ")}`;
 }
 
-function nodeText(program: HirProgram, types: TypeInterner, { subject }: HirIssue): string {
+/** The program is damaged, so the printer may meet an id that is in no table. */
+function nodeText(program: HirProgram, types: TypeInterner, issue: HirIssue): string {
+  try {
+    return subjectText(program, types, issue);
+  } catch (error) {
+    if (error instanceof CompilerBug) return `(not printable: ${error.message})`;
+    throw error;
+  }
+}
+
+function subjectText(program: HirProgram, types: TypeInterner, { subject }: HirIssue): string {
   switch (subject.kind) {
     case "program":
     case "module":

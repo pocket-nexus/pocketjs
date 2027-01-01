@@ -65,8 +65,9 @@ export function case_length(): i32 {
   return size(["a", "b"]) * 10 + size(undefined);
 }
 
-export function case_write_through_narrowed_chain(): Car {
+// The result is a part of the car: the host cannot receive an object whose type has a function.
+export function case_write_through_narrowed_chain(): i32 | undefined {
   const car: Car = { engine: { power: 10 }, seats: [] };
   if (car.engine?.power === 10) car.engine.power = 11;
-  return car;
+  return car.engine?.power;
 }

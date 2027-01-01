@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { HirCoerceKind, HirNarrowKind } from "../../../microts/compiler/hir/nodes.ts";
 import { coercionIsLegal, findCoercion, findNarrowing, narrowIsLegal } from "../../../microts/compiler/hir/verify.ts";
-import type { TyId } from "../../../microts/compiler/support/ids.ts";
+import { type DefId, idOf, type TyId } from "../../../microts/compiler/support/ids.ts";
 import { TypeInterner } from "../../../microts/compiler/types/interner.ts";
 import { printTy } from "../../../microts/compiler/types/print.ts";
 import { field, literals, object, optional, recursive, variant } from "../types/helpers.ts";
@@ -12,6 +12,9 @@ const ab = literals(t, "a", "b");
 const a = literals(t, "a");
 const onlyTrue = t.enumOf(t.internEnum([true]));
 const px = t.newtypeOf(t.internNewtype("Px", t.f32, "px"));
+const deg = t.newtypeOf(t.internNewtype("Deg", t.f32, "deg"));
+const styleClass = t.newtypeOf(t.internNewtype("StyleClass", i32, "style"));
+const color = t.newtypeOf(t.internNewtype("Color", i32, "color"));
 const point = object(t, [field("x", i32), field("y", i32)]);
 const circle = variant(t, "circle", field("r", i32));
 const wideCircle = variant(t, "circle", field("r", i32), field("extra", str));
@@ -103,6 +106,13 @@ const unrelated: readonly (readonly [from: TyId, to: TyId])[] = [
   [t.option(point), t.view],
   [t.fn([], t.view), t.view],
   [i32, t.never],
+  // A value in one unit is none in another, and a number in a unit is no plain one of another type.
+  [deg, px],
+  [deg, t.option(px)],
+  [t.array(deg), t.array(px)],
+  [styleClass, color],
+  [px, f64],
+  [px, i32],
 ];
 
 const name = (ty: TyId): string => printTy(t, ty, { expand: true });
@@ -118,6 +128,29 @@ test("each kind of coercion and the pairs it relates", () => {
 
 test("pairs without a coercion", () => {
   for (const [from, to] of unrelated) expect(`${name(from)} → ${name(to)}: ${findCoercion(t, from, to)}`).toBe(`${name(from)} → ${name(to)}: null`);
+});
+
+test("a value of a type parameter converts as its constraint does", () => {
+  const T = t.param(idOf<DefId>(7));
+  const bound = object(t, [field("x", i32)]);
+  const constraintOf = (ty: TyId): TyId => (ty === T ? bound : ty);
+  const pairs: readonly (readonly [HirCoerceKind, from: TyId, to: TyId])[] = [
+    ["to-constraint", T, bound],
+    ["to-constraint", T, object(t, [field("x", f64)])],
+    ["some", T, t.option(T)],
+    ["some", T, t.option(bound)],
+    ["map-option", t.option(T), t.option(bound)],
+    ["map-array", t.array(T), t.array(bound)],
+    ["widen-object", object(t, [field("a", T), field("b", i32)]), object(t, [field("a", bound)])],
+  ];
+  for (const [how, from, to] of pairs) {
+    expect(findCoercion(t, from, to, constraintOf)).toBe(how);
+    for (const [other] of [...pairs, ...coercions]) expect(coercionIsLegal(t, other, from, to, constraintOf)).toBe(other === how);
+  }
+  expect(findCoercion(t, T, point, constraintOf)).toBeNull();
+  expect(findCoercion(t, bound, T, constraintOf)).toBeNull();
+  // Without a scope a type parameter is a type of its own.
+  expect(findCoercion(t, T, bound)).toBeNull();
 });
 
 test("recursive types convert when everything in their cycle does", () => {

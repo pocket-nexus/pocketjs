@@ -65,3 +65,16 @@ export function case_every_stops_at_the_first_failure(): i32 {
   });
   return visited;
 }
+
+interface Tagged {
+  id: i32;
+  tags?: string[];
+}
+
+const tagged: Tagged[] = [{ id: 1 }, { id: 2, tags: ["x"] }, { id: 3, tags: [] }];
+
+export function case_an_absent_answer_is_a_no(): i32[] {
+  const withX = tagged.filter((item) => item.tags?.includes("x"));
+  const first = tagged.findIndex((item) => item.tags);
+  return [withX.length, first, tagged.some((item) => item.tags?.length) ? 1 : 0, tagged.every((item) => item.tags) ? 1 : 0];
+}

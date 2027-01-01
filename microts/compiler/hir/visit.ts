@@ -247,13 +247,19 @@ export function seqStmts(expr: HirExpr): readonly HirStmt[] {
 
 /** The expressions in the macro declarations of a component: defaults, then exposed values. */
 export function forEachSfcExpr(info: VueSfcInfo, fn: OnExpr): void {
-  eachSfcDefault(info, fn);
-  eachValue(info.expose, fn);
+  forEachSfcDefault(info, fn);
+  forEachSfcExpose(info, fn);
 }
 
-function eachSfcDefault(info: VueSfcInfo, fn: OnExpr): void {
+/** The defaults of props and models. They belong to the setup function and are evaluated before its body. */
+export function forEachSfcDefault(info: VueSfcInfo, fn: OnExpr): void {
   for (const prop of info.props) optional(prop.default, fn);
   for (const model of info.models) optional(model.default, fn);
+}
+
+/** The exposed values, which are evaluated after the body and in its scope. */
+export function forEachSfcExpose(info: VueSfcInfo, fn: OnExpr): void {
+  eachValue(info.expose, fn);
 }
 
 function eachAttr(attrs: readonly HostAttr[], fn: OnExpr): void {
@@ -388,6 +394,11 @@ export function forEachChildStmt(stmt: HirStmt, fn: (stmt: HirStmt) => void): vo
   forEachStmtPart(stmt, { expr: ignore, stmt: fn, block: (block) => block.stmts.forEach((s) => fn(s)) });
 }
 
+/** The statements that repeat their body: the targets of `continue`. */
+export function isLoopStmt(stmt: HirStmt): boolean {
+  return stmt.kind === "while" || stmt.kind === "doWhile" || stmt.kind === "for" || stmt.kind === "forOf";
+}
+
 // ------------------------------------------------------------------------------------
 // Walks
 // ------------------------------------------------------------------------------------
@@ -431,9 +442,9 @@ export function walkBlock(block: HirBlock, visitor: HirVisitor): void {
  */
 export function walkFn(fn: HirFnDef, visitor: HirVisitor): void {
   const onExpr: OnExpr = (expr) => walkExpr(expr, visitor);
-  if (fn.vue !== null) eachSfcDefault(fn.vue, onExpr);
+  if (fn.vue !== null) forEachSfcDefault(fn.vue, onExpr);
   walkBlock(fn.body, visitor);
-  if (fn.vue !== null) eachValue(fn.vue.expose, onExpr);
+  if (fn.vue !== null) forEachSfcExpose(fn.vue, onExpr);
 }
 
 /** Every function of the program once, in definition order; a lambda or a thunk is a definition like any other. */

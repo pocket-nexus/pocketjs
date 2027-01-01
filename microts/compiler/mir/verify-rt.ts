@@ -1,15 +1,19 @@
 // The operand and result types of runtime operations. An operation without a rule is not
-// checked, and a rule leaves out what it does not mention, such as the type of a position.
+// checked. A rule leaves out what it does not mention: the width of a position, and which
+// values `host.log` can print.
 
 import type { TyId } from "../support/ids.ts";
+import type { TypeFacts } from "../types/facts.ts";
 import type { TypeInterner } from "../types/interner.ts";
-import { isInteger, isNumeric, type Ty } from "../types/ty.ts";
+import { isInteger, isNonData, isNumeric, isPlaceOnly, type Ty } from "../types/ty.ts";
 import type { MirProgram, RtStatic } from "./nodes.ts";
 import type { RtOp } from "./rtops.ts";
 
 export interface RtTyping {
   readonly program: MirProgram;
   readonly types: TypeInterner;
+  /** Null when a type of the program is malformed: a rule does not ask for a fact then. */
+  readonly facts: TypeFacts | null;
   /** The operand types; their number is that of the operation. */
   readonly args: readonly TyId[];
   readonly tyArgs: readonly TyId[];
@@ -46,6 +50,15 @@ const ofElem = (result: (types: TypeInterner, elem: TyId) => TyId): RtRule => (u
 const elemOption = ofElem((types, elem) => types.option(elem));
 const elemArray = ofElem((types, elem) => types.array(elem));
 
+/** The result is a capacity type whose inner type holds the values operand 0 has. */
+function capOf(holds: (types: TypeInterner, inner: TyId, elem: TyId | undefined) => boolean): RtRule {
+  return ({ types, args, ty, show }) => {
+    const cap = types.get(ty);
+    const elem = args[0] === undefined ? undefined : types.elementType(args[0]);
+    return cap.kind === "cap" && holds(types, cap.inner, elem) ? null : `the result has a capacity and the content of operand 0, not the type ${show(ty)}`;
+  };
+}
+
 const onSeq = (rule: RtRule): RtRule => (use) => onElem(use, () => rule(use));
 
 /** An operation that compares or stores operand `at` with the elements of operand 0. */
@@ -59,6 +72,14 @@ const withSeq = (at: number, rule: RtRule): RtRule => (use) =>
     const other = use.args[at];
     const fits = other !== undefined && use.types.elementType(other) === elem;
     return fits ? rule(use) : `operand ${at} is a sequence of ${use.show(elem)}${other === undefined ? "" : `, not ${use.show(other)}`}`;
+  });
+
+/** Operand `at` is the value of the elements a copy leaves out, or absent. */
+const skips = (at: number, rule: RtRule): RtRule => (use) =>
+  onElem(use, (elem) => {
+    const given = use.args[at];
+    const skipped = use.types.option(elem);
+    return given === undefined || given === skipped ? rule(use) : `operand ${at} has the type ${use.show(skipped)}, not ${use.show(given)}`;
   });
 
 /** An operation that changes the length of operand 0. */
@@ -75,6 +96,31 @@ const onText = (rule: RtRule, ...at: readonly number[]): RtRule => (use) => {
   }
   return rule(use);
 };
+
+/** The operands at the positions `at` are positions, counts or codes: integers. */
+const ints = (rule: RtRule, ...at: readonly number[]): RtRule => (use) => {
+  for (const i of at) {
+    const arg = use.args[i];
+    if (arg !== undefined && !isInteger(use.types.get(arg))) return `operand ${i} is an integer, not ${use.show(arg)}`;
+  }
+  return rule(use);
+};
+
+/** Every operand from `from` on can be formatted. */
+const displays = (from: number, rule: RtRule): RtRule => (use) => {
+  const unfit = use.args.slice(from).find((arg) => !isPlaceOnly(use.types.get(arg)) && use.facts?.display(arg) === false);
+  return unfit === undefined ? rule(use) : `a value of the type ${use.show(unfit)} has no text`;
+};
+
+/** The elements of operand 0 have an equality. */
+const comparesElems = (rule: RtRule): RtRule => (use) =>
+  onElem(use, (elem) => (holdsFact(use, elem, (facts) => facts.eq(elem)) ? rule(use) : `the elements of the type ${use.show(elem)} have no equality`));
+
+/** A fact of a type that has facts at all; true when the facts are not known. */
+function holdsFact({ facts, types }: RtTyping, id: TyId, holds: (facts: TypeFacts) => boolean): boolean {
+  const ty = types.get(id);
+  return facts === null || (!isNonData(ty) && !isPlaceOnly(ty) && holds(facts));
+}
 
 const returnsNumber: RtRule = ({ types, ty, show }) => (isNumeric(types.get(ty)) ? null : `the result is a number, not ${show(ty)}`);
 
@@ -94,6 +140,20 @@ const castsInstance: RtRule = (use) => {
   return use.args[0] === use.types.instance() ? returns(use, use.types.unitref(unit.unit)) : "operand 0 has a type that is not instance";
 };
 
+/** The kinds of the static arguments, for the operations that have any. */
+export const RT_STATICS: Readonly<Partial<Record<RtOp, readonly RtStatic["kind"][]>>> = {
+  "cell.notify": ["cell"],
+  "cell.track": ["cell"],
+  "unit.cast": ["unit"],
+};
+
+/** What is wrong with the static arguments; null for an operation this file does not describe. */
+export function staticsProblem(op: RtOp, statics: readonly RtStatic[]): string | null {
+  const kinds = RT_STATICS[op] ?? (RT_RESULT_RULES[op] === undefined ? null : []);
+  if (kinds === null || (kinds.length === statics.length && kinds.every((kind, i) => statics[i]?.kind === kind))) return null;
+  return `has the static arguments (${kinds.join(", ")}), not (${statics.map(({ kind }) => kind).join(", ")})`;
+}
+
 export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "num.truncToInt": fromFloat(returnsInt),
   "num.floorToInt": fromFloat(returnsInt),
@@ -109,7 +169,7 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "num.isNaN": fromNumber(returnsBool),
   "num.isFinite": fromNumber(returnsBool),
   "num.isInteger": fromNumber(returnsBool),
-  "num.parseInt": onText(returnsFloat, 0),
+  "num.parseInt": ints(onText(returnsFloat, 0), 1),
   "num.parseFloat": onText(returnsFloat, 0),
   "num.fromString": onText(returnsFloat, 0),
   "math.floor": sameFloat,
@@ -132,33 +192,33 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "math.pow": sameFloat,
   "math.hypot": sameFloat,
 
-  "text.format": returnsStr,
-  "text.append": onText(returnsUnit, 0),
-  "text.toFixed": fromFloat(returnsStr),
-  "text.fromIntRadix": takes("integer", isInteger)(returnsStr),
+  "text.format": displays(0, returnsStr),
+  "text.append": displays(1, onText(returnsUnit, 0)),
+  "text.toFixed": ints(fromFloat(returnsStr), 1),
+  "text.fromIntRadix": ints(takes("integer", isInteger)(returnsStr), 1),
   "text.eq": onText(returnsBool, 0, 1),
   "text.compare": onText(returnsInt, 0, 1),
   "text.codePointCount": onText(returnsInt, 0),
   "text.length": onText(returnsInt, 0),
-  "text.at": onText((use) => returns(use, use.types.option(use.types.str)), 0),
-  "text.charAt": onText(returnsStr, 0),
-  "text.charCodeAt": onText(returnsInt, 0),
-  "text.codePointAt": onText(returnsIntOption, 0),
-  "text.slice": onText(returnsStr, 0),
-  "text.substring": onText(returnsStr, 0),
-  "text.indexOf": onText(returnsInt, 0, 1),
-  "text.lastIndexOf": onText(returnsInt, 0, 1),
-  "text.includes": onText(returnsBool, 0, 1),
-  "text.startsWith": onText(returnsBool, 0, 1),
-  "text.endsWith": onText(returnsBool, 0, 1),
+  "text.at": ints(onText((use) => returns(use, use.types.option(use.types.str)), 0), 1),
+  "text.charAt": ints(onText(returnsStr, 0), 1),
+  "text.charCodeAt": ints(onText(returnsInt, 0), 1),
+  "text.codePointAt": ints(onText(returnsIntOption, 0), 1),
+  "text.slice": ints(onText(returnsStr, 0), 1, 2),
+  "text.substring": ints(onText(returnsStr, 0), 1, 2),
+  "text.indexOf": ints(onText(returnsInt, 0, 1), 2),
+  "text.lastIndexOf": ints(onText(returnsInt, 0, 1), 2),
+  "text.includes": ints(onText(returnsBool, 0, 1), 2),
+  "text.startsWith": ints(onText(returnsBool, 0, 1), 2),
+  "text.endsWith": ints(onText(returnsBool, 0, 1), 2),
   "text.toUpperCase": onText(returnsStr, 0),
   "text.toLowerCase": onText(returnsStr, 0),
   "text.trim": onText(returnsStr, 0),
   "text.trimStart": onText(returnsStr, 0),
   "text.trimEnd": onText(returnsStr, 0),
-  "text.padStart": onText(returnsStr, 0, 2),
-  "text.padEnd": onText(returnsStr, 0, 2),
-  "text.repeat": onText(returnsStr, 0),
+  "text.padStart": ints(onText(returnsStr, 0, 2), 1),
+  "text.padEnd": ints(onText(returnsStr, 0, 2), 1),
+  "text.repeat": ints(onText(returnsStr, 0), 1),
   "text.split": onText((use) => returns(use, use.types.array(use.types.str)), 0, 1),
   "text.replace": onText(returnsStr, 0, 1, 2),
   "text.replaceAll": onText(returnsStr, 0, 1, 2),
@@ -167,17 +227,18 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
     return elem !== undefined && isInteger(types.get(elem)) ? null : `the result is an array of integers, not ${show(ty)}`;
   }, 0),
   "text.chars": onText((use) => returns(use, use.types.array(use.types.str)), 0),
-  "text.fromCodePoint": returnsStr,
-  "text.fromCharCode": returnsStr,
+  "text.fromCodePoint": ints(returnsStr, 0),
+  "text.fromCharCode": ints(returnsStr, 0),
+  "text.toCap": onText(capOf((types, inner) => types.get(inner).kind === "str"), 0),
   "text.enumName": takes("enum", (ty) => ty.kind === "enum")(returnsStr),
 
   "seq.length": onSeq(returnsInt),
-  "seq.withCapacity": ({ types, ty, show }) => (types.get(ty).kind === "array" ? null : `the result is an array, not ${show(ty)}`),
-  "seq.filled": (use) => (use.args[1] === undefined ? null : returns(use, use.types.array(use.args[1]))),
-  "seq.includes": withElem(1, returnsBool),
-  "seq.indexOf": withElem(1, returnsInt),
-  "seq.lastIndexOf": withElem(1, returnsInt),
-  "seq.slice": elemArray,
+  "seq.withCapacity": ints(({ types, ty, show }) => (types.get(ty).kind === "array" ? null : `the result is an array, not ${show(ty)}`), 0),
+  "seq.filled": ints((use) => (use.args[1] === undefined ? null : returns(use, use.types.array(use.args[1]))), 0),
+  "seq.includes": comparesElems(withElem(1, returnsBool)),
+  "seq.indexOf": comparesElems(withElem(1, returnsInt)),
+  "seq.lastIndexOf": comparesElems(withElem(1, returnsInt)),
+  "seq.slice": ints(elemArray, 1, 2),
   "seq.concat": withSeq(1, elemArray),
   "seq.join": onText(onSeq(returnsStr), 1),
   "seq.flat": (use) =>
@@ -189,24 +250,34 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "seq.pop": resizes(elemOption),
   "seq.shift": resizes(elemOption),
   "seq.unshift": resizes(stores(1)),
-  "seq.insert": resizes(stores(2)),
-  "seq.removeAt": resizes(elemOption),
-  "seq.removeRange": resizes(elemArray),
-  "seq.splice": resizes(withSeq(3, elemArray)),
+  "seq.insert": ints(resizes(stores(2)), 1),
+  "seq.removeAt": ints(resizes(elemOption), 1),
+  "seq.removeRange": ints(resizes(elemArray), 1, 2),
+  "seq.splice": ints(resizes(withSeq(3, elemArray)), 1, 2),
   "seq.clear": resizes(onSeq(returnsUnit)),
-  "seq.truncate": resizes(onSeq(returnsUnit)),
+  "seq.truncate": ints(resizes(onSeq(returnsUnit)), 1),
   "seq.reverse": onSeq(returnsUnit),
-  "seq.swap": onSeq(returnsUnit),
-  "seq.fillRange": stores(3),
-  "seq.copyRange": withSeq(2, returnsUnit),
-  "seq.fillRect": stores(5),
-  "seq.copyRect": withSeq(3, returnsUnit),
+  "seq.swap": ints(onSeq(returnsUnit), 1, 2),
+  "seq.fillRange": ints(stores(3), 1, 2),
+  "seq.copyRange": comparesElems(ints(skips(5, withSeq(2, returnsUnit)), 1, 3, 4)),
+  "seq.fillRect": ints(stores(5), 1, 2, 3, 4),
+  "seq.copyRect": comparesElems(ints(skips(8, withSeq(3, returnsUnit)), 1, 2, 4, 5, 6, 7)),
+  "seq.copyRangeWithin": comparesElems(ints(skips(4, returnsUnit), 1, 2, 3)),
+  "seq.copyRectWithin": comparesElems(ints(skips(7, returnsUnit), 1, 2, 3, 4, 5, 6)),
+  "seq.toCap": onSeq(capOf((types, inner, elem) => types.elementType(inner) === elem)),
+  "seq.fromCap": takes("a capacity buffer", (ty) => ty.kind === "cap")(elemArray),
   "seq.capacity": (use) => {
     const first = use.args[0];
     return first === undefined || use.types.get(first).kind === "cap" ? returnsInt(use) : `operand 0 has no capacity: ${use.show(first)}`;
   },
 
-  "val.equals": (use) => (use.args[0] === use.args[1] ? returnsBool(use) : "the operands have one type"),
+  "val.equals": (use) => {
+    const [ty, other] = use.args;
+    if (ty === undefined || ty !== other) return "the operands have one type";
+    return holdsFact(use, ty, (facts) => facts.eq(ty)) ? returnsBool(use) : `values of the type ${use.show(ty)} have no equality`;
+  },
+
+  "val.default": (use) => (holdsFact(use, use.ty, (facts) => facts.defaultable(use.ty)) ? null : `the type ${use.show(use.ty)} has no default value`),
 
   "cell.notify": onCell,
   "cell.track": onCell,

@@ -11,6 +11,9 @@
 //   the enum of an enum literal repeat that type: they are printed where they contradict it.
 // - A function has component macros exactly when its role is `sfc-setup`. A program that
 //   breaks this rule has `with macros` or `without macros` in the header of the function.
+// - The origin and the owner of a local follow from where it is bound, and the items of a
+//   module and the owner of a type parameter from the definitions: each is printed where
+//   it contradicts that, in parentheses after the name or as a line of its own.
 
 import { unreachable } from "../support/assert.ts";
 import type { DefId, ModuleId } from "../support/ids.ts";
@@ -25,6 +28,7 @@ import type {
   HirModule,
   HirProgram,
   HirStmt,
+  HirTypeParamDef,
 } from "./nodes.ts";
 import type { VueSfcInfo } from "./ops-vue.ts";
 import { BodyPrinter, type HirPrintOptions } from "./print-body.ts";
@@ -78,6 +82,19 @@ class ProgramPrinter {
       this.module(module);
       this.w.line();
     }
+    for (const def of this.hir.defs) {
+      if (def.kind !== "typeParam" || this.isListed(def)) continue;
+      this.w.line();
+      this.def(def);
+      this.w.line();
+    }
+  }
+
+  /** Whether the header of the owner has the type parameter. */
+  private isListed({ id, owner }: HirTypeParamDef): boolean {
+    const { defs } = this.hir;
+    const fn = defs.has(owner) ? defs.get(owner) : null;
+    return fn?.kind === "fn" && fn.typeParams.includes(id);
   }
 
   /** The definitions of a module in table order. Type parameters are in the header of their function. */
@@ -87,6 +104,9 @@ class ProgramPrinter {
       for (const id of module.imports) w.line(`import ${this.moduleName(id)}`);
       for (const [name, def] of module.exports) w.line(`export ${propertyKey(name)} = ${this.body.def(def)}`);
       if (module.init !== null) w.line(`init ${this.body.def(module.init)}`);
+      const expected = [...this.hir.defs].filter((def) => isItemOf(def, module)).map((def) => def.id);
+      const same = expected.length === module.items.length && expected.every((id, i) => id === module.items[i]);
+      if (!same) w.line(`items ${module.items.map((id) => this.body.def(id)).join(", ")}`);
       for (const def of this.hir.defs) {
         if (def.kind === "typeParam" || def.module !== module.id) continue;
         this.def(def);
@@ -134,8 +154,9 @@ class ProgramPrinter {
   private fn(def: HirFnDef): void {
     const { w, body } = this;
     const { role, parent, vue } = def;
-    const typeParams = def.typeParams.length === 0 ? "" : `<${def.typeParams.map((p) => this.typeParam(p)).join(", ")}>`;
-    const params = def.params.map((p) => body.binding(p.local)).join(", ");
+    body.fn = def.id;
+    const typeParams = def.typeParams.length === 0 ? "" : `<${def.typeParams.map((p) => this.typeParam(p, def.id)).join(", ")}>`;
+    const params = def.params.map((p) => body.binding(p.local, "param")).join(", ");
     w.write(`${def.exported ? "export " : ""}${def.async ? "async " : ""}${role} ${body.def(def.id)}${typeParams}(${params}): ${body.result(def.ret)}`);
     if (parent !== null) w.write(` in ${body.def(parent)}`);
     if ((role === "sfc-setup") !== (vue !== null)) w.write(vue === null ? " without macros" : " with macros");
@@ -149,11 +170,13 @@ class ProgramPrinter {
     });
   }
 
-  private typeParam(id: DefId): string {
+  private typeParam(id: DefId, owner: DefId | null = null): string {
     const { defs } = this.hir;
     const def = defs.has(id) ? defs.get(id) : null;
-    const constraint = def !== null && def.kind === "typeParam" ? def.constraint : null;
-    return this.body.def(id) + (constraint === null ? "" : ` extends ${this.body.ty(constraint)}`);
+    const param = def?.kind === "typeParam" ? def : null;
+    const constraint = param?.constraint ?? null;
+    const other = owner !== null && param !== null && param.owner !== owner ? ` (of ${this.body.def(param.owner)})` : "";
+    return this.body.def(id) + other + (constraint === null ? "" : ` extends ${this.body.ty(constraint)}`);
   }
 
   private externFn(def: HirExternFnDef): void {
@@ -186,4 +209,10 @@ class ProgramPrinter {
       value(exposed);
     }
   }
+}
+
+/** Whether the module lists the definition: not a type parameter, a nested function or its init function. */
+function isItemOf(def: HirDef, module: HirModule): boolean {
+  if (def.kind === "typeParam" || def.module !== module.id || def.id === module.init) return false;
+  return def.kind !== "fn" || def.parent === null;
 }

@@ -37,3 +37,10 @@ export function case_history(): string[] {
   const record = recorder();
   return [`${record("ab")}`, `${record("c")}`, `${record("")}`];
 }
+
+// Both names are the one closure, so each call sees the state the other name left.
+export function case_called_through_two_names(): i32[] {
+  const next = counter(0);
+  const same = next;
+  return [same(), next(), same(), next()];
+}

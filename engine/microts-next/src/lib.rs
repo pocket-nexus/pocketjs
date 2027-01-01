@@ -21,16 +21,21 @@
 //! # Traits of generated types
 //!
 //! Generated structs and enums with fields implement [`val::JsEq`], [`val::JsDefault`] and
-//! `canon::Canon` field by field. A generated enum without fields implements
-//! [`val::JsEnum`], and [`js_enum!`] derives those three traits and [`text::JsDisplay`]
-//! from it.
+//! `canon::Canon` field by field, each where the program uses it. A generated enum without
+//! fields implements [`val::JsEnum`], and [`js_enum!`] derives those three traits and
+//! [`text::JsDisplay`] from it. A newtype forwards the traits to the value it holds.
+//!
+//! Generated code names this crate and `core` only: [`vec!`], [`Box`], [`String`] and [`Vec`]
+//! are exported again here.
 //!
 //! # Panics
 //!
-//! No function panics on a value of its parameter types, with three exceptions: a result
-//! larger than the heap, a radix outside 2..=36 in [`text::from_int_radix`], and a write
-//! past the capacity of a `heapless` buffer in a development build
-//! ([`seq::capacity_exceeded`]).
+//! [`trap::stop`] is a panic. No other function panics on a value of its parameter types,
+//! with these exceptions: a result larger than the heap; an argument for which JavaScript
+//! throws (a radix outside 2..=36 in [`text::from_int_radix`], a negative count in
+//! [`text::repeat`], `digits` outside 0..=100 in [`text::to_fixed`]); an index outside the
+//! string in [`text::char_code_at`]; and a write past the capacity of a `heapless` buffer in
+//! a development build ([`seq::capacity_exceeded`]).
 //!
 //! # Targets without native 32-bit atomics
 //!
@@ -45,15 +50,18 @@ extern crate alloc;
 
 #[cfg(feature = "canon")]
 pub mod canon;
+pub mod host;
 mod index;
 pub mod math;
 pub mod num;
 pub mod seq;
 pub mod text;
+pub mod trap;
 pub mod val;
 
-pub use alloc::{string::String, vec::Vec};
+pub use alloc::{boxed::Box, string::String, vec, vec::Vec};
 pub use heapless;
+pub use host::Host;
 
 mod sealed {
     /// Implemented by the types the numeric and buffer traits of this crate accept.

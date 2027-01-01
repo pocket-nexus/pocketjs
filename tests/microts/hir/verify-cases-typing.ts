@@ -29,6 +29,16 @@ function point(k: Kit, parts: readonly HirObjectPart[] = [set("x", k.i32(1))], t
   return k.b.expr("object", { shape, parts }, ty ?? k.t.object(shape), SPAN);
 }
 
+/** A push to the array a computed holds. */
+function pushTo(f: FnKit, k: Kit, access: "read" | "readwrite"): HirExpr {
+  const ty = k.t.array(k.t.i32);
+  const get = f.arrow("get", [], ty, () => ints(k));
+  const store = access === "read" ? null : f.lambda("store", { params: [["value", ty]] }, nothing);
+  const ref = k.b.expr("vue.computed", { get, set: store }, k.t.cell(ty, access, "vue-computed"), SPAN);
+  const value = k.b.expr("vue.refValue", { ref }, ty, SPAN);
+  return k.b.expr("intrinsic", { op: "arr.push", typeArgs: [], args: [value, k.i32(1)] }, k.t.i32, SPAN);
+}
+
 const set = (name: string, value: HirExpr): HirObjectPart => ({ kind: "field", name, value, span: SPAN });
 const spread = (value: HirExpr): HirObjectPart => ({ kind: "spread", value, span: SPAN });
 const prop = (k: Kit, target: HirExpr, name: string, ty: TyId): HirExpr => k.b.expr("field", { object: target, name }, ty, SPAN);
@@ -165,6 +175,14 @@ export const typingCases: readonly RuleCase[] = [
     (k, f) => k.b.expr("intrinsic", { op: "arr.some", typeArgs: [], args: [ints(k), f.lambda("test", { params: [["x", k.t.i32]], ret: k.t.bool }, (g) => g.return(bool(k)))] }, k.t.bool, SPAN),
     (k) => k.b.expr("intrinsic", { op: "arr.some", typeArgs: [], args: [ints(k), k.i32(1)] }, k.t.bool, SPAN),
   ),
+
+  exprCase("intrinsic-type", "the length of an array is a string", (k) => k.length(ints(k)), (k) => k.b.expr("intrinsic", { op: "arr.length", typeArgs: [], args: [ints(k)] }, k.t.str, SPAN)),
+  {
+    rule: "intrinsic-place",
+    when: "the array of a read-only ref is changed in place",
+    valid: () => inFn((f, k) => pushTo(f, k, "readwrite"), undefined, "vue"),
+    broken: () => inFn((f, k) => pushTo(f, k, "read"), undefined, "vue"),
+  },
 
   exprCase("field", "the property does not exist", (k) => prop(k, point(k), "x", k.t.i32), (k) => prop(k, point(k), "y", k.t.i32)),
   exprCase("field", "an optional property is read as present", (k) => prop(k, point(k), "name", k.t.option(k.t.str)), (k) => prop(k, point(k), "name", k.t.str)),

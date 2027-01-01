@@ -68,6 +68,17 @@ export const CODES = {
   MT2002: { title: "property name is not a constant", category: "language" },
   MT2003: { title: "compound assignment does not yield the type of its target", category: "language" },
   MT2004: { title: "class instance is used as an interface with methods", category: "language" },
+  MT2005: { title: "type parameter is not determined", category: "language" },
+  MT2006: { title: "number literal does not fit its type", category: "language" },
+  MT2007: { title: "operands or positions have different number types", category: "language" },
+  MT2008: { title: "value does not convert to the expected type", category: "language" },
+  MT2009: { title: "type depends on itself and needs an annotation", category: "language" },
+  MT2010: { title: "imported module is not part of the application", category: "language" },
+  MT2011: { title: "`this` is used before every field has a value", category: "language" },
+  MT2012: { title: "operator does not apply to the number type of its operands", category: "language" },
+  MT2013: { title: "value has no text form", category: "language" },
+  MT2014: { title: "element type of an array is not determined", category: "language" },
+  MT2015: { title: "unsigned shift is applied to a signed integer", category: "language" },
   MT2040: { title: "aggregates are compared by object identity", category: "language" },
 
   // MT3xxx — Solid
@@ -79,11 +90,14 @@ export const CODES = {
   // MT6xxx — tasks and host
 
   // MT7xxx — whole-program analyses
-  MT7010: { title: "escaping closure captures a mutable local", category: "analysis" },
+  MT7010: { title: "variable of a stored closure is assigned after the capture", category: "analysis" },
   MT7020: { title: "component instantiates itself unconditionally", category: "analysis" },
   MT7030: { title: "mutation of an aggregate is observable through another name", category: "analysis" },
   MT7031: { title: "mutation target can name more than one object", category: "analysis" },
-  MT7032: { title: "object is mutated through a name of a narrower type", category: "analysis" },
+  MT7032: { title: "object is mutated while it also has a name of a narrower type", category: "analysis" },
+  MT7040: { title: "generic function needs instances without end", category: "analysis" },
+  MT7041: { title: "type argument does not have the representation its constraint gives", category: "analysis" },
+  MT7042: { title: "type argument has no text form", category: "analysis" },
 
   // MT9xxx — internal compiler errors
   MT9000: { title: "internal compiler error", category: "internal" },

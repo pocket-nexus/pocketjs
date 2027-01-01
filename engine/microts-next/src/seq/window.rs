@@ -7,6 +7,8 @@
 //! The `skip` operand of a copy is a value that is not copied: where the source holds it,
 //! the target keeps its element. Comparison is [`JsEq::js_eq`], so NaN is always copied.
 
+use alloc::borrow::ToOwned;
+
 use crate::val::JsEq;
 
 /// An index computed from `i32` operands.
@@ -17,31 +19,41 @@ fn row_start(start: i32, stride: i32, row: i32) -> Index {
     Index::from(start) + Index::from(row) * Index::from(stride)
 }
 
-fn fill<T: Clone>(target: &mut [T], start: Index, end: Index, value: &T) {
+fn fill<T: Clone, V: ToOwned<Owned = T> + ?Sized>(
+    target: &mut [T],
+    start: Index,
+    end: Index,
+    value: &V,
+) {
     let clip = |index: Index| index.clamp(0, target.len() as Index) as usize;
     let (start, end) = (clip(start), clip(end));
     if let Some(window) = target
         .get_mut(start..end)
         .filter(|window| !window.is_empty())
     {
-        window.fill(value.clone());
+        window.fill(value.to_owned());
     }
 }
 
 /// std `fillRange(target, start, end, value)`: each element of `start..end` becomes a copy
-/// of `value`. A negative bound is 0.
-pub fn fill_range<T: Clone>(target: &mut [T], start: i32, end: i32, value: &T) {
+/// of `value`, which is lent: a `&str` for strings, a slice for arrays. A negative bound is 0.
+pub fn fill_range<T: Clone, V: ToOwned<Owned = T> + ?Sized>(
+    target: &mut [T],
+    start: i32,
+    end: i32,
+    value: &V,
+) {
     fill(target, start.into(), end.into(), value);
 }
 
 /// std `fillRect(target, start, stride, width, height, value)`.
-pub fn fill_rect<T: Clone>(
+pub fn fill_rect<T: Clone, V: ToOwned<Owned = T> + ?Sized>(
     target: &mut [T],
     start: i32,
     stride: i32,
     width: i32,
     height: i32,
-    value: &T,
+    value: &V,
 ) {
     for row in 0..height {
         let first = row_start(start, stride, row);
@@ -72,7 +84,7 @@ fn copy<T: Clone + JsEq>(
     source: &[T],
     from: Index,
     count: i32,
-    skip: &Option<T>,
+    skip: Option<&T>,
 ) {
     let Some((to, from, count)) = clip(target.len(), to, source.len(), from, count) else {
         return;
@@ -98,7 +110,7 @@ pub fn copy_range<T: Clone + JsEq>(
     source: &[T],
     source_start: i32,
     count: i32,
-    skip: &Option<T>,
+    skip: Option<&T>,
 ) {
     copy(
         target,
@@ -117,7 +129,7 @@ pub fn copy_range_within<T: Clone + JsEq>(
     target_start: i32,
     source_start: i32,
     count: i32,
-    skip: &Option<T>,
+    skip: Option<&T>,
 ) {
     let len = items.len();
     let Some((to, from, count)) = clip(len, target_start.into(), len, source_start.into(), count)
@@ -126,7 +138,7 @@ pub fn copy_range_within<T: Clone + JsEq>(
     };
     let mut copy_one = |offset: usize| {
         let value = &items[from + offset];
-        if !skip.as_ref().is_some_and(|skip| value.js_eq(skip)) {
+        if !skip.is_some_and(|skip| value.js_eq(skip)) {
             items[to + offset] = value.clone();
         }
     };
@@ -153,7 +165,7 @@ pub fn copy_rect<T: Clone + JsEq>(
     source_stride: i32,
     width: i32,
     height: i32,
-    skip: &Option<T>,
+    skip: Option<&T>,
 ) {
     for row in 0..height {
         let to = row_start(target_start, target_stride, row);
@@ -176,7 +188,7 @@ pub fn copy_rect_within<T: Clone + JsEq>(
     source_stride: i32,
     width: i32,
     height: i32,
-    skip: &Option<T>,
+    skip: Option<&T>,
 ) {
     let source = items.to_vec();
     copy_rect(

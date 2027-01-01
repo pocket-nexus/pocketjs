@@ -37,7 +37,7 @@ struct Point { x: i32, y: i32, label: Option<String> }
 
 impl Canon for Point {
     fn canon(&self, out: &mut String) {
-        ObjectWriter::new().field("y", &self.y).field("x", &self.x).optional("label", &self.label).finish(out);
+        ObjectWriter::new().field("y", &self.y).field("x", &self.x).field("label", &self.label).finish(out);
     }
 }
 

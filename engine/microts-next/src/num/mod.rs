@@ -20,6 +20,8 @@ pub trait Number: Sealed + Copy {
     fn nan(self) -> bool;
     fn finite(self) -> bool;
     fn integral(self) -> bool;
+    /// Less than zero; false for NaN and -0.
+    fn negative(self) -> bool;
 }
 
 /// The integer types.
@@ -57,6 +59,9 @@ macro_rules! integer {
             fn finite(self) -> bool { true }
             #[inline]
             fn integral(self) -> bool { true }
+            #[inline]
+            #[allow(unused_comparisons, reason = "the macro covers unsigned types")]
+            fn negative(self) -> bool { self < 0 }
         }
         impl Int for $ty {
             #[inline]
@@ -111,6 +116,8 @@ macro_rules! float {
             #[inline]
             fn finite(self) -> bool { self.is_finite() }
             fn integral(self) -> bool { self.is_finite() && $trunc(self) == self }
+            #[inline]
+            fn negative(self) -> bool { self < 0.0 }
         }
         // A value at or above 2^(mantissa bits) is an integer, so the truncated value
         // converts back to the float type without error, and the comparisons below are exact.
@@ -162,6 +169,19 @@ pub fn ceil_to_int<T: Float>(value: T) -> i32 {
 #[inline]
 pub fn round_to_int<T: Float>(value: T) -> i32 {
     value.round_i32()
+}
+
+/// An integer of any type as an operand of the operations that take positions, counts and
+/// lengths: a value outside `i32` becomes the nearest `i32`.
+#[inline]
+pub fn to_i32<T: Int>(value: T) -> i32 {
+    let (magnitude, negative) = value.magnitude();
+    let limited = i32::try_from(magnitude);
+    if negative {
+        limited.map_or(i32::MIN, i32::wrapping_neg)
+    } else {
+        limited.unwrap_or(i32::MAX)
+    }
 }
 
 /// Truncating division. A zero divisor gives 0, and the minimum divided by -1 wraps to itself.

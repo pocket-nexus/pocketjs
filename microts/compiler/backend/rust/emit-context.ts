@@ -1,0 +1,72 @@
+// What the parts of the emitter share for one program: its tables, the facts of its
+// types, the names, and the record of what the emitted code refers to. Types and trait
+// implementations are written for what is on record alone.
+
+import { bug } from "../../support/assert.ts";
+import type { MirFn, MirProgram, MirStmt } from "../../mir/nodes.ts";
+import { printStmt } from "../../mir/print.ts";
+import type { TyId } from "../../support/ids.ts";
+import { OWNED_REPR, TypeFacts } from "../../types/facts.ts";
+import type { TypeInterner } from "../../types/interner.ts";
+import { isPlaceOnly } from "../../types/ty.ts";
+import { ProgramNames } from "./emit-names.ts";
+import { TraitNeeds } from "./emit-traits.ts";
+
+/** Names generated code imports from the runtime crate. */
+export type Prelude = "Box" | "String" | "Vec" | "vec";
+
+export class EmitContext {
+  readonly facts: TypeFacts;
+  readonly names: ProgramNames;
+  readonly needs: TraitNeeds;
+  readonly prelude = new Set<Prelude>();
+  /** The structs, enums, unions, newtypes and sums the output names. Grows while types are written. */
+  readonly nominal = new Set<TyId>();
+  /**
+   * The option types whose values hold a box: those of the boxed fields. Every value of
+   * such a type has the box, so that a reference to a field and one to a local have one type.
+   */
+  private readonly boxed = new Set<TyId>();
+
+  constructor(
+    readonly program: MirProgram,
+    readonly types: TypeInterner,
+  ) {
+    const { sums, structs } = program.types;
+    this.facts = new TypeFacts(types, OWNED_REPR, {
+      fields: (id) => sums.get(id).variants.flatMap((variant) => variant.fields.map((field) => field.ty)),
+    });
+    this.names = new ProgramNames(program);
+    this.needs = new TraitNeeds(program, types, this.facts);
+    const fields = [...[...structs.values()].flatMap((def) => def.fields), ...[...sums].flatMap((def) => def.variants.flatMap((variant) => variant.fields))];
+    for (const { ty, boxed } of fields) if (boxed && types.get(ty).kind === "option") this.boxed.add(ty);
+  }
+
+  /** The option type holds its value behind a box. */
+  boxedOption(ty: TyId): boolean {
+    return this.boxed.has(ty);
+  }
+
+  /** A field of this kind is `Box<T>`. The box of an optional field is inside the option. */
+  boxedField({ ty, boxed }: { readonly ty: TyId; readonly boxed: boolean }): boolean {
+    return boxed && !this.boxedOption(ty);
+  }
+
+  /** The value can be copied bit by bit in the output. */
+  copy(ty: TyId): boolean {
+    return !isPlaceOnly(this.types.get(ty)) && this.facts.copy(ty);
+  }
+
+  /** Stops at a statement the emitter has no Rust for. */
+  fail(message: string, fn: MirFn, stmt: MirStmt | null): never {
+    const where = stmt === null ? `in "${fn.name}"` : `at "${this.statement(stmt, fn)}" in "${fn.name}"`;
+    return bug(`${message}, ${where}`, { pass: "emit-rust" });
+  }
+
+  /** The first line of a statement: its blocks are left out. */
+  private statement(stmt: MirStmt, fn: MirFn): string {
+    const text = printStmt(stmt, fn, this.program, this.types).trim();
+    const end = text.indexOf("\n");
+    return end < 0 ? text : text.slice(0, end);
+  }
+}

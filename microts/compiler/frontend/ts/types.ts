@@ -21,15 +21,18 @@ import type { WellKnownSymbols } from "../../syntax/wellknown.ts";
 import type { FieldDef } from "../../types/defs.ts";
 import type { TypeInterner } from "../../types/interner.ts";
 import { compareLiterals } from "../../types/keys.ts";
-import { literalText } from "../../types/print.ts";
 import { isNumeric } from "../../types/ty.ts";
 import { TypeForms } from "./types-describe.ts";
-import { type ObjectForm, type ParamForm, type Problem, problem, samePresentType, type TypeEnv, type TypeForm, typeText } from "./types-form.ts";
-import { discriminantOf, type Tag } from "./types-literal.ts";
+import { type FieldForm, type ObjectForm, type ParamForm, type Problem, problem, samePresentType, type TypeEnv, type TypeForm, typeText } from "./types-form.ts";
+import { discriminantOf, joinLiterals } from "./types-literal.ts";
 import { signatureForm } from "./types-object.ts";
 import { SourceOrder } from "./types-order.ts";
 import { type NominalIdentity, RecursionQuery } from "./types-recursion.ts";
-import { type Entry, type Part, TypeReporter } from "./types-report.ts";
+import type { FieldInference, TypeScope } from "./types-scope.ts";
+import { repeatedTag, unionProblem } from "./types-union.ts";
+import { type Entry, hasPlainNumber, type Part, TypeReporter } from "./types-report.ts";
+
+export type { FieldInference, TypeScope } from "./types-scope.ts";
 
 export interface LowerOptions {
   /**
@@ -61,12 +64,6 @@ export type TypeDeclaration =
   | ts.ClassLikeDeclaration
   | ts.EnumDeclaration;
 
-interface Scope {
-  readonly params: ReadonlyMap<ts.Symbol, DefId>;
-  /** Types that depend on the parameters of this scope. In the outermost scope, all others. */
-  readonly entries: Map<ts.Type, Entry>;
-}
-
 /** The fields of a recursive shape that are still to be lowered. */
 interface PendingShape {
   readonly shape: ShapeId;
@@ -89,17 +86,25 @@ export class TypeLowering {
   private readonly recursion: RecursionQuery;
   private readonly reporter: TypeReporter;
   private readonly order: SourceOrder;
-  private readonly outermost: Scope = { params: new Map(), entries: new Map() };
+  private readonly outermost: TypeScope = { params: new Map(), outer: null, entries: new Map() };
   /** Innermost scope last. */
-  private readonly scopes: Scope[] = [this.outermost];
+  private scopes: TypeScope[] = [this.outermost];
   /** Structural types whose parts are being lowered. */
-  private readonly active = new Set<ts.Type>();
-  private readonly pending: PendingShape[] = [];
+  private active = new Set<ts.Type>();
+  private pending: PendingShape[] = [];
   private current: PendingShape | null = null;
   /** Set when a type expands without end: the rest of the running request is not lowered. */
   private abandoned = false;
+  /** How often a type parameter outside its scope was met. A type that contains one is not kept: it is valid in another scope. */
+  private unbound = 0;
 
-  constructor(session: Session, program: TsProgram, known: WellKnownSymbols, types: TypeInterner) {
+  constructor(
+    session: Session,
+    program: TsProgram,
+    known: WellKnownSymbols,
+    types: TypeInterner,
+    private readonly inferField: FieldInference | null = null,
+  ) {
     this.env = { program, checker: program.checker, known, types };
     this.forms = new TypeForms(this.env);
     this.recursion = new RecursionQuery(this.forms);
@@ -128,6 +133,16 @@ export class TypeLowering {
     // At a class expression the checker gives the type of the constructor.
     const symbol = ts.isClassExpression(declared) ? type.getSymbol() : undefined;
     return this.lower(symbol === undefined ? type : checker.getDeclaredTypeOfSymbol(symbol), declared.name ?? declared);
+  }
+
+  /**
+   * The type of a declaration without annotation, when the checker's type says it all: null
+   * for a type that contains a plain `number` nobody declared, or that has no representation.
+   * Nothing is reported.
+   */
+  lowerDecided(type: ts.Type): TyId | null {
+    const entry = this.entryOf(type);
+    return this.reporter.isDecided(entry) ? entry.ty : null;
   }
 
   /** The type parameters of a generic signature must be in scope. */
@@ -161,11 +176,33 @@ export class TypeLowering {
       if (outer !== undefined && outer !== def) bug(`the type parameter ${symbol.name} has two definitions`);
     }
     const depth = this.scopes.length;
-    this.scopes.push({ params, entries: new Map() });
+    this.scopes.push({ params, outer: this.scopes[depth - 1] ?? null, entries: new Map() });
     try {
       return fn();
     } finally {
       this.scopes.length = depth;
+    }
+  }
+
+  /** A scope inside `outer`, or inside no generic function. */
+  openScope(params: ReadonlyMap<ts.Symbol, DefId>, outer: TypeScope | null): TypeScope {
+    return { params, outer, entries: new Map() };
+  }
+
+  /**
+   * Inside `fn`, exactly the type parameters of `scope` and of the scopes around it are
+   * known, whatever is in scope at the call. A class lowers to one set of parameters per
+   * method, and the body of one method can ask for the signature of another.
+   */
+  within<R>(scope: TypeScope | null, fn: () => R): R {
+    const before = this.scopes;
+    const chain: TypeScope[] = [];
+    for (let at = scope; at !== null; at = at.outer) chain.push(at);
+    this.scopes = [this.outermost, ...chain.reverse()];
+    try {
+      return fn();
+    } finally {
+      this.scopes = before;
     }
   }
 
@@ -258,10 +295,11 @@ export class TypeLowering {
     if (this.active.size >= MAX_NESTING) return this.abandon(type);
     const form = this.forms.of(type);
     const identity = form.kind === "object" ? this.recursion.nominal(type, form) : null;
+    const { unbound } = this;
     this.active.add(type);
     const entry = form.kind === "object" && identity !== null ? this.visitNominal(type, form, identity) : this.build(type, form);
     this.active.delete(type);
-    if (!this.abandoned) this.keep(type, entry);
+    if (!this.abandoned && this.unbound === unbound) this.keep(type, entry);
     return entry;
   }
 
@@ -296,7 +334,8 @@ export class TypeLowering {
       case "number":
         return { ...entryFor(types.f64), plainNumber: true };
       case "param": {
-        const def = this.defOf(form.symbol) ?? bug(`the type parameter ${form.symbol.name} is not in scope`);
+        const def = this.defOf(form.symbol);
+        if (def === undefined) return this.unboundParameter(type);
         return { ...entryFor(types.param(def)), usesParams: true };
       }
       case "same":
@@ -304,7 +343,7 @@ export class TypeLowering {
       case "array":
         return this.compose([form.elem], ([elem]) => types.array(elem ?? types.error));
       case "tuple":
-        return this.compose(form.elems, (elems) => types.tuple(elems));
+        return this.compose(form.elems, (elems) => types.tuple(joinLiterals(types, this.order, elems)));
       case "option":
         return this.compose([form.inner], ([inner]) => types.option(inner ?? types.error));
       case "enum":
@@ -352,12 +391,39 @@ export class TypeLowering {
 
   private lowerFields(form: ObjectForm, parts: Part[]): FieldDef[] {
     return form.fields.map((field) => {
-      const entry = this.visit(field.type);
+      const entry = this.inferredField(field) ?? this.visit(field.type);
       if (field.annotation !== undefined) this.addAliasName(field.annotation, entry.ty);
       parts.push({ entry, field, owner: field.owner });
       // The interner drops the `undefined` an optional property adds to its type.
       return { name: field.name, ty: entry.ty, optional: field.optional, readonly: field.readonly };
     });
+  }
+
+  private inferredField({ declaration, type }: FieldForm): Entry | null {
+    if (this.inferField === null || declaration === null || !ts.isPropertyDeclaration(declaration)) return null;
+    if (declaration.type !== undefined || declaration.initializer === undefined) return null;
+    if (!this.env.program.isApplicationFile(declaration.getSourceFile())) return null;
+    const ofLiteral = type.isLiteral() || (type.flags & ts.TypeFlags.BooleanLiteral) !== 0;
+    if (!ofLiteral && !hasPlainNumber(this.visit(type))) return null;
+    const { inferField } = this;
+    return entryFor(this.suspended(() => inferField(declaration)));
+  }
+
+  /** Runs `fn`, which may lower other types, in the middle of lowering one. */
+  private suspended<R>(fn: () => R): R {
+    const { active, pending, current, abandoned } = this;
+    this.active = new Set();
+    this.pending = [];
+    this.current = null;
+    this.abandoned = false;
+    try {
+      return fn();
+    } finally {
+      this.active = active;
+      this.pending = pending;
+      this.current = current;
+      this.abandoned = abandoned;
+    }
   }
 
   private buildUnion(type: ts.UnionType, name: string | null): Entry {
@@ -383,7 +449,7 @@ export class TypeLowering {
       shapes.push(ty.shape);
     }
     const discriminant = objects.length === members.length ? discriminantOf(objects, checker) : null;
-    if (discriminant === null) return this.failed(this.unionProblem(type, objects.length === members.length));
+    if (discriminant === null) return this.failed(unionProblem(type, objects.length === members.length, this.env));
     const variants = discriminant.tags.map((tag, i) => ({ tag, shape: itemAt(shapes, i), member: itemAt(members, i) }));
     variants.sort((a, b) => order.compare(a.member, b.member) || compareLiterals(a.tag.value, b.tag.value));
     for (const [i, { tag, shape }] of variants.entries()) {
@@ -397,21 +463,6 @@ export class TypeLowering {
       order.declaredAt,
     );
     return { ...entryFor(types.unionOf(union)), parts, usesParams };
-  }
-
-  private unionProblem(type: ts.Type, objects: boolean): Problem {
-    return problem(
-      "MT1032",
-      type,
-      objects
-        ? `the object types in ${typeText(type, this.env)} have no common property with a literal type`
-        : `the union ${typeText(type, this.env)} is not a set of literals, a union of object types, or \`T | undefined\``,
-      {
-        help: objects
-          ? "add a property such as `kind` with a different literal type to every member"
-          : "use one type, or a union of object types with a property such as `kind: \"text\"` in each",
-      },
-    ).problem;
   }
 
   /** The entry of a type with parts and no properties. */
@@ -429,6 +480,16 @@ export class TypeLowering {
     return this.failed(
       problem("MT1042", type, "the type refers to ever larger instances of a generic type", {
         help: "pass the type parameter on unchanged where the declaration refers to itself",
+      }).problem,
+    );
+  }
+
+  /** The checker leaves a parameter of a called signature in the type of an argument when nothing determines it. */
+  private unboundParameter(type: ts.Type): Entry {
+    this.unbound++;
+    return this.failed(
+      problem("MT2005", type, `nothing determines the type parameter ${typeText(type, this.env)} here`, {
+        help: "write the type arguments of the call, or annotate the parameter of the function",
       }).problem,
     );
   }
@@ -462,12 +523,4 @@ function argumentNode(annotation: ts.TypeNode | undefined, type: ts.Type, checke
 
 function itemAt<T>(items: readonly T[], position: number): T {
   return items[position] ?? bug(`no item at position ${position}`);
-}
-
-function repeatedTag(type: ts.Type, name: string, tags: readonly [Tag, Tag], env: TypeEnv): Problem {
-  const nodes = tags.flatMap(({ field: { declaration } }) => (declaration === null ? [] : [declaration]));
-  return problem("MT1036", type, `two members of ${typeText(type, env)} have the value \`${literalText(tags[0].value)}\` for \`${name}\``, {
-    labels: nodes.map((node) => ({ node, message: "this member has the value" })),
-    help: "give every member its own value",
-  }).problem;
 }

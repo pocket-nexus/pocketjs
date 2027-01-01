@@ -21,6 +21,7 @@ export function case_remove_at(): i32[] {
   return [removed, ...values];
 }
 
+// @differs: the guest gives the default value of the type; native trap
 export function case_remove_at_outside(): i32[] {
   const values: i32[] = [10, 20];
   const removed: i32 = removeAt(values, 7);

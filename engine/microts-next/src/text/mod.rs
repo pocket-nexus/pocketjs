@@ -28,7 +28,7 @@ mod shape;
 mod utf16;
 
 pub(crate) use display::join_into;
-pub use display::{FormatParts, JsDisplay, append, format};
+pub use display::{FormatParts, Group, JsDisplay, TextBuf, append, format};
 pub use number::{from_int_radix, to_fixed};
 pub use replace::{replace, replace_all};
 pub use search::{compare, ends_with, eq, includes, index_of, last_index_of, split, starts_with};

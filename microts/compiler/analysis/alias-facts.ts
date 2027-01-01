@@ -41,7 +41,12 @@ export type LocalAliasing =
 export type ParamMode =
   /** An independent value. Whether it is moved, lent or cloned is the ownership pass's decision. */
   | "value"
-  /** The callee writes through the parameter: the argument is the caller's place. */
+  /**
+   * The callee writes through the parameter: the argument is the caller's place, or a fresh
+   * value held in a temporary. For a parameter of option type the callee receives a presence
+   * flag and the place of the payload; the caller passes a temporary when the argument is
+   * absent, so `p ??= v` in the callee never reaches the caller's variable.
+   */
   | "mut";
 
 /** One step from the root of a returned place. Field names are part of the shape; indices are returned. */
@@ -54,7 +59,7 @@ export type PlaceStep =
   | { readonly kind: "keyed" }
   /** The payload of a present option. */
   | { readonly kind: "some" }
-  /** The payload of one member of a union. */
+  /** The payload of one member of a union. `name` is the text form of the member's discriminant (`String(tag)`). */
   | { readonly kind: "variant"; readonly name: string };
 
 export type PlaceRoot =
@@ -97,6 +102,12 @@ export interface AliasFacts {
    * writes through it, or when it is assigned while the lambda is in use.
    */
   captureMode(lambda: DefId, local: LocalId): ParamMode;
+  /**
+   * The code of an escaping lambda writes its environment: it assigns a captured variable
+   * that lives there, or writes through a captured aggregate. Such a closure is called
+   * through a "mut" place, and its value is an aggregate for the analysis.
+   */
+  writesEnvironment(lambda: DefId): boolean;
   /** The result of a definition called directly. */
   result(fn: DefId): ResultAliasing;
   /**
@@ -107,4 +118,13 @@ export interface AliasFacts {
   callResult(call: ExprId): ResultAliasing;
   /** For a place expression of aggregate type read as a value. */
   read(expr: ExprId): ReadKind;
+  /**
+   * For a place expression whose object is used after other code has run: the iterable of a
+   * `for…of`, the array of an intrinsic with callbacks, the object of a method call, a field
+   * or an index whose other operands can write. "place": it stays the same place, which is
+   * named once and used in place. "value": the place is replaced in the meantime
+   * (`for (const x of xs) { xs = []; }`), so the object is read as a value (`read`) into a
+   * temporary before the other code runs.
+   */
+  hold(expr: ExprId): "place" | "value";
 }

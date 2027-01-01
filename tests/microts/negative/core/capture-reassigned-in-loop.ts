@@ -5,8 +5,8 @@ export function case_one_binding_for_all_rounds(): i32[] {
   const readers: (() => i32)[] = [];
   let i: i32 = 0;
   while (i < 3) {
-    readers.push(() => i); // @error MT7010
-    i++;
+    readers.push(() => i);
+    i++; // @error MT7010
   }
   return readers.map((read) => read());
 }

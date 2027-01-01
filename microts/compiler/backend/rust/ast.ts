@@ -307,6 +307,8 @@ export type Stmt =
       readonly ty: Type | null;
       readonly init: Expr | null;
     }
+  /** `let pat = init else { … };` The block does not reach its end. */
+  | { readonly kind: "letElse"; readonly pat: Pattern; readonly init: Expr; readonly orElse: Block }
   /**
    * `semi: false` is legal for block-like expressions only, whose value is then `()`.
    * The value of a block is its `tail`, not a statement.

@@ -1,7 +1,7 @@
 // The tables of a program: ids, references between entries, signatures and declared types.
 
 import { unreachable } from "../support/assert.ts";
-import type { DefId, LocalId, ModuleId } from "../support/ids.ts";
+import type { DefId, LocalId, ModuleId, TyId } from "../support/ids.ts";
 import { type Graph, stronglyConnectedComponents } from "../support/graph.ts";
 import type { HirDef, HirFnDef, HirFnRole, HirModule } from "./nodes.ts";
 import type { VueSfcInfo } from "./ops-vue.ts";
@@ -125,12 +125,23 @@ function checkFn(cx: VerifyContext, fn: HirFnDef): void {
   cx.usable(fn.ret, enclosing, subject, fn.span);
 
   if (fn.role === "module-init") checkInitSignature(cx, fn);
+  checkClassRole(cx, fn);
   if (fn.role === "thunk") {
     const only = fn.body.stmts.length === 1 ? fn.body.stmts[0] : undefined;
     const plain = fn.params.length === 0 && fn.typeParams.length === 0 && !fn.async;
     cx.def(fn, "thunk-form", plain && only?.kind === "return" && only.value !== null, "a thunk takes nothing and its body is the return of one value");
   }
   checkSfc(cx, fn, enclosing);
+}
+
+function checkClassRole(cx: VerifyContext, fn: HirFnDef): void {
+  const isObject = (ty: TyId): boolean => !cx.isSound(ty) || cx.q.is(ty, "object");
+  if (fn.role === "method") {
+    const [self] = fn.params;
+    const receiver = self === undefined ? undefined : cx.localAt(self.local)?.ty;
+    cx.def(fn, "fn-role", receiver !== undefined && isObject(receiver), "the first parameter of a method is its receiver, an object", receiver);
+  }
+  if (fn.role === "constructor") cx.def(fn, "fn-role", !fn.async && isObject(fn.ret), "a constructor yields the instance, an object", fn.ret);
 }
 
 /** Whether `lambda` creates the function. The other roles exist once, at module level. */
@@ -167,29 +178,60 @@ function checkSfc(cx: VerifyContext, fn: HirFnDef, scope: ReadonlySet<DefId>): v
   const isSetup = fn.role === "sfc-setup";
   cx.def(fn, "sfc-setup", isSetup === (fn.vue !== null), 'component macros belong to a function of role "sfc-setup", which always has them');
   if (!isSetup) return;
+  cx.def(fn, "dialect", cx.program.dialect === "vue", "a single-file component is in a Vue program");
+  cx.def(fn, "sfc-setup", !fn.async, "the setup function is not async");
   const [props, ...more] = fn.params;
   const propsTy = props === undefined ? undefined : cx.localAt(props.local)?.ty;
   const takesProps = propsTy !== undefined && more.length === 0 && (!cx.isSound(propsTy) || cx.q.is(propsTy, "object"));
   cx.def(fn, "sfc-setup", takesProps, "the one parameter is the props object", propsTy);
   cx.def(fn, "sfc-setup", !cx.isSound(fn.ret) || fn.ret === cx.types.view, "the result is a view", fn.ret);
-  if (fn.vue !== null) checkMacroTypes(cx, fn, fn.vue, scope);
+  if (fn.vue === null) return;
+  checkMacroTypes(cx, fn, fn.vue, scope);
+  checkMacroNames(cx, fn, fn.vue);
+  if (propsTy !== undefined) checkPropsObject(cx, fn, fn.vue, propsTy);
+}
+
+/** A model is a prop and an event, so it has a name among both. */
+function checkMacroNames(cx: VerifyContext, fn: HirFnDef, info: VueSfcInfo): void {
+  const once = (what: string, names: readonly string[]): void => cx.def(fn, "sfc-names", new Set(names).size === names.length, `every ${what} is declared once`);
+  once("prop", [...info.props, ...info.models].map((p) => p.name));
+  once("event", [...info.emits.map((e) => e.event), ...info.models.map((m) => `update:${m.name}`)]);
+  once("slot", info.slots.map((s) => s.name));
+  once("exposed value", info.expose.map((e) => e.name));
+}
+
+/** The props object has the declared props; a model is no property of it. */
+function checkPropsObject(cx: VerifyContext, fn: HirFnDef, { props }: VueSfcInfo, ty: TyId): void {
+  const fields = cx.isSound(ty) ? cx.q.objectFields(ty) : null;
+  if (fields === null) return;
+  cx.def(fn, "sfc-props", fields.length === props.length, `the props object has ${props.length} properties, one per declared prop, not ${fields.length}`);
+  for (const prop of props) {
+    if (!cx.isSound(prop.ty)) continue;
+    const field = fields.find((f) => f.name === prop.name);
+    const same = field !== undefined && cx.q.withoutOption(field.ty) === cx.q.withoutOption(prop.ty);
+    cx.def(fn, "sfc-props", same, `the props object has the prop ${prop.name} of the type ${cx.tyText(prop.ty)}`, ty);
+    if (!same || prop.required || prop.absent !== "none") continue;
+    cx.def(fn, "sfc-props", field.optional || cx.q.is(field.ty, "option"), `the property ${prop.name} can be absent, as the prop can`, field.ty);
+  }
 }
 
 function checkMacroTypes(cx: VerifyContext, fn: HirFnDef, info: VueSfcInfo, scope: ReadonlySet<DefId>): void {
   const subject = { kind: "def", def: fn.id } as const;
-  for (const { name, ty, absent, default: value, span } of info.props) {
+  for (const { name, ty, required, absent, default: value, span } of info.props) {
     if (!cx.usable(ty, scope, subject, span)) continue;
     const law = (ok: boolean, text: string): void => {
       if (!ok) cx.report("sfc-absent", subject, span, `${fn.name}: ${text}`);
     };
     law((absent === "default") === (value !== null), `the prop ${name} has a default exactly when an absent value is the default`);
+    law(!required || absent === "none", `a value of the required prop ${name} is never absent`);
+    law(required || absent !== "none" || ty !== cx.types.bool, `the prop ${name} is a bool, and false without a value`);
     law(absent !== "false" || ty === cx.types.bool, `an absent value of the prop ${name} is false, so the prop is a bool`);
   }
   for (const emit of info.emits) for (const ty of emit.params) cx.usable(ty, scope, subject, emit.span);
   for (const model of info.models) cx.usable(model.ty, scope, subject, model.span);
   for (const { name, props, span } of info.slots) {
     if (props === null) continue;
-    if (!cx.types.isShapeDefined(props)) cx.report("type-undefined", subject, span, `${fn.name}: the shape of the props of the slot ${name} is defined`);
+    if (!cx.q.isShape(props)) cx.report("type-undefined", subject, span, `${fn.name}: the shape of the props of the slot ${name} is defined`);
     else for (const field of cx.q.fields(props)) cx.usable(field.ty, scope, subject, span);
   }
 }
@@ -199,27 +241,52 @@ function checkMacroTypes(cx: VerifyContext, fn: HirFnDef, info: VueSfcInfo, scop
 // ------------------------------------------------------------------------------------
 
 function checkInitSignature(cx: VerifyContext, fn: HirFnDef): void {
-  const bare = fn.params.length === 0 && fn.typeParams.length === 0 && fn.ret === cx.types.unit;
-  cx.def(fn, "module-init", bare, "an init function takes nothing and returns nothing");
+  const bare = fn.params.length === 0 && fn.typeParams.length === 0 && !fn.async && fn.ret === cx.types.unit;
+  cx.def(fn, "module-init", bare, "an init function takes nothing, returns nothing and is not async");
   const users = [...cx.program.modules].filter((m) => m.init === fn.id);
   cx.def(fn, "module-init", users.length === 1 && users[0]?.id === fn.module, "an init function is the init of its own module and of no other");
 }
 
 function checkModules(cx: VerifyContext): void {
-  const { modules } = cx.program;
+  const { modules, defs } = cx.program;
   const cycle = cycleNumbers(cx);
+  const items = new Set([...modules].flatMap((m) => m.items));
+  const inits = new Set([...modules].map((m) => m.init));
+  for (const def of defs) cx.def(def, "module-items", !isItem(def) || items.has(def.id) || inits.has(def.id), "a definition at module level is an item of its module");
   for (const m of modules) {
     if (m.kind === "extern") cx.module(m, "module-init", m.init === null, "an extern module has no init function");
     else cx.module(m, "module-init", m.init !== null && cx.fnAt(m.init)?.role === "module-init", 'a source module has an init function of role "module-init"');
     for (const id of m.items) {
       const def = cx.defAt(id);
-      cx.module(m, "module-items", def !== null && def.kind !== "typeParam" && def.module === m.id, `item ${def?.name ?? id} is a definition of the module`);
+      cx.module(m, "module-items", def !== null && isItem(def) && def.module === m.id, `item ${def?.name ?? id} is a definition of the module, at module level`);
     }
-    for (const [name, id] of m.exports) cx.module(m, "module-items", cx.defAt(id)?.kind !== "typeParam", `export ${name} is not a type parameter`);
+    cx.module(m, "module-items", new Set(m.items).size === m.items.length, "every item is listed once");
+    checkExports(cx, m);
+    cx.module(m, "module-order", new Set(m.imports).size === m.imports.length, "every import is listed once");
     for (const id of m.imports) {
       const ordered = id < m.id || cycle.get(id) === cycle.get(m.id);
       cx.module(m, "module-order", ordered, `the imported module ${modules.get(id).name} is initialised first`);
     }
+  }
+}
+
+/** Whether a module lists the definition: not a nested function, an init function or a type parameter. */
+function isItem(def: HirDef): def is Exclude<HirDef, { readonly kind: "typeParam" }> {
+  if (def.kind === "typeParam") return false;
+  return def.kind !== "fn" || (!isNested(def.role) && def.role !== "module-init");
+}
+
+/** An extern definition has no flag: what a declaration file declares is there to be imported. */
+function checkExports(cx: VerifyContext, m: HirModule): void {
+  for (const [name, id] of m.exports) {
+    const def = cx.defAt(id);
+    cx.module(m, "module-exports", def !== null && isItem(def), `export ${name} is a definition at module level`);
+  }
+  const exported = new Set(m.exports.values());
+  for (const id of new Set(m.items)) {
+    const def = cx.defAt(id);
+    if (def?.kind !== "fn" && def?.kind !== "global") continue;
+    cx.def(def, "module-exports", def.exported === exported.has(id), def.exported ? "a definition marked as exported is an export of its module" : "an export of a module is marked as exported");
   }
 }
 
@@ -243,9 +310,9 @@ function checkEntry(cx: VerifyContext): void {
       const component = cx.defAt(entry.component);
       switch (dialect) {
         case "vue":
-          return cx.whole("entry", component?.kind === "fn" && component.role === "sfc-setup", 'the root component is a function of role "sfc-setup"');
+          return cx.whole("entry", component?.kind === "fn" && component.role === "sfc-setup" && component.typeParams.length === 0, 'the root component is a function of role "sfc-setup" without type parameters');
         case "solid":
-          return cx.whole("entry", component !== null && isSolidComponent(cx, component), "the root component is a module-level function or a binding that holds one");
+          return cx.whole("entry", component !== null && isSolidComponent(cx, component), "the root component is a module-level function or a binding that holds one, of the type fn() → view or fn(props) → view");
         default:
           return unreachable(dialect, "dialect");
       }
@@ -259,9 +326,12 @@ function checkEntry(cx: VerifyContext): void {
 function isSolidComponent(cx: VerifyContext, def: HirDef): boolean {
   switch (def.kind) {
     case "fn":
-      return def.role === "function";
-    case "global":
-      return !cx.isSound(def.ty) || cx.q.is(def.ty, "fn");
+      return def.role === "function" && def.typeParams.length === 0 && !def.async && def.params.length <= 1 && (!cx.isSound(def.ret) || def.ret === cx.types.view);
+    case "global": {
+      if (!cx.isSound(def.ty)) return true;
+      const fn = cx.q.as(def.ty, "fn");
+      return fn !== null && !fn.async && fn.params.length <= 1 && fn.ret === cx.types.view;
+    }
     case "typeParam":
     case "externFn":
     case "externGlobal":

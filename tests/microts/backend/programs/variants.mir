@@ -1,0 +1,286 @@
+// Structs, enums, unions and sums; payloads are bound by match arms and unwrap.
+mir phase=owned dialect=solid
+
+enum Level { low = "low", high = "high", mid = "mid" }
+enum Code { b = 20, a = 3, c = 100 }
+enum Tag_circle { circle = "circle" }
+enum Tag_named { named = "named" }
+enum Tag_none { none = "none" }
+
+struct Circle { kind: Tag_circle, r: f64 }
+struct Named { kind: Tag_named, name: str, tags: [str] }
+struct Nothing { kind: Tag_none }
+union Shape by kind { Circle = "circle": Circle, Named = "named": Named, Nothing = "none": Nothing }
+
+recursive struct Tree#3 { value: i32, boxed optional left: Tree?, boxed optional right: Tree? }
+
+newtype Meters = f64 unit px
+
+sum Step closure-set { add { by: i32, label: str }, twice, flip { on: bool } }
+
+export fn case_describe = @case_describe
+export fn case_rename = @case_rename
+export fn case_consume = @case_consume
+export fn case_tree = @case_tree
+export fn case_steps = @case_steps
+export fn case_enums = @case_enums
+export fn case_codes = @case_codes
+export fn case_constants = @case_constants
+export fn case_newtype = @case_newtype
+export fn case_options = @case_options
+export fn case_default = @case_default
+
+entry init=@init
+fn @init() -> unit role=entry {}
+
+fn @describe(_0:shape: &Shape) -> str role=function {
+  match _0 exhaustive {
+    variant Circle (_1:circle: &Circle) => {
+      let _2: str = rt text.format("r=", &_1.r) : str
+      return move _2
+    }
+    variant Named (_3:named: &Named) => {
+      let _4:count: i32 = rt seq.length(&_3.tags) : i32
+      let _5: str = rt text.format(&_3.name, " ", &_4) : str
+      return move _5
+    }
+    variant Nothing => {
+      return "nothing"
+    }
+  }
+}
+
+fn @named(_0:name: str) -> Shape role=function {
+  let _1: [str] = array<str>["t"]
+  let _2: Named = make struct Named { kind = Tag_named::named, name = move _0, tags = move _1 }
+  let _3: Shape = make union Shape::Named { move _2 }
+  return move _3
+}
+
+fn @case_describe() -> [str] role=function {
+  let _0: Circle = make struct Circle { kind = Tag_circle::circle, r = 1.5f64 }
+  let _1:circle: Shape = make union Shape::Circle { move _0 }
+  let _2:named: Shape = call @named("box")
+  let _3: Nothing = make struct Nothing { kind = Tag_none::none }
+  let _4:nothing: Shape = make union Shape::Nothing { move _3 }
+  let _5: str = call @describe(&_1)
+  let _6: str = call @describe(&_2)
+  let _7: str = call @describe(&_4)
+  let _8: [str] = array<str>[move _5, move _6, move _7]
+  return move _8
+}
+
+// A payload is written in place.
+// OBSERVED: result case_rename {kind:"named",name:"box!",tags:["t","u"]}
+fn @case_rename() -> Shape role=function {
+  let mut _0:shape: Shape = call @named("box")
+  match _0 {
+    variant Named (_1:named: &mut Named) => {
+      eval rt text.append(&mut _1.name, "!") : unit
+      eval rt seq.push(&mut _1.tags, "u") : unit
+    }
+    default => {
+      trap unreachable
+    }
+  }
+  return move _0
+}
+
+fn @case_consume() -> [str] role=function {
+  let _0: Shape = call @named("box")
+  unwrap variant Named (_1:named: Named) = _0 else trap assert-variant
+  return move _1.tags
+}
+
+fn @leaf(_0:value: i32) -> Tree role=function {
+  let _1: Tree = make struct Tree { value = copy _0, left = none:Tree?, right = none:Tree? }
+  return move _1
+}
+
+fn @total(_0:tree: &Tree) -> i32 role=function {
+  let mut _1:sum: i32 = copy _0.value
+  match _0.left {
+    some (_2:left: &Tree) => {
+      let _3: i32 = call @total(&_2)
+      _1 = add copy _1, copy _3
+    }
+    none => {
+    }
+  }
+  match _0.right {
+    some (_4:right: &Tree) => {
+      let _5: i32 = call @total(&_4)
+      _1 = add copy _1, copy _5
+    }
+    none => {
+    }
+  }
+  return copy _1
+}
+
+// Boxed fields are read, written and moved like the others.
+// OBSERVED: result case_tree [13,{left:{value:20},right:{value:3},value:1}]
+fn @case_tree() -> (i32, Tree) role=function {
+  let _0: Tree = call @leaf(2i32)
+  let _1: Tree = call @leaf(3i32)
+  let _2: Tree? = make some Tree? { move _0 }
+  let _3: Tree? = make some Tree? { move _1 }
+  let mut _4:root: Tree = make struct Tree { value = 8i32, left = move _2, right = move _3 }
+  let _5:sum: i32 = call @total(&_4)
+  _4.value = 1i32
+  match _4.left {
+    some (_6:left: &mut Tree) => {
+      _6.value = mul copy _6.value, 10i32
+    }
+    none => {
+    }
+  }
+  let _7:right: Tree? = take _4.right
+  _4.right = move _7
+  let _8: (i32, Tree) = make tuple (i32, Tree) { copy _5, move _4 }
+  return move _8
+}
+
+fn @apply(_0:step: &Step, _1:x: i32) -> i32 role=dispatch {
+  match _0 exhaustive {
+    variant add (by = _2:by: i32, label = _3:label: &str) => {
+      let _4:size: i32 = rt text.length(&_3) : i32
+      let _5: i32 = add copy _2, copy _4
+      let _6: i32 = add copy _5, copy _1
+      return copy _6
+    }
+    variant twice => {
+      let _7: i32 = mul copy _1, 2i32
+      return copy _7
+    }
+    variant flip (on = _8:on: bool) => {
+      if copy _8 {
+        let _9: i32 = neg copy _1
+        return copy _9
+      }
+      return copy _1
+    }
+  }
+}
+
+// OBSERVED: result case_steps [8,10,-5]
+fn @case_steps() -> [i32] role=function {
+  let _0:add: Step = make sum Step::add { by = 1i32, label = "ab" }
+  let _1:twice: Step = make sum Step::twice {}
+  let _2:flip: Step = make sum Step::flip { on = true }
+  let _3: i32 = call @apply(&_0, 5i32)
+  let _4: i32 = call @apply(&_1, 5i32)
+  let _5: i32 = call @apply(&_2, 5i32)
+  let _6: [i32] = array<i32>[copy _3, copy _4, copy _5]
+  return move _6
+}
+
+fn @levels(_0:a: Level, _1:b: Level) -> [bool] role=function {
+  let _2: bool = lt copy _0, copy _1
+  let _3: bool = ge copy _0, copy _1
+  let _4: bool = eq copy _0, copy _1
+  let _5: [bool] = array<bool>[copy _2, copy _3, copy _4]
+  return move _5
+}
+
+// The order of string literals is that of their texts, not of the declaration.
+fn @case_enums() -> ([bool], [bool], [bool], str, [Level]) role=function {
+  let _0: [bool] = call @levels(Level::low, Level::high)
+  let _1: [bool] = call @levels(Level::low, Level::mid)
+  let _2: [bool] = call @levels(Level::mid, Level::mid)
+  let _3:level: Level = Level::mid
+  let _4: str = rt text.enumName(copy _3) : str
+  let _5: [Level] = array<Level>[copy _3, Level::high]
+  let _6: ([bool], [bool], [bool], str, [Level]) = make tuple ([bool], [bool], [bool], str, [Level]) { move _0, move _1, move _2, move _4, move _5 }
+  return move _6
+}
+
+fn @before(_0:a: Code, _1:b: Code) -> bool role=function {
+  let _2: bool = lt copy _0, copy _1
+  return copy _2
+}
+
+fn @case_codes() -> (bool, bool, str, Code) role=function {
+  let _0: bool = call @before(Code::b, Code::a)
+  let _1: bool = call @before(Code::b, Code::c)
+  let _2:code: Code = Code::c
+  let _3: str = rt text.format("code ", &_2) : str
+  let _4: (bool, bool, str, Code) = make tuple (bool, bool, str, Code) { copy _0, copy _1, move _3, copy _2 }
+  return move _4
+}
+
+fn @name(_0:n: i32, _1:s: &str, _2:level: Level) -> str role=function {
+  match _0 exhaustive {
+    const -1, 0 => {
+      return "few"
+    }
+    const 7 => {
+      match _1 exhaustive {
+        const "a", "b" => {
+          return "seven ab"
+        }
+        default => {
+          return "seven"
+        }
+      }
+    }
+    default => {
+      match _2 exhaustive {
+        const Level::low => {
+          return "low"
+        }
+        const Level::high, Level::mid => {
+          return "not low"
+        }
+      }
+    }
+  }
+}
+
+// OBSERVED: result case_constants ["few","seven ab","seven","low","not low"]
+fn @case_constants() -> [str] role=function {
+  let _0: str = call @name(-1i32, "", Level::low)
+  let _1: str = call @name(7i32, "b", Level::low)
+  let _2: str = call @name(7i32, "c", Level::low)
+  let _3: str = call @name(8i32, "", Level::low)
+  let _4: str = call @name(8i32, "", Level::mid)
+  let _5: [str] = array<str>[move _0, move _1, move _2, move _3, move _4]
+  return move _5
+}
+
+fn @case_newtype() -> (Meters, f64, str) role=function {
+  let _0:length: Meters = make newtype Meters { 2.5f64 }
+  let _1:raw: f64 = mul copy _0.inner(), 2.0f64
+  let _2: str = rt text.format(&_0) : str
+  let _3: (Meters, f64, str) = make tuple (Meters, f64, str) { copy _0, copy _1, move _2 }
+  return move _3
+}
+
+fn @or(_0:text: &str?, _1:other: &str) -> str role=function {
+  match _0 exhaustive {
+    some (_2:text: &str) => {
+      let _3: str = clone[borrowed-source](&_2)
+      return move _3
+    }
+    none => {
+      let _4: str = clone[borrowed-source](&_1)
+      return move _4
+    }
+  }
+}
+
+fn @case_options() -> (str, str, i32?) role=function {
+  let _0:given: str? = make some str? { "x" }
+  let _1:absent: str? = none:str?
+  let _2: str = call @or(&_0, "y")
+  let _3: str = call @or(&_1, "y")
+  let _4: i32? = make some i32? { 1i32 }
+  let _5: (str, str, i32?) = make tuple (str, str, i32?) { move _2, move _3, copy _4 }
+  return move _5
+}
+
+// OBSERVED: result case_default {kind:"named",name:"",tags:[]}
+fn @case_default() -> Named role=function {
+  let _0: Named = rt val.default() : Named
+  return move _0
+}

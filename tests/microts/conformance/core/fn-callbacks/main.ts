@@ -55,7 +55,7 @@ export function case_chosen_at_run_time(): i32[] {
 }
 
 function integrate(f: (x: f64) => f64, from: f64, to: f64, steps: i32): f64 {
-  const width: f64 = (to - from) / steps;
+  const width: f64 = (to - from) / f64(steps);
   let sum: f64 = 0;
   for (let i: i32 = 0; i < steps; i++) sum += f(from + (f64(i) + 0.5) * width);
   return sum * width;

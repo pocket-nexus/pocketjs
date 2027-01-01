@@ -33,7 +33,7 @@ export function case_char_code_at(): i32[] {
   return [ascii.charCodeAt(0), accented.charCodeAt(2), chinese.charCodeAt(0), astral.charCodeAt(1), astral.charCodeAt(2)];
 }
 
-// @differs: the guest gives NaN for an index outside the string; native value 0
+// @differs: the guest gives NaN for an index outside the string; native trap
 export function case_char_code_at_outside(): i32 {
   return ascii.charCodeAt(100);
 }

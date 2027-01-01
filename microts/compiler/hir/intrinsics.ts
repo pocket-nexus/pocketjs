@@ -7,6 +7,11 @@
  * for (string indices count UTF-16 code units, `Math.round` rounds half up, and so on),
  * except where an entry says otherwise. Result and argument types are on the HIR node;
  * this table holds what the analyses need and the checker does not know.
+ *
+ * Lengths, positions and character codes are `i32`. A callback receives a prefix of
+ * `(element, i32 index, array)`; the callback of `generate` receives `(unit, i32 index)`.
+ * The in-place forms of `reverse`, `sort` and `fill` yield `unit`: the frontend writes
+ * the receiver again where the source uses the result.
  */
 
 export type IntrinsicEffect =
@@ -184,6 +189,8 @@ export const INTRINSICS = {
   "arr.flatMap": pure(2, 2, [1]),
   /** std `fill(count, value)`: a new array of `count` copies; a negative count gives an empty array. */
   "arr.filled": pure(2),
+  /** `new Array(count).fill(value)`: the elements are the one value, which an object in them shares. A negative count traps. */
+  "arr.filledShared": pure(2),
 
   // --- arrays: in-place writes; argument 0 is the array place ----------------------
   "arr.push": mutate(2),
@@ -203,8 +210,10 @@ export const INTRINSICS = {
   "arr.truncate": mutate(2),
   "arr.reverse": mutate(1),
   "arr.sort": mutate(1, 2, [1]),
-  /** `xs.fill(value, start?, end?)` and std `fillRange(xs, start, end, value)`; argument order is the std one. */
+  /** std `fillRange(xs, start, end, value)`: every element gets a copy of its own. */
   "arr.fillRange": mutate(4),
+  /** `xs.fill(value, start?, end?)` with the arguments of `fillRange`: the elements are the one value, which an object in them shares. */
+  "arr.fillRangeShared": mutate(4),
   "arr.copyRange": mutate(5, 6),
   "arr.fillRect": mutate(6),
   "arr.copyRect": mutate(8, 9),

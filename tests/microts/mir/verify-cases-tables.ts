@@ -10,6 +10,7 @@ import { def, field, optional, unitId, variant } from "../types/helpers.ts";
 import { type Case, type Kit, must, SOLID } from "./verify-kit.ts";
 
 const GONE = 99;
+const memo = (reaction: ReactionId) => ({ kind: "memo", reaction, equals: { kind: "identity" } }) as const;
 
 export const TABLE_CASES: readonly Case[] = [
   {
@@ -122,7 +123,7 @@ export const TABLE_CASES: readonly Case[] = [
     build: (k) => {
       const main = k.module();
       const reaction = k.reaction(main, "memo", k.t.i32);
-      for (const name of ["a", "b"]) k.b.addCell({ name, unit: main, ty: k.t.i32, kind: { kind: "computed", reaction } });
+      for (const name of ["a", "b"]) k.b.addCell({ name, unit: main, ty: k.t.i32, kind: memo(reaction) });
       return k.finish();
     },
   },
@@ -133,7 +134,7 @@ export const TABLE_CASES: readonly Case[] = [
     build: (k) => {
       const main = k.module();
       const reaction = k.reaction(main, "memo", k.t.bool);
-      k.b.addCell({ name: "m", unit: main, ty: k.t.i32, kind: { kind: "computed", reaction } });
+      k.b.addCell({ name: "m", unit: main, ty: k.t.i32, kind: memo(reaction) });
       return k.finish();
     },
   },
@@ -143,7 +144,7 @@ export const TABLE_CASES: readonly Case[] = [
     says: "are in different units",
     build: (k) => {
       const reaction = k.reaction(k.module("a"), "memo", k.t.i32);
-      k.b.addCell({ name: "m", unit: k.module("b"), ty: k.t.i32, kind: { kind: "computed", reaction } });
+      k.b.addCell({ name: "m", unit: k.module("b"), ty: k.t.i32, kind: memo(reaction) });
       return k.finish();
     },
   },
@@ -381,11 +382,10 @@ export function tablesProgram(k: Kit) {
   const view = k.component("view");
   const region = k.reaction(main, "region");
   k.b.addChild(main, { unit: view, via: "child", controller: region });
-  const memo = k.reaction(main, "memo", k.t.i32);
+  const double = k.reaction(main, "memo", k.t.i32);
   const same = k.fn({ name: "same", params: [{ name: "a", ty: k.t.i32 }, { name: "b", ty: k.t.i32 }], ret: k.t.bool }, (f) => f.ret(f.bool(false)));
-  k.b.addCell({ name: "memo", unit: main, ty: k.t.i32, kind: { kind: "memo", reaction: memo, equals: { kind: "fn", fn: same } } });
-  const load = k.fn({ name: "load", role: "task-start", async: true });
-  k.b.addTask({ name: "load", unit: main, fn: load, result: k.t.unit });
+  k.b.addCell({ name: "memo", unit: main, ty: k.t.i32, kind: { kind: "memo", reaction: double, equals: { kind: "fn", fn: same } } });
+  k.task({ name: "load", ret: k.t.unit });
   k.b.addHandler({ name: "press", unit: view, fn: k.fn({ name: "press", role: "handler", params: k.self(view) }), source: "press", event: "press" });
   const store = k.b.addExtern(idOf<ModuleId>(1), "store");
   k.uses(k.b.declareExternFn(store, { name: "store.load", ret: k.t.unit }), [store.cap, "exclusive"]);

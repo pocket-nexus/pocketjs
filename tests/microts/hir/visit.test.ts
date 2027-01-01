@@ -20,8 +20,10 @@ import { field, literals, object } from "../types/helpers.ts";
 import { classAttr, eventAttr, Kit, propAttr, refAttr, SPAN, styleAttr, styleProp, styleSpread } from "./kit.ts";
 import { directExprs, nestedExprs } from "./reflect.ts";
 import { allSamples, vueForms } from "./samples.ts";
+import { ruleCases } from "./verify-cases.ts";
 
-const samples = allSamples();
+/** The samples, and the small programs the verifier accepts. */
+const samples = [...allSamples(), ...ruleCases.map(({ rule, when, valid }) => ({ ...valid(), name: `${rule}: ${when}` }))];
 
 /** The text of a string literal; the kind of any other expression. */
 function label(expr: HirExpr): string {
@@ -46,10 +48,13 @@ test("the samples contain every expression and statement kind", () => {
 });
 
 test("a program walk reaches every expression once", () => {
+  // A rule program may leave a node out that it built.
+  const complete = new Set(allSamples().map(({ name }) => name));
   for (const { name, program } of samples) {
     const seen = new Map<ExprId, number>();
     walkProgram(program, { enterExpr: (e) => void seen.set(e.id, (seen.get(e.id) ?? 0) + 1) });
-    expect([name, seen.size]).toEqual([name, program.exprCount]);
+    const expected = complete.has(name) ? program.exprCount : nestedExprs([...program.defs].filter((def) => def.kind === "fn")).length;
+    expect([name, seen.size]).toEqual([name, expected]);
     expect([name, [...seen].filter(([, count]) => count > 1)]).toEqual([name, []]);
   }
 });
@@ -109,7 +114,23 @@ test("sub-expressions come in evaluation order", () => {
   const props = [{ kind: "prop", name: "p", value: s("prop"), bound: true, span }, { kind: "spread", value: s("bind"), span }] as const;
   const equals = { kind: "fn", fn: s("equals") } as const;
 
+  const item = (text: string) => ({ kind: "item", value: s(text) }) as const;
+  const part = (text: string) => ({ kind: "expr", value: s(text) }) as const;
   const cases: [HirExpr, string][] = [
+    [k.bin("add", s("l"), s("r")), "l r"],
+    [b.expr("logical", { op: "and", left: s("l"), right: s("r") }, any, span), "l r"],
+    [b.expr("array", { parts: [item("a"), { kind: "spread", value: s("b") }, item("c")] }, any, span), "a b c"],
+    [b.expr("tuple", { elems: [s("a"), s("b")] }, any, span), "a b"],
+    [b.expr("intrinsic", { op: "str.replace", typeArgs: [], args: [s("a"), s("b"), s("c")] }, any, span), "a b c"],
+    [b.expr("task.all", { members: [s("a"), s("b")] }, any, span), "a b"],
+    [b.expr("task.any", { members: [s("a"), s("b")] }, any, span), "a b"],
+    [b.expr("task.jump", { node: s("node"), prop: "opacity", value: s("value") }, any, span), "node value"],
+    [b.expr("solid.setSignal", { setter: s("setter"), value: s("value"), updater: false }, any, span), "setter value"],
+    [b.expr("solid.mergeProps", { sources: [s("a"), s("b")] }, any, span), "a b"],
+    [b.expr("solid.fragment", { children: [s("a"), s("b")] }, any, span), "a b"],
+    [b.expr("vue.emit", { event: "e", args: [s("a"), s("b")] }, any, span), "a b"],
+    [b.expr("vue.text", { parts: [part("a"), { kind: "text", value: "t" }, part("b")] }, any, span), "a b"],
+    [b.expr("vue.fragment", { children: [s("a"), s("b")] }, any, span), "a b"],
     [b.expr("cond", { cond: s("c"), then: s("t"), else: s("e") }, any, span), "c t e"],
     [b.expr("call", { callee: s("f"), args: [s("a"), s("b")] }, any, span), "f a b"],
     [b.expr("index", { object: s("o"), index: s("i") }, any, span), "o i"],
@@ -160,6 +181,14 @@ test("sub-expressions come in evaluation order", () => {
     [b.expr("vue.slotOutlet", { name: "s", props, fallback: s("fallback") }, any, span), "prop bind fallback"],
   ];
   for (const [expr, order] of cases) expect([expr.kind, childLabels(expr)]).toEqual([expr.kind, order]);
+
+  // No kind with an order is missing above.
+  const covered = new Set<string>(cases.map(([expr]) => expr.kind));
+  const ordered = new Set<string>();
+  for (const { program } of samples) {
+    walkProgram(program, { enterExpr: (e) => void (childLabels(e).includes(" ") && ordered.add(e.kind)) });
+  }
+  expect([...ordered].filter((kind) => !covered.has(kind))).toEqual([]);
 });
 
 test("statement parts are separated by what they are", () => {

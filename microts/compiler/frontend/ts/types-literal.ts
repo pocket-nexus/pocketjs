@@ -1,7 +1,10 @@
-// The values of literal types, and the property that tells the members of a union apart.
+// The values of literal types, sets of them, and the property that tells the members of a union apart.
 import ts from "typescript";
+import type { TyId } from "../../support/ids.ts";
+import type { TypeInterner } from "../../types/interner.ts";
 import { compareText, type LiteralValue } from "../../types/keys.ts";
 import type { FieldForm, ObjectForm } from "./types-form.ts";
+import type { SourceOrder } from "./types-order.ts";
 
 /** The value of a literal type or of an enum member. Undefined for any other type. */
 export function literalValueOf(type: ts.Type, checker: ts.TypeChecker): LiteralValue | undefined {
@@ -10,6 +13,33 @@ export function literalValueOf(type: ts.Type, checker: ts.TypeChecker): LiteralV
   // expression can be a second object for the same literal, so identity does not do.
   if ((type.flags & ts.TypeFlags.BooleanLiteral) !== 0) return checker.isTypeAssignableTo(type, checker.getTrueType());
   return undefined;
+}
+
+/** The values of a closed set of literals; null for any other type. */
+export function literalsOf(types: TypeInterner, id: TyId): readonly LiteralValue[] | null {
+  const ty = types.get(id);
+  if (ty.kind === "bool") return [false, true];
+  return ty.kind === "enum" ? types.enumDef(ty.def).variants : null;
+}
+
+/** The type of the set: `bool` for both booleans. */
+export function enumOf(types: TypeInterner, values: readonly LiteralValue[]): TyId {
+  const all = [...new Set(values)];
+  return all.length === 2 && all.includes(true) && all.includes(false) ? types.bool : types.enumOf(types.internEnum(all));
+}
+
+/**
+ * `["a", "b"] as const`: elements that are all literals of one kind have the type of the
+ * whole set, so that the list can be indexed by a variable and iterated. An element that is
+ * read by a constant position is narrowed to its own literal by the checker.
+ */
+export function joinLiterals(types: TypeInterner, order: SourceOrder, elems: readonly TyId[]): readonly TyId[] {
+  const sets = elems.map((elem) => literalsOf(types, elem));
+  const values = sets.flatMap((set) => set ?? []);
+  const [first] = values;
+  if (first === undefined || sets.includes(null) || !values.every((value) => typeof value === typeof first)) return elems;
+  const joined = enumOf(types, order.literals([...new Set(values)]));
+  return elems.map(() => joined);
 }
 
 export interface Discriminant {

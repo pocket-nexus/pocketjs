@@ -3,9 +3,12 @@
 import { unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import type { HirExpr } from "./nodes.ts";
-import type { TaskExpr, TaskJoinExpr } from "./ops-task.ts";
+import type { TaskAnimateExpr, TaskExpr, TaskJoinExpr } from "./ops-task.ts";
 import type { VerifyContext } from "./verify-context.ts";
-import { verifyAnimatable } from "./verify-view.ts";
+import { isQuantityIn, verifyAnimatable } from "./verify-view.ts";
+
+/** How a tween ends. */
+const OUTCOMES = ["ended", "replaced", "dropped"] as const;
 
 export function verifyTaskOp(cx: VerifyContext, expr: TaskExpr): void {
   const { q, types } = cx;
@@ -17,7 +20,7 @@ export function verifyTaskOp(cx: VerifyContext, expr: TaskExpr): void {
       requires(q.isInteger(expr.count.ty), "the count is an integer", expr.count.ty);
       return yieldsWait();
     case "task.after":
-      requires(isQuantity(cx, expr.ms.ty), "the delay is a number or a duration", expr.ms.ty);
+      requires(isQuantityIn(cx, expr.ms.ty, "Ms"), "the delay is a number or a duration", expr.ms.ty);
       return yieldsWait();
     case "task.until":
       requires(q.isFn(expr.predicate.ty, [], types.bool), "the predicate is fn() → bool", expr.predicate.ty);
@@ -43,20 +46,19 @@ export function verifyTaskOp(cx: VerifyContext, expr: TaskExpr): void {
     }
     case "task.animate": {
       onNode(expr.node);
-      verifyAnimatable(cx, expr, expr.prop);
-      requires(isQuantity(cx, expr.to.ty), "the target value is a number", expr.to.ty);
+      verifyAnimatable(cx, expr, expr.prop, expr.to.ty);
       for (const time of [expr.options?.duration ?? null, expr.options?.delay ?? null]) {
-        if (time !== null) requires(isQuantity(cx, q.withoutOption(time.ty)), "a time is a number or a duration", time.ty);
+        if (time !== null) requires(isQuantityIn(cx, q.withoutOption(time.ty), "Ms"), "a time is a number or a duration", time.ty);
       }
       const easing = expr.options?.easing ?? null;
-      if (easing !== null) requires(q.is(q.withoutOption(easing.ty), "enum"), "the easing is one of a set of names", easing.ty);
-      const settled = q.as(expr.ty, "task");
-      return requires(settled !== null && q.is(settled.result, "enum"), "the result is a task of the outcome", expr.ty);
+      if (easing !== null) verifyEasing(cx, expr, easing);
+      const outcome = q.enumDef(q.as(expr.ty, "task")?.result ?? expr.ty)?.variants ?? [];
+      const complete = outcome.length === OUTCOMES.length && OUTCOMES.every((name) => outcome.includes(name));
+      return requires(complete, `the result is a task of ${OUTCOMES.map((name) => `"${name}"`).join(" | ")}`, expr.ty);
     }
     case "task.jump":
       onNode(expr.node);
-      verifyAnimatable(cx, expr, expr.prop);
-      requires(isQuantity(cx, expr.value.ty), "the value is a number", expr.value.ty);
+      verifyAnimatable(cx, expr, expr.prop, expr.value.ty);
       return requires(expr.ty === types.unit, "the result is unit", expr.ty);
     default:
       return unreachable(expr, "task operation");
@@ -72,16 +74,20 @@ function verifyJoin(cx: VerifyContext, expr: TaskJoinExpr): void {
   const union = settled === null ? null : q.unionDef(settled.result);
   const done = union?.variants.find((v) => v.tag === "done");
   const cancelled = union?.variants.find((v) => v.tag === "cancelled");
-  if (union?.variants.length !== 2 || done === undefined || cancelled === undefined) {
+  if (union?.discriminant !== "kind" || union.variants.length !== 2 || done === undefined || cancelled === undefined) {
     return cx.expr(expr, expr.kind, false, 'the result is a task of a union with the members "done" and "cancelled"', expr.ty);
   }
-  const value = q.fields(done.shape).find((f) => f.name === "value");
+  const [value, ...more] = q.fields(done.shape).filter((f) => f.name !== "kind");
+  cx.expr(expr, expr.kind, more.length === 0 && q.fields(cancelled.shape).length === 1, 'the members have "kind", and "done" has "value" besides', expr.ty);
   // A task without a result settles with a `value` that is undefined, or with none.
-  const fits = value === undefined ? task.result === cx.types.unit : q.isValueOf(task.result, value);
+  const fits = value === undefined ? task.result === cx.types.unit : value.name === "value" && q.isValueOf(task.result, value);
   cx.expr(expr, expr.kind, fits, `the member "done" holds a value of the type ${cx.tyText(task.result)}`, expr.ty);
 }
 
-/** A number, or a newtype over one: `Ms` for a time, `Px`, `Deg` or `Color` for a property. */
-function isQuantity(cx: VerifyContext, ty: TyId): boolean {
-  return cx.q.isNumeric(cx.q.underlying(ty));
+function verifyEasing(cx: VerifyContext, expr: TaskAnimateExpr, easing: HirExpr): void {
+  const names = cx.q.enumDef(cx.q.withoutOption(easing.ty))?.variants;
+  if (names === undefined) return cx.expr(expr, expr.kind, false, "the easing is one of a set of names", easing.ty);
+  const { vocab } = cx.options;
+  if (vocab === undefined) return;
+  for (const name of names) cx.expr(expr, "vocab-easing", typeof name === "string" && vocab.easing(name) !== undefined, `${name} is an easing`);
 }

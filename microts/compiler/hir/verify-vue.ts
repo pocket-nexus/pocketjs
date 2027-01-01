@@ -145,7 +145,7 @@ function verifyWatch(cx: VerifyContext, expr: VueWatchExpr): void {
   const { q } = cx;
   const { sources, single, immediate } = expr;
   const requires = (ok: boolean, law: string, found?: TyId): void => cx.expr(expr, expr.kind, ok, law, found);
-  requires(!single || sources.length === 1, "there is one source when it is not written as an array");
+  requires(single ? sources.length === 1 : sources.length > 0, `there is ${single ? "one source when it is not written as an array" : "a source"}`);
   const values: TyId[] = [];
   for (const source of sources) {
     const value = refCell(cx, source.ty)?.inner ?? reactiveValue(cx, source.ty) ?? q.getterValue(source.ty);

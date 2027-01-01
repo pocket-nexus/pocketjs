@@ -54,3 +54,44 @@ export function case_path(): (i32 | undefined)[] {
   const list = fromArray([1, 2]);
   return [list?.next?.value, list?.next?.next?.value];
 }
+
+export function case_link_behind_a_name(): ListNode | undefined {
+  const list = fromArray([1, 2, 3]);
+  const second = list?.next;
+  if (second !== undefined) {
+    second.next = { value: 8, next: { value: 9 } };
+    second.value += 10;
+  }
+  return list;
+}
+
+interface SearchTree {
+  value: i32;
+  left?: SearchTree;
+  right?: SearchTree;
+}
+
+export function case_search_tree(): i32[] {
+  const insert = (tree: SearchTree, value: i32): void => {
+    if (value < tree.value) {
+      const left = tree.left;
+      if (left !== undefined) insert(left, value);
+      else tree.left = { value };
+    } else {
+      const right = tree.right;
+      if (right !== undefined) insert(right, value);
+      else tree.right = { value };
+    }
+  };
+  const root: SearchTree = { value: 5 };
+  for (const value of [2, 8, 1, 3, 9]) insert(root, value);
+  const out: i32[] = [];
+  const walk = (tree: SearchTree | undefined): void => {
+    if (tree === undefined) return;
+    walk(tree.left);
+    out.push(tree.value);
+    walk(tree.right);
+  };
+  walk(root);
+  return out;
+}

@@ -5,11 +5,10 @@ import { unreachable } from "../support/assert.ts";
 import type { LabelId, TyId } from "../support/ids.ts";
 import { isNumeric } from "../types/ty.ts";
 import type { MirBlock, MirFn, MirStmt } from "./nodes.ts";
-import { placesOverlap } from "./place.ts";
 import type { VerifyContext } from "./verify-report.ts";
-import { forEachPlace, forEachStmt } from "./walk.ts";
+import { forEachStmt, rvalueOf } from "./walk.ts";
 
-/** Whether the body can end without a result is a question of `definiteInit`. */
+/** Whether the body can end without a result is a question of `definiteInit`, and whether it reaches the target one of verify-loops.ts. */
 export function checkSort(cx: VerifyContext, fn: MirFn, stmt: Extract<MirStmt, { readonly kind: "sortBy" }>): void {
   const { target, body } = stmt;
   const bad = (message: string) => cx.report("sort-type", message, fn, stmt);
@@ -24,9 +23,7 @@ export function checkSort(cx: VerifyContext, fn: MirFn, stmt: Extract<MirStmt, {
   if (!isNumeric(cx.types.get(result))) bad(`the result of a comparison has the type ${cx.show(result)}, which is not numeric`);
 
   forEachStmt(body, (inner) => {
-    let overlaps = false;
-    forEachPlace(inner, fn, (place) => (overlaps ||= placesOverlap(place, target)));
-    if (overlaps) cx.report("sort-target", "the body of a sort reaches the array that is sorted", fn, inner);
+    if (rvalueOf(inner)?.kind === "await") cx.report("await-context", "an await suspends the function inside a sort", fn, inner);
   });
   for (const jump of jumpsOut(body)) cx.report("sort-result", `a ${jump.kind} leaves the body of a sort`, fn, jump);
 }

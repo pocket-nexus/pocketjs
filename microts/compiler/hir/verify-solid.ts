@@ -17,6 +17,7 @@ import type {
   SolidUseContextExpr,
 } from "./ops-solid.ts";
 import type { VerifyContext } from "./verify-context.ts";
+import { type PropSource, propDefect } from "./verify-props.ts";
 import { verifySolidView } from "./verify-solid-view.ts";
 
 export function verifySolidOp(cx: VerifyContext, expr: SolidExpr): void {
@@ -149,7 +150,7 @@ function verifyOn(cx: VerifyContext, expr: SolidOnExpr): void {
   const [input, previousInput, previous] = fn?.params ?? [];
   if (fn === null || input === undefined || previousInput === undefined || previous === undefined) return requires(false, "the callback is fn(input, previousInput, previous) → T", expr.fn.ty);
   requires(single ? input === inputs[0] : q.isTupleOf(input, inputs), "the input is the value of the dependency, or the tuple of the values", input);
-  requires(q.isMaybe(previousInput, input), "the previous input is an input or absent", previousInput);
+  requires(q.isOptionOf(previousInput, input), "the previous input is an input, and absent in the first run", previousInput);
   requires(q.isMaybe(previous, fn.ret), `the previous result has the type ${cx.tyText(fn.ret)}, or is absent`, previous);
   requires(q.isFn(expr.ty, [previous], fn.ret), `the result is fn(${cx.tyText(previous)}) → ${cx.tyText(fn.ret)}`, expr.ty);
 }
@@ -164,12 +165,23 @@ function verifyMergeProps(cx: VerifyContext, expr: SolidMergePropsExpr): void {
   const { q } = cx;
   const fields = q.objectFields(expr.ty);
   if (fields === null) return cx.expr(expr, expr.kind, false, "the result is a props object", expr.ty);
-  const sources = expr.sources.map((source) => q.objectFields(q.withoutOption(source.ty)) ?? null);
-  expr.sources.forEach((source, i) => cx.expr(expr, expr.kind, sources[i] !== null, "every source is a props object", source.ty));
-  for (const field of fields) {
-    const known = sources.some((source) => source?.some((f) => f.name === field.name) === true);
-    cx.expr(expr, expr.kind, known, `the property ${field.name} of the result comes from a source`, expr.ty);
+  const named = new Map<string, PropSource[]>();
+  for (const source of expr.sources) {
+    const given = cx.fieldsOf(q.withoutOption(source.ty));
+    if (given === null) return cx.expr(expr, expr.kind, false, "every source is a props object", source.ty);
+    // A source that is absent has none of its properties.
+    const mayBeAbsent = q.is(source.ty, "option");
+    for (const { name, ty, optional } of given) named.set(name, [...(named.get(name) ?? []), { ty, optional: optional || mayBeAbsent }]);
   }
+  for (const field of fields) {
+    const given = named.get(field.name) ?? [];
+    cx.expr(expr, expr.kind, given.length > 0, `the property ${field.name} of the result comes from a source`, expr.ty);
+    if (given.length === 0) continue;
+    const defect = propDefect(q, field, given, "absent");
+    cx.expr(expr, expr.kind, defect !== "type", `the property ${field.name} has the type of the sources that give it`, field.ty);
+    cx.expr(expr, expr.kind, defect !== "absent", `the property ${field.name} can be absent, as it can in every source`, field.ty);
+  }
+  for (const name of named.keys()) cx.expr(expr, expr.kind, fields.some((f) => f.name === name), `the result has the property ${name} of a source`, expr.ty);
 }
 
 function verifySplitProps(cx: VerifyContext, expr: SolidSplitPropsExpr): void {
@@ -179,6 +191,7 @@ function verifySplitProps(cx: VerifyContext, expr: SolidSplitPropsExpr): void {
   const parts = q.tupleElems(expr.ty);
   if (parts === null || parts.length !== expr.groups.length + 1) return cx.expr(expr, expr.kind, false, `the result is a tuple of ${expr.groups.length + 1} props objects`, expr.ty);
   const taken = expr.groups.flat();
+  for (const name of taken) cx.expr(expr, expr.kind, fields.some((field) => field.name === name), `the key ${name} is a property of the props`, expr.props.ty);
   const rest = fields.filter((field) => !taken.includes(field.name)).map((field) => field.name);
   [...expr.groups, rest].forEach((names, i) => {
     const part = parts[i];

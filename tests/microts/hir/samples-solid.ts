@@ -23,9 +23,9 @@ export function counter(): Sample {
     const pair = f.const("pair", k.createSignal(k.i32(0)), "temp");
     f.add(b.globalInit(count, k.tupleField(k.local(pair), 0, getter), SPAN));
     f.add(b.globalInit(setCount, k.tupleField(k.local(pair), 1, k.setterTy(t.i32)), SPAN));
-    const compute = f.arrow("compute", [], t.i32, () => k.bin("mul", k.call(k.global(count)), k.i32(2)));
+    const compute = f.arrow("compute", [["previous", t.option(t.i32)]], t.i32, () => k.bin("mul", k.call(k.global(count)), k.i32(2)));
     f.add(b.globalInit(doubled, b.expr("solid.createMemo", { compute, init: null, equals: { kind: "identity" } }, getter, SPAN), SPAN));
-    const report = f.lambda("report", {}, (g) => g.do(k.log("doubled ", k.call(k.global(doubled)))));
+    const report = f.lambda("report", { params: [["previous", t.unit]] }, (g) => g.do(k.log("doubled ", k.call(k.global(doubled)))));
     f.do(b.expr("solid.createEffect", { flavor: "effect", fn: report, init: null }, t.unit, SPAN));
   });
   return k.sample("counter", { kind: "headless", module: m.id });
@@ -98,8 +98,8 @@ export function solidForms(): Sample {
     f.const("exact", b.expr("solid.createSignal", { init: k.i32(0), equals: { kind: "fn", fn: equals } }, k.signalTy(i32), SPAN));
     const selected = f.const("selected", b.expr("solid.createSelector", { source: k.local(page) }, t.fn([i32], t.bool), SPAN));
 
-    const changed = f.lambda("changed", { params: [["value", i32]] }, (g, value) => g.do(k.log("page ", k.local(value))));
-    const on = b.expr("solid.on", { deps: [k.local(page)], single: true, fn: changed, defer: true }, t.fn([], unit), SPAN);
+    const changed = f.lambda("changed", { params: [["value", i32], ["previousValue", t.option(i32)], ["previous", unit]] }, (g, value) => g.do(k.log("page ", k.local(value))));
+    const on = b.expr("solid.on", { deps: [k.local(page)], single: true, fn: changed, defer: true }, t.fn([unit], unit), SPAN);
     f.do(b.expr("solid.createEffect", { flavor: "render", fn: on, init: null }, unit, SPAN));
     // createComputed((previous) => previous + page(), 0);
     const sum = f.arrow("sum", [["previous", i32]], i32, (_, previous) => k.bin("add", k.local(previous), k.call(k.local(page))));

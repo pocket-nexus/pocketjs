@@ -1,0 +1,390 @@
+// The state of a run and every access to it: unit instances, statics, the frames of the
+// running functions, places and operands.
+//
+// All reads of storage go through `load` and all writes through `store`. This is where
+// the reactive, view and task waves attach:
+// - `cellLocation` accepts plain cells with the access "raw" alone. A scheduler gives a
+//   `Location` the cell and the access mode it was reached with; `load` then records the
+//   dependency and refreshes a memo, and `store` compares and notifies. A cell passed to a
+//   `mut` parameter notifies when `Calls.call` returns.
+// - A batch is the time between the entry and the exit of `Interpreter.call`, so queued
+//   reactions run before that function returns.
+// - `instanceOf` finds instances by slot. The instances of a pool or an arena come from the
+//   runtime operation that allocates one, which adds them to `instances`.
+// - A view host is a part of `InterpHost`, used by the operations of a new file in interp-rt/.
+// - An async function is not run before the phase "tasks-lowered"; after it, a task is a
+//   state sum and an ordinary function that resumes it.
+
+import { bug, unreachable } from "../support/assert.ts";
+import type { CellId, MirLocalId, StaticId, UnitId } from "../support/ids.ts";
+import type { TypeInterner } from "../types/interner.ts";
+import { describeLocation, type Location, readAt, Slot, slotLocation, type Step, UnitInstance, writeAt } from "./interp-memory.ts";
+import { type Loan, Ownership, type Site } from "./interp-ownership.ts";
+import { MirTrap, trap } from "./interp-trap.ts";
+import { SINGLETON_SLOT, ValueTypes } from "./interp-types.ts";
+import { expectIndex, expectValue, seq, type Value } from "./interp-value.ts";
+import type { CellAccessMode, MirFn, MirProgram, MirStmt, Operand, Place, PlaceBase, Projection } from "./nodes.ts";
+import { printStmt } from "./print.ts";
+
+/** What a program reaches outside itself. */
+export interface InterpHost {
+  log(text: string): void;
+  /** A float in [0, 1). */
+  random(): number;
+  /** The model clock in milliseconds. */
+  now(): number;
+}
+
+export interface InterpOptions {
+  /** Statements, loop turns and calls of one run. Default: 20 million. */
+  readonly stepLimit?: number;
+  /** Nested calls. Default: 1000. */
+  readonly depthLimit?: number;
+  /** The bytes of a file named by a static, with the path of the static. Needed when the program has one. */
+  readonly readBytes?: (path: string) => Uint8Array;
+}
+
+const DEFAULT_STEP_LIMIT = 20_000_000;
+const DEFAULT_DEPTH_LIMIT = 1000;
+
+/** One activation of a function. */
+export class Frame {
+  /**
+   * The storage of a "value" local, or the location a reference local names. Absent
+   * before the declaration runs. A declaration in a loop makes new storage in each turn.
+   */
+  readonly locals: (Location | undefined)[] = [];
+  /** The references of the open scopes, innermost last. */
+  readonly loans: Loan[] = [];
+
+  constructor(readonly fn: MirFn) {}
+}
+
+export class Machine {
+  readonly types: ValueTypes;
+  /** Null before the phase "owned". */
+  readonly ownership: Ownership | null;
+  private readonly instances = new Map<UnitId, UnitInstance[]>();
+  private readonly statics = new Map<StaticId, Location>();
+  private readonly stepLimit: number;
+  private readonly depthLimit: number;
+  private steps = 0;
+  private depth = 0;
+  private site: Site | null = null;
+
+  constructor(
+    readonly program: MirProgram,
+    interner: TypeInterner,
+    readonly host: InterpHost,
+    private readonly options: InterpOptions,
+  ) {
+    this.types = new ValueTypes(program, interner);
+    this.ownership = program.phase === "owned" ? new Ownership(() => this.site, (site) => this.showSite(site)) : null;
+    this.stepLimit = options.stepLimit ?? DEFAULT_STEP_LIMIT;
+    this.depthLimit = options.depthLimit ?? DEFAULT_DEPTH_LIMIT;
+    for (const unit of program.units) {
+      const singleton = unit.storage.kind === "singleton" ? [this.newInstance(unit.id)] : [];
+      this.instances.set(unit.id, singleton);
+    }
+  }
+
+  // Progress
+
+  /** Starts a run from outside the program. The run before may have ended in a trap. */
+  reset(): void {
+    this.steps = 0;
+    this.depth = 0;
+    this.site = null;
+    for (const instances of this.instances.values()) {
+      for (const { loans, cells } of instances) {
+        loans.length = 0;
+        for (const cell of cells.values()) cell.loans.length = 0;
+      }
+    }
+    for (const { root } of this.statics.values()) root.loans.length = 0;
+  }
+
+  tick(): void {
+    this.steps += 1;
+    if (this.steps > this.stepLimit) trap("step-limit", `the program runs for more than ${this.stepLimit} steps`);
+  }
+
+  begin(fn: MirFn, stmt: MirStmt): void {
+    this.site = { fn, stmt };
+    this.tick();
+  }
+
+  /** Runs a call; the calling statement is the running one again afterwards. */
+  nested<T>(run: () => T): T {
+    const { site } = this;
+    this.tick();
+    this.depth += 1;
+    if (this.depth > this.depthLimit) trap("recursion-limit", `more than ${this.depthLimit} nested calls`);
+    const result = run();
+    this.depth -= 1;
+    this.site = site;
+    return result;
+  }
+
+  locateTrap(caught: MirTrap): void {
+    if (this.site === null || caught.fn !== null) return;
+    caught.fn = this.site.fn.name;
+    caught.span = this.site.stmt.span;
+  }
+
+  /** The running statement, for messages. */
+  where(): string {
+    return this.site === null ? "before the first statement" : this.showSite(this.site);
+  }
+
+  private showSite({ fn, stmt }: Site): string {
+    const text = printStmt(stmt, fn, this.program, this.types.interner);
+    const end = text.indexOf("\n");
+    return `in "${fn.name}" at \`${end < 0 ? text : text.slice(0, end)}\``;
+  }
+
+  // Storage
+
+  private newInstance(unit: UnitId): UnitInstance {
+    const { name, cells } = this.program.units.get(unit);
+    const instance = new UnitInstance(unit, this.instances.get(unit)?.length ?? SINGLETON_SLOT, name);
+    for (const id of cells) instance.cells.set(id, new Slot("cell", `the cell "${this.program.cells.get(id).name}"`, undefined, instance));
+    return instance;
+  }
+
+  instancesOf(unit: UnitId): readonly UnitInstance[] {
+    return this.instances.get(unit) ?? [];
+  }
+
+  private instanceOf(value: Value, unit: UnitId): UnitInstance {
+    const ref = expectValue(value, "unitref");
+    const name = this.program.units.get(unit).name;
+    if (ref.unit !== unit) return bug(`a reference of another unit selects an instance of "${name}"`);
+    return this.instancesOf(unit)[ref.slot] ?? bug(`the unit "${name}" has no instance in the slot ${ref.slot}`);
+  }
+
+  cellOf(cell: CellId, slot: number): Location {
+    const { unit } = this.program.cells.get(cell);
+    return slotLocation(this.instanceOf({ kind: "unitref", unit, slot }, unit).cell(cell));
+  }
+
+  load(at: Location): Value {
+    this.ownership?.read(at);
+    return readAt(at);
+  }
+
+  store(at: Location, value: Value): void {
+    this.assertWritable(at);
+    this.ownership?.write(at);
+    writeAt(at, value);
+  }
+
+  /** Stores `value` and returns what was there. */
+  exchange(at: Location, value: Value): Value {
+    this.assertWritable(at);
+    this.ownership?.exchange(at);
+    const old = readAt(at);
+    writeAt(at, value);
+    return old;
+  }
+
+  assertWritable(at: Location): void {
+    if (!at.writable) bug(`${describeLocation(at)} is written through a shared reference`);
+  }
+
+  // Locals
+
+  /** What a local names: its own storage, or the place a reference local refers to. */
+  local(frame: Frame, local: MirLocalId): Location {
+    return frame.locals[local] ?? bug(`${localName(frame.fn, local)} is used before its declaration`);
+  }
+
+  /** Gives a "value" local new storage. */
+  declareValue(frame: Frame, local: MirLocalId, value: Value | undefined): void {
+    frame.locals[local] = slotLocation(new Slot("local", localName(frame.fn, local), value));
+  }
+
+  /**
+   * Makes a reference local name a location. In the phase "owned" the local holds a
+   * reference, which ends with the innermost open scope of the frame.
+   */
+  declareRef(frame: Frame, local: MirLocalId, at: Location): void {
+    const { binding } = frame.fn.locals.get(local);
+    if (binding === "value") bug(`the value local ${localName(frame.fn, local)} receives a reference`);
+    frame.locals[local] = this.reference(frame, at, binding === "mut");
+  }
+
+  /** The location as it is seen through a new reference. */
+  reference(frame: Frame, at: Location, mutable: boolean): Location {
+    if (mutable) this.assertWritable(at);
+    // The place has to exist when the reference is made.
+    if (at.root instanceof Slot) readAt(at);
+    const via = this.ownership?.lend(at, mutable) ?? null;
+    if (via !== null) frame.loans.push(via);
+    return { ...at, writable: mutable, via };
+  }
+
+  /** Ends the references declared since the frame had `height` of them. */
+  closeScope(frame: Frame, height: number): void {
+    while (frame.loans.length > height) {
+      const loan = frame.loans.pop();
+      if (loan !== undefined) this.ownership?.release(loan);
+    }
+  }
+
+  // Places
+
+  /** Evaluates the operands of a place. Whether the place exists is tested by the access to it. */
+  locate(frame: Frame, { base, proj }: Place): Location {
+    return proj.length === 0 ? this.locateBase(frame, base) : this.project(frame, base, proj);
+  }
+
+  private locateBase(frame: Frame, base: PlaceBase): Location {
+    switch (base.kind) {
+      case "local":
+        return this.local(frame, base.local);
+      case "cell":
+        return this.cellLocation(frame, base.cell, base.instance, base.access);
+      case "static":
+        return this.staticLocation(base.static);
+      case "cap":
+        return bug("a place ends at a capability");
+      default:
+        return unreachable(base, "place base");
+    }
+  }
+
+  private cellLocation(frame: Frame, cell: CellId, instance: Operand, access: CellAccessMode): Location {
+    const { name, kind, unit } = this.program.cells.get(cell);
+    if (kind.kind !== "plain") return laterWave(`the cell "${name}" of the kind "${kind.kind}"`, "reactive");
+    if (access !== "raw") return laterWave(`the ${access} access to the cell "${name}"`, "reactive");
+    return slotLocation(this.instanceOf(this.value(frame, instance), unit).cell(cell));
+  }
+
+  private project(frame: Frame, base: PlaceBase, proj: readonly Projection[]): Location {
+    if (base.kind !== "cap") return this.follow(frame, this.locateBase(frame, base), proj);
+    const [first, ...rest] = proj;
+    const { kind, name } = this.program.caps.get(base.cap);
+    if (first?.kind !== "unit" || kind.kind !== "unit") return bug(`the capability "${name}" is not followed by a unit instance`);
+    const root = this.instanceOf(this.value(frame, first.instance), kind.unit);
+    return this.follow(frame, { root, path: [], writable: true, via: null }, rest);
+  }
+
+  private follow(frame: Frame, from: Location, proj: readonly Projection[]): Location {
+    let at = from;
+    const path: Step[] = [...from.path];
+    for (const step of proj) {
+      if (step.kind !== "cell") path.push(this.step(frame, step));
+      else if (at.root instanceof UnitInstance) at = { ...at, root: at.root.cell(step.cell) };
+      else return bug(`a cell is selected in ${describeLocation(at)}`);
+    }
+    return { ...at, path };
+  }
+
+  private step(frame: Frame, step: Exclude<Projection, { readonly kind: "cell" }>): Step {
+    switch (step.kind) {
+      case "field":
+      case "variant":
+      case "variantField":
+      case "some":
+      case "inner":
+        return step;
+      case "tupleField":
+        return { kind: "elem", index: step.index, fixed: true };
+      case "index":
+        return { kind: "elem", index: expectIndex(this.value(frame, step.index)), fixed: step.index.kind === "const" };
+      case "unit":
+        return bug("a unit instance is selected below a value");
+      default:
+        return unreachable(step, "projection");
+    }
+  }
+
+  private staticLocation(id: StaticId): Location {
+    const known = this.statics.get(id);
+    if (known !== undefined) return known;
+    const { name, ty, value } = this.program.statics.get(id);
+    const at = slotLocation(new Slot("static", `the static "${name}"`, value.kind === "const" ? this.types.tree(value.value, ty) : this.bytes(value.path)));
+    this.statics.set(id, at);
+    return at;
+  }
+
+  private bytes(path: string): Value {
+    const read = this.options.readBytes ?? bug(`the program embeds the file ${path}, and the interpreter has no option "readBytes"`);
+    return seq([...read(path)]);
+  }
+
+  // Operands
+
+  /** The value of an operand in a position that owns it. */
+  value(frame: Frame, operand: Operand): Value {
+    switch (operand.kind) {
+      case "const":
+        return this.types.constant(operand.value, operand.ty);
+      case "read":
+        if (this.ownership !== null) return bug('an operand "read" in the phase owned');
+        return this.load(this.locate(frame, operand.place));
+      case "copy": {
+        const { place } = operand;
+        if (!this.types.copyable(place.ty)) this.discipline().violation("a value that is not bitwise copyable is copied");
+        return this.load(this.locate(frame, place));
+      }
+      case "move":
+        return this.move(frame, operand.place);
+      case "borrow":
+      case "borrowMut":
+        return this.discipline().violation("a position that owns its value receives a reference: the output would need a clone");
+      default:
+        return unreachable(operand, "operand");
+    }
+  }
+
+  move(frame: Frame, { base, proj }: Place): Value {
+    const ownership = this.discipline();
+    const owned = base.kind === "local" && frame.fn.locals.get(base.local).binding === "value";
+    if (!owned) ownership.violation("a move starts from a place that is not rooted at a value local");
+    return this.moveFrom(this.follow(frame, this.locateBase(frame, base), proj));
+  }
+
+  /** The caller has shown that the location is part of a value local. */
+  moveFrom(at: Location): Value {
+    const value = this.load(at);
+    this.ownership?.move(at);
+    return value;
+  }
+
+  /** The value of an operand in a position that only inspects it. */
+  lent(frame: Frame, operand: Operand): Value {
+    return operand.kind === "borrow" ? this.load(this.locate(frame, operand.place)) : this.value(frame, operand);
+  }
+
+  /** The argument for a parameter or operand that is passed by reference, as the callee sees it. */
+  referent(frame: Frame, operand: Operand, mutable: boolean): Location {
+    const wanted = this.ownership === null ? "read" : mutable ? "borrowMut" : "borrow";
+    if (operand.kind === wanted) return this.reference(frame, this.locate(frame, operand.place), mutable);
+    if (mutable) return bug(`the operand for a mutable reference has the mode "${operand.kind}"`);
+    // A constant and a copied scalar have no place: the reference is to a temporary.
+    if (operand.kind !== "const" && operand.kind !== "copy") return bug(`the operand for a shared reference has the mode "${operand.kind}"`);
+    return this.temporary(this.value(frame, operand), false);
+  }
+
+  /** A location for a value that has no place. */
+  temporary(value: Value, writable: boolean): Location {
+    return { ...slotLocation(new Slot("temporary", "a temporary", value)), writable };
+  }
+
+  /** The rules of the phase "owned", for forms that exist in that phase alone. */
+  discipline(): Ownership {
+    return this.ownership ?? bug(`a form of the phase owned in the phase ${this.program.phase}`);
+  }
+}
+
+export function localName(fn: MirFn, local: MirLocalId): string {
+  const { name } = fn.locals.get(local);
+  return name === "" ? `_${local}` : `_${local}:${name}`;
+}
+
+/** A construct a later wave of the interpreter runs. */
+export function laterWave(feature: string, wave: string): never {
+  return bug(`${feature} is not supported by the interpreter yet: it belongs to the ${wave} wave`);
+}

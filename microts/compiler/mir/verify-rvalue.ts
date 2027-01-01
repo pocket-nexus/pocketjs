@@ -6,7 +6,7 @@ import { isInteger, isNonData, isNumeric, isPlaceOnly, type Ty } from "../types/
 import type { AggregateField, MirBinaryOp, MirFn, MirStmt, MirUnaryOp, MirWait, Operand, Rvalue } from "./nodes.ts";
 import { operandType, unionMember } from "./place.ts";
 import type { MirRule, VerifyContext } from "./verify-report.ts";
-import { RT_RESULT_RULES } from "./verify-rt.ts";
+import { RT_RESULT_RULES, staticsProblem } from "./verify-rt.ts";
 
 type Of<K extends Rvalue["kind"]> = Extract<Rvalue, { readonly kind: K }>;
 
@@ -28,8 +28,9 @@ export class RvalueTyping {
   typeOf(value: Rvalue): TyId | null {
     switch (value.kind) {
       case "use":
-      case "clone":
         return operandType(value.value);
+      case "clone":
+        return this.clone(operandType(value.value));
       case "unary":
         return this.unary(value.op, operandType(value.value));
       case "binary":
@@ -67,6 +68,17 @@ export class RvalueTyping {
 
   private show(ty: TyId): string {
     return this.cx.show(ty);
+  }
+
+  /** Whether a value of the type can be copied bit by bit; null when the type facts do not answer. */
+  private copyable(ty: TyId): boolean | null {
+    const { facts, types } = this.cx;
+    return facts === null || isPlaceOnly(types.get(ty)) ? null : facts.copy(ty);
+  }
+
+  private clone(ty: TyId): TyId {
+    if (this.copyable(ty) === true) this.bad("clone-type", `a clone of ${this.show(ty)}, which is bitwise copyable`);
+    return ty;
   }
 
   private take(ty: TyId): TyId {
@@ -179,9 +191,17 @@ export class RvalueTyping {
     if (args.length < params.length || (rest === null && args.length > params.length)) {
       return this.bad("rt-args", `"${op}" takes ${rest === null ? "" : "at least "}${params.length} operands, not ${args.length}`);
     }
+    const arity = staticsProblem(op, statics);
+    if (arity !== null) return this.bad("rt-args", `"${op}" ${arity}`);
+    const given = args.map(operandType);
     const rule = RT_RESULT_RULES[op];
-    const problem = rule?.({ program: this.cx.program, types: this.cx.types, args: args.map(operandType), tyArgs, statics, ty, show: (id) => this.show(id) }) ?? null;
-    return problem === null ? ty : this.bad("rt-type", `"${op}": ${problem}`);
+    const { program, types, facts } = this.cx;
+    const problem = rule?.({ program, types, facts, args: given, tyArgs, statics, ty, show: (id) => this.show(id) }) ?? null;
+    if (problem !== null) return this.bad("rt-type", `"${op}": ${problem}`);
+    for (const [i, arg] of given.entries()) {
+      if ((params[i] ?? rest) === "copy" && this.copyable(arg) === false) return this.bad("rt-type", `"${op}": operand ${i} is a bitwise copy, and ${this.show(arg)} has none`);
+    }
+    return ty;
   }
 
   private wait(wait: MirWait): TyId | null {
@@ -214,17 +234,23 @@ export class RvalueTyping {
       case "join":
         resultOf(wait.task);
         return null;
-      // The members are checked; how their results combine is not.
-      case "all":
+      // `all([a, b])` gives the tuple of the results.
+      case "all": {
+        const results = wait.members.map((member) => this.wait(member));
+        const known = results.filter((result) => result !== null);
+        return known.length === results.length ? types.tuple(known) : null;
+      }
+      // The members are checked; how the result names the one that settled is not.
       case "any":
         for (const member of wait.members) this.wait(member);
         return null;
       case "flush":
         return types.unit;
-      // The handle and the result are types of the library that started the operation: not checked.
+      // Both are started as a task: an animation by a runtime operation, a request by a call of an async extern function.
       case "animation":
+        return resultOf(wait.animation);
       case "request":
-        return null;
+        return resultOf(wait.request);
       default:
         return unreachable(wait, "wait");
     }

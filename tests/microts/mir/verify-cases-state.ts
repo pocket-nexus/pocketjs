@@ -204,7 +204,7 @@ export const SLOT_CASES: readonly Case[] = [
     says: 'the resume function of the task "load" is "resume", which has no parameter 0',
     build: (k) => {
       const main = k.module();
-      const task = k.b.tasks.get(k.b.addTask({ name: "load", unit: main, fn: k.fn({ name: "load", role: "task-start" }), result: k.t.unit }));
+      const task = k.b.tasks.get(k.b.addTask({ name: "load", unit: main, fn: k.fn({ name: "load", role: "task-start", params: k.self(main) }), result: k.t.unit }));
       task.state = k.b.addSum("State", "task-state", []);
       task.cell = k.plain(main, "state", k.t.sum(task.state));
       task.resume = k.fn({ name: "resume", role: "task-resume" });
@@ -212,7 +212,7 @@ export const SLOT_CASES: readonly Case[] = [
     },
   },
   slotCase("a task whose function is not async", 'the function of the task "load" is not async', (k, unit) => {
-    k.b.addTask({ name: "load", unit, fn: k.fn({ name: "load", role: "task-start" }), result: k.t.unit });
+    k.b.addTask({ name: "load", unit, fn: k.fn({ name: "load", role: "task-start", params: k.self(unit) }), result: k.t.unit });
   }),
   slotCase("an equality function with one parameter", "does not compare two of its values", (k, main) => {
     const fn = k.fn({ name: "same", params: params(k.t.i32), ret: k.t.bool }, (f) => f.ret(f.bool(true)));
@@ -316,7 +316,7 @@ export function dependency(k: Kit, key: (cells: { readonly own: CellId; readonly
 export function refreshed(k: Kit, role: "memo" | "effect", fnRole: "refresh" | "function", phase: MirPhase) {
   const main = k.module();
   const reaction = k.reaction(main, role, role === "memo" ? k.t.i32 : k.t.unit);
-  if (role === "memo") k.cell(main, "m", k.t.i32, { kind: "computed", reaction });
+  if (role === "memo") k.cell(main, "m", k.t.i32, { kind: "memo", reaction, equals: { kind: "identity" } });
   k.b.reactions.get(reaction).refresh = k.fn({ name: "fresh", role: fnRole, params: k.self(main) });
   return k.finish(phase, { runReaction: k.dispatchEntry("react") });
 }
@@ -333,7 +333,7 @@ export function erased(k: Kit, use: (f: FnBuilder, operand: ReturnType<FnBuilder
 /** `S::a` holds a struct that holds the sum `T`, which holds an `S`. `S::b` holds an array of `S`. */
 export function recursiveSum(k: Kit, boxed: boolean) {
   const s = k.b.declareSum("S", "closure-set");
-  const t = k.b.addSum("T", "closure-set", [{ name: "inner", fields: [{ name: "of", ty: k.t.sum(s), boxed: true }] }]);
+  const t = k.b.addSum("T", "closure-set", [{ name: "inner", fields: [{ name: "of", ty: k.t.sum(s), boxed }] }]);
   const holder = k.b.addStructOf(k.t.internShape([field("value", k.t.sum(t))]), "Holder");
   k.b.defineSum(s, [
     { name: "a", fields: [{ name: "next", ty: holder, boxed }, { name: "text", ty: k.t.str, boxed: false }] },

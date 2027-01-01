@@ -5,7 +5,7 @@ export function case_assigned_by_a_local_function(): string {
   const rename = (text: string): void => {
     label = text;
   };
-  labels.push(() => label); // @error MT7010
-  rename("after");
+  labels.push(() => label);
+  rename("after"); // @error MT7010
   return labels[0]!();
 }

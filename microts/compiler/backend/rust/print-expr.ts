@@ -410,6 +410,8 @@ export function stmtDoc(stmt: Stmt): Doc {
         stmt.init === null ? "" : concat(" = ", exprDoc(stmt.init)),
         ";",
       );
+    case "letElse":
+      return concat("let ", patternNoAltDoc(stmt.pat), " = ", beforeElseDoc(stmt.init), " else ", bodyDoc(stmt.orElse), ";");
     case "expr":
       assert(stmt.semi || isBlockLike(stmt.expr), "an expression statement without `;` is block-like");
       return concat(exprDoc(stmt.expr), stmt.semi ? ";" : "");
@@ -420,6 +422,16 @@ export function stmtDoc(stmt: Stmt): Doc {
     default:
       return unreachable(stmt, "statement");
   }
+}
+
+/** The value of a `let … else`, which may neither end in `}` nor be a lazy operator. */
+function beforeElseDoc(init: Expr): Doc {
+  return endsOpen(init) ? exprDoc(init) : parens(exprDoc(init));
+}
+
+function endsOpen(expr: Expr): boolean {
+  if (expr.kind === "unary" || expr.kind === "ref") return endsOpen(expr.expr);
+  return expr.kind === "lit" || expr.kind === "path" || exprPrec(expr) === Prec.postfix;
 }
 
 function parens(doc: Doc): Doc {

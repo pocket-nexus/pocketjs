@@ -1,5 +1,5 @@
-// A function may read an object through a type with fewer properties. Writing through one is
-// `negative/core/narrow-parameter-*.ts`; the generic form is `generic-parameter-mutation`.
+// An object may be read through a type with fewer properties. Writing it while it has a name of each
+// type is `negative/core/narrow-*.ts`; the generic form is `generic-parameter-mutation`.
 import type { f64, i32 } from "@pocketjs/framework/solid/std";
 
 interface Named {
@@ -69,4 +69,12 @@ export function case_nested_field(): string {
   const owner: { pet: Sprite; id: i32 } = { pet: sprite, id: 1 };
   const describe = (value: { pet: Sprite }): string => value.pet.name;
   return describe(owner);
+}
+
+// The wider name is not used after the write, so the object has one name.
+export function case_written_under_the_narrower_name(): string {
+  const local: Sprite = { name: "a", width: 1, height: 2, frame: 0 };
+  const named: Named = local;
+  named.name += "!";
+  return named.name;
 }

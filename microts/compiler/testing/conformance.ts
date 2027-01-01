@@ -1,6 +1,6 @@
 // Runs the cases of a suite on several runners and compares what they observed.
 //
-//   bun microts/compiler/testing/conformance.ts <suite directory> [--runner guest,native] [--case name]
+//   bun microts/compiler/testing/conformance.ts <suite directory> [--runner guest,interp] [--case name]
 
 import { statSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -8,6 +8,7 @@ import { unreachable } from "../support/assert.ts";
 import { discoverSuite } from "./cases.ts";
 import type { CaseFunction, CaseProblem, ConformanceCase } from "./cases.ts";
 import { guestRunner } from "./guest.ts";
+import { interpRunner } from "./interp.ts";
 import { comparableText, formatObservation, INIT } from "./observation.ts";
 import type { Observation } from "./observation.ts";
 import type { CaseOutcome, CaseRunner, RunnerName } from "./runner.ts";
@@ -29,12 +30,15 @@ export interface Mismatch {
 
 export interface CaseReport {
   readonly name: string;
-  readonly status: "passed" | "failed" | "skipped";
+  /** `pending`: the case is in the pending list, and the compiler did not compile it. */
+  readonly status: "passed" | "failed" | "skipped" | "pending";
   /** By runner, in the order the runners were given. Empty for a malformed case. */
   readonly outcomes: ReadonlyMap<RunnerName, CaseOutcome>;
   readonly mismatches: readonly Mismatch[];
   /** Runners that could not run the case, and format errors of the case. */
   readonly failures: readonly string[];
+  /** The reason from the pending list. */
+  readonly pending?: string;
 }
 
 export interface SuiteReport {
@@ -53,6 +57,9 @@ export interface SuiteOptions {
 /**
  * A case passes when no runner failed and, for each function, every runner observed the
  * same lines. The expected lines are those of the guest, else of the interpreter.
+ *
+ * A case of the pending list must fail on the interpreter and on the native runner. One that
+ * runs there fails the suite until it is taken off the list.
  */
 export async function runSuite(suiteDirectory: string, runners: readonly CaseRunner[], options: SuiteOptions = {}): Promise<SuiteReport> {
   const suite = discoverSuite(suiteDirectory);
@@ -102,13 +109,18 @@ function problemReport({ name, message }: CaseProblem): CaseReport {
 export function compareCase(testCase: ConformanceCase, outcomes: ReadonlyMap<RunnerName, CaseOutcome>): CaseReport {
   const observed = new Map<RunnerName, readonly Observation[]>();
   const failures: string[] = [];
+  const { pending } = testCase;
+  let failedAsListed = false;
   for (const [runner, outcome] of outcomes) {
+    const listed = pending !== undefined && runner !== "guest";
     switch (outcome.kind) {
       case "observed":
         observed.set(runner, outcome.observations);
+        if (listed) failures.push(`${runner}: the case runs, so it must be removed from the pending list`);
         break;
       case "failed":
-        failures.push(`${runner}: ${outcome.message}`);
+        if (listed) failedAsListed = true;
+        else failures.push(`${runner}: ${outcome.message}`);
         break;
       case "skipped":
         break;
@@ -118,8 +130,9 @@ export function compareCase(testCase: ConformanceCase, outcomes: ReadonlyMap<Run
   }
   const functions = testCase.kind === "headless" ? testCase.functions : [];
   const mismatches = [{ name: INIT }, ...functions].flatMap((fn) => compareFunction(fn, observed));
-  const status = failures.length > 0 || mismatches.length > 0 ? "failed" : observed.size > 0 ? "passed" : "skipped";
-  return { name: testCase.name, status, outcomes, mismatches, failures };
+  const failed = failures.length > 0 || mismatches.length > 0;
+  const status = failed ? "failed" : failedAsListed ? "pending" : observed.size > 0 ? "passed" : "skipped";
+  return { name: testCase.name, status, outcomes, mismatches, failures, ...(pending === undefined ? {} : { pending }) };
 }
 
 function compareFunction(fn: CaseFunction, observed: ReadonlyMap<RunnerName, readonly Observation[]>): readonly Mismatch[] {
@@ -203,10 +216,11 @@ export interface FormatOptions {
 
 export function formatReport(report: SuiteReport, options: FormatOptions = {}): string {
   const lines: string[] = [];
-  const count = { passed: 0, failed: 0, skipped: 0 };
+  const count = { passed: 0, failed: 0, skipped: 0, pending: 0 };
   for (const testCase of report.cases) {
     count[testCase.status]++;
     lines.push(`${testCase.status} ${testCase.name}`);
+    if (testCase.status === "pending" && testCase.pending !== undefined) lines.push(indent(testCase.pending, "  "));
     for (const failure of testCase.failures) lines.push(indent(failure, "  "));
     for (const { fn, expected, actual, diff } of testCase.mismatches) {
       lines.push(`  ${fn}: - ${expected}, + ${actual}`);
@@ -217,7 +231,8 @@ export function formatReport(report: SuiteReport, options: FormatOptions = {}): 
       else if (options.observations) for (const o of outcome.observations) lines.push(`  ${runner} | ${formatObservation(o)}`);
     }
   }
-  lines.push(`${report.suite} on ${report.runners.join(", ")}: ${count.passed} passed, ${count.failed} failed, ${count.skipped} skipped`);
+  const pending = count.pending === 0 ? "" : `, ${count.pending} pending`;
+  lines.push(`${report.suite} on ${report.runners.join(", ")}: ${count.passed} passed, ${count.failed} failed, ${count.skipped} skipped${pending}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -255,6 +270,8 @@ export async function main(args: readonly string[]): Promise<number> {
         runners.push(guestRunner());
         break;
       case "interp":
+        runners.push(interpRunner());
+        break;
       case "native":
         return usage(`the ${name} runner needs the compiler pipeline, which is not connected to this command yet`);
       default:

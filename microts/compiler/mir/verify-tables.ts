@@ -2,9 +2,11 @@
 // what they stand for, derived cells and the reactions that compute them, names.
 
 import type { AnyId, UnitId } from "../support/ids.ts";
-import type { CapKind, CellDef, UnitDef } from "./nodes.ts";
+import type { CapKind, CellDef, MirFn, UnitDef } from "./nodes.ts";
+import { checkBoxes } from "./verify-boxes.ts";
 import { checkSlots } from "./verify-slots.ts";
-import { checkSums } from "./verify-types.ts";
+import { checkStatics } from "./verify-static.ts";
+import { checkInputEvents } from "./verify-types.ts";
 import { checkUnits } from "./verify-units.ts";
 import type { VerifyContext } from "./verify-report.ts";
 
@@ -16,7 +18,11 @@ export function checkTables(cx: VerifyContext): void {
   checkSlots(cx);
   checkBodies(cx);
   checkNames(cx);
-  checkSums(cx);
+  checkInputEvents(cx);
+  checkBoxes(cx);
+  // A static of a type without a layout has no parts to compare with.
+  if (!cx.has("type-layout")) checkStatics(cx);
+  checkExports(cx);
 }
 
 // Members
@@ -54,7 +60,8 @@ function checkCaps(cx: VerifyContext): void {
     const { kind } = caps.get(cap);
     if (kind.kind !== "unit" || kind.unit !== id) bad(`the capability of the unit "${name}" stands for something else`);
   }
-  for (const { name, cap, module } of externs) {
+  for (const [i, { name, cap, module }] of externs.entries()) {
+    if (externs.findIndex((other) => other.module === module) !== i) bad(`"${name}" is a second entry for the module ${module}`);
     const { kind } = caps.get(cap);
     if (kind.kind !== "extern" || kind.module !== module) bad(`the capability of the extern module "${name}" stands for something else`);
   }
@@ -98,10 +105,33 @@ function checkBodies(cx: VerifyContext): void {
   const { fns, externs } = cx.program;
   for (const [id, fn] of fns.entries()) {
     const isExtern = fn.role === "extern";
+    if (fn.body === null) checkBodyless(cx, fn);
     if (isExtern !== (fn.body === null)) cx.report("fn-body", `a function of the role ${fn.role} ${isExtern ? "has a" : "has no"} body`, fn);
     const owners = externs.flatMap((extern) => extern.fns).filter((listed) => listed === id).length;
     const expected = isExtern ? 1 : 0;
     if (owners !== expected) cx.report("extern-fn", `a function of the role ${fn.role} is listed ${owners} times by the extern modules`, fn);
+  }
+}
+
+/** Without a body the parameters are all the locals there are. */
+function checkBodyless(cx: VerifyContext, fn: MirFn): void {
+  for (const id of fn.locals.ids()) {
+    const times = fn.params.filter((param) => param === id).length;
+    if (times !== 1) cx.report("local-declaration", `the local _${id} of a function without a body is ${times} times a parameter`, fn);
+  }
+}
+
+// Exports
+
+/** The host names a cell without an instance. */
+function checkExports(cx: VerifyContext): void {
+  const { exports, cells, units } = cx.program;
+  const bad = (message: string) => cx.report("export-state", message);
+  for (const entry of exports) {
+    if (entry.kind !== "state") continue;
+    const { unit, kind } = cells.get(entry.cell);
+    if (units.get(unit).storage.kind !== "singleton") bad(`the exported cell "${entry.name}" is in the unit "${units.get(unit).name}", which can have several instances`);
+    if (entry.writable && (kind.kind === "memo" || kind.kind === "computed")) bad(`the exported cell "${entry.name}" holds a computed value and is writable`);
   }
 }
 

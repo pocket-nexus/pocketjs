@@ -4,6 +4,7 @@ import { type FnBuilder, op, proj, rv } from "../../../microts/compiler/mir/buil
 import type { CapMode, MirPhase, Place } from "../../../microts/compiler/mir/nodes.ts";
 import { type RtOpInfo, rtOpInfo } from "../../../microts/compiler/mir/rtops.ts";
 import { idOf, type ModuleId } from "../../../microts/compiler/support/ids.ts";
+import { erased } from "./verify-cases-state.ts";
 import { type Case, type Kit, must } from "./verify-kit.ts";
 
 /** Every operation as RT_OPS describes it, with some properties replaced. */
@@ -83,7 +84,10 @@ export const PHASE_CASES: readonly Case[] = [
     rule: "phase-async",
     name: "an async function after the task lowering",
     says: "an async function in the phase tasks-lowered",
-    build: (k) => k.body(() => {}, { async: true, phase: "tasks-lowered" }),
+    build: (k) => {
+      k.fn({ name: "f", async: true });
+      return k.finish("tasks-lowered");
+    },
   },
   {
     rule: "await-context",
@@ -129,7 +133,7 @@ export const PHASE_CASES: readonly Case[] = [
     says: "the entry resumeTask is not set",
     build: (k) => {
       const main = k.module();
-      const task = k.b.tasks.get(k.b.addTask({ name: "load", unit: main, fn: k.fn({ name: "load", role: "task-start" }), result: k.t.unit }));
+      const task = k.b.tasks.get(k.b.addTask({ name: "load", unit: main, fn: k.fn({ name: "load", role: "task-start", params: k.self(main) }), result: k.t.unit }));
       task.state = k.b.addSum("State", "task-state", []);
       task.cell = k.plain(main, "state", k.t.sum(task.state));
       task.resume = k.fn({ name: "load.resume", role: "task-resume", params: k.self(main) });
@@ -252,12 +256,9 @@ export const CAPABILITY_CASES: readonly Case[] = [
   {
     rule: "capability",
     name: "an operation on the storage of a unit",
-    says: '"val.default" needs the capability "main"',
+    says: '"unit.cast" needs the capability "main"',
     options: { rtInfo: rtInfo({ caps: [{ cap: "unit", mode: "exclusive" }] }) },
-    build: (k) => {
-      const main = k.module();
-      return k.body((f) => f.eval(rv.rt("val.default", [], k.t.i32, { statics: [{ kind: "unit", unit: main }] })));
-    },
+    build: (k) => erased(k, (f, operand, main) => void f.let(k.t.unitref(main), rv.rt("unit.cast", [operand], k.t.unitref(main), { statics: [{ kind: "unit", unit: main }] }))),
   },
   {
     rule: "capability",
@@ -313,5 +314,6 @@ function cellRead(k: Kit, phase: MirPhase, how: "cell" | "stored") {
 }
 
 function taskOf(k: Kit, async: boolean) {
-  return k.b.addTask({ name: "load", unit: k.module(), fn: k.fn({ name: "load", role: "task-start", async }), result: k.t.unit });
+  const unit = k.module();
+  return k.b.addTask({ name: "load", unit, fn: k.fn({ name: "load", role: "task-start", params: k.self(unit), async }), result: k.t.unit });
 }

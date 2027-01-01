@@ -87,6 +87,50 @@ describe("parseHeadlessEntry", () => {
   }
 });
 
+describe("the framework of a headless case", () => {
+  const CASE = "export function case_a() {}";
+  /** The framework of a case whose entry has these import lines. */
+  function frameworkOf(imports: string, files: Readonly<Record<string, string>> = {}): string | undefined {
+    const suite = temporarySuite({ "a/main.ts": `${imports}\n${CASE}`, ...files });
+    try {
+      const loaded = loadCase(join(suite.directory, "a"));
+      return loaded.kind === "headless" ? loaded.framework : loaded.kind;
+    } finally {
+      suite.remove();
+    }
+  }
+
+  const rows: readonly (readonly [string, string, string | undefined])[] = [
+    ["no import", "", undefined],
+    ["Solid", 'import { createSignal } from "solid-js";', "solid"],
+    ["the Solid store", 'import { createStore } from "solid-js/store";', "solid"],
+    ["Vue", 'import { ref } from "vue";', "vue"],
+    ["a namespace import", 'import * as solid from "solid-js";', "solid"],
+    ["the hooks of Solid", 'import { onMount } from "@pocketjs/framework/lifecycle";', "solid"],
+    ["the hooks of Vue", 'import { onMounted } from "@pocketjs/framework/vue-vapor/lifecycle";', "vue"],
+    ["types only", 'import type { Ref } from "vue";\nimport { type Accessor } from "solid-js";', undefined],
+    ["a type and a value", 'import { type Ref, ref } from "vue";', "vue"],
+    ["the library of numbers", 'import { f32, idiv } from "@pocketjs/framework/vue-vapor/std";', undefined],
+    ["tasks", 'import { frames } from "@pocketjs/framework/vue-vapor/std";', "vue"],
+    ["renamed tasks", 'import { after as wait } from "@pocketjs/framework/solid/std";', "solid"],
+    ["Vue and a shared module of Solid", 'import { frames } from "@pocketjs/framework/solid/std";\nimport { ref } from "vue";', "vue"],
+  ];
+  for (const [name, imports, framework] of rows) {
+    test(name, () => expect(frameworkOf(imports)).toBe(framework));
+  }
+
+  test("helper modules, by imports and re-exports, in a cycle", () => {
+    const files = { "a/b.ts": 'export * from "./c";', "a/c.ts": 'import "./main.ts";\nexport { ref } from "vue";' };
+    expect(frameworkOf('import { ref } from "./b.ts";', files)).toBe("vue");
+    expect(frameworkOf('import type { ref } from "./b.ts";', files)).toBeUndefined();
+    expect(frameworkOf('import { x } from "./absent.ts";')).toBeUndefined();
+  });
+
+  test("a case does not use both", () => {
+    expect(() => frameworkOf('import { ref } from "vue";\nimport "./b.ts";', { "a/b.ts": 'import "solid-js";' })).toThrow(CaseFormatError);
+  });
+});
+
 describe("discoverSuite", () => {
   const suite = temporarySuite({
     "b/main.ts": "export function case_b() {}",
@@ -115,6 +159,34 @@ describe("discoverSuite", () => {
   test("the tape is optional", () => {
     expect(loadCase(join(suite.directory, "a-1")).tape).toBe(join(suite.directory, "a-1/tape.json"));
     expect(loadCase(join(suite.directory, "b"))).not.toHaveProperty("tape");
+  });
+
+  test("the pending list gives the reason of a case", () => {
+    const pending = temporarySuite({
+      "a/main.ts": "export function case_a() {}",
+      "b/main.ts": "export function case_b() {}",
+      "pending.json": '{ "b": "MT2004: no dispatch", "gone": "was renamed", "a": "" }',
+    });
+    try {
+      const { cases, problems } = discoverSuite(pending.directory);
+      expect(cases.map(({ name, pending: reason }) => [name, reason])).toEqual([
+        ["a", undefined],
+        ["b", "MT2004: no dispatch"],
+      ]);
+      expect(problems).toEqual([
+        { name: "a", message: 'pending.json must give a reason for "a"' },
+        { name: "gone", message: 'pending.json names "gone", which is not a directory of the suite' },
+      ]);
+
+      for (const [text, message] of [["[]", "must be an object that maps case names to reasons"], ["{", "pending.json: "]] as const) {
+        pending.write("pending.json", text);
+        const broken = discoverSuite(pending.directory);
+        expect(broken.problems.map(({ name }) => name)).toEqual(["pending.json"]);
+        expect(broken.problems[0]?.message).toContain(message);
+      }
+    } finally {
+      pending.remove();
+    }
   });
 
   test("the core suite is well formed", () => {

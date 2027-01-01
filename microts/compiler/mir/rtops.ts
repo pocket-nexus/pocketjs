@@ -57,6 +57,15 @@ function effect(params: readonly RtParamMode[], caps: Caps = NO_CAPS): RtOpInfo 
   return { params, rest: null, caps, pure: false, from: "built", until: "owned" };
 }
 
+/**
+ * An operation without a side effect that stops the program for some operands: a radix
+ * outside 2 to 36, a negative count, a value larger than a capacity, a result larger than the memory. It is
+ * not pure, because the stop is observable.
+ */
+function trapping(...params: RtParamMode[]): RtOpInfo {
+  return effect(params);
+}
+
 export const RT_OPS = {
   // --- num: scalar arithmetic that is not a plain operator ---------------------------
   "num.truncToInt": pure("copy"),
@@ -102,9 +111,10 @@ export const RT_OPS = {
   "text.format": { params: [], rest: "ref", caps: NO_CAPS, pure: true, from: "built", until: "owned" },
   /** Appends the formatted operands to the string place in operand 0. */
   "text.append": { params: ["mut"], rest: "ref", caps: NO_CAPS, pure: false, from: "built", until: "owned" },
-  "text.toFixed": pure("copy", "copy"),
+  /** The count of digits is from 0 to 100. */
+  "text.toFixed": trapping("copy", "copy"),
   /** The digits of an integer in a radix from 2 to 36. */
-  "text.fromIntRadix": pure("copy", "copy"),
+  "text.fromIntRadix": trapping("copy", "copy"),
   "text.eq": pure("ref", "ref"),
   /** Three-way comparison in UTF-16 code unit order: negative, zero or positive. */
   "text.compare": pure("ref", "ref"),
@@ -112,7 +122,8 @@ export const RT_OPS = {
   "text.length": pure("ref"),
   "text.at": pure("ref", "copy"),
   "text.charAt": pure("ref", "copy"),
-  "text.charCodeAt": pure("ref", "copy"),
+  /** The index is inside the text: the result is an integer and has no value for another one. */
+  "text.charCodeAt": trapping("ref", "copy"),
   "text.codePointAt": pure("ref", "copy"),
   "text.slice": pure("ref", "copy", "copy"),
   "text.substring": pure("ref", "copy", "copy"),
@@ -126,9 +137,9 @@ export const RT_OPS = {
   "text.trim": pure("ref"),
   "text.trimStart": pure("ref"),
   "text.trimEnd": pure("ref"),
-  "text.padStart": pure("ref", "copy", "ref"),
-  "text.padEnd": pure("ref", "copy", "ref"),
-  "text.repeat": pure("ref", "copy"),
+  "text.padStart": trapping("ref", "copy", "ref"),
+  "text.padEnd": trapping("ref", "copy", "ref"),
+  "text.repeat": trapping("ref", "copy"),
   "text.split": pure("ref", "ref"),
   "text.replace": pure("ref", "ref", "ref"),
   "text.replaceAll": pure("ref", "ref", "ref"),
@@ -137,6 +148,11 @@ export const RT_OPS = {
   "text.chars": pure("ref"),
   "text.fromCodePoint": pure("copy"),
   "text.fromCharCode": pure("copy"),
+  /**
+   * A string as a value of a type `cap(str, n)`; a longer one stops a development build and
+   * is cut in a release build. The other direction is `text.format` of the one operand.
+   */
+  "text.toCap": trapping("ref"),
   /** The static name of an enum variant. */
   "text.enumName": pure("copy"),
 
@@ -144,7 +160,7 @@ export const RT_OPS = {
   "seq.length": pure("ref"),
   /** A new empty array with room for the given number of elements. */
   "seq.withCapacity": pure("copy"),
-  "seq.filled": pure("copy", "ref"),
+  "seq.filled": trapping("copy", "ref"),
   "seq.includes": pure("ref", "ref"),
   "seq.indexOf": pure("ref", "ref"),
   "seq.lastIndexOf": pure("ref", "ref"),
@@ -172,6 +188,20 @@ export const RT_OPS = {
   "seq.copyRange": effect(["mut", "copy", "ref", "copy", "copy", "ref"]),
   "seq.fillRect": effect(["mut", "copy", "copy", "copy", "copy", "ref"]),
   "seq.copyRect": effect(["mut", "copy", "copy", "ref", "copy", "copy", "copy", "copy", "ref"]),
+  /**
+   * `copyRange` and `copyRect` where the source is the target: the operands are those of the
+   * operation between two arrays without the source. The elements written are those the
+   * array held before the operation.
+   */
+  "seq.copyRangeWithin": effect(["mut", "copy", "copy", "copy", "ref"]),
+  "seq.copyRectWithin": effect(["mut", "copy", "copy", "copy", "copy", "copy", "copy", "ref"]),
+  /**
+   * An array as a value of a type `cap(array(elem), n)`; a longer one stops a development
+   * build and is cut in a release build.
+   */
+  "seq.toCap": trapping("own"),
+  /** The elements of a capacity buffer as a plain array. */
+  "seq.fromCap": pure("own"),
   /** The declared capacity of a capacity buffer. */
   "seq.capacity": pure("ref"),
 

@@ -1,0 +1,326 @@
+// Payloads that are boxed, owned or written, names that Rust has a meaning for, constants
+// at the limits of their types, and correct code that a default lint of rustc objects to.
+mir phase=owned dialect=solid
+
+struct String { "type": str, self: i32, "fn": i32 }
+struct Option { Some: i32 }
+enum Vec { Self = "Self", self = "self", "a-b" = "a-b", "1" = "1", "" = "" }
+enum Ratio { half = 0.5, twice = 2, minus = -1 }
+
+recursive struct Node#2 { text: str, boxed optional next: Node? }
+
+sum Expr closure-set { leaf { value: i32 }, pair { boxed left: Expr, boxed right: Expr }, named { name: str, tags: [str] } }
+sum Only closure-set { one { text: str, n: i32 } }
+
+newtype Degrees = f32 unit deg
+
+cap %main unit main
+unit main {
+  kind module
+  storage singleton
+  cap %main
+  cells buffer, label, grid
+  setup @main.setup
+  dispose @main.dispose
+}
+cell buffer: cap<[u8], 4> unit main kind plain
+cell label: cap<str, 6> unit main kind plain
+cell grid: [([i32], Degrees)] unit main kind plain
+
+export state buffer = buffer
+export state label = label
+export state grid = grid
+export fn case_names = @case_names
+export fn case_chain = @case_chain
+export fn case_sum = @case_sum
+export fn case_sum_owned = @case_sum_owned
+export fn case_sum_written = @case_sum_written
+export fn case_only = @case_only
+export fn case_loops = @case_loops
+export fn case_places = @case_places
+export fn case_buffer = @case_buffer
+export fn case_buffer_full = @case_buffer_full
+export fn case_limits = @case_limits
+export fn case_texts = @case_texts
+export fn case_lints = @case_lints
+export fn case_fixed_index = @case_fixed_index
+export fn case_flags = @case_flags
+
+entry init=@init
+fn @init() -> unit role=entry caps=[%main exclusive] {
+  eval call @main.setup()
+}
+fn @main.setup() -> unitref<main> role=unit-setup caps=[%main exclusive] {
+  cap(%main).unit(singleton<main>).cell(buffer) = rt val.default() : cap<[u8], 4>
+  cap(%main).unit(singleton<main>).cell(label) = rt val.default() : cap<str, 6>
+  let _0: [i32] = array<i32>[1i32, 2i32]
+  let _1: Degrees = make newtype Degrees { 0.5f32 }
+  let _2: ([i32], Degrees) = make tuple ([i32], Degrees) { move _0, copy _1 }
+  cap(%main).unit(singleton<main>).cell(grid) = array<([i32], Degrees)>[move _2]
+  return singleton<main>
+}
+fn @main.dispose(_0:self: unitref<main>) -> unit role=unit-dispose {}
+
+fn @loop(_0:match: i32, _1:self: i32, _2:microts: i32) -> String role=function {
+  let _3:core: i32 = add copy _0, copy _1
+  let _4:vec: i32 = add copy _3, copy _2
+  let _5:crate: String = make struct String { "type" = "t", self = copy _3, "fn" = copy _4 }
+  return move _5
+}
+
+fn @case_names() -> (String, Option, [Vec], i32) role=function {
+  let _0:loop: String = call @loop(1i32, 2i32, 3i32)
+  let _1:Ok: Option = make struct Option { Some = 1i32 }
+  let _2:String: [Vec] = array<Vec>[Vec::Self, Vec::self, Vec::"a-b", Vec::"1", Vec::""]
+  let _3:_: i32 = copy _0."fn"
+  let _4:App: (String, Option, [Vec], i32) = make tuple (String, Option, [Vec], i32) { move _0, copy _1, move _2, copy _3 }
+  return move _4
+}
+
+fn @node(_0:text: &str, _1:next: Node?) -> Node role=function {
+  let _2: str = clone[borrowed-source](&_0)
+  let _3: Node = make struct Node { text = move _2, next = move _1 }
+  return move _3
+}
+
+// A list is walked by reference, extended in place, and taken apart.
+// OBSERVED: result case_chain ["b","c","d"]
+fn @case_chain() -> [str] role=function labels=1 {
+  let _0: Node = call @node("b", none:Node?)
+  let _1: Node? = make some Node? { move _0 }
+  let mut _2:head: Node = call @node("a", move _1)
+  unwrap some (_3:second: &mut Node) = _2.next else trap assert-present
+  let _4: Node = call @node("c", none:Node?)
+  _3.next = make some Node? { move _4 }
+  let _5:tail: Node? = replace _2.next with none:Node?
+  let mut _6:rest: Node? = move _5
+  let mut _7:out: [str] = array<str>[]
+  loop 'l0 {
+    let _8:now: Node? = take _6
+    match _8 {
+      some (_9:node: Node) => {
+        eval rt seq.push(&mut _7, move _9.text) : unit
+        _6 = move _9.next
+      }
+      none => {
+        break 'l0
+      }
+    }
+  }
+  let _10: Node = call @node("d", none:Node?)
+  _2.next = make some Node? { move _10 }
+  unwrap some (_11:last: Node) = _2.next else trap assert-present
+  eval rt seq.push(&mut _7, move _11.text) : unit
+  return move _7
+}
+
+fn @expression() -> Expr role=function {
+  let _0: Expr = make sum Expr::leaf { value = 2i32 }
+  let _1: Expr = make sum Expr::leaf { value = 3i32 }
+  let _2: Expr = make sum Expr::pair { left = move _0, right = move _1 }
+  return move _2
+}
+
+fn @evaluate(_0:expr: &Expr) -> i32 role=dispatch {
+  match _0 exhaustive {
+    variant leaf (value = _1:value: i32) => {
+      return copy _1
+    }
+    variant pair (left = _2:left: &Expr, right = _3:right: &Expr) => {
+      let _4: i32 = call @evaluate(&_2)
+      let _5: i32 = call @evaluate(&_3)
+      let _6: i32 = add copy _4, copy _5
+      return copy _6
+    }
+    variant named (tags = _7:tags: &[str]) => {
+      let _8: i32 = rt seq.length(&_7) : i32
+      return copy _8
+    }
+  }
+}
+
+// OBSERVED: result case_sum 5
+fn @case_sum() -> i32 role=function {
+  let _0: Expr = call @expression()
+  let _1: i32 = call @evaluate(&_0)
+  return copy _1
+}
+
+fn @first(_0:expr: Expr) -> str role=dispatch {
+  match _0 exhaustive {
+    variant pair (right = _1:right: Expr, left = _2:left: Expr) => {
+      let _3: i32 = call @evaluate(&_1)
+      let _4: str = call @first(move _2)
+      let _5: str = rt text.format(&_4, "<", &_3) : str
+      return move _5
+    }
+    variant named (name = _6:name: str) => {
+      return move _6
+    }
+    default => {
+      return "leaf"
+    }
+  }
+}
+
+// OBSERVED: result case_sum_owned ["leaf<3","n"]
+fn @case_sum_owned() -> [str] role=function {
+  let _0: Expr = call @expression()
+  let _1: str = call @first(move _0)
+  let _2: [str] = array<str>["x"]
+  let _3: Expr = make sum Expr::named { name = "n", tags = move _2 }
+  let _4: str = call @first(move _3)
+  let _5: [str] = array<str>[move _1, move _4]
+  return move _5
+}
+
+// OBSERVED: result case_sum_written 12
+fn @case_sum_written() -> i32 role=function {
+  let mut _0:expr: Expr = call @expression()
+  match _0 {
+    variant pair (left = _1:left: &mut Expr) => {
+      match _1 {
+        variant leaf (value = _2:value: &mut i32) => {
+          _2 = add copy _2, 7i32
+        }
+        default => {
+        }
+      }
+    }
+    default => {
+      return 0i32
+    }
+  }
+  let _3: i32 = call @evaluate(&_0)
+  return copy _3
+}
+
+// A sum with one variant needs no test.
+// OBSERVED: result case_only "a4"
+fn @case_only() -> str role=function {
+  let _0:only: Only = make sum Only::one { text = "a", n = 4i32 }
+  unwrap variant one (text = _1:text: str, n = _2:n: i32) = _0 else trap unreachable
+  let _3: str = rt text.format(&_1, &_2) : str
+  return move _3
+}
+
+// OBSERVED: result case_loops ["a0!","b1!","3","12"]
+fn @case_loops() -> [str] role=function labels=3 {
+  let mut _0:out: [str] = array<str>[]
+  let _1:xs: [str] = array<str>["a", "b"]
+  for 'l0 mut _2:x: str, _3:i: i32 in each move _1 {
+    eval rt text.append(&mut _2, &_3, "!") : unit
+    eval rt seq.push(&mut _0, move _2) : unit
+  }
+  let _4:fixed: [str; 1] = make fixed [str; 1] { "abc" }
+  for 'l1 _5:x: &str in each &_4 {
+    let _6: i32 = rt text.length(&_5) : i32
+    let _7: str = rt text.format(&_6) : str
+    eval rt seq.push(&mut _0, move _7) : unit
+  }
+  let mut _8:sum: i32 = 0i32
+  for 'l2 _9:i: i32 in reverse range(3i32, 6i32) {
+    _8 = add copy _8, copy _9
+  }
+  let _10: str = rt text.format(&_8) : str
+  eval rt seq.push(&mut _0, move _10) : unit
+  return move _0
+}
+
+// OBSERVED: result case_places [1.5,20]
+// OBSERVED: probe case_places grid [[[1,21],1.5]]
+fn @case_places() -> (f32, i32) role=function caps=[%main exclusive] {
+  let _0:grid: &mut [([i32], Degrees)] = ref mut cap(%main).unit(singleton<main>).cell(grid)
+  _0[0i32].0[1i32] = 20i32
+  _0[0i32].1.inner() = add copy _0[0i32].1.inner(), 1.0f32
+  let _1:before: i32 = copy _0[0i32].0[1i32]
+  _0[0i32].0[1i32] = add copy _1, 1i32
+  let _2: (f32, i32) = make tuple (f32, i32) { copy _0[0i32].1.inner(), copy _1 }
+  return copy _2
+}
+
+// OBSERVED: result case_buffer [3,4,"n=7"]
+// OBSERVED: probe case_buffer buffer [1,9,3]
+// OBSERVED: probe case_buffer label "n=7"
+fn @case_buffer() -> (i32, i32, str) role=function caps=[%main exclusive] labels=1 {
+  for 'l0 _0:i: u8 in range(1u8, 4u8) {
+    eval rt seq.push(&mut cap(%main).unit(singleton<main>).cell(buffer), copy _0) : unit
+  }
+  cap(%main).unit(singleton<main>).cell(buffer)[1i32] = 9u8
+  let _1:seven: i32 = add 3i32, 4i32
+  eval rt text.append(&mut cap(%main).unit(singleton<main>).cell(label), "n=", &_1) : unit
+  let _2: i32 = rt seq.length(&cap(%main).unit(singleton<main>).cell(buffer)) : i32
+  let _3: i32 = rt seq.capacity(&cap(%main).unit(singleton<main>).cell(buffer)) : i32
+  let _4: str = rt text.format(&cap(%main).unit(singleton<main>).cell(label)) : str
+  let _5: (i32, i32, str) = make tuple (i32, i32, str) { copy _2, copy _3, move _4 }
+  return move _5
+}
+
+fn @case_buffer_full() -> unit role=function caps=[%main exclusive] {
+  eval rt seq.push(&mut cap(%main).unit(singleton<main>).cell(buffer), 4u8) : unit
+  eval rt seq.push(&mut cap(%main).unit(singleton<main>).cell(buffer), 5u8) : unit
+}
+
+fn @case_limits() -> (i64, i64, u64, i32, i8, f64, f64, f64, f64, f32, f32) role=function {
+  let _0: (i64, i64, u64, i32, i8, f64, f64, f64, f64, f32, f32) = make tuple (i64, i64, u64, i32, i8, f64, f64, f64, f64, f32, f32) { -9223372036854775808i64, 9223372036854775807i64, 18446744073709551615u64, -2147483648i32, -128i8, 1.7976931348623157e308f64, 5e-324f64, -0.0f64, -inf: f64, 3.4028234663852886e38f32, 1.401298464324817e-45f32 }
+  return copy _0
+}
+
+fn @case_texts() -> [str] role=function {
+  let _0: [str] = array<str>["quote \" back \\ brace {} nul \u0000 tab \t", "bidi \u202e\u2066", "line\r\n\u2028", "é😀\ud83d\ude00", "'"]
+  return move _0
+}
+
+fn @spin(_0:n: i32) -> i32 role=function {
+  let _1: i32 = call @spin(copy _0)
+  return copy _1
+}
+
+fn @idle(_0:unused: i32) -> unit role=function {
+}
+
+fn @case_lints() -> [bool] role=function {
+  let mut _0:n: u8 = 3u8
+  let _1:unread: i32 = 4i32
+  let _2: bool = ge copy _0, 0u8
+  let _3: bool = lt copy _0, 0u8
+  _0 = 5u8
+  _0 = 6u8
+  let _4:x: f64 = div 0.0f64, 0.0f64
+  let _5: bool = eq copy _4, nan: f64
+  let _6: bool = ne copy _4, copy _4
+  let _7:same: bool = eq copy _0, copy _0
+  eval move _1
+  eval copy _4
+  eval add 1i32, 2i32
+  eval array<str>[]
+  eval make some i32? { 1i32 }
+  eval rt text.length("abc") : i32
+  eval rt val.default() : [str]
+  eval call @idle(1i32)
+  _0 = copy _0
+  if copy _2 {
+  }
+  if copy _3 {
+  } else {
+  }
+  let _8: [bool] = array<bool>[copy _2, copy _3, copy _5, copy _6, copy _7]
+  return move _8
+}
+
+fn @case_fixed_index() -> i32 role=function {
+  let _0:xs: [i32; 2] = make fixed [i32; 2] { 1i32, 2i32 }
+  return copy _0[5i32]
+}
+
+// Literals with a fraction are ordered by their values, and `false` is less than `true`.
+// OBSERVED: result case_flags [[true,false,true],0.5]
+fn @case_flags() -> ([bool], Ratio) role=function {
+  let _0:ratio: Ratio = Ratio::half
+  let _1: bool = lt copy _0, Ratio::twice
+  let _2: bool = le copy _0, Ratio::minus
+  let _5: bool = lt copy _2, copy _1
+  let _3: [bool] = array<bool>[copy _1, copy _2, copy _5]
+  let _4: ([bool], Ratio) = make tuple ([bool], Ratio) { move _3, copy _0 }
+  return move _4
+}

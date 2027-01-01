@@ -1,6 +1,7 @@
 //! `val.*`: equality and default values of whole values.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
+use core::convert::Infallible;
 
 /// Structural equality.
 ///
@@ -36,15 +37,18 @@ pub trait JsDefault {
     fn js_default() -> Self;
 }
 
-/// A generated enum without fields: a closed set of string or number literals. Equality,
+/// A generated enum without fields: a closed set of string, number and boolean literals. Equality,
 /// default, text and canonical text follow from it through [`js_enum!`](crate::js_enum).
 pub trait JsEnum: Copy + PartialEq {
-    /// The literals are numbers. `name` is then the text of the number.
-    const NUMERIC: bool = false;
     /// The variant declared first.
     const FIRST: Self;
-    /// The literal the variant stands for.
+    /// The literal the variant stands for, as `String(literal)` prints it.
     fn name(self) -> &'static str;
+    /// The literal is a string, not a number or a boolean.
+    #[inline]
+    fn is_string(self) -> bool {
+        true
+    }
 }
 
 /// `val.equals`.
@@ -57,6 +61,12 @@ pub fn equals<A: JsEq<B> + ?Sized, B: ?Sized>(a: &A, b: &B) -> bool {
 #[inline]
 pub fn default<T: JsDefault>() -> T {
     T::js_default()
+}
+
+/// The value of a place, which keeps the default value of its type.
+#[inline]
+pub fn take<T: JsDefault>(place: &mut T) -> T {
+    core::mem::replace(place, T::js_default())
 }
 
 macro_rules! scalar {
@@ -183,6 +193,13 @@ impl<const N: usize> JsDefault for heapless::String<N> {
     }
 }
 
+/// The type of a value no program point has, such as the element of an array that stays empty.
+impl JsEq for Infallible {
+    fn js_eq(&self, _: &Self) -> bool {
+        match *self {}
+    }
+}
+
 impl<T: JsEq> JsEq for Option<T> {
     fn js_eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -226,6 +243,19 @@ impl<T: JsEq> JsEq for Vec<T> {
     #[inline]
     fn js_eq(&self, other: &Self) -> bool {
         self[..].js_eq(&other[..])
+    }
+}
+/// A lent array is compared with an array in its own storage.
+impl<T: JsEq> JsEq<Vec<T>> for [T] {
+    #[inline]
+    fn js_eq(&self, other: &Vec<T>) -> bool {
+        self.js_eq(&other[..])
+    }
+}
+impl<T: JsEq> JsEq<[T]> for Vec<T> {
+    #[inline]
+    fn js_eq(&self, other: &[T]) -> bool {
+        self[..].js_eq(other)
     }
 }
 impl<T: JsEq, const N: usize> JsEq for [T; N] {

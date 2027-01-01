@@ -1,0 +1,120 @@
+// Symbolic positions in arrays.
+//
+// An index is a conjunction of terms. Each term states the position relative to one base:
+// the constant 0, the current value of an integer variable, or the last element of the
+// array the index belongs to. All terms of an index hold at the same time: after
+// `let j = i - 1` the element `xs[i]` has the terms `i + 0` and `j + 1`. A term has an
+// interval of offsets, which is one number except after a loop. An index without terms is
+// unknown: one fixed element, of which nothing is known.
+//
+// The terms describe the current state of the program. An assignment to a variable and an
+// operation that moves elements rewrite them, so two indices of one state compare.
+
+import type { LocalId } from "../support/ids.ts";
+
+/** The constant 0. */
+export const ORIGIN = -1;
+/** The last element; the offset counts towards the front. */
+export const END = -2;
+/** `ORIGIN`, `END` or the id of an integer variable. */
+export type IndexBase = number;
+
+export interface Term {
+  readonly base: IndexBase;
+  /** Inclusive. For `END` the position is `length - 1 - offset`. */
+  readonly lo: number;
+  readonly hi: number;
+}
+
+/** In the order of `base`, one term per base. */
+export type Index = readonly Term[];
+
+export const UNKNOWN: Index = [];
+
+export function term(base: IndexBase, offset: number): Term {
+  return { base, lo: offset, hi: offset };
+}
+
+export function indexOf(...terms: readonly Term[]): Index {
+  return [...terms].sort((a, b) => a.base - b.base);
+}
+
+export function termOf(index: Index, base: IndexBase): Term | undefined {
+  return index.find((t) => t.base === base);
+}
+
+export function isExact({ lo, hi }: Term): boolean {
+  return lo === hi;
+}
+
+/** Both indices are the same position in every execution. */
+export function mustEqual(a: Index, b: Index): boolean {
+  return a.some((t) => {
+    const u = termOf(b, t.base);
+    return u !== undefined && isExact(t) && isExact(u) && t.lo === u.lo;
+  });
+}
+
+/** The indices can be the same position. */
+export function mayEqual(a: Index, b: Index): boolean {
+  return a.every((t) => {
+    const u = termOf(b, t.base);
+    return u === undefined || (t.lo <= u.hi && u.lo <= t.hi);
+  });
+}
+
+export function sameTerms(a: Index, b: Index): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i]?.base !== b[i]?.base || a[i]?.lo !== b[i]?.lo || a[i]?.hi !== b[i]?.hi) return false;
+  return true;
+}
+
+export function sameBases(a: Index, b: Index): boolean {
+  return a.length === b.length && a.every((t, i) => t.base === b[i]?.base);
+}
+
+/** Replaces the term of a base; null removes it. */
+export function withTerm(index: Index, base: IndexBase, next: Term | null): Index {
+  const rest = index.filter((t) => t.base !== base);
+  return next === null ? rest : indexOf(...rest, next);
+}
+
+export function shiftTerm({ base, lo, hi }: Term, by: number): Term {
+  return { base, lo: lo + by, hi: hi + by };
+}
+
+/** The index moved by a constant towards the end of the array. */
+export function shifted(index: Index, by: number): Index {
+  return by === 0 ? index : index.map((t) => shiftTerm(t, t.base === END ? -by : by));
+}
+
+/** What holds for both indices. */
+export function hull(a: Index, b: Index): Index {
+  return a.flatMap((t) => {
+    const u = termOf(b, t.base);
+    return u === undefined ? [] : [{ base: t.base, lo: Math.min(t.lo, u.lo), hi: Math.max(t.hi, u.hi) }];
+  });
+}
+
+/** `hull`, with a bound that moved since `old` taken to infinity, so that a loop reaches a fixpoint. */
+export function widened(old: Index, next: Index): Index {
+  return hull(old, next).map((t) => {
+    const before = termOf(old, t.base) ?? t;
+    return { base: t.base, lo: t.lo < before.lo ? -Infinity : t.lo, hi: t.hi > before.hi ? Infinity : t.hi };
+  });
+}
+
+/**
+ * The index after the assignment `local = value`, where `value` is known before it. An
+ * index that shares an exact base with the value is also known relative to `local`.
+ */
+export function afterAssignment(index: Index, local: LocalId, value: Index): Index {
+  const own = termOf(index, local);
+  const step = termOf(value, local);
+  if (step !== undefined && isExact(step)) return own === undefined ? index : withTerm(index, local, shiftTerm(own, -step.lo));
+  const rest = withTerm(index, local, null);
+  const shared = value.find((t) => t.base !== END && isExact(t) && termOf(rest, t.base) !== undefined);
+  const at = shared === undefined ? undefined : termOf(rest, shared.base);
+  return shared === undefined || at === undefined ? rest : withTerm(rest, local, { base: local, lo: at.lo - shared.lo, hi: at.hi - shared.lo });
+}

@@ -46,7 +46,7 @@ export function vueForms(): Sample {
     const pair = t.tuple([i32, bool]);
     const either = f.lambda("either", { params: [["values", pair], ["old", pair]] }, (g) => g.do(k.log("changed")));
     f.do(b.expr("vue.watch", { sources: [k.local(size), k.local(open)], single: false, callback: either, immediate: false, once: true, deep: false, flush: "post" }, stop, SPAN));
-    const stateChanged = f.lambda("stateChanged", { params: [["value", stateTy]] }, (g, value) => g.do(k.log("open ", k.field(k.local(value), "open"))));
+    const stateChanged = f.lambda("stateChanged", { params: [["value", stateTy], ["old", stateTy]] }, (g, value) => g.do(k.log("open ", k.field(k.local(value), "open"))));
     f.do(b.expr("vue.watch", { sources: [k.local(state)], single: true, callback: stateChanged, immediate: false, once: false, deep: true, flush: "pre" }, stop, SPAN));
     const track = f.lambda("track", {}, (g) => {
       g.do(k.log("size ", readSize()));

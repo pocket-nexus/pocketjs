@@ -28,6 +28,7 @@
 //! - A tuple is an array. A `heapless` value is the array or string it holds.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
+use core::convert::Infallible;
 
 use crate::text::{JsDisplay, compare};
 use crate::val::JsEnum;
@@ -35,6 +36,11 @@ use crate::val::JsEnum;
 /// Writes the canonical text of a value.
 pub trait Canon {
     fn canon(&self, out: &mut String);
+
+    /// The value is `undefined`. A property that holds it is omitted.
+    fn is_undefined(&self) -> bool {
+        false
+    }
 }
 
 /// The canonical text of a value.
@@ -55,17 +61,11 @@ impl ObjectWriter {
         Self::default()
     }
 
-    /// Adds a property of a type without `undefined`. The discriminant of a union is
+    /// Adds a property, unless it holds `undefined`. The discriminant of a union is
     /// `field("kind", "circle")`.
     pub fn field<T: Canon + ?Sized>(&mut self, key: &'static str, value: &T) -> &mut Self {
-        self.entries.push((key, to_string(value)));
-        self
-    }
-
-    /// Adds a property that may be absent; `None` adds nothing.
-    pub fn optional<T: Canon>(&mut self, key: &'static str, value: &Option<T>) -> &mut Self {
-        if let Some(value) = value {
-            self.field(key, value);
+        if !value.is_undefined() {
+            self.entries.push((key, to_string(value)));
         }
         self
     }
@@ -125,10 +125,10 @@ pub fn string(out: &mut String, text: &str) {
 
 /// Writes the literal of an enum without fields.
 pub fn literal<E: JsEnum>(out: &mut String, value: E) {
-    if E::NUMERIC {
-        out.push_str(value.name());
-    } else {
+    if value.is_string() {
         string(out, value.name());
+    } else {
+        out.push_str(value.name());
     }
 }
 
@@ -150,6 +150,14 @@ impl Canon for f32 {
 impl Canon for () {
     fn canon(&self, out: &mut String) {
         self.fmt_js(out);
+    }
+    fn is_undefined(&self) -> bool {
+        true
+    }
+}
+impl Canon for Infallible {
+    fn canon(&self, _: &mut String) {
+        match *self {}
     }
 }
 
@@ -176,16 +184,25 @@ impl<T: Canon> Canon for Option<T> {
             None => out.push_str("undefined"),
         }
     }
+    fn is_undefined(&self) -> bool {
+        self.is_none()
+    }
 }
 /// A reference and a box are the value they hold.
 impl<T: Canon + ?Sized> Canon for &T {
     fn canon(&self, out: &mut String) {
         (**self).canon(out);
     }
+    fn is_undefined(&self) -> bool {
+        (**self).is_undefined()
+    }
 }
 impl<T: Canon + ?Sized> Canon for Box<T> {
     fn canon(&self, out: &mut String) {
         (**self).canon(out);
+    }
+    fn is_undefined(&self) -> bool {
+        (**self).is_undefined()
     }
 }
 

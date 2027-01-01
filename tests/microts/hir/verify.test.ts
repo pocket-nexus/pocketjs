@@ -5,37 +5,11 @@ import { assertHirValid, HIR_CORE_RULES, verifyHir } from "../../../microts/comp
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
 import { Kit, SPAN } from "./kit.ts";
 import { rejected, validSamples } from "./samples.ts";
-import { scopeCases } from "./verify-cases-scope.ts";
-import { solidCases } from "./verify-cases-solid.ts";
-import { tableCases } from "./verify-cases-tables.ts";
-import { solidViewCases } from "./verify-cases-solid-views.ts";
-import { typingCases } from "./verify-cases-typing.ts";
-import { viewCases } from "./verify-cases-view.ts";
-import { vueComponentCases } from "./verify-cases-vue-components.ts";
-import { vueCases } from "./verify-cases-vue.ts";
+import { ruleCases } from "./verify-cases.ts";
 import { brokenRules, inFn, patch } from "./verify-kit.ts";
-
-/**
- * Samples that give an operation the callback as the author wrote it, with fewer parameters
- * than the operation passes, and the rules this breaks. A frontend completes the list.
- */
-const SHORT_CALLBACKS: ReadonlyMap<string, readonly string[]> = new Map([
-  ["counter", ["solid.createEffect", "solid.createMemo"]],
-  ["solid-forms", ["solid.createEffect", "solid.on"]],
-  ["vue-forms", ["vue.watch"]],
-]);
-
-const cases = [...tableCases, ...scopeCases, ...typingCases, ...viewCases, ...solidCases, ...solidViewCases, ...vueCases, ...vueComponentCases];
 
 describe("samples", () => {
   for (const sample of validSamples()) {
-    const short = SHORT_CALLBACKS.get(sample.name);
-    if (short !== undefined) {
-      test(`${sample.name}: nothing but the parameters of callbacks`, () => {
-        expect(brokenRules(sample, { vocab: hostVocab })).toEqual([...short]);
-      });
-      continue;
-    }
     test(sample.name, () => {
       const issues = verifyHir(sample.program, sample.types, { vocab: hostVocab });
       expect(issues.map(({ rule, message }) => `[${rule}] ${message}`)).toEqual([]);
@@ -56,7 +30,7 @@ describe("samples", () => {
 });
 
 describe("rules", () => {
-  for (const { rule, when, valid, broken, options } of cases) {
+  for (const { rule, when, valid, broken, options } of ruleCases) {
     test(`${rule}: ${when}`, () => {
       expect(brokenRules(valid(), options)).toEqual([]);
       expect(brokenRules(broken(), options)).toEqual([rule]);
@@ -64,7 +38,7 @@ describe("rules", () => {
   }
 
   test("every rule has a case", () => {
-    const covered = new Set<string>(cases.map((c) => c.rule));
+    const covered = new Set<string>(ruleCases.map((c) => c.rule));
     const rules = [...HIR_CORE_RULES, ...exprKinds.filter((kind) => kind.includes("."))];
     expect(rules.filter((rule) => !covered.has(rule))).toEqual([]);
   });

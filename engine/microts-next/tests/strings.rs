@@ -176,10 +176,19 @@ fn a_radix_outside_the_range_panics() {
 }
 
 #[test]
-fn arguments_javascript_rejects_take_the_nearest_valid_value() {
-    assert_eq!(text::to_fixed(1.25f64, -1), text::to_fixed(1.25f64, 0));
-    assert_eq!(text::to_fixed(1.25f64, 101), text::to_fixed(1.25f64, 100));
-    assert_eq!(text::repeat("ab", -1), "");
+fn arguments_javascript_rejects_panic() {
+    for digits in [i32::MIN, -1, 101, i32::MAX] {
+        let fixed = std::panic::catch_unwind(|| text::to_fixed(1.25f64, digits));
+        assert!(fixed.is_err(), "{digits}");
+    }
+    for count in [i32::MIN, -1] {
+        let repeated = std::panic::catch_unwind(|| text::repeat("ab", count));
+        assert!(repeated.is_err(), "{count}");
+    }
+    for index in [i32::MIN, -1, 3, i32::MAX] {
+        let code = std::panic::catch_unwind(|| text::char_code_at("a\u{1f600}", index));
+        assert!(code.is_err(), "{index}");
+    }
 }
 
 #[test]

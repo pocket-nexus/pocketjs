@@ -2,7 +2,8 @@
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 
-use super::number;
+use super::{cap_push, number};
+use crate::sealed::Sealed;
 
 /// The text JavaScript gives a value in a template literal or a string concatenation.
 ///
@@ -95,6 +96,12 @@ impl JsDisplay for bool {
     }
 }
 
+impl JsDisplay for core::convert::Infallible {
+    fn fmt_js(&self, _: &mut String) {
+        match *self {}
+    }
+}
+
 impl JsDisplay for () {
     fn fmt_js(&self, out: &mut String) {
         out.push_str("undefined");
@@ -179,8 +186,8 @@ pub(crate) fn join_into<T: JsDisplay>(out: &mut String, items: &[T], separator: 
     }
 }
 
-/// The operands of [`format`] and [`append`]: a tuple of 1 to 12 references. A call with
-/// more operands is split into several calls of [`append`].
+/// The operands of [`format`] and [`append`]: a tuple of 1 to 12 references. [`Group`] holds
+/// more.
 pub trait FormatParts {
     fn reserve_hint(&self) -> usize;
     fn fmt_parts(&self, out: &mut String);
@@ -236,8 +243,37 @@ pub fn format<P: FormatParts>(parts: P) -> String {
     out
 }
 
+/// A string that grows: `String`, and `heapless::String<N>` under the rule of
+/// [`cap_from`](super::cap_from).
+pub trait TextBuf: Sealed {
+    fn append_parts<P: FormatParts>(&mut self, parts: P);
+}
+impl Sealed for String {}
+impl TextBuf for String {
+    fn append_parts<P: FormatParts>(&mut self, parts: P) {
+        self.reserve(parts.reserve_hint());
+        parts.fmt_parts(self);
+    }
+}
+impl<const N: usize> TextBuf for heapless::String<N> {
+    fn append_parts<P: FormatParts>(&mut self, parts: P) {
+        cap_push(self, &format(parts));
+    }
+}
+
 /// Appends the text of every operand to `out`.
-pub fn append<P: FormatParts>(out: &mut String, parts: P) {
-    out.reserve(parts.reserve_hint());
-    parts.fmt_parts(out);
+pub fn append<B: TextBuf, P: FormatParts>(out: &mut B, parts: P) {
+    out.append_parts(parts);
+}
+
+/// Several operands as one, for a call of [`format`] or [`append`] with more than 12:
+/// `format((&a, &Group((&b, &c))))`.
+pub struct Group<P>(pub P);
+impl<P: FormatParts> JsDisplay for Group<P> {
+    fn fmt_js(&self, out: &mut String) {
+        self.0.fmt_parts(out);
+    }
+    fn reserve_hint(&self) -> usize {
+        self.0.reserve_hint()
+    }
 }

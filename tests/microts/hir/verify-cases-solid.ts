@@ -37,6 +37,10 @@ const propsTy = (k: Kit): TyId => object(k.t, [field("title", k.t.str), optional
 const withProps = (build: (k: Kit, props: HirExpr) => HirExpr) => (k: Kit, f: FnKit): HirExpr =>
   f.lambda("Child", { params: [["props", propsTy(k)]] }, (g, props) => g.do(build(k, k.local(props))));
 
+/** `mergeProps` over parameters of the given types. */
+const merged = (sources: (k: Kit) => TyId[], result: (k: Kit) => TyId) => (k: Kit, f: FnKit): HirExpr =>
+  f.lambda("Child", { params: sources(k).map((ty, i) => [`p${i}`, ty]) }, (g, ...locals) => g.do(k.b.expr("solid.mergeProps", { sources: locals.map((local) => k.local(local)) }, result(k), SPAN)));
+
 export const solidCases: readonly RuleCase[] = [
   exprCase(
     "solid.createSignal",
@@ -63,8 +67,8 @@ export const solidCases: readonly RuleCase[] = [
   exprCase("solid.createEffect", "the function is async", (k, f) => effect(k, rerun(k, f, k.t.unit, k.b.unitLit(SPAN))), (k, f) => effect(k, f.lambda("run", { params: [["previous", k.t.unit]], async: true }, () => {}))),
   exprCase("solid.on", "the input has another type", (k, f) => on(k, f, [k.t.i32, maybe(k), k.t.unit]), (k, f) => on(k, f, [k.t.str, maybe(k, k.t.str), k.t.unit])),
   exprCase("solid.on", "the callback takes the input only", (k, f) => on(k, f, [k.t.i32, maybe(k), k.t.unit]), (k, f) => on(k, f, [k.t.i32])),
-  exprCase("solid.on", "the previous input has another type", (k, f) => on(k, f, [k.t.i32, k.t.i32, k.t.unit]), (k, f) => on(k, f, [k.t.i32, k.t.str, k.t.unit])),
-  exprCase("solid.on", "the result takes no previous value", (k, f) => on(k, f, [k.t.i32, k.t.i32, k.t.unit]), (k, f) => on(k, f, [k.t.i32, k.t.i32, k.t.unit], true, k.t.fn([], k.t.unit))),
+  exprCase("solid.on", "the previous input is never absent", (k, f) => on(k, f, [k.t.i32, maybe(k), k.t.unit]), (k, f) => on(k, f, [k.t.i32, k.t.i32, k.t.unit])),
+  exprCase("solid.on", "the result takes no previous value", (k, f) => on(k, f, [k.t.i32, maybe(k), k.t.unit]), (k, f) => on(k, f, [k.t.i32, maybe(k), k.t.unit], true, k.t.fn([], k.t.unit))),
   exprCase(
     "solid.on",
     "the input of a list of dependencies is no tuple",
@@ -99,6 +103,27 @@ export const solidCases: readonly RuleCase[] = [
     "no source has a property of the result",
     withProps((k, props) => k.b.expr("solid.mergeProps", { sources: [props] }, props.ty, SPAN)),
     withProps((k, props) => k.b.expr("solid.mergeProps", { sources: [props] }, object(k.t, [field("color", k.t.i32)]), SPAN)),
+  ),
+  exprCase("solid.mergeProps", "the result lacks a property of a source", merged((k) => [propsTy(k)], propsTy), merged((k) => [propsTy(k)], (k) => object(k.t, [field("title", k.t.str)]))),
+  exprCase("solid.mergeProps", "a property has the type of no source", merged((k) => [propsTy(k)], propsTy), merged((k) => [propsTy(k)], (k) => object(k.t, [field("title", k.t.i32), optional("size", k.t.i32)]))),
+  exprCase(
+    "solid.mergeProps",
+    "a property that every source may lack is always present",
+    // The first source gives the value the second one may lack.
+    merged((k) => [object(k.t, [field("size", k.t.i32)]), object(k.t, [optional("size", k.t.i32)])], (k) => object(k.t, [field("size", k.t.i32)])),
+    merged((k) => [object(k.t, [optional("size", k.t.i32)]), object(k.t, [field("size", k.t.option(k.t.i32))])], (k) => object(k.t, [field("size", k.t.i32)])),
+  ),
+  exprCase(
+    "solid.mergeProps",
+    "a later source with another type may lack the property",
+    merged((k) => [object(k.t, [field("size", k.t.i32)]), object(k.t, [field("size", k.t.str)])], (k) => object(k.t, [field("size", k.t.str)])),
+    merged((k) => [object(k.t, [field("size", k.t.i32)]), object(k.t, [optional("size", k.t.str)])], (k) => object(k.t, [field("size", k.t.str)])),
+  ),
+  exprCase(
+    "solid.splitProps",
+    "a key is no property of the props",
+    withProps((k, props) => k.b.expr("solid.splitProps", { props, groups: [] }, k.t.tuple([propsTy(k)]), SPAN)),
+    withProps((k, props) => k.b.expr("solid.splitProps", { props, groups: [["color"]] }, k.t.tuple([object(k.t, []), propsTy(k)]), SPAN)),
   ),
   exprCase(
     "solid.splitProps",

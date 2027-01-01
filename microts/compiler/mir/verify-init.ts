@@ -5,6 +5,12 @@
  * point, and those that hold one on some path. A join intersects the first and unites
  * the second. A point control cannot reach has no state and does not take part in a join.
  *
+ * One walk visits each statement once. What holds on all paths at the first entry of a
+ * loop holds at each later one: no statement takes the value of an outer local away.
+ * What holds on some path grows once, by the outer locals one turn assigns. Those locals
+ * have a value at every point a later turn reaches, so the walk adds them afterwards to
+ * the findings in the body and to every state that leaves the loop.
+ *
  * The analysis expects the scopes and the labels of the body to be valid.
  */
 
@@ -45,10 +51,17 @@ interface State {
   readonly some: BitSet<MirLocalId>;
 }
 
-/** What leaves a labelled statement early. Null: nothing does. */
-interface Exits {
-  breaks: State | null;
-  continues: State | null;
+/** A `break` or `continue` whose target the walk has not left yet. */
+interface Jump {
+  readonly kind: "break" | "continue";
+  readonly label: LabelId;
+  readonly state: State;
+}
+
+/** An assignment to a whole local. */
+interface Assignment extends LocalUse {
+  /** The local may hold a value already. */
+  overwrites: boolean;
 }
 
 interface Repeated {
@@ -61,12 +74,19 @@ interface Repeated {
   readonly result?: MirLocalId;
 }
 
+/** The ways control leaves a labelled body. Null: control does not leave it that way. */
+interface Exits {
+  readonly end: State | null;
+  readonly breaks: State | null;
+  readonly continues: State | null;
+}
+
 class InitAnalysis {
-  private uninitialised: LocalUse[] = [];
-  private overwrites: LocalUse[] = [];
-  private openSorts: MirStmt[] = [];
+  private readonly uninitialised: LocalUse[] = [];
+  private readonly assignments: Assignment[] = [];
+  private readonly openSorts: MirStmt[] = [];
   private readonly before = new Map<MirStmt, BitSet<MirLocalId>>();
-  private readonly enclosing = new Map<LabelId, Exits>();
+  private jumps: Jump[] = [];
 
   constructor(private readonly fn: MirFn) {}
 
@@ -74,7 +94,8 @@ class InitAnalysis {
     const { body, locals, params } = this.fn;
     const start: State = { all: BitSet.of(locals.length, params), some: BitSet.of(locals.length, params) };
     const end = body === null ? null : this.block(body, start);
-    const { uninitialised, overwrites, openSorts, before } = this;
+    const { uninitialised, openSorts, before } = this;
+    const overwrites = this.assignments.filter((assignment) => assignment.overwrites).map(({ local, stmt }) => ({ local, stmt }));
     return { uninitialised, overwrites, openSorts, before, endReachable: end !== null };
   }
 
@@ -104,7 +125,7 @@ class InitAnalysis {
       case "assign": {
         const local = wholeLocal(stmt.place);
         if (local === null) return state;
-        if (state.some.has(local)) this.overwrites.push({ local, stmt });
+        this.assignments.push({ local, stmt, overwrites: state.some.has(local) });
         give(state, local);
         return state;
       }
@@ -136,13 +157,9 @@ class InitAnalysis {
         return join(end, breaks);
       }
       case "break":
-      case "continue": {
-        const exits = this.enclosing.get(stmt.label);
-        if (exits === undefined) return null;
-        if (stmt.kind === "break") exits.breaks = join(exits.breaks, state);
-        else exits.continues = join(exits.continues, state);
+      case "continue":
+        this.jumps.push({ kind: stmt.kind, label: stmt.label, state });
         return null;
-      }
       case "return":
       case "trap":
         return null;
@@ -157,43 +174,45 @@ class InitAnalysis {
     return join(join(entry, next), breaks);
   }
 
-  /**
-   * `next` is the state at the end of a turn. What holds on all paths at the first entry
-   * holds at each later one: no statement takes the value of an outer local away. What
-   * holds on some path can grow once, by what one turn assigns, so a second pass over
-   * the body sees the final state. The findings of the first pass are dropped then. The
-   * locals the statement and its body declare do not count: each turn declares them anew.
-   */
+  /** `next` is the state at the end of a turn. */
   private repeat(stmt: MirStmt, { label, body, given, result }: Repeated, entry: State): { readonly next: State | null; readonly breaks: State | null } {
-    const turn = (some: BitSet<MirLocalId>) => {
-      const state: State = { all: entry.all.clone(), some: some.clone() };
-      for (const local of given) give(state, local);
-      const { end, breaks, continues } = this.labelled(label, body, state);
-      if (result !== undefined && end !== null && !end.all.has(result)) this.openSorts.push(stmt);
-      return { next: join(end, continues), breaks };
-    };
-    const { uninitialised, overwrites, openSorts } = this;
-    const found = [uninitialised.length, overwrites.length, openSorts.length] as const;
-    const first = turn(entry.some);
-    if (first.next === null) return first;
-    const grown = first.next.some.clone();
+    const firstAssignment = this.assignments.length;
+    const firstJump = this.jumps.length;
+    const start = copy(entry);
+    for (const local of given) give(start, local);
+    const { end, breaks, continues } = this.labelled(label, body, start);
+    if (result !== undefined && end !== null && !end.all.has(result)) this.openSorts.push(stmt);
+    const next = join(end, continues);
+    if (next === null) return { next, breaks };
+
+    // The locals the statement and its body declare do not count: each turn declares them anew.
+    const grown = next.some.clone();
+    grown.subtract(entry.some);
     forEachDeclaredLocal(stmt, (local) => grown.clear(local));
     forEachStmt(body, (inner) => forEachDeclaredLocal(inner, (local) => grown.clear(local)));
-    grown.unionWith(entry.some);
-    if (grown.equals(entry.some)) return first;
-    uninitialised.length = found[0];
-    overwrites.length = found[1];
-    openSorts.length = found[2];
-    return turn(grown);
+    if (grown.isEmpty) return { next, breaks };
+    for (const assignment of this.assignments.slice(firstAssignment)) assignment.overwrites ||= grown.has(assignment.local);
+    for (const jump of this.jumps.slice(firstJump)) jump.state.some.unionWith(grown);
+    next.some.unionWith(grown);
+    breaks?.some.unionWith(grown);
+    return { next, breaks };
   }
 
-  private labelled(label: LabelId | null, body: MirBlock, entry: State): Exits & { readonly end: State | null } {
-    const exits: Exits = { breaks: null, continues: null };
-    if (label === null) return { ...exits, end: this.block(body, entry) };
-    this.enclosing.set(label, exits);
+  /** Takes the jumps to the label out of those that are open. */
+  private labelled(label: LabelId | null, body: MirBlock, entry: State): Exits {
+    const outer = this.jumps;
+    this.jumps = [];
     const end = this.block(body, entry);
-    this.enclosing.delete(label);
-    return { ...exits, end };
+    const inner = this.jumps;
+    this.jumps = outer;
+    let breaks: State | null = null;
+    let continues: State | null = null;
+    for (const jump of inner) {
+      if (jump.label !== label) outer.push(jump);
+      else if (jump.kind === "break") breaks = join(breaks, jump.state);
+      else continues = join(continues, jump.state);
+    }
+    return { end, breaks, continues };
   }
 
   private uses(stmt: MirStmt, state: State): void {

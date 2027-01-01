@@ -75,6 +75,8 @@ export function checkLabels(cx: VerifyContext, fn: MirFn, body: MirBlock): void 
   const enclosing = new Map<LabelId, boolean>();
   const bad = (message: string, stmt: MirStmt) => cx.report("label", message, fn, stmt);
 
+  if (!Number.isSafeInteger(fn.labelCount) || fn.labelCount < 0) cx.report("label", `the number of labels is ${fn.labelCount}`, fn);
+
   const visitBlock = (block: MirBlock) => block.stmts.forEach(visit);
   const within = (label: LabelId, isLoop: boolean, stmt: MirStmt, inner: MirBlock) => {
     if (declared.has(label)) bad(`the label ${label} is declared twice`, stmt);

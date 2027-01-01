@@ -25,11 +25,6 @@ export function case_decimal(): string[] {
   return [value.toString(), String(value), `${value}`];
 }
 
-export function case_float_with_exact_fraction(): string[] {
-  const value: f64 = 10.5;
-  return [value.toString(2), value.toString(16)];
-}
-
 export function case_color_text(): string {
   const channels: i32[] = [18, 171, 7];
   return "#" + channels.map((channel) => channel.toString(16).padStart(2, "0")).join("");

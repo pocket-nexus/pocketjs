@@ -1,7 +1,7 @@
 // Questions the HIR verifier asks about types. None of them interns a type, so that
 // verifying a program leaves the numbering of the type table as it was.
 
-import { unreachable } from "../support/assert.ts";
+import { CompilerBug, unreachable } from "../support/assert.ts";
 import type { DefId, ShapeId, TyId } from "../support/ids.ts";
 import type { EnumDef, FieldDef, UnionDef } from "../types/defs.ts";
 import type { TypeInterner } from "../types/interner.ts";
@@ -15,7 +15,9 @@ export type TypeDefect =
   /** A kind that exists in MIR only, such as `sum`. */
   | "mir-only"
   /** A recursive shape that was reserved and not defined. */
-  | "undefined-shape";
+  | "undefined-shape"
+  /** An id that is in no table: of the type or of something it is built from. */
+  | "unknown";
 
 interface TypeContent {
   readonly defect: TypeDefect | null;
@@ -64,7 +66,7 @@ export class TypeQuery {
   private content(id: TyId): TypeContent {
     let known = this.contents.get(id);
     if (known === undefined) {
-      known = this.scan(id);
+      known = inTables(() => this.scan(id)) ?? { defect: "unknown", params: new Set() };
       this.contents.set(id, known);
     }
     return known;
@@ -103,6 +105,11 @@ export class TypeQuery {
     for (const field of this.fields(shape)) types.add(field.ty);
     for (const arg of this.types.shapeDecl(shape)?.args ?? []) types.add(arg);
     return true;
+  }
+
+  /** Whether the id names a shape with fields. */
+  isShape(id: ShapeId): boolean {
+    return inTables(() => this.types.isShapeDefined(id)) ?? false;
   }
 
   // Options
@@ -302,6 +309,16 @@ export class TypeQuery {
       default:
         return unreachable(ty, "type");
     }
+  }
+}
+
+/** The result of `read`, or null when it asks a table of the interner for an id the table does not have. */
+function inTables<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof CompilerBug) return null;
+    throw error;
   }
 }
 

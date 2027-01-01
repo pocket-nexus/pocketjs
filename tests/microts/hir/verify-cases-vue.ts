@@ -8,8 +8,8 @@ import type { HirRule } from "../../../microts/compiler/hir/verify.ts";
 import type { TyId } from "../../../microts/compiler/support/ids.ts";
 import type { CellAccess, CellFlavor } from "../../../microts/compiler/types/ty.ts";
 import { field, object } from "../types/helpers.ts";
-import { type FnKit, Kit, SPAN } from "./kit.ts";
-import { exprCase, type RuleCase } from "./verify-kit.ts";
+import { type FnKit, Kit, type Sample, SPAN } from "./kit.ts";
+import { exprCase, inFn, type RuleCase } from "./verify-kit.ts";
 
 type Build = (k: Kit, f: FnKit) => HirExpr;
 const vueCase = (rule: HirRule, when: string, valid: Build, broken: Build): RuleCase => exprCase(rule, when, valid, broken, "vue");
@@ -40,6 +40,19 @@ function watch(k: Kit, callback: HirExpr, fields: Partial<HirExprFields<"vue.wat
 const toRef = (k: Kit, source: HirExpr, key: string): HirExpr => k.b.expr("vue.toRef", { source, key }, k.t.cell(k.t.bool, "readwrite", "vue-ref"), SPAN);
 const trigger = (k: Kit, target: HirExpr): HirExpr => k.b.expr("vue.triggerRef", { ref: target }, k.t.unit, SPAN);
 const cleanup = (k: Kit, fn: HirExpr): HirExpr => k.b.expr("vue.onWatcherCleanup", { fn }, k.t.unit, SPAN);
+
+/** An injection of the type `ty` in a function before those that provide `values` under its key. */
+function injection(values: (k: Kit) => HirExpr[], ty: (k: Kit) => TyId): Sample {
+  const key = { kind: "name", name: "a" } as const;
+  return inFn(
+    (f, k) => {
+      f.do(k.b.expr("vue.inject", { key, default: null }, ty(k), SPAN));
+      for (const value of values(k)) f.do(k.b.expr("vue.provide", { key, value }, k.t.unit, SPAN));
+    },
+    undefined,
+    "vue",
+  );
+}
 
 const reactivityCases: readonly RuleCase[] = [
   vueCase("vue.ref", "the ref holds another type than the initial value", (k) => count(k), (k) => ref(k, k.i32(0), k.t.str)),
@@ -82,6 +95,12 @@ const reactivityCases: readonly RuleCase[] = [
     (k, f) => watch(k, taking(f, k.t.tuple([k.t.i32, k.t.i32]), k.t.tuple([k.t.option(k.t.i32), k.t.str])), { sources: [count(k), getter(k, f)], single: false }),
   ),
   vueCase("vue.watch", "the source is a number", (k, f) => watch(k, taking(f, stateTy(k), stateTy(k)), { sources: [reactive(k)] }), (k, f) => watch(k, taking(f, k.t.i32, k.t.i32), { sources: [k.i32(1)] })),
+  vueCase(
+    "vue.watch",
+    "there is no source",
+    (k, f) => watch(k, taking(f, k.t.tuple([k.t.i32]), k.t.tuple([k.t.i32])), { sources: [count(k)], single: false }),
+    (k, f) => watch(k, taking(f, k.t.tuple([]), k.t.tuple([])), { sources: [], single: false }),
+  ),
   vueCase("vue.watchEffect", "the result is unit", (k, f) => k.b.expr("vue.watchEffect", { fn: handler(f), flush: "pre" }, stop(k), SPAN), (k, f) => k.b.expr("vue.watchEffect", { fn: handler(f), flush: "pre" }, k.t.unit, SPAN)),
   vueCase("vue.watchEffect", "the function has a result", (k, f) => k.b.expr("vue.watchEffect", { fn: handler(f), flush: "pre" }, stop(k), SPAN), (k, f) => k.b.expr("vue.watchEffect", { fn: getter(k, f), flush: "pre" }, stop(k), SPAN)),
   vueCase("vue.onWatcherCleanup", "the function takes a parameter", (k, f) => cleanup(k, handler(f)), (k, f) => cleanup(k, taking(f, k.t.i32))),
@@ -97,6 +116,18 @@ const reactivityCases: readonly RuleCase[] = [
     (k) => k.b.expr("vue.inject", { key: { kind: "name", name: "a" }, default: null }, k.t.option(k.t.i32), SPAN),
     (k) => k.b.expr("vue.inject", { key: { kind: "name", name: "a" }, default: null }, k.t.i32, SPAN),
   ),
+  {
+    rule: "vue.inject",
+    when: "the program provides another type under the key",
+    valid: () => injection((k) => [k.i32(1)], (k) => k.t.option(k.t.i32)),
+    broken: () => injection((k) => [k.str("a")], (k) => k.t.option(k.t.i32)),
+  },
+  {
+    rule: "vue.provide",
+    when: "two values under one key have two types",
+    valid: () => injection((k) => [k.i32(1), k.i32(2)], (k) => k.t.option(k.t.i32)),
+    broken: () => injection((k) => [k.i32(1), k.str("a")], (k) => k.t.option(k.t.i32)),
+  },
   vueCase("vue.nextTick", "the result is unit", (k) => k.b.expr("vue.nextTick", { fn: null }, k.t.task(k.t.unit), SPAN), (k) => k.b.expr("vue.nextTick", { fn: null }, k.t.unit, SPAN)),
   vueCase("vue.lifecycle", "the operand is a number", (k, f) => k.b.expr("vue.lifecycle", { hook: "mounted", fn: handler(f) }, k.t.unit, SPAN), (k) => k.b.expr("vue.lifecycle", { hook: "mounted", fn: k.i32(1) }, k.t.unit, SPAN)),
 ];
@@ -124,6 +155,7 @@ const templateCases: readonly RuleCase[] = [
   vueCase("vue.element", "a child is a string", (k, f) => element(k, { key: f.thunk("key", () => k.str("a")) }), (k) => element(k, { children: [k.str("a")] })),
   vueCase("deferred", "the condition of v-show is a value", (k, f) => element(k, { show: test(k, f) }), (k) => element(k, { show: bool(k) })),
   vueCase("deferred", "the key of an element is a value", (k, f) => element(k, { key: f.thunk("key", () => k.i32(1)) }), (k) => element(k, { key: k.i32(1) })),
+  vueCase("vue.element", "the key is a list", (k, f) => element(k, { key: f.thunk("key", () => k.i32(1)) }), (k, f) => element(k, { key: f.thunk("key", () => k.array(k.t.i32)) })),
   vueCase("vue.text", "a function is interpolated", (k, f) => text(k, f.thunk("text", () => k.i32(1))), (k, f) => text(k, f.thunk("text", () => handler(f)))),
   vueCase("deferred", "an interpolation is a value", (k, f) => text(k, f.thunk("text", () => k.i32(1))), (k) => text(k, k.i32(1))),
 
@@ -147,6 +179,12 @@ const templateCases: readonly RuleCase[] = [
     "the key takes the item only",
     (k, f) => rows(k, f, rowOf(k, f, k.t.str, k.t.i32), { key: keyOf(k, f, k.t.str, k.t.i32) }),
     (k, f) => rows(k, f, rowOf(k, f, k.t.str, k.t.i32), { key: keyOf(k, f, k.t.str) }),
+  ),
+  vueCase(
+    "vue.for",
+    "the key is a list",
+    (k, f) => rows(k, f, rowOf(k, f, k.t.str, k.t.i32), { key: keyOf(k, f, k.t.str, k.t.i32) }),
+    (k, f) => rows(k, f, rowOf(k, f, k.t.str, k.t.i32), { key: f.arrow("key", [["item", k.t.str], ["at", k.t.i32]], k.t.array(k.t.str), () => k.array(k.t.str)) }),
   ),
   vueCase("vue.for", "the source of a range is an array", (k, f) => rows(k, f, rowOf(k, f, k.t.i32, k.t.i32), range(k, f)), (k, f) => rows(k, f, rowOf(k, f, k.t.str, k.t.i32), { sourceKind: "range" })),
   vueCase("vue.for", "the source of a list is an integer", (k, f) => rows(k, f, rowOf(k, f, k.t.i32, k.t.i32), range(k, f)), (k, f) => rows(k, f, rowOf(k, f, k.t.i32, k.t.i32), { ...range(k, f), sourceKind: "array" })),

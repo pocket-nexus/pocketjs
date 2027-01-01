@@ -3,6 +3,7 @@
 use alloc::{string::String, vec::Vec};
 
 use crate::index::{from_end, non_negative};
+use crate::trap::{Reason, stop};
 
 /// Stands for one half of a surrogate pair.
 pub(super) const LONE: &str = "\u{fffd}";
@@ -127,10 +128,17 @@ fn unit_at(text: &str, index: i32) -> Option<(u16, char, bool)> {
     ))
 }
 
-/// `text.charCodeAt(index)`. JavaScript gives NaN for an index outside the string; the
-/// result type here is an integer, and that index gives 0, which is NaN converted to `i32`.
+/// `text.charCodeAt(index)`.
+///
+/// # Panics
+///
+/// For an index outside the string, in every build. JavaScript gives NaN there, and the
+/// result type here is an integer.
 pub fn char_code_at(text: &str, index: i32) -> i32 {
-    unit_at(text, index).map_or(0, |(unit, ..)| i32::from(unit))
+    match unit_at(text, index) {
+        Some((unit, ..)) => i32::from(unit),
+        None => stop(Reason::IndexOutOfRange, ""),
+    }
 }
 
 /// `text.codePointAt(index)`: the code point that starts at the index, the low surrogate

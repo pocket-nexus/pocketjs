@@ -29,10 +29,10 @@ test("a counter module with signals, a memo and an effect", () => {
       lambda next@5(c#0: i32): i32 in increment@4 {
         return c#0 + 1
       }
-      lambda compute@6(): i32 in init@0 {
+      lambda compute@6(previous#2: i32 | undefined): i32 in init@0 {
         return count@1() * 2
       }
-      lambda report@7(): void in init@0 {
+      lambda report@7(previous#3: undefined): void in init@0 {
         host.log(\`doubled \${doubled@3()}\`)
       }
     }

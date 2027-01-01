@@ -5,7 +5,9 @@ import { unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import type { SolidComponentExpr, SolidExpr, SolidForExpr, SolidMatch, SolidShowExpr, SolidSwitchExpr } from "./ops-solid.ts";
 import type { VerifyContext } from "./verify-context.ts";
-import { verifyChildren, verifyContent, verifyHostAttrs, verifyTest } from "./verify-view.ts";
+import { verifyHostAttrs } from "./verify-host.ts";
+import { type PropSource, propDefect } from "./verify-props.ts";
+import { verifyChildren, verifyContent, verifyTest } from "./verify-view.ts";
 
 export type SolidViewKind =
   | "solid.element"
@@ -76,6 +78,7 @@ function verifyRegion(cx: VerifyContext, expr: SolidShowExpr | SolidSwitchExpr, 
   const value = cx.deferred(when, "the condition");
   const [param] = q.fnOf(children.ty, 1)?.params ?? [];
   if (param === undefined) return verifyContent(cx, expr, children, "the children");
+  cx.expr(expr, expr.kind, children.kind === "lambda", "the children are a lambda");
   cx.expr(expr, expr.kind, q.isFn(children.ty, [param], types.view), "the children give a view", children.ty);
   if (value === null) return;
   const present = q.withoutOption(value);
@@ -92,8 +95,13 @@ function verifyFor(cx: VerifyContext, expr: SolidForExpr): void {
   if (list === null) return;
   const item = q.as(q.withoutOption(list), "array")?.elem ?? null;
   if (item === null) return requires(false, "the source is an array or an option of one", list);
-  if (by !== null) requires(q.fnOf(by.ty, 1)?.params[0] === item, `the key function takes ${cx.tyText(item)}`, by.ty);
+  if (by !== null) {
+    const fn = q.fnOf(by.ty, 1);
+    requires(fn?.params[0] === item, `the key function takes ${cx.tyText(item)}`, by.ty);
+    if (fn !== null) requires(q.isComparable(fn.ret), "two keys can be compared", fn.ret);
+  }
 
+  requires(children.kind === "lambda", "the children are a lambda");
   const row = q.fnOf(children.ty, 2);
   const [first, second] = row?.params ?? [];
   if (row?.ret !== types.view || first === undefined || second === undefined) return requires(false, "the children are fn(item, index) → view", children.ty);
@@ -112,27 +120,36 @@ function verifyComponent(cx: VerifyContext, expr: SolidComponentExpr): void {
   const fields = props === undefined ? [] : cx.fieldsOf(props);
   if (fields === null) return requires(false, "the parameter of the callee is a props object", props);
 
-  const given = new Set<string>();
-  let spreads = false;
+  const written = new Set<string>();
+  const named = new Map<string, PropSource[]>();
+  const give = (name: string, source: PropSource): void => void named.set(name, [...(named.get(name) ?? []), source]);
   for (const init of expr.props) {
     switch (init.kind) {
       case "prop": {
-        given.add(init.name);
         const ty = cx.valueOf(init.value, init.getter, `the prop ${init.name}`);
-        const field = fields.find((f) => f.name === init.name);
+        if (ty === null) return;
+        requires(!written.has(init.name), `the prop ${init.name} is written once`);
+        written.add(init.name);
+        give(init.name, { ty, optional: false });
         // A component without a parameter ignores what it is given.
-        if (field === undefined) requires(props === undefined, `the component has a prop ${init.name}`, props);
-        // The value of an optional prop may be given as it is or as an option.
-        else if (ty !== null) requires(ty === field.ty || q.isValueOf(ty, field), `the value of the prop ${init.name} has the type ${cx.tyText(field.ty)}`, ty);
+        requires(props === undefined || fields.some((f) => f.name === init.name), `the component has a prop ${init.name}`, props);
         break;
       }
-      case "spread":
-        spreads = true;
-        requires(cx.fieldsOf(init.value.ty) !== null, "a spread value is an object", init.value.ty);
+      case "spread": {
+        // A property the component does not have is ignored, as TypeScript admits it.
+        const given = cx.fieldsOf(q.withoutOption(init.value.ty));
+        if (given === null) return requires(false, "a spread value is an object", init.value.ty);
+        const mayBeAbsent = q.is(init.value.ty, "option");
+        for (const { name, ty, optional } of given) give(name, { ty, optional: optional || mayBeAbsent });
         break;
+      }
       default:
         unreachable(init, "Solid prop");
     }
   }
-  for (const field of fields) requires(spreads || field.optional || given.has(field.name), `the required prop ${field.name} is given`);
+  for (const field of fields) {
+    const defect = propDefect(q, field, named.get(field.name) ?? [], "absent");
+    requires(defect !== "type", `the value of the prop ${field.name} has the type ${cx.tyText(field.ty)}`);
+    requires(defect !== "absent", `the required prop ${field.name} is given`);
+  }
 }

@@ -140,6 +140,11 @@ pub fn cap_from<T, const N: usize>(items: Vec<T>) -> heapless::Vec<T, N> {
     items.into_iter().take(N).collect()
 }
 
+/// The elements of a `Cap<T[], N>` value as a plain array.
+pub fn from_cap<T, const N: usize>(items: heapless::Vec<T, N>) -> Vec<T> {
+    items.into_iter().collect()
+}
+
 /// Types with a declared capacity.
 pub trait Capacity: Sealed {
     const CAPACITY: usize;

@@ -78,3 +78,18 @@ export function case_other_element_is_read(): Particle[] {
   for (const particle of all) particle.speed += all[0]!.x + all.length;
   return all;
 }
+
+// The array is read by index after the write through the loop variable.
+export function case_read_back_in_the_same_round(): i32[] {
+  const all = particles();
+  const seen: i32[] = [];
+  let index: i32 = 0;
+  for (const particle of all) {
+    particle.x += 5;
+    seen.push(all[index]!.x);
+    all[index]!.x += 100;
+    seen.push(particle.x);
+    index++;
+  }
+  return seen;
+}

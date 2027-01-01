@@ -332,9 +332,18 @@ describe("signatures", () => {
     const scoped = (def: DefId) =>
       g.lowering.withTypeParams(new Map([[parameter("id"), def]]), () => show(signature("id"), "id"));
     expect(scoped(T)).toEqual([["T7", "T7[]"], "T7 | undefined", false]);
-    expect(() => show(signature("id"), "id")).toThrow(CompilerBug);
+    expect(show(signature("id"), "id")).toEqual([["<error>", "<error>[]"], "<error> | undefined", false]);
+    expect(g.diagnostics().map((text) => text.split(" | ")[0])).toEqual(["MT2005", "MT2005", "MT2005"]);
     // No type of the closed scope is left in the cache.
     expect(scoped(idOf<DefId>(8))).toEqual([["T8", "T8[]"], "T8 | undefined", false]);
+
+    // `within` replaces what is in scope, and a scope keeps its definition between two uses.
+    const inner = g.lowering.openScope(new Map([[parameter("id"), idOf<DefId>(9)]]), null);
+    const nested = g.lowering.withTypeParams(new Map([[parameter("id"), T]]), () =>
+      g.lowering.within(inner, () => show(signature("id"), "id")),
+    );
+    expect(nested).toEqual([["T9", "T9[]"], "T9 | undefined", false]);
+    expect(g.diagnostics()).toEqual([]);
 
     // A recursive declaration inside a generic function has the parameter in its identity.
     const node = g.lowering.withTypeParams(new Map([[parameter("local"), T]]), () => g.lower("chain"));

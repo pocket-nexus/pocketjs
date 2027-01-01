@@ -4,7 +4,7 @@ import { base, type FnBuilder, op, proj, rv } from "../../../microts/compiler/mi
 import type { MatchPattern, MirConst, MirWait, Operand } from "../../../microts/compiler/mir/nodes.ts";
 import { idOf, type LabelId, type MirLocalId, type TyId } from "../../../microts/compiler/support/ids.ts";
 import { field } from "../types/helpers.ts";
-import { type Case, type Kit, must, params } from "./verify-kit.ts";
+import { type Case, fnNamed, type Kit, must, params } from "./verify-kit.ts";
 
 const nothing = () => {};
 const int = (value: number): MirConst => ({ kind: "int", value: BigInt(value) });
@@ -98,6 +98,16 @@ export const STRUCTURE_CASES: readonly Case[] = [
     name: "a continue of a block",
     says: "has no next turn",
     build: (k) => k.body((f) => f.block((label) => f.continue_(label))),
+  },
+  {
+    rule: "label",
+    name: "a number of labels that is not a count",
+    says: "the number of labels is -1",
+    build: (k) => {
+      const program = k.body(() => {});
+      fnNamed(program, "f").labelCount = -1;
+      return program;
+    },
   },
   {
     rule: "label",
@@ -215,11 +225,7 @@ export const TYPING_CASES: readonly Case[] = [
   constCase("a variant past the last", "the variant 2", (k) =>
     op.enumVariant(2, k.b.addEnum({ def: k.t.internEnum(["a", "b"]), name: "E", variantNames: ["A", "B"] })),
   ),
-  constCase("the singleton of an arena unit", 'of the kind "singleton"', (k) => {
-    const main = k.module();
-    k.b.units.set(main, { ...k.b.units.get(main), storage: { kind: "arena" } });
-    return op.singleton(k.t.unitref(main));
-  }),
+  constCase("the singleton of an arena unit", 'of the kind "singleton"', (k) => op.singleton(k.t.unitref(k.component("view")))),
   valueCase("operator-type", "operands of two types", '"add" has operands of the types i32 and f64', (f, k) => rv.binary("add", f.i32(1), op.float(1, k.t.f64))),
   valueCase("operator-type", "an integer division", '"div" does not take i32', (f) => rv.binary("div", f.i32(1), f.i32(2))),
   valueCase("operator-type", "a shift of a float", '"shl" does not take f32', (_f, k) => rv.binary("shl", op.float(1, k.t.f32), op.float(1, k.t.f32))),
@@ -387,8 +393,9 @@ export const TYPING_CASES: readonly Case[] = [
     name: "the result of an async call without a task",
     says: "a value of the type task<i32> is stored as i32",
     build: (k) => {
-      const g = k.fn({ name: "g", async: true, ret: k.t.i32 }, (f) => f.ret(f.i32(1)));
-      return k.body((f) => void f.let(k.t.i32, rv.call(g)));
+      const g = k.task({ name: "g", ret: k.t.i32 }, (f) => f.ret(f.i32(1)));
+      const [task] = k.b.tasks;
+      return k.body((f) => void f.let(k.t.i32, rv.call(g, task === undefined ? [] : [f.singleton(task.unit)])));
     },
   },
 ];

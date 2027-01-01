@@ -113,10 +113,16 @@ pub fn pad_end(text: &str, length: i32, filler: &str) -> String {
     out
 }
 
-/// `text.repeat(count)`. JavaScript throws a `RangeError` for a negative count; the result
-/// here is empty.
+/// `text.repeat(count)`.
+///
+/// # Panics
+///
+/// For a negative count, in every build: JavaScript throws a `RangeError`.
 pub fn repeat(text: &str, count: i32) -> String {
-    text.repeat(non_negative(count))
+    match usize::try_from(count) {
+        Ok(count) => text.repeat(count),
+        Err(_) => panic!("repeat() count must not be negative"),
+    }
 }
 
 /// The value of a `Cap<string, N>` place after the assignment of `text`. The capacity

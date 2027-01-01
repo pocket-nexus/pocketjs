@@ -62,14 +62,25 @@ export class TypeReporter {
    * `number` that a library declares is not reported: the author cannot change it.
    */
   report(entry: Entry, at: ts.Node, declared: boolean): void {
+    const findings = this.findingsOf(entry);
+    for (const finding of findings.problems) this.reportProblem(finding, at);
+    for (const node of findings.plainNodes) this.reportPlain(node);
+    if (declared && findings.plain) this.reportPlain(at);
+  }
+
+  /** Whether nothing is wrong with the type and no `number` in it is without a declaration. */
+  isDecided(entry: Entry): boolean {
+    const { problems, plain } = this.findingsOf(entry);
+    return problems.length === 0 && !plain;
+  }
+
+  private findingsOf(entry: Entry): Findings {
     let findings = this.findings.get(entry);
     if (findings === undefined) {
       findings = { problems: problemsOf(entry, (node) => this.isInApplication(node)), plainNodes: plainNodesOf(entry), plain: hasPlainNumber(entry) };
       this.findings.set(entry, findings);
     }
-    for (const finding of findings.problems) this.reportProblem(finding, at);
-    for (const node of findings.plainNodes) this.reportPlain(node);
-    if (declared && findings.plain) this.reportPlain(at);
+    return findings;
   }
 
   private reportProblem({ problem, field, owner }: Finding, at: ts.Node): void {
@@ -135,7 +146,7 @@ function plainNodesOf(root: Entry): readonly ts.Node[] {
 }
 
 /** Whether `number` occurs in the type outside the parts that have their own owner. */
-function hasPlainNumber(root: Entry): boolean {
+export function hasPlainNumber(root: Entry): boolean {
   const seen = new Set<Entry>([root]);
   for (const entry of seen) {
     if (entry.plainNumber) return true;

@@ -13,16 +13,19 @@
 //! the new element; `unshift` and `insert` drop the last one; `splice` drops from the end.
 
 mod buf;
+mod sort;
 mod window;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::ToOwned, string::String, vec, vec::Vec};
 
-pub use buf::{Capacity, SeqBuf, cap_from, capacity_exceeded};
+pub use buf::{Capacity, SeqBuf, cap_from, capacity_exceeded, from_cap};
+pub use sort::sort_by;
 pub use window::{
     copy_range, copy_range_within, copy_rect, copy_rect_within, fill_range, fill_rect,
 };
 
 use crate::index::{from_end, non_negative};
+use crate::num::Int;
 use crate::text::{JsDisplay, join_into};
 use crate::val::JsEq;
 
@@ -43,17 +46,29 @@ pub fn relative_index<T>(items: &[T], index: i32) -> i32 {
     from_end(index, items.len()) as i32
 }
 
+/// An index of any integer type as a Rust index. What does not fit `usize` becomes its
+/// greatest value, which is outside every array: the access panics, as for any other index
+/// out of range. For a type of at most 32 bits the operator `as` has the same effect.
+#[inline]
+pub fn position<I: Int>(index: I) -> usize {
+    let (magnitude, negative) = index.magnitude();
+    if negative {
+        usize::MAX
+    } else {
+        usize::try_from(magnitude).unwrap_or(usize::MAX)
+    }
+}
+
 /// A new empty array with room for `count` elements; a negative count is 0.
 #[inline]
 pub fn with_capacity<T>(count: i32) -> Vec<T> {
     Vec::with_capacity(non_negative(count))
 }
 
-/// std `fill(count, value)`: a new array of `count` copies; a negative count is 0.
-pub fn filled<T: Clone>(count: i32, value: &T) -> Vec<T> {
-    let mut out = Vec::new();
-    out.resize(non_negative(count), value.clone());
-    out
+/// std `fill(count, value)`: a new array of `count` copies of a lent value, a `&str` for
+/// strings and a slice for arrays; a negative count is 0.
+pub fn filled<T: Clone, V: ToOwned<Owned = T> + ?Sized>(count: i32, value: &V) -> Vec<T> {
+    vec![value.to_owned(); non_negative(count)]
 }
 
 /// `xs.includes(value)`: by [`JsEq::same_value_zero`], which finds NaN.
@@ -91,9 +106,14 @@ pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
     out
 }
 
-/// `xs.flat()` of an array of arrays: the elements of the inner arrays in order.
-pub fn flat<T: Clone>(items: &[Vec<T>]) -> Vec<T> {
-    items.concat()
+/// `xs.flat()` of an array of arrays: the elements of the inner arrays in order. The inner
+/// arrays are `Vec<T>`, `heapless::Vec<T, N>` or `[T; N]`.
+pub fn flat<T: Clone, S: AsRef<[T]>>(items: &[S]) -> Vec<T> {
+    let mut out = Vec::with_capacity(items.iter().map(|item| item.as_ref().len()).sum());
+    for item in items {
+        out.extend_from_slice(item.as_ref());
+    }
+    out
 }
 
 /// `xs.join(separator)`: an absent element is empty.
@@ -161,10 +181,10 @@ pub fn splice<B: SeqBuf>(
     target: &mut B,
     start: i32,
     delete_count: i32,
-    items: Vec<B::Item>,
+    items: impl IntoIterator<Item = B::Item>,
 ) -> Vec<B::Item> {
     let (start, count) = splice_range(target.size(), start, delete_count);
-    target.replace_range(start, count, items)
+    target.replace_range(start, count, items.into_iter().collect())
 }
 
 /// Removes every element and keeps the storage.

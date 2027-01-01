@@ -2,20 +2,25 @@ import { describe, expect, test } from "bun:test";
 import { rv } from "../../../microts/compiler/mir/builder.ts";
 import { MIR_PHASES } from "../../../microts/compiler/mir/nodes.ts";
 import { assertMirValid, MIR_RULES, type MirRule, requiredCaps, verifyMir } from "../../../microts/compiler/mir/verify.ts";
+import { rtOpInfo } from "../../../microts/compiler/mir/rtops.ts";
+import { checkCapabilities } from "../../../microts/compiler/mir/verify-caps.ts";
+import { VerifyContext } from "../../../microts/compiler/mir/verify-report.ts";
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
 import { coverageSample } from "./coverage.ts";
 import { asyncSample, cellAccessSample, closureSetSample, counterSample, rowsSample, SAMPLES } from "./samples.ts";
 import { STRUCTURE_CASES, TYPING_CASES } from "./verify-cases-bodies.ts";
 import { ACCEPTED } from "./verify-accepts.ts";
+import { DEFINITION_CASES, DEFINITIONS_ACCEPTED } from "./verify-cases-definitions.ts";
 import { CAPABILITY_CASES, PHASE_CASES } from "./verify-cases-phases.ts";
 import { REFERENCE_CASES, STATEMENT_CASES } from "./verify-cases-refs.ts";
 import { HANDLE_CASES, SLOT_CASES, UNIT_CASES } from "./verify-cases-state.ts";
 import { TABLE_CASES, tablesProgram, TYPE_CASES } from "./verify-cases-tables.ts";
+import { WRITE_CASES, WRITES_ACCEPTED } from "./verify-cases-writes.ts";
 import { fnNamed, Kit } from "./verify-kit.ts";
 
 const CASES = [
   ...TABLE_CASES, ...TYPE_CASES, ...UNIT_CASES, ...SLOT_CASES, ...HANDLE_CASES, ...STRUCTURE_CASES, ...TYPING_CASES,
-  ...REFERENCE_CASES, ...STATEMENT_CASES, ...PHASE_CASES, ...CAPABILITY_CASES,
+  ...REFERENCE_CASES, ...STATEMENT_CASES, ...PHASE_CASES, ...CAPABILITY_CASES, ...DEFINITION_CASES, ...WRITE_CASES,
 ];
 
 describe("well-formed programs", () => {
@@ -26,7 +31,7 @@ describe("well-formed programs", () => {
     });
   }
 
-  for (const { rule, name, build, options } of ACCEPTED) {
+  for (const { rule, name, build, options } of [...ACCEPTED, ...DEFINITIONS_ACCEPTED, ...WRITES_ACCEPTED]) {
     test(`${rule} accepts ${name}`, () => {
       const k = new Kit();
       expect(verifyMir(build(k), k.t, options)).toEqual([]);
@@ -157,4 +162,21 @@ describe("requiredCaps", () => {
   test("a function that reaches no state needs nothing", () => {
     expect(capsOf(closureSetSample(), "run")).toEqual([]);
   });
+});
+
+// No operation takes a cell and then a unit, so the order is tested without the other rules.
+test("the storage of an operation is that of its first unit static, also after a cell", () => {
+  const k = new Kit();
+  const c = k.plain(k.module("other"), "c", k.t.i32);
+  const main = k.module();
+  const f = k.fn({ name: "f" }, (f) => f.eval(rv.rt("val.default", [], k.t.i32, { statics: [{ kind: "cell", cell: c }, { kind: "unit", unit: main }] })));
+  const program = k.finish();
+  const issues = (unit: typeof main) => {
+    k.b.fns.get(f).caps = [{ cap: k.capOf(unit), mode: "shared" }];
+    const cx = new VerifyContext(program, k.t, { rtInfo: (name) => ({ ...rtOpInfo(name), caps: [{ cap: "unit", mode: "shared" }] }) });
+    checkCapabilities(cx, program.fns.get(f));
+    return cx.issues.map(({ rule }) => rule);
+  };
+  expect(issues(main)).toEqual([]);
+  expect(issues(k.b.cells.get(c).unit)).toEqual(["capability"]);
 });

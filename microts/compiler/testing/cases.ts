@@ -3,16 +3,24 @@
 // A suite is a directory; each of its subdirectories is a case with one entry file. The
 // entry of a headless case (main.ts) is parsed, not run, so the names, the order and the
 // markers of its functions are those of the source text.
+//
+// The file pending.json of a suite lists the cases the compiler does not compile yet. It maps
+// the name of the case directory to the reason. Such a case is an ordinary case for the guest.
+//
+// The framework of a headless case follows from the imports of its modules.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import ts from "typescript";
+import type { FrameworkId } from "../driver/app-config.ts";
+import { WELL_KNOWN_MODULES } from "../syntax/wellknown-modules.ts";
 
 const HEADLESS_ENTRY = "main.ts";
 const VIEW_ENTRIES = ["App.tsx", "App.vue"] as const;
 const TAPE = "tape.json";
 const FUNCTION_PREFIX = "case_";
 const PROBES = "probes";
+const PENDING = "pending.json";
 
 /** A comment above a case function that exempts it from comparison with the guest. */
 export type CaseMarker =
@@ -34,11 +42,18 @@ interface CaseFiles {
   readonly entry: string;
   /** Absolute path of the input tape. */
   readonly tape?: string;
+  /** Why the compiler does not compile the case yet, from the pending list of the suite. */
+  readonly pending?: string;
 }
 
 /** Zero-parameter functions called once each, in the order of `functions`. */
 export interface HeadlessCase extends CaseFiles {
   readonly kind: "headless";
+  /**
+   * The framework whose frame loop calls the functions, one frame for each. Absent when no module
+   * of the case imports one: the functions are then called without a frame loop.
+   */
+  readonly framework?: FrameworkId;
   readonly functions: readonly CaseFunction[];
   /** Exported variables read after each call. */
   readonly probes: readonly string[];
@@ -66,7 +81,7 @@ export interface Suite {
   readonly directory: string;
   /** Sorted by name. */
   readonly cases: readonly ConformanceCase[];
-  /** Case directories that could not be loaded. */
+  /** Case directories that could not be loaded, and entries of the pending list that name no case. */
   readonly problems: readonly CaseProblem[];
 }
 
@@ -78,6 +93,7 @@ export function discoverSuite(suiteDirectory: string): Suite {
     .sort();
   const cases: ConformanceCase[] = [];
   const problems: CaseProblem[] = [];
+  const pending = readPending(directory, problems);
   // Case names with "-" and "_" made equal, as in the Rust module names of the native runner.
   const taken = new Map<string, string>();
   for (const name of names) {
@@ -87,13 +103,40 @@ export function discoverSuite(suiteDirectory: string): Suite {
       const other = taken.get(key);
       if (other !== undefined) throw new CaseFormatError(`case "${name}" and case "${other}" must differ in more than "-" and "_"`);
       taken.set(key, name);
-      cases.push(loaded);
+      const reason = pending.get(name);
+      cases.push(reason === undefined ? loaded : { ...loaded, pending: reason });
     } catch (error) {
       if (!(error instanceof CaseFormatError)) throw error;
       problems.push({ name, message: error.message });
     }
   }
+  for (const name of pending.keys()) {
+    if (!names.includes(name)) problems.push({ name, message: `${PENDING} names "${name}", which is not a directory of the suite` });
+  }
   return { name: basename(directory), directory, cases, problems };
+}
+
+/** The reason of each pending case, by directory name. A suite without the file has none. */
+function readPending(directory: string, problems: CaseProblem[]): ReadonlyMap<string, string> {
+  const pending = new Map<string, string>();
+  const path = join(directory, PENDING);
+  if (!existsSync(path)) return pending;
+  let list: unknown;
+  try {
+    list = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    problems.push({ name: PENDING, message: `${path}: ${error instanceof Error ? error.message : String(error)}` });
+    return pending;
+  }
+  if (typeof list !== "object" || list === null || Array.isArray(list)) {
+    problems.push({ name: PENDING, message: `${path} must be an object that maps case names to reasons` });
+    return pending;
+  }
+  for (const [name, reason] of Object.entries(list)) {
+    if (typeof reason === "string" && reason.trim() !== "") pending.set(name, reason);
+    else problems.push({ name, message: `${PENDING} must give a reason for "${name}"` });
+  }
+  return pending;
 }
 
 /** Throws `CaseFormatError` when the directory is not a well-formed case. */
@@ -114,7 +157,96 @@ export function loadCase(caseDirectory: string): ConformanceCase {
   const tape = join(directory, TAPE);
   const files: CaseFiles = { name, directory, entry, ...(existsSync(tape) ? { tape } : {}) };
   if (entryName !== HEADLESS_ENTRY) return { kind: "view", ...files };
-  return { kind: "headless", ...files, ...parseHeadlessEntry(entry, readFileSync(entry, "utf8")) };
+  const parsed = parseHeadlessEntry(entry, readFileSync(entry, "utf8"));
+  const framework = frameworkOf(entry);
+  return { kind: "headless", ...files, ...(framework === undefined ? {} : { framework }), ...parsed };
+}
+
+interface FrameworkUse {
+  readonly framework: FrameworkId;
+  readonly path: string;
+  readonly specifier: string;
+}
+
+/**
+ * The framework the entry and the modules it reaches by relative imports use. An import of types
+ * only has no effect at run time and does not count.
+ */
+function frameworkOf(entry: string): FrameworkId | undefined {
+  let used: FrameworkUse | undefined;
+  // Of a module both frameworks share, when what is imported needs a frame loop.
+  let implied: FrameworkId | undefined;
+  const seen = new Set([entry]);
+  // The set grows while it is iterated.
+  for (const path of seen) {
+    const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ESNext, false);
+    for (const { specifier, names } of runtimeImports(file)) {
+      if (specifier.startsWith(".")) {
+        const target = sourceFile(resolve(dirname(path), specifier));
+        if (target !== undefined) seen.add(target);
+        continue;
+      }
+      const framework = frameworkOfModule(specifier);
+      if (framework === undefined) {
+        if (needsFrames(specifier, names)) implied ??= specifier.includes("/vue-vapor/") ? "vue" : "solid";
+      } else if (used === undefined) {
+        used = { framework, path, specifier };
+      } else if (used.framework !== framework) {
+        throw new CaseFormatError(
+          `a case uses one framework, but ${used.path} imports "${used.specifier}" and ${path} imports "${specifier}"`,
+        );
+      }
+    }
+  }
+  return used?.framework ?? implied;
+}
+
+interface RuntimeImport {
+  readonly specifier: string;
+  /** The names in the imported module; empty for a default or namespace import. */
+  readonly names: readonly string[];
+}
+
+/** The imports and re-exports that are left when the types are erased. */
+function runtimeImports(file: ts.SourceFile): readonly RuntimeImport[] {
+  return file.statements.flatMap((statement): readonly RuntimeImport[] => {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) return [];
+    const { moduleSpecifier } = statement;
+    if (moduleSpecifier === undefined || !ts.isStringLiteral(moduleSpecifier)) return [];
+    const specifier = moduleSpecifier.text;
+    const clause = ts.isImportDeclaration(statement) ? statement.importClause : statement;
+    if (clause?.isTypeOnly) return [];
+    const bindings = clause === undefined ? undefined : ts.isImportClause(clause) ? clause.namedBindings : clause.exportClause;
+    if (bindings === undefined || (!ts.isNamedImports(bindings) && !ts.isNamedExports(bindings))) return [{ specifier, names: [] }];
+    const names: string[] = [];
+    for (const element of bindings.elements) if (!element.isTypeOnly) names.push((element.propertyName ?? element.name).text);
+    const hasDefault = clause !== undefined && ts.isImportClause(clause) && clause.name !== undefined;
+    return names.length === 0 && !hasDefault && bindings.elements.length > 0 ? [] : [{ specifier, names }];
+  });
+}
+
+/** Absent for a module both frameworks share and for one of neither. */
+function frameworkOfModule(specifier: string): FrameworkId | undefined {
+  if (specifier === "solid-js" || specifier.startsWith("solid-js/")) return "solid";
+  if (specifier === "vue") return "vue";
+  const known = WELL_KNOWN_MODULES.find((module) => module.specifier === specifier);
+  if (known !== undefined) return known.dialect === "core" ? undefined : known.dialect;
+  if (specifier.startsWith("@pocketjs/framework/solid/")) return "solid";
+  return specifier.startsWith("@pocketjs/framework/vue-vapor/") ? "vue" : undefined;
+}
+
+/** Tasks and animations of a shared module make progress at a frame boundary. */
+function needsFrames(specifier: string, names: readonly string[]): boolean {
+  const exports = WELL_KNOWN_MODULES.find((module) => module.specifier === specifier)?.exports;
+  return names.some((name) => {
+    const api = exports?.[name];
+    return api?.kind === "task" || api?.kind === "animation";
+  });
+}
+
+/** The file a relative import names. An import that names none is reported when the case runs. */
+function sourceFile(path: string): string | undefined {
+  return [path, `${path}.ts`, join(path, "index.ts")].find((file) => /\.tsx?$/.test(file) && statSync(file, { throwIfNoEntry: false })?.isFile());
 }
 
 export interface HeadlessEntry {

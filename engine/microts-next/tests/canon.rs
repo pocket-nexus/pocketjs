@@ -65,7 +65,7 @@ impl Canon for Nested {
     fn canon(&self, out: &mut String) {
         ObjectWriter::new()
             .field("z", &self.z)
-            .optional("y", &self.y)
+            .field("y", &self.y)
             .finish(out);
     }
 }
@@ -144,10 +144,12 @@ enum Level {
     High,
 }
 impl val::JsEnum for Level {
-    const NUMERIC: bool = true;
     const FIRST: Self = Level::Low;
     fn name(self) -> &'static str {
         if self == Level::Low { "1" } else { "2" }
+    }
+    fn is_string(self) -> bool {
+        false
     }
 }
 #[derive(Clone, Copy, PartialEq)]

@@ -4,63 +4,48 @@ text.codePoints	s	[]
 text.chars	s	[]
 text.at	s	i-2147483648	u
 text.charAt	s	i-2147483648	s
-text.charCodeAt	s	i-2147483648	i0
 text.codePointAt	s	i-2147483648	u
 text.at	s	i-100	u
 text.charAt	s	i-100	s
-text.charCodeAt	s	i-100	i0
 text.codePointAt	s	i-100	u
 text.at	s	i-4	u
 text.charAt	s	i-4	s
-text.charCodeAt	s	i-4	i0
 text.codePointAt	s	i-4	u
 text.at	s	i-3	u
 text.charAt	s	i-3	s
-text.charCodeAt	s	i-3	i0
 text.codePointAt	s	i-3	u
 text.at	s	i-2	u
 text.charAt	s	i-2	s
-text.charCodeAt	s	i-2	i0
 text.codePointAt	s	i-2	u
 text.at	s	i-1	u
 text.charAt	s	i-1	s
-text.charCodeAt	s	i-1	i0
 text.codePointAt	s	i-1	u
 text.at	s	i0	u
 text.charAt	s	i0	s
-text.charCodeAt	s	i0	i0
 text.codePointAt	s	i0	u
 text.at	s	i1	u
 text.charAt	s	i1	s
-text.charCodeAt	s	i1	i0
 text.codePointAt	s	i1	u
 text.at	s	i2	u
 text.charAt	s	i2	s
-text.charCodeAt	s	i2	i0
 text.codePointAt	s	i2	u
 text.at	s	i3	u
 text.charAt	s	i3	s
-text.charCodeAt	s	i3	i0
 text.codePointAt	s	i3	u
 text.at	s	i4	u
 text.charAt	s	i4	s
-text.charCodeAt	s	i4	i0
 text.codePointAt	s	i4	u
 text.at	s	i5	u
 text.charAt	s	i5	s
-text.charCodeAt	s	i5	i0
 text.codePointAt	s	i5	u
 text.at	s	i7	u
 text.charAt	s	i7	s
-text.charCodeAt	s	i7	i0
 text.codePointAt	s	i7	u
 text.at	s	i100	u
 text.charAt	s	i100	s
-text.charCodeAt	s	i100	i0
 text.codePointAt	s	i100	u
 text.at	s	i2147483647	u
 text.charAt	s	i2147483647	s
-text.charCodeAt	s	i2147483647	i0
 text.codePointAt	s	i2147483647	u
 text.slice	s	i-2147483648	i-2147483648	s
 text.substring	s	i-2147483648	i-2147483648	s
@@ -268,27 +253,21 @@ text.codePoints	sa	[i97]
 text.chars	sa	[sa]
 text.at	sa	i-2147483648	u
 text.charAt	sa	i-2147483648	s
-text.charCodeAt	sa	i-2147483648	i0
 text.codePointAt	sa	i-2147483648	u
 text.at	sa	i-100	u
 text.charAt	sa	i-100	s
-text.charCodeAt	sa	i-100	i0
 text.codePointAt	sa	i-100	u
 text.at	sa	i-4	u
 text.charAt	sa	i-4	s
-text.charCodeAt	sa	i-4	i0
 text.codePointAt	sa	i-4	u
 text.at	sa	i-3	u
 text.charAt	sa	i-3	s
-text.charCodeAt	sa	i-3	i0
 text.codePointAt	sa	i-3	u
 text.at	sa	i-2	u
 text.charAt	sa	i-2	s
-text.charCodeAt	sa	i-2	i0
 text.codePointAt	sa	i-2	u
 text.at	sa	i-1	sa
 text.charAt	sa	i-1	s
-text.charCodeAt	sa	i-1	i0
 text.codePointAt	sa	i-1	u
 text.at	sa	i0	sa
 text.charAt	sa	i0	sa
@@ -296,35 +275,27 @@ text.charCodeAt	sa	i0	i97
 text.codePointAt	sa	i0	i97
 text.at	sa	i1	u
 text.charAt	sa	i1	s
-text.charCodeAt	sa	i1	i0
 text.codePointAt	sa	i1	u
 text.at	sa	i2	u
 text.charAt	sa	i2	s
-text.charCodeAt	sa	i2	i0
 text.codePointAt	sa	i2	u
 text.at	sa	i3	u
 text.charAt	sa	i3	s
-text.charCodeAt	sa	i3	i0
 text.codePointAt	sa	i3	u
 text.at	sa	i4	u
 text.charAt	sa	i4	s
-text.charCodeAt	sa	i4	i0
 text.codePointAt	sa	i4	u
 text.at	sa	i5	u
 text.charAt	sa	i5	s
-text.charCodeAt	sa	i5	i0
 text.codePointAt	sa	i5	u
 text.at	sa	i7	u
 text.charAt	sa	i7	s
-text.charCodeAt	sa	i7	i0
 text.codePointAt	sa	i7	u
 text.at	sa	i100	u
 text.charAt	sa	i100	s
-text.charCodeAt	sa	i100	i0
 text.codePointAt	sa	i100	u
 text.at	sa	i2147483647	u
 text.charAt	sa	i2147483647	s
-text.charCodeAt	sa	i2147483647	i0
 text.codePointAt	sa	i2147483647	u
 text.slice	sa	i-2147483648	i-2147483648	s
 text.substring	sa	i-2147483648	i-2147483648	s
@@ -532,27 +503,21 @@ text.codePoints	sabcabc	[i97|i98|i99|i97|i98|i99]
 text.chars	sabcabc	[sa|sb|sc|sa|sb|sc]
 text.at	sabcabc	i-2147483648	u
 text.charAt	sabcabc	i-2147483648	s
-text.charCodeAt	sabcabc	i-2147483648	i0
 text.codePointAt	sabcabc	i-2147483648	u
 text.at	sabcabc	i-100	u
 text.charAt	sabcabc	i-100	s
-text.charCodeAt	sabcabc	i-100	i0
 text.codePointAt	sabcabc	i-100	u
 text.at	sabcabc	i-4	sc
 text.charAt	sabcabc	i-4	s
-text.charCodeAt	sabcabc	i-4	i0
 text.codePointAt	sabcabc	i-4	u
 text.at	sabcabc	i-3	sa
 text.charAt	sabcabc	i-3	s
-text.charCodeAt	sabcabc	i-3	i0
 text.codePointAt	sabcabc	i-3	u
 text.at	sabcabc	i-2	sb
 text.charAt	sabcabc	i-2	s
-text.charCodeAt	sabcabc	i-2	i0
 text.codePointAt	sabcabc	i-2	u
 text.at	sabcabc	i-1	sc
 text.charAt	sabcabc	i-1	s
-text.charCodeAt	sabcabc	i-1	i0
 text.codePointAt	sabcabc	i-1	u
 text.at	sabcabc	i0	sa
 text.charAt	sabcabc	i0	sa
@@ -580,15 +545,12 @@ text.charCodeAt	sabcabc	i5	i99
 text.codePointAt	sabcabc	i5	i99
 text.at	sabcabc	i7	u
 text.charAt	sabcabc	i7	s
-text.charCodeAt	sabcabc	i7	i0
 text.codePointAt	sabcabc	i7	u
 text.at	sabcabc	i100	u
 text.charAt	sabcabc	i100	s
-text.charCodeAt	sabcabc	i100	i0
 text.codePointAt	sabcabc	i100	u
 text.at	sabcabc	i2147483647	u
 text.charAt	sabcabc	i2147483647	s
-text.charCodeAt	sabcabc	i2147483647	i0
 text.codePointAt	sabcabc	i2147483647	u
 text.slice	sabcabc	i-2147483648	i-2147483648	s
 text.substring	sabcabc	i-2147483648	i-2147483648	s
@@ -796,27 +758,21 @@ text.codePoints	sHello,\u{20}World	[i72|i101|i108|i108|i111|i44|i32|i87|i111|i11
 text.chars	sHello,\u{20}World	[sH|se|sl|sl|so|s,|s\u{20}|sW|so|sr|sl|sd]
 text.at	sHello,\u{20}World	i-2147483648	u
 text.charAt	sHello,\u{20}World	i-2147483648	s
-text.charCodeAt	sHello,\u{20}World	i-2147483648	i0
 text.codePointAt	sHello,\u{20}World	i-2147483648	u
 text.at	sHello,\u{20}World	i-100	u
 text.charAt	sHello,\u{20}World	i-100	s
-text.charCodeAt	sHello,\u{20}World	i-100	i0
 text.codePointAt	sHello,\u{20}World	i-100	u
 text.at	sHello,\u{20}World	i-4	so
 text.charAt	sHello,\u{20}World	i-4	s
-text.charCodeAt	sHello,\u{20}World	i-4	i0
 text.codePointAt	sHello,\u{20}World	i-4	u
 text.at	sHello,\u{20}World	i-3	sr
 text.charAt	sHello,\u{20}World	i-3	s
-text.charCodeAt	sHello,\u{20}World	i-3	i0
 text.codePointAt	sHello,\u{20}World	i-3	u
 text.at	sHello,\u{20}World	i-2	sl
 text.charAt	sHello,\u{20}World	i-2	s
-text.charCodeAt	sHello,\u{20}World	i-2	i0
 text.codePointAt	sHello,\u{20}World	i-2	u
 text.at	sHello,\u{20}World	i-1	sd
 text.charAt	sHello,\u{20}World	i-1	s
-text.charCodeAt	sHello,\u{20}World	i-1	i0
 text.codePointAt	sHello,\u{20}World	i-1	u
 text.at	sHello,\u{20}World	i0	sH
 text.charAt	sHello,\u{20}World	i0	sH
@@ -848,11 +804,9 @@ text.charCodeAt	sHello,\u{20}World	i7	i87
 text.codePointAt	sHello,\u{20}World	i7	i87
 text.at	sHello,\u{20}World	i100	u
 text.charAt	sHello,\u{20}World	i100	s
-text.charCodeAt	sHello,\u{20}World	i100	i0
 text.codePointAt	sHello,\u{20}World	i100	u
 text.at	sHello,\u{20}World	i2147483647	u
 text.charAt	sHello,\u{20}World	i2147483647	s
-text.charCodeAt	sHello,\u{20}World	i2147483647	i0
 text.codePointAt	sHello,\u{20}World	i2147483647	u
 text.slice	sHello,\u{20}World	i-2147483648	i-2147483648	s
 text.substring	sHello,\u{20}World	i-2147483648	i-2147483648	s
@@ -1060,27 +1014,21 @@ text.codePoints	sh\u{e9}llo\u{20}\u{df}	[i104|i233|i108|i108|i111|i32|i223]
 text.chars	sh\u{e9}llo\u{20}\u{df}	[sh|s\u{e9}|sl|sl|so|s\u{20}|s\u{df}]
 text.at	sh\u{e9}llo\u{20}\u{df}	i-2147483648	u
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i-2147483648	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i-2147483648	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i-2147483648	u
 text.at	sh\u{e9}llo\u{20}\u{df}	i-100	u
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i-100	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i-100	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i-100	u
 text.at	sh\u{e9}llo\u{20}\u{df}	i-4	sl
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i-4	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i-4	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i-4	u
 text.at	sh\u{e9}llo\u{20}\u{df}	i-3	so
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i-3	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i-3	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i-3	u
 text.at	sh\u{e9}llo\u{20}\u{df}	i-2	s\u{20}
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i-2	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i-2	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i-2	u
 text.at	sh\u{e9}llo\u{20}\u{df}	i-1	s\u{df}
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i-1	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i-1	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i-1	u
 text.at	sh\u{e9}llo\u{20}\u{df}	i0	sh
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i0	sh
@@ -1108,15 +1056,12 @@ text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i5	i32
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i5	i32
 text.at	sh\u{e9}llo\u{20}\u{df}	i7	u
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i7	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i7	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i7	u
 text.at	sh\u{e9}llo\u{20}\u{df}	i100	u
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i100	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i100	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i100	u
 text.at	sh\u{e9}llo\u{20}\u{df}	i2147483647	u
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i2147483647	s
-text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i2147483647	i0
 text.codePointAt	sh\u{e9}llo\u{20}\u{df}	i2147483647	u
 text.slice	sh\u{e9}llo\u{20}\u{df}	i-2147483648	i-2147483648	s
 text.substring	sh\u{e9}llo\u{20}\u{df}	i-2147483648	i-2147483648	s
@@ -1324,27 +1269,21 @@ text.codePoints	se\u{301}a\u{301}	[i101|i769|i97|i769]
 text.chars	se\u{301}a\u{301}	[se|s\u{301}|sa|s\u{301}]
 text.at	se\u{301}a\u{301}	i-2147483648	u
 text.charAt	se\u{301}a\u{301}	i-2147483648	s
-text.charCodeAt	se\u{301}a\u{301}	i-2147483648	i0
 text.codePointAt	se\u{301}a\u{301}	i-2147483648	u
 text.at	se\u{301}a\u{301}	i-100	u
 text.charAt	se\u{301}a\u{301}	i-100	s
-text.charCodeAt	se\u{301}a\u{301}	i-100	i0
 text.codePointAt	se\u{301}a\u{301}	i-100	u
 text.at	se\u{301}a\u{301}	i-4	se
 text.charAt	se\u{301}a\u{301}	i-4	s
-text.charCodeAt	se\u{301}a\u{301}	i-4	i0
 text.codePointAt	se\u{301}a\u{301}	i-4	u
 text.at	se\u{301}a\u{301}	i-3	s\u{301}
 text.charAt	se\u{301}a\u{301}	i-3	s
-text.charCodeAt	se\u{301}a\u{301}	i-3	i0
 text.codePointAt	se\u{301}a\u{301}	i-3	u
 text.at	se\u{301}a\u{301}	i-2	sa
 text.charAt	se\u{301}a\u{301}	i-2	s
-text.charCodeAt	se\u{301}a\u{301}	i-2	i0
 text.codePointAt	se\u{301}a\u{301}	i-2	u
 text.at	se\u{301}a\u{301}	i-1	s\u{301}
 text.charAt	se\u{301}a\u{301}	i-1	s
-text.charCodeAt	se\u{301}a\u{301}	i-1	i0
 text.codePointAt	se\u{301}a\u{301}	i-1	u
 text.at	se\u{301}a\u{301}	i0	se
 text.charAt	se\u{301}a\u{301}	i0	se
@@ -1364,23 +1303,18 @@ text.charCodeAt	se\u{301}a\u{301}	i3	i769
 text.codePointAt	se\u{301}a\u{301}	i3	i769
 text.at	se\u{301}a\u{301}	i4	u
 text.charAt	se\u{301}a\u{301}	i4	s
-text.charCodeAt	se\u{301}a\u{301}	i4	i0
 text.codePointAt	se\u{301}a\u{301}	i4	u
 text.at	se\u{301}a\u{301}	i5	u
 text.charAt	se\u{301}a\u{301}	i5	s
-text.charCodeAt	se\u{301}a\u{301}	i5	i0
 text.codePointAt	se\u{301}a\u{301}	i5	u
 text.at	se\u{301}a\u{301}	i7	u
 text.charAt	se\u{301}a\u{301}	i7	s
-text.charCodeAt	se\u{301}a\u{301}	i7	i0
 text.codePointAt	se\u{301}a\u{301}	i7	u
 text.at	se\u{301}a\u{301}	i100	u
 text.charAt	se\u{301}a\u{301}	i100	s
-text.charCodeAt	se\u{301}a\u{301}	i100	i0
 text.codePointAt	se\u{301}a\u{301}	i100	u
 text.at	se\u{301}a\u{301}	i2147483647	u
 text.charAt	se\u{301}a\u{301}	i2147483647	s
-text.charCodeAt	se\u{301}a\u{301}	i2147483647	i0
 text.codePointAt	se\u{301}a\u{301}	i2147483647	u
 text.slice	se\u{301}a\u{301}	i-2147483648	i-2147483648	s
 text.substring	se\u{301}a\u{301}	i-2147483648	i-2147483648	s
@@ -1588,27 +1522,21 @@ text.codePoints	s\u{1f600}	[i128512]
 text.chars	s\u{1f600}	[s\u{1f600}]
 text.at	s\u{1f600}	i-2147483648	u
 text.charAt	s\u{1f600}	i-2147483648	s
-text.charCodeAt	s\u{1f600}	i-2147483648	i0
 text.codePointAt	s\u{1f600}	i-2147483648	u
 text.at	s\u{1f600}	i-100	u
 text.charAt	s\u{1f600}	i-100	s
-text.charCodeAt	s\u{1f600}	i-100	i0
 text.codePointAt	s\u{1f600}	i-100	u
 text.at	s\u{1f600}	i-4	u
 text.charAt	s\u{1f600}	i-4	s
-text.charCodeAt	s\u{1f600}	i-4	i0
 text.codePointAt	s\u{1f600}	i-4	u
 text.at	s\u{1f600}	i-3	u
 text.charAt	s\u{1f600}	i-3	s
-text.charCodeAt	s\u{1f600}	i-3	i0
 text.codePointAt	s\u{1f600}	i-3	u
 text.at	s\u{1f600}	i-2	s\u{fffd}
 text.charAt	s\u{1f600}	i-2	s
-text.charCodeAt	s\u{1f600}	i-2	i0
 text.codePointAt	s\u{1f600}	i-2	u
 text.at	s\u{1f600}	i-1	s\u{fffd}
 text.charAt	s\u{1f600}	i-1	s
-text.charCodeAt	s\u{1f600}	i-1	i0
 text.codePointAt	s\u{1f600}	i-1	u
 text.at	s\u{1f600}	i0	s\u{fffd}
 text.charAt	s\u{1f600}	i0	s\u{fffd}
@@ -1620,31 +1548,24 @@ text.charCodeAt	s\u{1f600}	i1	i56832
 text.codePointAt	s\u{1f600}	i1	i56832
 text.at	s\u{1f600}	i2	u
 text.charAt	s\u{1f600}	i2	s
-text.charCodeAt	s\u{1f600}	i2	i0
 text.codePointAt	s\u{1f600}	i2	u
 text.at	s\u{1f600}	i3	u
 text.charAt	s\u{1f600}	i3	s
-text.charCodeAt	s\u{1f600}	i3	i0
 text.codePointAt	s\u{1f600}	i3	u
 text.at	s\u{1f600}	i4	u
 text.charAt	s\u{1f600}	i4	s
-text.charCodeAt	s\u{1f600}	i4	i0
 text.codePointAt	s\u{1f600}	i4	u
 text.at	s\u{1f600}	i5	u
 text.charAt	s\u{1f600}	i5	s
-text.charCodeAt	s\u{1f600}	i5	i0
 text.codePointAt	s\u{1f600}	i5	u
 text.at	s\u{1f600}	i7	u
 text.charAt	s\u{1f600}	i7	s
-text.charCodeAt	s\u{1f600}	i7	i0
 text.codePointAt	s\u{1f600}	i7	u
 text.at	s\u{1f600}	i100	u
 text.charAt	s\u{1f600}	i100	s
-text.charCodeAt	s\u{1f600}	i100	i0
 text.codePointAt	s\u{1f600}	i100	u
 text.at	s\u{1f600}	i2147483647	u
 text.charAt	s\u{1f600}	i2147483647	s
-text.charCodeAt	s\u{1f600}	i2147483647	i0
 text.codePointAt	s\u{1f600}	i2147483647	u
 text.slice	s\u{1f600}	i-2147483648	i-2147483648	s
 text.substring	s\u{1f600}	i-2147483648	i-2147483648	s
@@ -1852,27 +1773,21 @@ text.codePoints	sa\u{1f600}b\u{1f600}	[i97|i128512|i98|i128512]
 text.chars	sa\u{1f600}b\u{1f600}	[sa|s\u{1f600}|sb|s\u{1f600}]
 text.at	sa\u{1f600}b\u{1f600}	i-2147483648	u
 text.charAt	sa\u{1f600}b\u{1f600}	i-2147483648	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i-2147483648	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i-2147483648	u
 text.at	sa\u{1f600}b\u{1f600}	i-100	u
 text.charAt	sa\u{1f600}b\u{1f600}	i-100	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i-100	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i-100	u
 text.at	sa\u{1f600}b\u{1f600}	i-4	s\u{fffd}
 text.charAt	sa\u{1f600}b\u{1f600}	i-4	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i-4	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i-4	u
 text.at	sa\u{1f600}b\u{1f600}	i-3	sb
 text.charAt	sa\u{1f600}b\u{1f600}	i-3	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i-3	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i-3	u
 text.at	sa\u{1f600}b\u{1f600}	i-2	s\u{fffd}
 text.charAt	sa\u{1f600}b\u{1f600}	i-2	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i-2	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i-2	u
 text.at	sa\u{1f600}b\u{1f600}	i-1	s\u{fffd}
 text.charAt	sa\u{1f600}b\u{1f600}	i-1	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i-1	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i-1	u
 text.at	sa\u{1f600}b\u{1f600}	i0	sa
 text.charAt	sa\u{1f600}b\u{1f600}	i0	sa
@@ -1900,15 +1815,12 @@ text.charCodeAt	sa\u{1f600}b\u{1f600}	i5	i56832
 text.codePointAt	sa\u{1f600}b\u{1f600}	i5	i56832
 text.at	sa\u{1f600}b\u{1f600}	i7	u
 text.charAt	sa\u{1f600}b\u{1f600}	i7	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i7	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i7	u
 text.at	sa\u{1f600}b\u{1f600}	i100	u
 text.charAt	sa\u{1f600}b\u{1f600}	i100	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i100	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i100	u
 text.at	sa\u{1f600}b\u{1f600}	i2147483647	u
 text.charAt	sa\u{1f600}b\u{1f600}	i2147483647	s
-text.charCodeAt	sa\u{1f600}b\u{1f600}	i2147483647	i0
 text.codePointAt	sa\u{1f600}b\u{1f600}	i2147483647	u
 text.slice	sa\u{1f600}b\u{1f600}	i-2147483648	i-2147483648	s
 text.substring	sa\u{1f600}b\u{1f600}	i-2147483648	i-2147483648	s
@@ -2116,27 +2028,21 @@ text.codePoints	s\u{1f600}\u{1f601}\u{1f600}	[i128512|i128513|i128512]
 text.chars	s\u{1f600}\u{1f601}\u{1f600}	[s\u{1f600}|s\u{1f601}|s\u{1f600}]
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	u
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	u
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i-100	u
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i-100	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i-100	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i-100	u
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i-4	s\u{fffd}
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i-4	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i-4	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i-4	u
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i-3	s\u{fffd}
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i-3	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i-3	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i-3	u
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i-2	s\u{fffd}
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i-2	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i-2	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i-2	u
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i-1	s\u{fffd}
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i-1	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i-1	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i-1	u
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i0	s\u{fffd}
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i0	s\u{fffd}
@@ -2164,15 +2070,12 @@ text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i5	i56832
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i5	i56832
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i7	u
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i7	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i7	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i7	u
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i100	u
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i100	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i100	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i100	u
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i2147483647	u
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i2147483647	s
-text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i2147483647	i0
 text.codePointAt	s\u{1f600}\u{1f601}\u{1f600}	i2147483647	u
 text.slice	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	i-2147483648	s
 text.substring	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	i-2147483648	s
@@ -2380,27 +2283,21 @@ text.codePoints	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	[i128104|i8205|i128
 text.chars	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	[s\u{1f468}|s\u{200d}|s\u{1f469}|s\u{200d}|s\u{1f467}]
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	u
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	s
-text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	i0
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	u
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-100	u
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-100	s
-text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-100	i0
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-100	u
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-4	s\u{fffd}
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-4	s
-text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-4	i0
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-4	u
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-3	s\u{200d}
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-3	s
-text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-3	i0
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-3	u
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2	s\u{fffd}
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2	s
-text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2	i0
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2	u
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-1	s\u{fffd}
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-1	s
-text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-1	i0
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-1	u
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i0	s\u{fffd}
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i0	s\u{fffd}
@@ -2432,11 +2329,9 @@ text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i7	i56423
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i7	i56423
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i100	u
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i100	s
-text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i100	i0
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i100	u
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i2147483647	u
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i2147483647	s
-text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i2147483647	i0
 text.codePointAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i2147483647	u
 text.slice	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	i-2147483648	s
 text.substring	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	i-2147483648	s
@@ -2644,27 +2539,21 @@ text.codePoints	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	[i26085|i26412|i35486|i26085]
 text.chars	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	[s\u{65e5}|s\u{672c}|s\u{8a9e}|s\u{65e5}]
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	u
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-100	u
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-100	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-100	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-100	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-4	s\u{65e5}
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-4	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-4	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-4	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-3	s\u{672c}
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-3	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-3	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-3	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2	s\u{8a9e}
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-1	s\u{65e5}
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-1	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-1	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-1	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i0	s\u{65e5}
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i0	s\u{65e5}
@@ -2684,23 +2573,18 @@ text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i3	i26085
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i3	i26085
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i4	u
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i4	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i4	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i4	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i5	u
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i5	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i5	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i5	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i7	u
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i7	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i7	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i7	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i100	u
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i100	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i100	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i100	u
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i2147483647	u
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i2147483647	s
-text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i2147483647	i0
 text.codePointAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i2147483647	u
 text.slice	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	i-2147483648	s
 text.substring	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	i-2147483648	s
@@ -2908,27 +2792,21 @@ text.codePoints	s\u{fffd}x\u{ffff}\u{e000}	[i65533|i120|i65535|i57344]
 text.chars	s\u{fffd}x\u{ffff}\u{e000}	[s\u{fffd}|sx|s\u{ffff}|s\u{e000}]
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	u
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i-100	u
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i-100	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i-100	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i-100	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i-4	s\u{fffd}
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i-4	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i-4	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i-4	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i-3	sx
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i-3	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i-3	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i-3	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i-2	s\u{ffff}
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i-2	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i-2	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i-2	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i-1	s\u{e000}
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i-1	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i-1	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i-1	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i0	s\u{fffd}
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i0	s\u{fffd}
@@ -2948,23 +2826,18 @@ text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i3	i57344
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i3	i57344
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i4	u
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i4	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i4	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i4	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i5	u
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i5	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i5	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i5	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i7	u
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i7	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i7	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i7	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i100	u
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i100	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i100	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i100	u
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i2147483647	u
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i2147483647	s
-text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i2147483647	i0
 text.codePointAt	s\u{fffd}x\u{ffff}\u{e000}	i2147483647	u
 text.slice	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	i-2147483648	s
 text.substring	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	i-2147483648	s
@@ -3172,27 +3045,21 @@ text.codePoints	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	[i32|i32|i9|i112|i97|i100|i10|i
 text.chars	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	[s\u{20}|s\u{20}|s\u{9}|sp|sa|sd|s\u{a}|s\u{20}]
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	u
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	s
-text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	i0
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	u
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-100	u
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-100	s
-text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-100	i0
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-100	u
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-4	sa
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-4	s
-text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-4	i0
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-4	u
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-3	sd
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-3	s
-text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-3	i0
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-3	u
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2	s\u{a}
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2	s
-text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2	i0
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2	u
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-1	s\u{20}
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-1	s
-text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-1	i0
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-1	u
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i0	s\u{20}
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i0	s\u{20}
@@ -3224,11 +3091,9 @@ text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i7	i32
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i7	i32
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i100	u
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i100	s
-text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i100	i0
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i100	u
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i2147483647	u
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i2147483647	s
-text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i2147483647	i0
 text.codePointAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i2147483647	u
 text.slice	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	i-2147483648	s
 text.substring	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	i-2147483648	s
@@ -3436,27 +3301,21 @@ text.codePoints	s$&x$	[i36|i38|i120|i36]
 text.chars	s$&x$	[s$|s&|sx|s$]
 text.at	s$&x$	i-2147483648	u
 text.charAt	s$&x$	i-2147483648	s
-text.charCodeAt	s$&x$	i-2147483648	i0
 text.codePointAt	s$&x$	i-2147483648	u
 text.at	s$&x$	i-100	u
 text.charAt	s$&x$	i-100	s
-text.charCodeAt	s$&x$	i-100	i0
 text.codePointAt	s$&x$	i-100	u
 text.at	s$&x$	i-4	s$
 text.charAt	s$&x$	i-4	s
-text.charCodeAt	s$&x$	i-4	i0
 text.codePointAt	s$&x$	i-4	u
 text.at	s$&x$	i-3	s&
 text.charAt	s$&x$	i-3	s
-text.charCodeAt	s$&x$	i-3	i0
 text.codePointAt	s$&x$	i-3	u
 text.at	s$&x$	i-2	sx
 text.charAt	s$&x$	i-2	s
-text.charCodeAt	s$&x$	i-2	i0
 text.codePointAt	s$&x$	i-2	u
 text.at	s$&x$	i-1	s$
 text.charAt	s$&x$	i-1	s
-text.charCodeAt	s$&x$	i-1	i0
 text.codePointAt	s$&x$	i-1	u
 text.at	s$&x$	i0	s$
 text.charAt	s$&x$	i0	s$
@@ -3476,23 +3335,18 @@ text.charCodeAt	s$&x$	i3	i36
 text.codePointAt	s$&x$	i3	i36
 text.at	s$&x$	i4	u
 text.charAt	s$&x$	i4	s
-text.charCodeAt	s$&x$	i4	i0
 text.codePointAt	s$&x$	i4	u
 text.at	s$&x$	i5	u
 text.charAt	s$&x$	i5	s
-text.charCodeAt	s$&x$	i5	i0
 text.codePointAt	s$&x$	i5	u
 text.at	s$&x$	i7	u
 text.charAt	s$&x$	i7	s
-text.charCodeAt	s$&x$	i7	i0
 text.codePointAt	s$&x$	i7	u
 text.at	s$&x$	i100	u
 text.charAt	s$&x$	i100	s
-text.charCodeAt	s$&x$	i100	i0
 text.codePointAt	s$&x$	i100	u
 text.at	s$&x$	i2147483647	u
 text.charAt	s$&x$	i2147483647	s
-text.charCodeAt	s$&x$	i2147483647	i0
 text.codePointAt	s$&x$	i2147483647	u
 text.slice	s$&x$	i-2147483648	i-2147483648	s
 text.substring	s$&x$	i-2147483648	i-2147483648	s

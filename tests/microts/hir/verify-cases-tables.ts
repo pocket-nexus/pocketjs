@@ -1,5 +1,6 @@
 // Verifier cases for the tables of a program and for declared types.
 
+import type { HirExpr } from "../../../microts/compiler/hir/nodes.ts";
 import { type DefId, idOf, type LocalId, type ModuleId, type SumId, type TyId } from "../../../microts/compiler/support/ids.ts";
 import { field, object } from "../types/helpers.ts";
 import { type FnKit, type FnSpec, Kit, type Sample, SPAN } from "./kit.ts";
@@ -14,7 +15,7 @@ function functions(): Sample {
   return inFn((f, k, m) => {
     const helper = m.fn("helper", { params: [["x", k.t.i32]], ret: k.t.i32 }, (g, x) => g.return(k.local(x)));
     f.const("value", k.call(k.fnRef(helper), k.i32(1)));
-    f.const("lazy", f.lambda("lazy", { role: "thunk", ret: k.t.i32 }, (g) => g.return(k.i32(2))));
+    f.do(f.insert(() => k.str("lazy")));
     f.const("inner", f.lambda("inner", {}, (g) => g.return()));
   });
 }
@@ -32,21 +33,19 @@ function twoModules(imports: { readonly a?: readonly number[]; readonly b?: read
 /** The identity function over its own type parameter. */
 function generic(): Sample {
   const k = new Kit("solid");
-  const { t, b } = k;
   const m = k.module("m");
-  const id = m.item("identity", false, b.declareFn({ name: "identity", module: m.id, span: SPAN, role: "function", parent: null, async: false, exported: false }));
-  const T = b.typeParam({ name: "T", span: SPAN, owner: id, constraint: null });
-  b.setSignature(id, { typeParams: [T], params: [t.param(T)], ret: t.param(T) });
-  k.define(id, m.id, [["x", t.param(T)]], null, (f, x) => f.return(k.local(x)));
+  m.item("identity", false, k.generic(m.id, null, "identity", (T) => ({ params: [["x", T]], ret: T }), (f, _, x) => f.return(k.local(x))));
   m.finish();
   return k.sample("generic", { kind: "headless", module: m.id });
 }
 
-function component(spec: (k: Kit) => FnSpec = (k) => ({ params: [["props", object(k.t, [])]], ret: k.t.view })): Sample {
+const emptyText = (k: Kit): HirExpr => k.b.expr("vue.text", { parts: [] }, k.t.view, SPAN);
+
+function component(spec: (k: Kit) => FnSpec = (k) => ({ params: [["props", object(k.t, [])]], ret: k.t.view }), value = emptyText): Sample {
   const k = new Kit("vue");
   const m = k.module("App");
   const vue = { props: [], emits: [], models: [], slots: [], expose: [] };
-  const app = m.fn("App", { role: "sfc-setup", vue, ...spec(k) }, () => {});
+  const app = m.fn("App", { role: "sfc-setup", vue, ...spec(k) }, (f) => f.return(value(k)));
   m.finish();
   return k.sample("component", { kind: "app", module: m.id, component: app });
 }
@@ -124,7 +123,7 @@ export const tableCases: readonly RuleCase[] = [
 
   { rule: "sfc-setup", when: "a setup function has no macro declarations", valid: component, broken: () => patchFn(component(), "App", () => ({ vue: null })) },
   { rule: "sfc-setup", when: "a setup function takes no props", valid: component, broken: () => component((k) => ({ ret: k.t.view })) },
-  { rule: "sfc-setup", when: "a setup function returns a number", valid: component, broken: () => component((k) => ({ params: [["props", object(k.t, [])]], ret: k.t.i32 })) },
+  { rule: "sfc-setup", when: "a setup function returns a number", valid: component, broken: () => component((k) => ({ params: [["props", object(k.t, [])]], ret: k.t.i32 }), (k) => k.i32(1)) },
 
   { rule: "type-param-owner", when: "the owner does not list the parameter", valid: generic, broken: () => patchFn(generic(), "identity", () => ({ typeParams: [] })) },
 
@@ -173,13 +172,14 @@ export const tableCases: readonly RuleCase[] = [
   { rule: "type-param-scope", when: "another function uses the type parameter", valid: generic, broken: () => foreignTypeParam() },
 ];
 
-/** A thunk without a result, whose definition is given field by field. A parameter of the type "unit" stands for any. */
+/** An interpolation whose thunk has no result and is given field by field. A parameter of the type "unit" stands for any. */
 function thunk(spec: { readonly params?: readonly (readonly [name: string, ty: "unit"])[]; readonly async?: boolean }, body: (f: FnKit, k: Kit) => void): () => Sample {
   return () =>
     inFn((f, k) => {
       const params = (spec.params ?? []).map(([name]) => [name, k.t.unit] as const);
-      f.const("lazy", f.lambda("lazy", { role: "thunk", params, async: spec.async ?? false }, (g) => body(g, k)));
-    });
+      const value = f.lambda("lazy", { role: "thunk", params, async: spec.async ?? false }, (g) => body(g, k));
+      return k.b.expr("vue.text", { parts: [{ kind: "expr", value }] }, k.t.view, SPAN);
+    }, undefined, "vue");
 }
 
 /** A component with a slot whose props have one property of the given type. */
@@ -201,14 +201,10 @@ function ownedByGlobal(): Sample {
 
 function foreignTypeParam(): Sample {
   const k = new Kit("solid");
-  const { t, b } = k;
   const m = k.module("m");
-  const signature = { typeParams: [], params: [], ret: t.unit };
-  const owner = b.declareFn({ name: "owner", module: m.id, span: SPAN, role: "function", parent: null, async: false, exported: false });
-  const T = b.typeParam({ name: "T", span: SPAN, owner, constraint: null });
-  b.setSignature(owner, { ...signature, typeParams: [T] });
-  k.define(owner, m.id, [], null, () => {});
-  m.fn("other", { ret: t.param(T) }, () => {});
+  let foreign = k.t.unit;
+  m.item("owner", false, k.generic(m.id, null, "owner", (T) => ({ params: [], ret: (foreign = T) }), (f) => f.add(k.b.stmt("throw", { value: k.str("none") }, SPAN))));
+  m.fn("other", { params: [["x", foreign]] }, () => {});
   m.finish();
   return k.sample("foreign-type-param", { kind: "headless", module: m.id });
 }

@@ -211,8 +211,8 @@ function describe({ interner }: PlaceEnv, target: Target): string {
 /**
  * Whether two places of one function may share storage: false only when no execution
  * makes them share any. One contains the other, or they are equal, when one projection
- * list is a prefix of the other. Two cells never overlap; two indices or two unit
- * instances do unless both are distinct constants. Two fields of one sum variant do not
+ * list is a prefix of the other. Two cells never overlap, nor do instances of two units;
+ * two indices or two instances of one unit do unless both are distinct constants. Two fields of one sum variant do not
  * overlap; fields of two variants do, since the payloads occupy the same storage and
  * nothing here says which variant is live. The access mode of a cell base has no
  * influence: every mode names the same storage.
@@ -271,7 +271,9 @@ function compareSteps(a: Projection, b: Projection): StepOrder {
     case "index":
       return b.kind !== "index" ? "unrelated" : distinctConstants(a.index, b.index) ? "disjoint" : "may-equal";
     case "unit":
-      return b.kind !== "unit" ? "unrelated" : distinctConstants(a.instance, b.instance) ? "disjoint" : "may-equal";
+      if (b.kind !== "unit") return "unrelated";
+      // Instances of two units have references of two types.
+      return operandType(a.instance) !== operandType(b.instance) || distinctConstants(a.instance, b.instance) ? "disjoint" : "may-equal";
     case "cell":
       return b.kind !== "cell" ? "unrelated" : a.cell === b.cell ? "may-equal" : "disjoint";
     // The payloads of two variants occupy the same storage.

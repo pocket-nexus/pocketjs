@@ -111,7 +111,7 @@ test("the other Solid operations", () => {
       solid.createEffect<computed>(lambda(sum@9), { init: 0 })
       solid.onMount(lambda(mounted@11))
       solid.onCleanup(lambda(cleanup@12))
-      const node#16: NodeRef = view.createNodeRef()
+      const node#18: NodeRef = view.createNodeRef()
       return solid.provider(theme@1, "dark") {
         children: lambda(children@13)
       }
@@ -220,7 +220,7 @@ test("the other Vue operations", () => {
       vue.watchEffect<pre>(lambda(track@18))
       vue.provide<"theme">("dark")
       vue.lifecycle<mounted>(lambda(mounted@20))
-      const shared#19: { disabled: boolean } = { disabled: true }
+      const shared#20: { disabled: boolean } = { disabled: true }
       return vue.element<View>({ v-key: lambda(key@35), ref: vue.refValue(box#7), v-show: lambda(show@34) }) [
         vue.component(Field@1, { v-key: lambda(key@28), ...lambda(bind@29), label: coerce<some>("Size"), bind size: lambda(size@30), bind modelValue: lambda(modelValue@31), v-attrs: { class: view.classLit("m-2"), @press: lambda(refresh@23) }, @submit: lambda(submit@22), @"update:modelValue": lambda(update@27), v-ref: vue.refValue(control#8), #default: lambda(default@24), #footer: lambda(footer@26) when lambda(when@32), v-show: lambda(show@33) })
       ]
