@@ -1,0 +1,249 @@
+// Cases of the rules about phases and capabilities.
+
+import { op, rv } from "../../../microts/compiler/mir/builder.ts";
+import type { MirPhase } from "../../../microts/compiler/mir/nodes.ts";
+import { type RtOpInfo, rtOpInfo } from "../../../microts/compiler/mir/rtops.ts";
+import { idOf, type ModuleId } from "../../../microts/compiler/support/ids.ts";
+import type { Case, Kit } from "./verify-kit.ts";
+
+/** Every operation as RT_OPS describes it, with some properties replaced. */
+const rtInfo = (change: Partial<RtOpInfo>) => (name: Parameters<typeof rtOpInfo>[0]): RtOpInfo => ({ ...rtOpInfo(name), ...change });
+
+export const PHASE_CASES: readonly Case[] = [
+  {
+    rule: "phase-operand",
+    name: "a copy before ownership",
+    says: 'an operand "copy" in the phase built',
+    build: (k) => k.body((f) => f.eval(rv.use(op.copy(f.local(f.let(k.t.i32, rv.use(f.i32(1)))))))),
+  },
+  {
+    rule: "phase-operand",
+    name: "a read after ownership",
+    says: 'an operand "read" in the phase owned',
+    build: (k) => k.body((f) => f.eval(rv.use(f.read(f.let(k.t.i32, rv.use(f.i32(1)))))), { phase: "owned" }),
+  },
+  {
+    rule: "phase-operand",
+    name: "a move nested in an index",
+    says: 'an operand "move"',
+    build: (k) =>
+      k.body((f) => {
+        const xs = f.let(k.t.array(k.t.i32), rv.array(k.t.i32, []));
+        const i = f.let(k.t.i32, rv.use(f.i32(0)));
+        f.eval(rv.use(f.read(xs, { kind: "index", index: op.move(f.local(i)) })));
+      }),
+  },
+  {
+    rule: "phase-binding",
+    name: "a reference parameter before ownership",
+    says: 'the local _0 has the binding "ref" in the phase repr-selected',
+    build: (k) => k.body((f) => void (f.fn.locals.get(f.param(0)).binding = "ref"), { params: [k.t.str], phase: "repr-selected" }),
+  },
+  {
+    rule: "phase-rvalue",
+    name: "an await after the task lowering",
+    says: '"await" in the phase tasks-lowered',
+    build: (k) => k.body((f) => f.eval(rv.await({ kind: "flush" })), { phase: "tasks-lowered" }),
+  },
+  {
+    rule: "phase-rvalue",
+    name: "a clone before ownership",
+    says: '"clone" in the phase built',
+    build: (k) => k.body((f) => f.eval(rv.clone(f.str("a"), "borrowed-source"))),
+  },
+  {
+    rule: "phase-place",
+    name: "a cell base after the reactive lowering",
+    says: 'a place with the base "cell" in the phase reactive-lowered',
+    build: (k) => cellRead(k, "reactive-lowered", "cell"),
+  },
+  {
+    rule: "phase-place",
+    name: "a capability base before the reactive lowering",
+    says: 'a place with the base "cap" in the phase view-lowered',
+    build: (k) => cellRead(k, "view-lowered", "stored"),
+  },
+  {
+    rule: "phase-async",
+    name: "an async function after the task lowering",
+    says: "an async function in the phase tasks-lowered",
+    build: (k) => k.body(() => {}, { async: true, phase: "tasks-lowered" }),
+  },
+  {
+    rule: "await-context",
+    name: "an await in an ordinary function",
+    says: "a function that is not async",
+    build: (k) => k.body((f) => f.eval(rv.await({ kind: "flush" }))),
+  },
+  {
+    rule: "phase-task",
+    name: "a task without a resume function after the task lowering",
+    says: 'the task "load" lacks a part of its lowered form',
+    build: (k) => {
+      taskOf(k, false);
+      return k.finish("tasks-lowered", { resumeTask: k.entry("resume") });
+    },
+  },
+  {
+    rule: "phase-task",
+    name: "a task with a state sum before the task lowering",
+    says: "has a part of a lowered form",
+    build: (k) => {
+      k.b.tasks.get(taskOf(k, true)).state = k.b.addSum("State", "task-state", []);
+      return k.finish();
+    },
+  },
+  {
+    rule: "phase-rt",
+    name: "an operation past its last phase",
+    says: '"val.default" exists from built to view-lowered, not in the phase reactive-lowered',
+    options: { rtInfo: rtInfo({ until: "view-lowered" }) },
+    build: (k) => k.body((f) => f.eval(rv.rt("val.default", [], k.t.i32)), { phase: "reactive-lowered" }),
+  },
+  {
+    rule: "phase-rt",
+    name: "an operation before its first phase",
+    says: "exists from reactive-lowered to owned",
+    options: { rtInfo: rtInfo({ from: "reactive-lowered" }) },
+    build: (k) => k.body((f) => f.eval(rv.rt("val.default", [], k.t.i32))),
+  },
+  {
+    rule: "phase-entry",
+    name: "tasks without a resume entry",
+    says: "the entry resumeTask is not set",
+    build: (k) => {
+      const main = k.module();
+      const task = k.b.tasks.get(k.b.addTask({ name: "load", unit: main, fn: k.fn({ name: "load", role: "task-start" }), result: k.t.unit }));
+      task.state = k.b.addSum("State", "task-state", []);
+      task.cell = k.plain(main, "state", k.t.sum(task.state));
+      task.resume = k.fn({ name: "load.resume", role: "task-resume", params: k.self(main) });
+      return k.finish("tasks-lowered");
+    },
+  },
+  {
+    rule: "phase-entry",
+    name: "handlers without a handler entry",
+    says: "the entry runHandler is not set",
+    build: (k) => {
+      const main = k.module();
+      k.b.addHandler({ name: "press", unit: main, fn: k.fn({ name: "press", role: "handler", params: k.self(main) }), source: "press", event: "press" });
+      return k.finish("view-lowered");
+    },
+  },
+  {
+    rule: "phase-entry",
+    name: "reactions without a reaction entry",
+    says: "the entry runReaction is not set",
+    build: (k) => {
+      k.reaction(k.module(), "effect");
+      return k.finish("reactive-lowered");
+    },
+  },
+];
+
+export const CAPABILITY_CASES: readonly Case[] = [
+  {
+    rule: "capability",
+    name: "a cell read without the capability of its unit",
+    says: 'a place needs the capability "main" in the mode shared',
+    build: (k) => {
+      const c = k.plain(k.module(), "c", k.t.i32);
+      return k.body((f) => f.eval(rv.use(op.read(f.cell(c, f.singleton(idOf(0)))))));
+    },
+  },
+  {
+    rule: "capability",
+    name: "a cell write with a shared capability",
+    says: 'a place needs the capability "main" in the mode exclusive',
+    build: (k) => {
+      const main = k.module();
+      const c = k.plain(main, "c", k.t.i32);
+      k.uses(k.fn({ name: "f" }, (f) => f.assign(f.cell(c, f.singleton(main)), rv.use(f.i32(1)))), [k.capOf(main), "shared"]);
+      return k.finish();
+    },
+  },
+  {
+    rule: "capability",
+    name: "a runtime operation that writes a cell",
+    says: '"seq.clear" needs the capability "main" in the mode exclusive',
+    build: (k) => {
+      const main = k.module();
+      const c = k.plain(main, "c", k.t.array(k.t.i32));
+      k.uses(k.fn({ name: "f" }, (f) => f.eval(rv.rt("seq.clear", [op.read(f.cell(c, f.singleton(main)))], k.t.unit))), [k.capOf(main), "shared"]);
+      return k.finish();
+    },
+  },
+  {
+    rule: "capability",
+    name: "a loop that writes the elements of a cell",
+    says: 'a loop over mutable elements needs the capability "main" in the mode exclusive',
+    build: (k) => {
+      const main = k.module();
+      const c = k.plain(main, "c", k.t.array(k.t.str));
+      const f = k.fn({ name: "f" }, (f) =>
+        f.forEach({ item: "x", source: f.stored(c, f.singleton(main)) }, (x) => {
+          f.fn.locals.get(x).binding = "mut";
+          f.assign(f.local(x), rv.use(f.str("a")));
+        }),
+      );
+      k.uses(f, [k.capOf(main), "shared"]);
+      return k.finish("owned");
+    },
+  },
+  {
+    rule: "capability",
+    name: "a call of a function with a capability",
+    says: '"g" needs the capability "ui"',
+    build: (k) => {
+      const g = k.fn({ name: "g" });
+      k.uses(g, [k.b.addCap("ui", { kind: "ui" }), "exclusive"]);
+      return k.body((f) => f.eval(rv.call(g)));
+    },
+  },
+  {
+    rule: "capability",
+    name: "an operation of a service the program does not have",
+    says: '"host.log" needs a capability the program does not have',
+    build: (k) => k.body((f) => f.eval(rv.rt("host.log", [], k.t.unit))),
+  },
+  {
+    rule: "capability",
+    name: "an operation on the storage of a unit",
+    says: '"val.default" needs the capability "main"',
+    options: { rtInfo: rtInfo({ caps: [{ cap: "unit", mode: "exclusive" }] }) },
+    build: (k) => {
+      const main = k.module();
+      return k.body((f) => f.eval(rv.rt("val.default", [], k.t.i32, { statics: [{ kind: "unit", unit: main }] })));
+    },
+  },
+  {
+    rule: "capability",
+    name: "an extern function without its module",
+    says: 'an extern function needs the capability "store" in the mode exclusive',
+    build: (k) => {
+      k.b.declareExternFn(k.b.addExtern(idOf<ModuleId>(1), "store"), { name: "load", ret: k.t.unit });
+      return k.finish();
+    },
+  },
+  {
+    rule: "capability",
+    name: "a capability listed twice",
+    says: 'the capability "ui" is listed twice',
+    build: (k) => {
+      const ui = k.b.addCap("ui", { kind: "ui" });
+      k.uses(k.fn({ name: "f" }), [ui, "shared"], [ui, "exclusive"]);
+      return k.finish();
+    },
+  },
+];
+
+function cellRead(k: Kit, phase: MirPhase, how: "cell" | "stored") {
+  const main = k.module();
+  const c = k.plain(main, "c", k.t.i32);
+  k.uses(k.fn({ name: "f" }, (f) => f.eval(rv.use(op.read(f[how](c, f.singleton(main)))))), [k.capOf(main), "shared"]);
+  return k.finish(phase);
+}
+
+function taskOf(k: Kit, async: boolean) {
+  return k.b.addTask({ name: "load", unit: k.module(), fn: k.fn({ name: "load", role: "task-start", async }), result: k.t.unit });
+}

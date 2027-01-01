@@ -1,0 +1,257 @@
+// The Cargo project that runs the generated Rust of a suite: one module per case and a
+// `main` that runs the case named by its first argument.
+
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { assert } from "../support/assert.ts";
+
+/**
+ * The generated code of one case. The expressions are placed in functions at the end of
+ * `rustModule`, so they resolve names as the module does, private items included. These
+ * bindings are in scope:
+ *
+ *   host: &mut Host            in `setup` and `call`; `host.log(&str)` is the log command
+ *   state: &mut <type of setup>   in `call`
+ *   state: &<type of setup>       in `probes[].read`
+ */
+export interface NativeCaseUnit {
+  /** The case name. */
+  readonly name: string;
+  /** The text of one Rust module; it may refer to the runtime crate as `microts`. */
+  readonly rustModule: string;
+  /** Runs the module initialisers and evaluates to the module state. Default: `()`. */
+  readonly setup?: string;
+  /** In call order. */
+  readonly entries: readonly NativeEntry[];
+  /** Read after each entry that returned. */
+  readonly probes?: readonly NativeProbe[];
+}
+
+export interface NativeEntry {
+  readonly fn: string;
+  /** An expression of a type that implements `microts::canon::Canon`. It is borrowed. */
+  readonly call: string;
+}
+
+export interface NativeProbe {
+  readonly name: string;
+  /** An expression as in `call`, such as the place `state.items`. */
+  readonly read: string;
+}
+
+/** The most a case may print. The parent process keeps the output in memory. */
+export const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+export interface ProjectOptions {
+  /** Cargo package name. */
+  readonly packageName: string;
+  /** Absolute path of the project directory; the generated files in it are replaced. */
+  readonly directory: string;
+  /** Absolute path of the `microts-next` crate. */
+  readonly runtimeCrate: string;
+  /** Cargo.lock that gives the versions of the dependencies on the first build. */
+  readonly seedLock?: string;
+}
+
+/** Writes the project. Files whose text is unchanged keep their modification time. */
+export function writeProject(units: readonly NativeCaseUnit[], options: ProjectOptions): void {
+  const source = join(options.directory, "src");
+  mkdirSync(source, { recursive: true });
+  const files = new Map<string, string>([
+    ["main.rs", mainFile(units)],
+    ["harness.rs", HARNESS],
+  ]);
+  for (const unit of units) {
+    const file = moduleFile(unit.name);
+    assert(!files.has(file), `two cases of the suite map to the Rust module ${file}`);
+    files.set(file, caseFile(unit));
+  }
+  for (const file of readdirSync(source)) if (!files.has(file)) rmSync(join(source, file), { recursive: true });
+  for (const [file, text] of files) writeIfChanged(join(source, file), text);
+  writeIfChanged(join(options.directory, "Cargo.toml"), manifest(options));
+  const lock = join(options.directory, "Cargo.lock");
+  const seed = options.seedLock === undefined ? undefined : readIfPresent(options.seedLock);
+  if (seed !== undefined && readIfPresent(lock) === undefined) writeFileSync(lock, seed);
+}
+
+/** The file of a case's module, relative to `src/`. */
+export function moduleFile(caseName: string): string {
+  return `${moduleName(caseName)}.rs`;
+}
+
+/** The prefix keeps a case name that is a Rust keyword valid. */
+function moduleName(caseName: string): string {
+  return `case_${caseName.replaceAll("-", "_")}`;
+}
+
+function manifest({ packageName, runtimeCrate }: ProjectOptions): string {
+  return `[package]
+name = ${tomlString(packageName)}
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The project lies inside the repository's workspace and is not a member of it.
+[workspace]
+
+[dependencies]
+microts-next = { path = ${tomlString(runtimeCrate)}, features = ["canon"] }
+
+# Overflow checks stay on: an arithmetic operation that is not emitted as wrapping traps.
+[profile.dev]
+debug = false
+overflow-checks = true
+`;
+}
+
+function mainFile(units: readonly NativeCaseUnit[]): string {
+  const modules = units.map(({ name }) => `mod ${moduleName(name)};\n`).join("");
+  const arms = units.map(({ name }) => `        ${rustString(name)} => ${moduleName(name)}::conformance_run(&mut reporter),\n`).join("");
+  return `#![allow(warnings)]
+
+mod harness;
+${modules}
+fn main() {
+    // A panic is reported as an observation.
+    std::panic::set_hook(Box::new(|_| {}));
+    let name = std::env::args().nth(1).unwrap_or_default();
+    let mut reporter = harness::Reporter::new();
+    match name.as_str() {
+${arms}        _ => {
+            eprintln!("unknown case {name:?}");
+            std::process::exit(2);
+        }
+    }
+}
+`;
+}
+
+function caseFile({ rustModule, setup = "()", entries, probes = [] }: NativeCaseUnit): string {
+  // `&(…)` borrows a place; a block would move out of it.
+  const calls = entries.map(({ fn, call }) => {
+    const name = rustString(fn);
+    const reads = probes.map((probe) => `        reporter.probe(${name}, ${rustString(probe.name)}, &(${probe.read}));\n`);
+    return `    if reporter.call(${name}, |host| {
+        let state = &mut state;
+        microts::canon::to_string(&(${call}))
+    }) {
+        let state = &state;
+${reads.join("")}    }
+`;
+  });
+  return `${rustModule.trimEnd()}
+
+pub(crate) fn conformance_run(reporter: &mut crate::harness::Reporter) {
+    let Some(mut state) = reporter.init(|host| { ${setup} }) else {
+        return;
+    };
+${calls.join("")}}
+`;
+}
+
+const HARNESS = `//! Runs the functions of a case and prints one observation per line.
+
+use microts::canon::{Canon, to_string};
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static PRINTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Prints one observation of the function \`name\`.
+fn line(name: &str, line: &str) {
+    if PRINTED.fetch_add(line.len() + 1, Ordering::Relaxed) + line.len() >= ${MAX_OUTPUT_BYTES} {
+        eprintln!("more than ${MAX_OUTPUT_BYTES} bytes of observations, in {name}");
+        std::process::exit(1);
+    }
+    let mut stdout = std::io::stdout().lock();
+    // A closed pipe means the parent process is gone; there is nobody to report to.
+    let _ = writeln!(stdout, "{line}");
+    let _ = stdout.flush();
+}
+
+/// The host commands of generated code.
+pub struct Host {
+    running: &'static str,
+}
+
+impl Host {
+    pub fn log(&mut self, message: &str) {
+        line(self.running, &format!("log {} {}", self.running, to_string(message)));
+    }
+}
+
+pub struct Reporter {
+    host: Host,
+}
+
+impl Reporter {
+    pub fn new() -> Self {
+        Reporter { host: Host { running: "init" } }
+    }
+
+    /// The module state, or \`None\` when a module initialiser panicked.
+    pub fn init<S>(&mut self, setup: impl FnOnce(&mut Host) -> S) -> Option<S> {
+        self.guarded("init", setup)
+    }
+
+    /// Runs a case function, which yields the canonical text of its result. Returns whether
+    /// it returned. State written before a panic stays written, as in the guest.
+    pub fn call(&mut self, name: &'static str, run: impl FnOnce(&mut Host) -> String) -> bool {
+        match self.guarded(name, run) {
+            Some(result) => {
+                line(name, &format!("result {name} {result}"));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn probe<T: Canon + ?Sized>(&mut self, name: &str, probe: &str, value: &T) {
+        line(name, &format!("probe {name} {probe} {}", to_string(value)));
+    }
+
+    fn guarded<R>(&mut self, name: &'static str, run: impl FnOnce(&mut Host) -> R) -> Option<R> {
+        self.host.running = name;
+        match catch_unwind(AssertUnwindSafe(|| run(&mut self.host))) {
+            Ok(value) => Some(value),
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("panic");
+                line(name, &format!("trap {name} {}", to_string(message)));
+                None
+            }
+        }
+    }
+}
+`;
+
+function rustString(text: string): string {
+  let out = "";
+  for (const char of text) {
+    if (char === '"' || char === "\\") out += `\\${char}`;
+    else if (char < " ") out += `\\u{${char.charCodeAt(0).toString(16)}}`;
+    else out += char;
+  }
+  return `"${out}"`;
+}
+
+/** The escapes of a JSON string are a subset of those of a TOML basic string. */
+function tomlString(text: string): string {
+  return JSON.stringify(text);
+}
+
+function readIfPresent(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function writeIfChanged(path: string, text: string): void {
+  if (readIfPresent(path) !== text) writeFileSync(path, text);
+}

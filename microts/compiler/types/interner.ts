@@ -1,0 +1,446 @@
+import { assert, bug, unreachable } from "../support/assert.ts";
+import type { DefId, EnumId, NewtypeId, ShapeId, SumId, SymId, TyId, UnionId, UnitId } from "../support/ids.ts";
+import { StringInterner } from "../support/intern.ts";
+import {
+  DefTable,
+  type EnumDef,
+  EnumTable,
+  type FieldDef,
+  type NewtypeDef,
+  NewtypeTable,
+  type NewtypeUnit,
+  type ShapeDef,
+  type ShapeMeta,
+  ShapeTable,
+  type UnionDef,
+  UnionTable,
+  type UnionVariant,
+} from "./defs.ts";
+import { assertCount, type ShapeDecl, tyWords } from "./keys.ts";
+import { Substitution } from "./substitute.ts";
+import type { CellAccess, CellFlavor, FloatBits, IntBits, Ty } from "./ty.ts";
+
+/**
+ * Owns every type of a session. Structurally equal types get one id, so type equality
+ * is `===` on TyId. Each constructor normalises before it interns, and `intern` goes
+ * through the constructors: no un-normalised type exists.
+ */
+export class TypeInterner {
+  private readonly strings = new StringInterner();
+  private readonly sym = (text: string): SymId => this.strings.intern(text);
+  private readonly types = new DefTable<TyId, Ty>();
+  private readonly shapes = new ShapeTable(this.sym);
+  private readonly enums = new EnumTable(this.sym);
+  private readonly unions = new UnionTable(this.sym);
+  private readonly newtypes = new NewtypeTable(this.sym);
+  private readonly paramMemo = new Map<TyId, boolean>();
+
+  readonly error = this.cons({ kind: "error" });
+  readonly never = this.cons({ kind: "never" });
+  readonly unit = this.cons({ kind: "unit" });
+  readonly bool = this.cons({ kind: "bool" });
+  readonly i8 = this.int(8, true);
+  readonly i16 = this.int(16, true);
+  readonly i32 = this.int(32, true);
+  readonly i64 = this.int(64, true);
+  readonly u8 = this.int(8, false);
+  readonly u16 = this.int(16, false);
+  readonly u32 = this.int(32, false);
+  readonly u64 = this.int(64, false);
+  readonly usize = this.cons({ kind: "usize" });
+  readonly f32 = this.float(32);
+  readonly f64 = this.float(64);
+  readonly str = this.cons({ kind: "str" });
+  readonly view = this.cons({ kind: "view" });
+  readonly noderef = this.cons({ kind: "noderef" });
+
+  // Types
+
+  get(id: TyId): Ty {
+    return this.types.get(id);
+  }
+
+  intern(ty: Ty): TyId {
+    switch (ty.kind) {
+      case "error":
+      case "never":
+      case "unit":
+      case "bool":
+      case "usize":
+      case "str":
+      case "view":
+      case "noderef":
+        return this.cons({ kind: ty.kind });
+      case "int":
+        return this.int(ty.bits, ty.signed);
+      case "float":
+        return this.float(ty.bits);
+      case "enum":
+        return this.enumOf(ty.def);
+      case "newtype":
+        return this.newtypeOf(ty.def);
+      case "array":
+        return this.array(ty.elem);
+      case "fixed":
+        return this.fixed(ty.elem, ty.len);
+      case "tuple":
+        return this.tuple(ty.elems);
+      case "option":
+        return this.option(ty.inner);
+      case "object":
+        return this.object(ty.shape);
+      case "union":
+        return this.unionOf(ty.def);
+      case "cap":
+        return this.cap(ty.inner, ty.capacity);
+      case "fn":
+        return this.fn(ty.params, ty.ret, ty.async);
+      case "cell":
+        return this.cell(ty.inner, ty.access, ty.flavor);
+      case "task":
+        return this.task(ty.result);
+      case "param":
+        return this.param(ty.def);
+      case "sum":
+        return this.sum(ty.def);
+      case "unitref":
+        return this.unitref(ty.unit);
+      default:
+        return unreachable(ty, "type");
+    }
+  }
+
+  int(bits: IntBits, signed: boolean): TyId {
+    return this.cons({ kind: "int", bits, signed });
+  }
+
+  float(bits: FloatBits): TyId {
+    return this.cons({ kind: "float", bits });
+  }
+
+  array(elem: TyId): TyId {
+    return this.cons({ kind: "array", elem });
+  }
+
+  /** `[]` has no element type: a fixed array of length 0 is the empty tuple. */
+  fixed(elem: TyId, len: number): TyId {
+    assertCount(len, "the length of a fixed array");
+    if (len === 0) return this.tuple([]);
+    return this.cons({ kind: "fixed", elem, len });
+  }
+
+  /**
+   * `[T, T]` is a fixed array however it was written, so that `[A, B]` with both
+   * parameters replaced by one type equals it.
+   */
+  tuple(elems: readonly TyId[]): TyId {
+    const [first] = elems;
+    if (first !== undefined && elems.every((e) => e === first)) return this.fixed(first, elems.length);
+    return this.cons({ kind: "tuple", elems: [...elems] });
+  }
+
+  /** `inner | undefined`: adding `undefined` to a type that contains it changes nothing. */
+  option(inner: TyId): TyId {
+    const { kind } = this.get(inner);
+    if (kind === "option") return inner;
+    if (kind === "never" || kind === "unit") return this.unit;
+    return this.cons({ kind: "option", inner });
+  }
+
+  /** In a generic function `inner` may be a parameter; substitution checks its argument. */
+  cap(inner: TyId, capacity: number): TyId {
+    assertCount(capacity, "a capacity");
+    const { kind } = this.get(inner);
+    if (kind === "error") return inner;
+    const fits = kind === "str" || kind === "array" || kind === "param";
+    assert(fits, `a capacity applies to a string or an array, not to "${kind}"`);
+    return this.cons({ kind: "cap", inner, capacity });
+  }
+
+  fn(params: readonly TyId[], ret: TyId, async = false): TyId {
+    return this.cons({ kind: "fn", params: [...params], ret, async });
+  }
+
+  cell(inner: TyId, access: CellAccess, flavor: CellFlavor): TyId {
+    return this.cons({ kind: "cell", inner, access, flavor });
+  }
+
+  task(result: TyId): TyId {
+    return this.cons({ kind: "task", result });
+  }
+
+  param(def: DefId): TyId {
+    return this.cons({ kind: "param", def });
+  }
+
+  /** The id is the whole identity: two sums with equal variants are different types. */
+  sum(def: SumId): TyId {
+    return this.cons({ kind: "sum", def });
+  }
+
+  unitref(unit: UnitId): TyId {
+    return this.cons({ kind: "unitref", unit });
+  }
+
+  /** Accepts a reserved shape that is not defined yet. */
+  object(shape: ShapeId): TyId {
+    return this.cons({ kind: "object", shape });
+  }
+
+  enumOf(def: EnumId): TyId {
+    return this.cons({ kind: "enum", def });
+  }
+
+  unionOf(def: UnionId): TyId {
+    return this.cons({ kind: "union", def });
+  }
+
+  newtypeOf(def: NewtypeId): TyId {
+    return this.cons({ kind: "newtype", def });
+  }
+
+  // Definitions
+
+  /** `fields` are given in declaration order; the order is not part of the identity. */
+  internShape(fields: readonly FieldDef[], meta: ShapeMeta = {}): ShapeId {
+    return this.shapes.intern(fields.map((f) => this.normaliseField(f)), meta);
+  }
+
+  /**
+   * The id of a recursive declaration with its type arguments. The same declaration and
+   * arguments give the same id, which may be defined already: `substitute` makes
+   * instances too. Whether a declaration is recursive must not depend on the type that
+   * lowering started from, or one type gets a nominal and a structural shape.
+   */
+  reserveShape(decl: ShapeDecl): ShapeId {
+    return this.shapes.reserve(decl);
+  }
+
+  defineShape(id: ShapeId, fields: readonly FieldDef[]): void {
+    this.shapes.define(id, fields.map((f) => this.normaliseField(f)));
+  }
+
+  isShapeDefined(id: ShapeId): boolean {
+    return this.shapes.isDefined(id);
+  }
+
+  addShapeName(id: ShapeId, name: string): void {
+    this.shapes.annotate(id, { name });
+  }
+
+  /** `variants` are given in declaration order; the order is not part of the identity. */
+  internEnum(variants: readonly (string | number)[], name?: string): EnumId {
+    // -0 and 0 are one literal type.
+    const id = this.enums.intern(variants.map((v) => (v === 0 ? 0 : v)));
+    if (name !== undefined) this.enums.addName(id, name);
+    return id;
+  }
+
+  addEnumName(id: EnumId, name: string): void {
+    this.enums.addName(id, name);
+  }
+
+  /** `variants` are given in declaration order; the order is not part of the identity. */
+  internUnion(discriminant: string, variants: readonly UnionVariant[], name?: string): UnionId {
+    for (const { tag, shape } of variants) {
+      // A reserved member has no fields to check yet.
+      if (!this.shapes.isDefined(shape) || this.isTagged(shape, discriminant, tag)) continue;
+      bug(`the member "${tag}" of a union has no field "${discriminant}" with that literal`);
+    }
+    const id = this.unions.intern(discriminant, variants);
+    if (name !== undefined) this.unions.addName(id, name);
+    return id;
+  }
+
+  addUnionName(id: UnionId, name: string): void {
+    this.unions.addName(id, name);
+  }
+
+  /** The unit takes part in the identity: a user newtype may share a name with a unit type. */
+  internNewtype(name: string, base: TyId, unit?: NewtypeUnit): NewtypeId {
+    return this.newtypes.intern(name, base, unit);
+  }
+
+  /** Throws CompilerBug for a shape that is reserved but not defined. */
+  shape(id: ShapeId): ShapeDef {
+    return this.shapes.get(id);
+  }
+
+  /** Available for a reserved shape too. */
+  shapeNames(id: ShapeId): readonly string[] {
+    return this.shapes.names(id);
+  }
+
+  /** The declaration of a recursive shape. Available for a reserved shape too. */
+  shapeDecl(id: ShapeId): ShapeDecl | undefined {
+    return this.shapes.decl(id);
+  }
+
+  enumDef(id: EnumId): EnumDef {
+    return this.enums.get(id);
+  }
+
+  unionDef(id: UnionId): UnionDef {
+    return this.unions.get(id);
+  }
+
+  newtype(id: NewtypeId): NewtypeDef {
+    return this.newtypes.get(id);
+  }
+
+  // Queries
+
+  fieldOf(shape: ShapeId, name: string): FieldDef | undefined {
+    return this.shape(shape).fields.find((f) => f.name === name);
+  }
+
+  /** The type of the value a field holds: `option(ty)` for an optional field. */
+  valueType(field: FieldDef): TyId {
+    return field.optional ? this.option(field.ty) : field.ty;
+  }
+
+  /** The value type of a field of an object type; undefined for any other type or field. */
+  fieldType(id: TyId, name: string): TyId | undefined {
+    const ty = this.get(id);
+    if (ty.kind !== "object") return undefined;
+    const field = this.fieldOf(ty.shape, name);
+    return field && this.valueType(field);
+  }
+
+  /** The element type of an array, a fixed array or an array with a capacity. */
+  elementType(id: TyId): TyId | undefined {
+    const ty = this.get(id);
+    switch (ty.kind) {
+      case "array":
+      case "fixed":
+        return ty.elem;
+      case "cap":
+        return this.elementType(ty.inner);
+      default:
+        return undefined;
+    }
+  }
+
+  /**
+   * The types a type is built from. Object fields appear with their value type. A sum has
+   * none here: the interner does not know its variants.
+   */
+  children(id: TyId): readonly TyId[] {
+    const ty = this.get(id);
+    switch (ty.kind) {
+      case "error":
+      case "never":
+      case "unit":
+      case "bool":
+      case "int":
+      case "usize":
+      case "float":
+      case "str":
+      case "enum":
+      case "view":
+      case "noderef":
+      case "param":
+      case "sum":
+      case "unitref":
+        return [];
+      case "newtype":
+        return [this.newtype(ty.def).base];
+      case "array":
+      case "fixed":
+        return [ty.elem];
+      case "tuple":
+        return ty.elems;
+      case "option":
+      case "cap":
+      case "cell":
+        return [ty.inner];
+      case "object":
+        return this.shape(ty.shape).fields.map((f) => this.valueType(f));
+      case "union":
+        return this.unionDef(ty.def).variants.map((v) => this.object(v.shape));
+      case "fn":
+        return [...ty.params, ty.ret];
+      case "task":
+        return [ty.result];
+      default:
+        return unreachable(ty, "type");
+    }
+  }
+
+  /** The type and everything it is built from, each once, a type before its parts. */
+  reachable(root: TyId): Generator<TyId, void, undefined> {
+    return this.closure(root, (id) => this.children(id));
+  }
+
+  walk(root: TyId, visit: (id: TyId, ty: Ty) => void): void {
+    for (const id of this.reachable(root)) visit(id, this.get(id));
+  }
+
+  /**
+   * Every type parameter a type depends on: those it is built from, and those in the
+   * arguments of a recursive declaration, which are part of its identity even when no
+   * field uses them.
+   */
+  paramsOf(id: TyId): ReadonlySet<DefId> {
+    const params = new Set<DefId>();
+    for (const part of this.closure(id, (next) => [...this.children(next), ...this.declArgs(next)])) {
+      const ty = this.get(part);
+      if (ty.kind === "param") params.add(ty.def);
+    }
+    return params;
+  }
+
+  containsParam(id: TyId): boolean {
+    // Types do not change once every shape they reach is defined, and `paramsOf`
+    // throws on a shape that is not, so a stored answer stays valid.
+    let known = this.paramMemo.get(id);
+    if (known === undefined) {
+      known = this.paramsOf(id).size > 0;
+      this.paramMemo.set(id, known);
+    }
+    return known;
+  }
+
+  /**
+   * Replaces type parameters, all at once. Parameters without an entry stay. A shape
+   * that changes is interned without the names of the generic one: `Box` would name
+   * every instance alike.
+   */
+  substitute(id: TyId, mapping: ReadonlyMap<DefId, TyId>): TyId {
+    if (mapping.size === 0 || !this.containsParam(id)) return id;
+    return new Substitution(this, mapping).ty(id);
+  }
+
+  /** The types reached from `root` over `next`, each once, in preorder. */
+  private *closure(root: TyId, next: (id: TyId) => readonly TyId[]): Generator<TyId, void, undefined> {
+    const seen = new Set<TyId>();
+    const pending = [root];
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      yield id;
+      pending.push(...[...next(id)].reverse());
+    }
+  }
+
+  private declArgs(id: TyId): readonly TyId[] {
+    const ty = this.get(id);
+    return ty.kind === "object" ? (this.shapeDecl(ty.shape)?.args ?? []) : [];
+  }
+
+  private isTagged(shape: ShapeId, discriminant: string, tag: string): boolean {
+    const field = this.fieldOf(shape, discriminant);
+    if (field === undefined || field.optional) return false;
+    const ty = this.get(field.ty);
+    return ty.kind === "enum" && this.enumDef(ty.def).variants.includes(tag);
+  }
+
+  private normaliseField({ name, ty, optional, readonly }: FieldDef): FieldDef {
+    const def = this.get(ty);
+    return { name, ty: optional && def.kind === "option" ? def.inner : ty, optional, readonly };
+  }
+
+  private cons(ty: Ty): TyId {
+    return this.types.intern(tyWords(ty, this.sym), () => ty);
+  }
+}

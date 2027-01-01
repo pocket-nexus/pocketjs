@@ -1,0 +1,179 @@
+//! `seq.*`: arrays and capacity buffers.
+//!
+//! Operations that read or overwrite elements take slices, to which `Vec<T>`,
+//! `heapless::Vec<T, N>` and `[T; N]` are lent. Operations that change the length take a
+//! [`SeqBuf`], implemented by `Vec<T>` and `heapless::Vec<T, N>`.
+//!
+//! An index outside the array is ignored by a write and gives `None` on removal.
+//!
+//! # Capacity
+//!
+//! An operation on a full `heapless::Vec<T, N>` has the result of the guest: the first `N`
+//! elements of the array JavaScript would hold, after [`capacity_exceeded`]. `push` drops
+//! the new element; `unshift` and `insert` drop the last one.
+
+mod buf;
+mod window;
+
+use alloc::{string::String, vec::Vec};
+
+pub use buf::{Capacity, SeqBuf, cap_from, capacity_exceeded};
+pub use window::{
+    copy_range, copy_range_within, copy_rect, copy_rect_within, fill_range, fill_rect,
+};
+
+use crate::index::{from_end, non_negative};
+use crate::text::{JsDisplay, join_into};
+use crate::val::JsEq;
+
+/// The index that stands for an omitted end of [`slice()`].
+pub const END: i32 = i32::MAX;
+
+/// `xs.length`.
+#[inline]
+pub fn length<T>(items: &[T]) -> i32 {
+    items.len() as i32
+}
+
+/// The index a negative index counted from the end denotes, in `0..=length(items)`. The
+/// compiler applies it to the bounds of `xs.fill(value, start, end)` before
+/// [`fill_range`], which clips a negative bound to 0.
+#[inline]
+pub fn relative_index<T>(items: &[T], index: i32) -> i32 {
+    from_end(index, items.len()) as i32
+}
+
+/// A new empty array with room for `count` elements; a negative count is 0.
+#[inline]
+pub fn with_capacity<T>(count: i32) -> Vec<T> {
+    Vec::with_capacity(non_negative(count))
+}
+
+/// std `fill(count, value)`: a new array of `count` copies; a negative count is 0.
+pub fn filled<T: Clone>(count: i32, value: &T) -> Vec<T> {
+    let mut out = Vec::new();
+    out.resize(non_negative(count), value.clone());
+    out
+}
+
+/// `xs.includes(value)`: by [`JsEq::same_value_zero`], which finds NaN.
+pub fn includes<T: JsEq<U>, U: ?Sized>(items: &[T], value: &U) -> bool {
+    items.iter().any(|item| item.same_value_zero(value))
+}
+
+/// `xs.indexOf(value)`: by [`JsEq::js_eq`], which does not find NaN; -1 when absent.
+pub fn index_of<T: JsEq<U>, U: ?Sized>(items: &[T], value: &U) -> i32 {
+    items
+        .iter()
+        .position(|item| item.js_eq(value))
+        .map_or(-1, |index| index as i32)
+}
+
+/// `xs.lastIndexOf(value)`; -1 when absent.
+pub fn last_index_of<T: JsEq<U>, U: ?Sized>(items: &[T], value: &U) -> i32 {
+    items
+        .iter()
+        .rposition(|item| item.js_eq(value))
+        .map_or(-1, |index| index as i32)
+}
+
+/// `xs.slice(start, end)`: negative indices count from the end.
+pub fn slice<T: Clone>(items: &[T], start: i32, end: i32) -> Vec<T> {
+    let (start, end) = (from_end(start, items.len()), from_end(end, items.len()));
+    items.get(start..end).unwrap_or(&[]).to_vec()
+}
+
+/// `a.concat(b)`.
+pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    out.extend_from_slice(a);
+    out.extend_from_slice(b);
+    out
+}
+
+/// `xs.join(separator)`: an absent element is empty.
+pub fn join<T: JsDisplay>(items: &[T], separator: &str) -> String {
+    let mut out = String::new();
+    join_into(&mut out, items, separator);
+    out
+}
+
+/// `xs.push(value)`, without JavaScript's result.
+#[inline]
+pub fn push<B: SeqBuf>(target: &mut B, value: B::Item) {
+    target.put_last(value);
+}
+
+/// `xs.pop()`.
+#[inline]
+pub fn pop<B: SeqBuf>(target: &mut B) -> Option<B::Item> {
+    target.take_last()
+}
+
+/// `xs.shift()`.
+pub fn shift<B: SeqBuf>(target: &mut B) -> Option<B::Item> {
+    remove_at(target, 0)
+}
+
+/// `xs.unshift(value)`, without JavaScript's result.
+pub fn unshift<B: SeqBuf>(target: &mut B, value: B::Item) {
+    target.put(0, value);
+}
+
+/// std `insert(xs, index, value)`: the index is clamped to `0..=length`.
+pub fn insert<B: SeqBuf>(target: &mut B, index: i32, value: B::Item) {
+    let index = non_negative(index).min(target.size());
+    target.put(index, value);
+}
+
+/// std `removeAt(xs, index)`; `None` for an index outside the array.
+pub fn remove_at<B: SeqBuf>(target: &mut B, index: i32) -> Option<B::Item> {
+    let index = usize::try_from(index)
+        .ok()
+        .filter(|index| *index < target.size())?;
+    Some(target.take(index))
+}
+
+/// `xs.splice(start, deleteCount)`: removes a range and returns it. A negative start
+/// counts from the end; the count is clipped to the elements after the start.
+pub fn remove_range<B: SeqBuf>(target: &mut B, start: i32, delete_count: i32) -> Vec<B::Item> {
+    let start = from_end(start, target.size());
+    let count = non_negative(delete_count).min(target.size() - start);
+    target.take_range(start, count)
+}
+
+/// Removes every element and keeps the storage.
+#[inline]
+pub fn clear<B: SeqBuf>(target: &mut B) {
+    target.keep_first(0);
+}
+
+/// std `truncate(xs, length)`: keeps the first `length` elements; a negative length keeps none.
+#[inline]
+pub fn truncate<B: SeqBuf>(target: &mut B, length: i32) {
+    target.keep_first(non_negative(length));
+}
+
+/// `xs.reverse()`.
+#[inline]
+pub fn reverse<T>(target: &mut [T]) {
+    target.reverse();
+}
+
+/// Exchanges two elements. Nothing happens when an index is outside the array.
+pub fn swap<T>(target: &mut [T], a: i32, b: i32) {
+    let inside = |index: i32| {
+        usize::try_from(index)
+            .ok()
+            .filter(|index| *index < target.len())
+    };
+    if let (Some(a), Some(b)) = (inside(a), inside(b)) {
+        target.swap(a, b);
+    }
+}
+
+/// The declared capacity of a `Cap` value: elements of an array, bytes of a string.
+#[inline]
+pub fn capacity<C: Capacity>(_: &C) -> i32 {
+    C::CAPACITY as i32
+}

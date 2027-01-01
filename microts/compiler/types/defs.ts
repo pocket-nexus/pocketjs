@@ -1,0 +1,264 @@
+// Definitions that types refer to by id, and the tables that own them. A table finds an
+// existing definition by its identity (keys.ts) and keeps what the first declaration
+// said about presentation: field order, variant order, names.
+
+import { assert, bug } from "../support/assert.ts";
+import { type AnyId, type EnumId, IndexVec, type NewtypeId, type ShapeId, type TyId, type UnionId } from "../support/ids.ts";
+import { Interner } from "../support/intern.ts";
+import type { Span } from "../support/span.ts";
+import {
+  compareText,
+  enumWords,
+  newtypeWords,
+  nominalShapeWords,
+  type ShapeDecl,
+  shapeWords,
+  sortVariants,
+  type SymOf,
+  unionWords,
+  type Words,
+  wordOps,
+} from "./keys.ts";
+
+export interface FieldDef {
+  readonly name: string;
+  /** For an optional field the type without `undefined`; the value's type is `option(ty)`. */
+  readonly ty: TyId;
+  readonly optional: boolean;
+  readonly readonly: boolean;
+}
+
+export interface ShapeDef {
+  readonly id: ShapeId;
+  /** Sorted by name. */
+  readonly fields: readonly FieldDef[];
+  /** Field names in the order of the first declaration. */
+  readonly declOrder: readonly string[];
+  /** Every alias or interface name that denoted the shape, in first-seen order. */
+  readonly names: readonly string[];
+  readonly origin: readonly Span[];
+  /** Identified by `decl` instead of its structure: its fields may mention it. */
+  readonly recursive: boolean;
+  /** Present exactly when the shape is recursive. */
+  readonly decl?: ShapeDecl;
+}
+
+export interface EnumDef {
+  readonly id: EnumId;
+  /** In the order of the first declaration, without duplicates. */
+  readonly variants: readonly (string | number)[];
+  readonly names: readonly string[];
+}
+
+export interface UnionVariant {
+  readonly tag: string;
+  readonly shape: ShapeId;
+}
+
+export interface UnionDef {
+  readonly id: UnionId;
+  readonly discriminant: string;
+  /** In the order of the first declaration. Tags are distinct. */
+  readonly variants: readonly UnionVariant[];
+  readonly names: readonly string[];
+}
+
+export type NewtypeUnit = "px" | "deg" | "ms" | "color" | "style";
+
+export interface NewtypeDef {
+  readonly id: NewtypeId;
+  readonly name: string;
+  readonly base: TyId;
+  readonly unit?: NewtypeUnit;
+}
+
+export interface ShapeMeta {
+  readonly name?: string;
+  readonly origin?: Span;
+}
+
+/** Entries found by identity. `D` may be mutable: only its key is fixed. */
+export class DefTable<I extends AnyId, D> {
+  private readonly ids = new Interner<Words, I>(wordOps);
+  // Grows together with `ids`, so an id names the same position in both.
+  private readonly defs = new IndexVec<I, D>();
+
+  get size(): number {
+    return this.defs.length;
+  }
+
+  intern(key: Words, make: (id: I) => D): I {
+    const id = this.ids.intern(key);
+    if (!this.defs.has(id)) this.defs.push(make(id));
+    return id;
+  }
+
+  get(id: I): D {
+    return this.defs.get(id);
+  }
+}
+
+interface ShapeEntry {
+  readonly names: string[];
+  readonly origin: Span[];
+  /** Absent for a shape that is identified by its structure. */
+  readonly decl: ShapeDecl | undefined;
+  /** Absent between `reserve` and `define`. Shares the two arrays above. */
+  def: ShapeDef | undefined;
+}
+
+export class ShapeTable {
+  private readonly table = new DefTable<ShapeId, ShapeEntry>();
+
+  constructor(private readonly sym: SymOf) {}
+
+  intern(fields: readonly FieldDef[], meta: ShapeMeta): ShapeId {
+    const sorted = sortFields(fields);
+    const id = this.table.intern(shapeWords(sorted, this.sym), (id) => {
+      const entry: ShapeEntry = { names: [], origin: [], decl: undefined, def: undefined };
+      entry.def = makeShape(id, entry, sorted, fields);
+      return entry;
+    });
+    this.annotate(id, meta);
+    return id;
+  }
+
+  reserve({ name, span, args }: ShapeDecl): ShapeId {
+    const decl: ShapeDecl = { name, span, args: [...args] };
+    const id = this.table.intern(nominalShapeWords(decl, this.sym), () => ({ names: [], origin: [], decl, def: undefined }));
+    this.annotate(id, { name, origin: span });
+    return id;
+  }
+
+  define(id: ShapeId, fields: readonly FieldDef[]): void {
+    const entry = this.table.get(id);
+    if (entry.def !== undefined) bug(`shape ${describe(id, entry.names)} is already defined`);
+    entry.def = makeShape(id, entry, sortFields(fields), fields);
+  }
+
+  isDefined(id: ShapeId): boolean {
+    return this.table.get(id).def !== undefined;
+  }
+
+  get(id: ShapeId): ShapeDef {
+    const entry = this.table.get(id);
+    return entry.def ?? bug(`shape ${describe(id, entry.names)} is reserved but not defined yet`);
+  }
+
+  /** Available for a reserved shape too. */
+  names(id: ShapeId): readonly string[] {
+    return this.table.get(id).names;
+  }
+
+  decl(id: ShapeId): ShapeDecl | undefined {
+    return this.table.get(id).decl;
+  }
+
+  annotate(id: ShapeId, meta: ShapeMeta): void {
+    const { names, origin } = this.table.get(id);
+    if (meta.name !== undefined) addName(names, meta.name);
+    if (meta.origin !== undefined) addOrigin(origin, meta.origin);
+  }
+}
+
+export class EnumTable {
+  private readonly table = new DefTable<EnumId, EnumDef & { readonly names: string[] }>();
+
+  constructor(private readonly sym: SymOf) {}
+
+  intern(variants: readonly (string | number)[]): EnumId {
+    assert(variants.length > 0, "an enum needs a variant");
+    for (const v of variants) assert(typeof v === "string" || Number.isFinite(v), `invalid enum variant ${v}`);
+    return this.table.intern(enumWords(sortVariants(variants), this.sym), (id) => ({
+      id,
+      variants: [...new Set(variants)],
+      names: [],
+    }));
+  }
+
+  get(id: EnumId): EnumDef {
+    return this.table.get(id);
+  }
+
+  addName(id: EnumId, name: string): void {
+    addName(this.table.get(id).names, name);
+  }
+}
+
+export class UnionTable {
+  private readonly table = new DefTable<UnionId, UnionDef & { readonly names: string[] }>();
+
+  constructor(private readonly sym: SymOf) {}
+
+  intern(discriminant: string, declared: readonly UnionVariant[]): UnionId {
+    // Two declarations of one structure are one member.
+    const variants = declared.filter((v, i) => declared.findIndex((w) => w.tag === v.tag && w.shape === v.shape) === i);
+    assert(variants.length > 1, "a union needs two variants: a single one is its object type");
+    const sorted = [...variants].sort((a, b) => compareText(a.tag, b.tag));
+    assertDistinct(sorted.map((v) => v.tag), `tag of a union over "${discriminant}"`);
+    return this.table.intern(unionWords(discriminant, sorted, this.sym), (id) => ({
+      id,
+      discriminant,
+      variants: variants.map(({ tag, shape }) => ({ tag, shape })),
+      names: [],
+    }));
+  }
+
+  get(id: UnionId): UnionDef {
+    return this.table.get(id);
+  }
+
+  addName(id: UnionId, name: string): void {
+    addName(this.table.get(id).names, name);
+  }
+}
+
+export class NewtypeTable {
+  private readonly table = new DefTable<NewtypeId, NewtypeDef>();
+
+  constructor(private readonly sym: SymOf) {}
+
+  intern(name: string, base: TyId, unit: NewtypeUnit | undefined): NewtypeId {
+    return this.table.intern(newtypeWords(name, base, unit, this.sym), (id) =>
+      unit === undefined ? { id, name, base } : { id, name, base, unit },
+    );
+  }
+
+  get(id: NewtypeId): NewtypeDef {
+    return this.table.get(id);
+  }
+}
+
+function makeShape(
+  id: ShapeId,
+  entry: ShapeEntry,
+  sorted: readonly FieldDef[],
+  declared: readonly FieldDef[],
+): ShapeDef {
+  const { names, origin, decl } = entry;
+  const def = { id, fields: sorted, declOrder: declared.map((f) => f.name), names, origin, recursive: decl !== undefined };
+  return decl === undefined ? def : { ...def, decl };
+}
+
+function sortFields(fields: readonly FieldDef[]): readonly FieldDef[] {
+  const sorted = [...fields].sort((a, b) => compareText(a.name, b.name));
+  assertDistinct(sorted.map((f) => f.name), "field");
+  return sorted;
+}
+
+function assertDistinct(sorted: readonly string[], what: string): void {
+  sorted.forEach((text, i) => assert(i === 0 || text !== sorted[i - 1], `duplicate ${what}: "${text}"`));
+}
+
+function addName(names: string[], name: string): void {
+  if (!names.includes(name)) names.push(name);
+}
+
+function addOrigin(origin: Span[], span: Span): void {
+  const known = origin.some((s) => s.file === span.file && s.start === span.start && s.end === span.end);
+  if (!known) origin.push(span);
+}
+
+function describe(id: ShapeId, names: readonly string[]): string {
+  return names[0] ?? `#${id}`;
+}

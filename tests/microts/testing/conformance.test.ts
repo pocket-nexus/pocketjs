@@ -1,0 +1,222 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { diffObservations, formatReport, runSuite } from "../../../microts/compiler/testing/conformance.ts";
+import type { SuiteOptions, SuiteReport } from "../../../microts/compiler/testing/conformance.ts";
+import { guestRunner } from "../../../microts/compiler/testing/guest.ts";
+import { parseObservation } from "../../../microts/compiler/testing/observation.ts";
+import type { Observation } from "../../../microts/compiler/testing/observation.ts";
+import { inProcessRunner } from "../../../microts/compiler/testing/runner.ts";
+import type { CaseOutcome, CaseRunner, RunnerName } from "../../../microts/compiler/testing/runner.ts";
+import { CORE_SUITE, temporarySuite } from "./conformance-fixtures.ts";
+
+const TIMEOUT = 60_000;
+
+const suite = temporarySuite({
+  "a/main.ts": `
+    export function case_x() {}
+    // @native-only: wraps
+    export function case_wrap() {}
+    // @differs: f32
+    export function case_f32() {}
+  `,
+  "b/main.ts": "export function case_y() {}",
+  "view/App.vue": "<template />",
+});
+afterAll(() => suite.remove());
+
+function observations(...lines: readonly string[]): readonly Observation[] {
+  return lines.map((line) => {
+    const observation = parseObservation(line);
+    if (observation === undefined) throw new Error(`not an observation: ${line}`);
+    return observation;
+  });
+}
+
+/** A runner that gives the listed lines for each case. */
+function fixed(name: RunnerName, byCase: Readonly<Record<string, readonly string[] | CaseOutcome>>): CaseRunner {
+  return inProcessRunner(name, (testCase) => {
+    const given = byCase[testCase.name] ?? [];
+    return "kind" in given ? given : { kind: "observed", observations: observations(...given) };
+  });
+}
+
+const run = (runners: readonly CaseRunner[], options?: SuiteOptions): Promise<SuiteReport> => runSuite(suite.directory, runners, options);
+
+const SAME = ["result case_x 1", "result case_f32 0.1"];
+const NATIVE = ["result case_x 1", "result case_wrap -2", "result case_f32 0.10000000149011612"];
+
+describe("runSuite", () => {
+  test("equal observations pass, and markers exempt a function from the guest only", async () => {
+    const report = await run([fixed("guest", { a: SAME }), fixed("interp", { a: NATIVE }), fixed("native", { a: NATIVE })]);
+    expect(report.ok).toBe(true);
+    expect(report.cases.map(({ name, status }) => `${name} ${status}`)).toEqual(["a passed", "b passed", "view skipped"]);
+    expect(report.cases[0]?.outcomes.get("guest")).toMatchObject({ kind: "observed", observations: { length: 2 } });
+  });
+
+  test("marked functions are compared between interpreter and native", async () => {
+    const wrong = ["result case_x 1", "result case_wrap 2", "result case_f32 0.1"];
+    const report = await run([fixed("native", { a: wrong }), fixed("guest", { a: SAME }), fixed("interp", { a: NATIVE })]);
+    expect(report.ok).toBe(false);
+    expect(report.cases[0]?.mismatches.map(({ fn, expected, actual }) => `${fn} ${expected} ${actual}`)).toEqual([
+      "case_wrap interp native",
+      "case_f32 interp native",
+    ]);
+  });
+
+  test("the guest is the reference for both other runners", async () => {
+    const report = await run([fixed("guest", { b: ["result case_y 1"] }), fixed("interp", { b: ["result case_y 2"] }), fixed("native", { b: [] })]);
+    expect(report.cases[1]?.mismatches).toEqual([
+      {
+        fn: "case_y",
+        expected: "guest",
+        actual: "interp",
+        diff: [
+          { kind: "removed", text: "result case_y 1" },
+          { kind: "added", text: "result case_y 2" },
+        ],
+      },
+      { fn: "case_y", expected: "guest", actual: "native", diff: [{ kind: "removed", text: "result case_y 1" }] },
+    ]);
+  });
+
+  test("observations of the module initialisers are compared", async () => {
+    const report = await run([fixed("guest", { b: ['log init "x"'] }), fixed("native", { b: [] })]);
+    expect(report.cases[1]?.mismatches.map(({ fn }) => fn)).toEqual(["init"]);
+  });
+
+  test("trap messages may differ", async () => {
+    const report = await run([fixed("guest", { b: ['trap case_y "js"'] }), fixed("native", { b: ['trap case_y "rust"'] })]);
+    expect(report.ok).toBe(true);
+  });
+
+  test("a runner failure fails the case and leaves the other runners compared", async () => {
+    const report = await run([
+      fixed("guest", { b: { kind: "failed", message: "no end", observations: [] } }),
+      fixed("interp", { b: ["result case_y 1"] }),
+      fixed("native", { b: ["result case_y 2"] }),
+    ]);
+    expect(report.cases[1]).toMatchObject({ status: "failed", failures: ["guest: no end"], mismatches: [{ expected: "interp", actual: "native" }] });
+  });
+
+  test("a runner that throws fails its cases and keeps the results of the others", async () => {
+    const throws = inProcessRunner("interp", () => {
+      throw new Error("invariant broken");
+    });
+    const report = await run([fixed("guest", { b: ["result case_y 1"] }), throws], { cases: ["b"] });
+    expect(report.cases[0]).toMatchObject({ status: "failed", failures: [expect.stringContaining("invariant broken")] });
+    expect(report.cases[0]?.outcomes.get("guest")?.kind).toBe("observed");
+  });
+
+  test("a suite without cases is not a success", async () => {
+    const empty = temporarySuite();
+    try {
+      expect(await runSuite(empty.directory, [fixed("guest", {})])).toMatchObject({ ok: false, cases: [] });
+    } finally {
+      empty.remove();
+    }
+  });
+
+  test("case selection, unknown names and malformed cases", async () => {
+    const seen: string[] = [];
+    const runner = inProcessRunner("guest", ({ name }) => (seen.push(name), { kind: "observed", observations: [] }));
+    const report = await run([runner], { cases: ["b", "nope"] });
+    expect(seen).toEqual(["b"]);
+    expect(report.cases.map(({ name, status, failures }) => [name, status, ...failures])).toEqual([
+      ["b", "passed"],
+      ["nope", "failed", 'the suite has no case "nope"'],
+    ]);
+
+    const malformed = temporarySuite({ "c/main.ts": "export {};" });
+    try {
+      const { ok, cases } = await runSuite(malformed.directory, [runner]);
+      expect(ok).toBe(false);
+      expect(cases[0]?.failures[0]).toContain("the entry exports no function");
+    } finally {
+      malformed.remove();
+    }
+  });
+});
+
+describe("diff and report", () => {
+  test("lines are aligned around insertions and deletions", () => {
+    const expected = observations('log case_x "a"', 'log case_x "b"', 'log case_x "c"', "result case_x 1");
+    const actual = observations('log case_x "b"', 'log case_x "c"', 'log case_x "d"', "result case_x 1");
+    expect(diffObservations(expected, actual).map(({ kind, text }) => `${kind} ${text}`)).toEqual([
+      'removed log case_x "a"',
+      'same log case_x "b"',
+      'same log case_x "c"',
+      'added log case_x "d"',
+      "same result case_x 1",
+    ]);
+  });
+
+  test("long outputs are compared in bounded memory", () => {
+    const logs = (count: number, text: (i: number) => string): readonly Observation[] =>
+      Array.from({ length: count }, (_, i) => ({ kind: "log", fn: "case_x", text: text(i) }));
+    const count = ({ expected, actual }: { readonly expected: readonly Observation[]; readonly actual: readonly Observation[] }) => {
+      const kinds = { same: 0, removed: 0, added: 0 };
+      for (const { kind } of diffObservations(expected, actual)) kinds[kind]++;
+      return kinds;
+    };
+    const expected = logs(100_000, String);
+    expect(count({ expected, actual: logs(100_000, (i) => (i === 50_000 ? "x" : String(i))) })).toEqual({ same: 99_999, removed: 1, added: 1 });
+    expect(count({ expected, actual: logs(100_001, (i) => `x${i}`) })).toEqual({ same: 0, removed: 100_000, added: 100_001 });
+  });
+
+  test("the text of a report", async () => {
+    const guest = fixed("guest", { a: SAME, b: ['log case_y "n 1"', "result case_y {a:1,b:2}"] });
+    const native = fixed("native", {
+      a: { kind: "failed", message: "error[E0308]: mismatched types\n --> src/case_a.rs:1:1", observations: [] },
+      b: ['log case_y "n 1"', "result case_y {a:1,b:3}"],
+    });
+    expect(formatReport(await run([guest, native]))).toBe(
+      [
+        "failed a",
+        "  native: error[E0308]: mismatched types",
+        "   --> src/case_a.rs:1:1",
+        "failed b",
+        "  case_y: - guest, + native",
+        '      log case_y "n 1"',
+        "    - result case_y {a:1,b:2}",
+        "    + result case_y {a:1,b:3}",
+        "skipped view",
+        "  guest: the guest runner does not mount components yet",
+        "  native: the native runner does not mount components yet",
+        `${suite.directory.slice(suite.directory.lastIndexOf("/") + 1)} on guest, native: 0 passed, 2 failed, 1 skipped`,
+        "",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("the core suite", () => {
+  test("every case runs on the guest", async () => {
+    const report = await runSuite(CORE_SUITE, [guestRunner()]);
+    expect(report.cases.flatMap(({ name, failures }) => failures.map((failure) => `${name}: ${failure}`))).toEqual([]);
+    expect(report.ok).toBe(true);
+  }, TIMEOUT);
+});
+
+describe("command line", () => {
+  const command = async (...args: readonly string[]): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> => {
+    const script = new URL("../../../microts/compiler/testing/conformance.ts", import.meta.url).pathname;
+    const child = Bun.spawn([process.execPath, script, ...args], { stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { code, stdout, stderr };
+  };
+
+  test("prints the observations of a single runner", async () => {
+    const { code, stdout } = await command(CORE_SUITE, "--case", "strings");
+    expect(stdout).toContain("passed strings\n");
+    expect(stdout).toContain("  guest | result case_length 8\n");
+    expect(stdout).toEndWith("core on guest: 1 passed, 0 failed, 0 skipped\n");
+    expect(code).toBe(0);
+  }, TIMEOUT);
+
+  test("exit codes", async () => {
+    expect(await command(CORE_SUITE, "--case", "nope")).toMatchObject({ code: 1, stdout: expect.stringContaining('the suite has no case "nope"') });
+    expect(await command()).toMatchObject({ code: 2, stderr: expect.stringContaining("usage:") });
+    expect(await command(CORE_SUITE, "--runner", "guest,native")).toMatchObject({ code: 2, stderr: expect.stringContaining("native runner needs the compiler") });
+    expect(await command(`${CORE_SUITE}/strings/main.ts`)).toMatchObject({ code: 2, stderr: expect.stringContaining("is not a directory") });
+    expect(await command(CORE_SUITE, "--nope")).toMatchObject({ code: 2, stderr: expect.stringContaining("usage:") });
+  }, TIMEOUT);
+});

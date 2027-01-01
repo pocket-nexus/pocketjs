@@ -1441,6 +1441,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "microts-next"
+version = "0.18.0"
+dependencies = [
+ "heapless",
+ "libm",
+ "portable-atomic",
+ "ryu-js",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

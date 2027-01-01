@@ -1,0 +1,225 @@
+//! The canonical observation text of the conformance harness (feature `canon`).
+//!
+//! The guest, the interpreter and the native program print each observed value in this
+//! form, and a case passes when the three texts are equal byte by byte.
+//!
+//! | Value | Text |
+//! |---|---|
+//! | integer | decimal |
+//! | float | `Number.prototype.toString`: `1` for 1.0, `0` for -0, `NaN`, `-Infinity` |
+//! | `bool` | `true`, `false` |
+//! | string | `JSON.stringify(text)` |
+//! | enum without fields | the literal: a string as above, a number as above |
+//! | `void`, absent value | `undefined` |
+//! | array, tuple | `[a,b]` |
+//! | object, union | `{k:v,k:v}`, keys in UTF-16 order |
+//!
+//! Choices the specification leaves open:
+//!
+//! - A key is written as it is, without quotes and escapes, whatever characters it has.
+//! - A property whose value is `undefined` is omitted, whether the type declares it with
+//!   `?` or as `T | undefined`. An absent property and one that holds `undefined` are one
+//!   value natively.
+//! - An `f32` has its shortest text at single precision, as in
+//!   [`JsDisplay`]. A runner that holds it in a double prints the
+//!   shortest text that reads back as the same `f32`.
+//! - A tuple is an array. A `heapless` value is the array or string it holds.
+
+use alloc::{boxed::Box, string::String, vec::Vec};
+
+use crate::text::{JsDisplay, compare};
+use crate::val::JsEnum;
+
+/// Writes the canonical text of a value.
+pub trait Canon {
+    fn canon(&self, out: &mut String);
+}
+
+/// The canonical text of a value.
+pub fn to_string<T: Canon + ?Sized>(value: &T) -> String {
+    let mut out = String::new();
+    value.canon(&mut out);
+    out
+}
+
+/// Collects the properties of an object in any order and writes them sorted.
+#[derive(Default)]
+pub struct ObjectWriter {
+    entries: Vec<(&'static str, String)>,
+}
+
+impl ObjectWriter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a property of a type without `undefined`. The discriminant of a union is
+    /// `field("kind", "circle")`.
+    pub fn field<T: Canon + ?Sized>(&mut self, key: &'static str, value: &T) -> &mut Self {
+        self.entries.push((key, to_string(value)));
+        self
+    }
+
+    /// Adds a property that may be absent; `None` adds nothing.
+    pub fn optional<T: Canon>(&mut self, key: &'static str, value: &Option<T>) -> &mut Self {
+        if let Some(value) = value {
+            self.field(key, value);
+        }
+        self
+    }
+
+    /// Writes `{k:v,…}`.
+    pub fn finish(&mut self, out: &mut String) {
+        self.entries.sort_by(|a, b| compare(a.0, b.0));
+        out.push('{');
+        for (index, (key, value)) in self.entries.drain(..).enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(key);
+            out.push(':');
+            out.push_str(&value);
+        }
+        out.push('}');
+    }
+}
+
+/// Writes a string as `JSON.stringify` does.
+pub fn string(out: &mut String, text: &str) {
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0'..='\u{1f}' => {
+                out.push_str("\\u00");
+                for digit in [character as u32 >> 4, character as u32 & 15] {
+                    out.extend(char::from_digit(digit, 16));
+                }
+            }
+            _ => out.push(character),
+        }
+    }
+    out.push('"');
+}
+
+/// Writes the literal of an enum without fields.
+pub fn literal<E: JsEnum>(out: &mut String, value: E) {
+    if E::NUMERIC {
+        out.push_str(value.name());
+    } else {
+        string(out, value.name());
+    }
+}
+
+macro_rules! displayed {
+    ($($ty:ty)*) => { $(
+        impl Canon for $ty {
+            fn canon(&self, out: &mut String) { self.fmt_js(out); }
+        }
+    )* };
+}
+displayed!(i8 i16 i32 i64 u8 u16 u32 u64 usize f32 f64 bool);
+
+impl Canon for () {
+    fn canon(&self, out: &mut String) {
+        self.fmt_js(out);
+    }
+}
+
+impl Canon for str {
+    fn canon(&self, out: &mut String) {
+        string(out, self);
+    }
+}
+impl Canon for &str {
+    fn canon(&self, out: &mut String) {
+        string(out, self);
+    }
+}
+impl Canon for String {
+    fn canon(&self, out: &mut String) {
+        string(out, self);
+    }
+}
+impl<const N: usize> Canon for heapless::String<N> {
+    fn canon(&self, out: &mut String) {
+        string(out, self);
+    }
+}
+
+impl<T: Canon> Canon for Option<T> {
+    fn canon(&self, out: &mut String) {
+        match self {
+            Some(value) => value.canon(out),
+            None => out.push_str("undefined"),
+        }
+    }
+}
+impl<T: Canon> Canon for Box<T> {
+    fn canon(&self, out: &mut String) {
+        (**self).canon(out);
+    }
+}
+
+impl<T: Canon> Canon for [T] {
+    fn canon(&self, out: &mut String) {
+        out.push('[');
+        for (index, item) in self.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            item.canon(out);
+        }
+        out.push(']');
+    }
+}
+impl<T: Canon> Canon for Vec<T> {
+    fn canon(&self, out: &mut String) {
+        self[..].canon(out);
+    }
+}
+impl<T: Canon, const N: usize> Canon for [T; N] {
+    fn canon(&self, out: &mut String) {
+        self[..].canon(out);
+    }
+}
+impl<T: Canon, const N: usize> Canon for heapless::Vec<T, N> {
+    fn canon(&self, out: &mut String) {
+        self[..].canon(out);
+    }
+}
+
+macro_rules! tuples {
+    ($($first:ident $($name:ident)*;)*) => { $(
+        #[allow(non_snake_case, reason = "the type parameter names the element")]
+        impl<$first: Canon, $($name: Canon),*> Canon for ($first, $($name,)*) {
+            fn canon(&self, out: &mut String) {
+                let ($first, $($name,)*) = self;
+                out.push('[');
+                $first.canon(out);
+                $(out.push(','); $name.canon(out);)*
+                out.push(']');
+            }
+        }
+    )* };
+}
+tuples! {
+    A;
+    A B;
+    A B C;
+    A B C D;
+    A B C D E;
+    A B C D E F;
+    A B C D E F G;
+    A B C D E F G H;
+    A B C D E F G H I;
+    A B C D E F G H I J;
+    A B C D E F G H I J K;
+    A B C D E F G H I J K L;
+}

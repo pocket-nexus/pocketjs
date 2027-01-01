@@ -1,0 +1,60 @@
+//! Runtime library of programs compiled by MicroTS.
+//!
+//! The compiler emits direct calls of the functions of this crate. Each module implements
+//! one group of the runtime operations of the compiler's `mir/rtops.ts`; the function of
+//! the operation `text.indexOf` is `text::index_of`, and so on. The behaviour of an
+//! operation is that of the JavaScript operation it stands for, with the differences
+//! stated at the function.
+//!
+//! # Representation of types
+//!
+//! | MicroTS | Rust |
+//! |---|---|
+//! | `string` | `String`, lent as `&str` |
+//! | `T[]` | `Vec<T>`, lent as `&[T]` |
+//! | `Cap<T[], N>`, `Cap<string, N>` | `heapless::Vec<T, N>`, `heapless::String<N>` |
+//! | `[T, T, T]` | `[T; 3]` |
+//! | `T \| undefined` | `Option<T>` |
+//! | `void` | `()` |
+//! | numeric aliases | the Rust type of the same name |
+//!
+//! # Traits of generated types
+//!
+//! Generated structs and enums with fields implement [`val::JsEq`], [`val::JsDefault`] and
+//! `canon::Canon` field by field. A generated enum without fields implements
+//! [`val::JsEnum`], and [`js_enum!`] derives those three traits and [`text::JsDisplay`]
+//! from it.
+//!
+//! # Panics
+//!
+//! No function panics on a value of its parameter types, with two exceptions: a result
+//! larger than the heap, and a write past the capacity of a `heapless` buffer in a
+//! development build ([`seq::capacity_exceeded`]).
+//!
+//! # Targets without native 32-bit atomics
+//!
+//! `heapless` refers to atomics. A target without 32-bit compare-and-swap takes them from
+//! `portable-atomic`, and the host selects the implementation: the `critical-section`
+//! feature of this crate together with a `critical-section` provider, or a
+//! `portable-atomic` cfg such as `portable_atomic_unsafe_assume_single_core`.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+#[cfg(feature = "canon")]
+pub mod canon;
+mod index;
+pub mod math;
+pub mod num;
+pub mod seq;
+pub mod text;
+pub mod val;
+
+pub use alloc::{string::String, vec::Vec};
+pub use heapless;
+
+mod sealed {
+    /// Implemented by the types the numeric and buffer traits of this crate accept.
+    pub trait Sealed {}
+}

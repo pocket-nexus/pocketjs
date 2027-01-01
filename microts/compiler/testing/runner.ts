@@ -1,0 +1,129 @@
+// The interface between the conformance suite and the three ways of running a case, and the
+// subprocess handling the guest and native runners share.
+
+import { availableParallelism } from "node:os";
+import { unreachable } from "../support/assert.ts";
+import type { CaseFunction, CaseMarker, ConformanceCase, HeadlessCase } from "./cases.ts";
+import { INIT, parseObservation } from "./observation.ts";
+import type { Observation } from "./observation.ts";
+
+export type RunnerName = "guest" | "interp" | "native";
+
+export type CaseOutcome =
+  /** The case ran to its end. A trap is an observation, not a failure. */
+  | { readonly kind: "observed"; readonly observations: readonly Observation[] }
+  /** The case could not be built or did not end; `observations` precede the failure. */
+  | { readonly kind: "failed"; readonly message: string; readonly observations: readonly Observation[] }
+  /** The runner does not support this kind of case. */
+  | { readonly kind: "skipped"; readonly reason: string };
+
+export interface CaseRunner {
+  readonly name: RunnerName;
+  /** One outcome per case, by case name. */
+  run(cases: readonly ConformanceCase[]): Promise<ReadonlyMap<string, CaseOutcome>>;
+}
+
+/** The functions a runner calls: the guest leaves out the native-only ones. */
+export function functionsFor(runner: RunnerName, testCase: HeadlessCase): readonly CaseFunction[] {
+  return runner === "guest" ? testCase.functions.filter((fn) => !skippedByGuest(fn.marker)) : testCase.functions;
+}
+
+function skippedByGuest(marker: CaseMarker | undefined): boolean {
+  if (marker === undefined) return false;
+  switch (marker.kind) {
+    case "native-only":
+      return true;
+    case "differs":
+      return false;
+    default:
+      return unreachable(marker, "marker");
+  }
+}
+
+/** A runner that handles each headless case in this process, such as the MIR interpreter. */
+export function inProcessRunner(name: RunnerName, run: (testCase: HeadlessCase) => CaseOutcome | Promise<CaseOutcome>): CaseRunner {
+  return {
+    name,
+    async run(cases) {
+      const outcomes = new Map<string, CaseOutcome>();
+      for (const testCase of cases) {
+        outcomes.set(testCase.name, testCase.kind === "headless" ? await run(testCase) : skipView(name));
+      }
+      return outcomes;
+    },
+  };
+}
+
+export function skipView(runner: RunnerName): CaseOutcome {
+  return { kind: "skipped", reason: `the ${runner} runner does not mount components yet` };
+}
+
+/** Runs the cases on a bounded number of concurrent tasks; results keep the order of `cases`. */
+export async function runConcurrently(
+  cases: readonly ConformanceCase[],
+  run: (testCase: ConformanceCase) => Promise<CaseOutcome>,
+): Promise<ReadonlyMap<string, CaseOutcome>> {
+  const outcomes = new Map<string, CaseOutcome>();
+  const queue = cases.values();
+  const worker = async (): Promise<void> => {
+    for (const testCase of queue) outcomes.set(testCase.name, await run(testCase));
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(8, availableParallelism())) }, worker));
+  return new Map(cases.flatMap(({ name }) => {
+    const outcome = outcomes.get(name);
+    return outcome === undefined ? [] : [[name, outcome] as const];
+  }));
+}
+
+export interface CaseProcess {
+  readonly command: readonly string[];
+  readonly cwd: string;
+  readonly timeoutMs: number;
+  /** Names of the functions the process calls, in order. */
+  readonly functions: readonly string[];
+}
+
+/** Runs a process whose standard output is one observation per line. */
+export async function observeProcess({ command, cwd, timeoutMs, functions }: CaseProcess): Promise<CaseOutcome> {
+  const child = Bun.spawn([...command], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, timeoutMs);
+  const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  clearTimeout(timer);
+
+  const { observations, unparsed } = parseOutput(stdout);
+  const failed = (message: string): CaseOutcome => ({ kind: "failed", message, observations });
+  const pending = firstUnfinished(observations, functions);
+  const where = pending === undefined ? "after the last function" : `in ${pending}`;
+  if (timedOut) return failed(`no end after ${timeoutMs} ms, ${where}`);
+  if (child.exitCode !== 0) {
+    const status = child.signalCode === null ? `exit code ${child.exitCode}` : `signal ${child.signalCode}`;
+    return failed(stderr.trim() === "" ? `the process ended with ${status} ${where}` : stderr.trim());
+  }
+  if (unparsed !== undefined) return failed(`unexpected output line: ${unparsed}`);
+  if (pending !== undefined) return failed(`the process ended ${where}`);
+  return { kind: "observed", observations };
+}
+
+function parseOutput(stdout: string): { readonly observations: readonly Observation[]; readonly unparsed: string | undefined } {
+  const observations: Observation[] = [];
+  const lines = stdout.split("\n");
+  // Text after the last line break is empty, or a line cut short by the end of the process.
+  const tail = lines.pop();
+  for (const line of lines) {
+    const observation = parseObservation(line);
+    if (observation === undefined) return { observations, unparsed: line };
+    observations.push(observation);
+  }
+  return { observations, unparsed: tail === "" ? undefined : tail };
+}
+
+/** The function that was running when the observations stopped. */
+function firstUnfinished(observations: readonly Observation[], functions: readonly string[]): string | undefined {
+  const ended = new Set<string>();
+  for (const o of observations) if (o.kind === "result" || o.kind === "trap") ended.add(o.fn);
+  return ended.has(INIT) ? undefined : functions.find((fn) => !ended.has(fn));
+}

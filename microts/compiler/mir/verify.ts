@@ -1,0 +1,87 @@
+/**
+ * The MIR verifier. It checks a program of any phase against the invariants of nodes.ts
+ * and never changes it. A violation is a defect of the pass that produced the program,
+ * not of the source.
+ *
+ * The rules are in MIR_RULES (verify-report.ts). The checks run in stages, and a stage
+ * is skipped when an earlier one found what makes its answers meaningless: nothing runs
+ * past an entry with a wrong id or a dangling id, and a function whose places are
+ * ill-typed has no typing.
+ *
+ * Not checked: the ownership rules of the phase "owned" (a moved place is not read
+ * again, no overlapping borrow is live at a write, an argument has the mode of its
+ * parameter, a reference binding starts with a `ref`), and the constants of statics.
+ */
+
+import { CompilerBug } from "../support/assert.ts";
+import type { TypeInterner } from "../types/interner.ts";
+import type { MirFn, MirProgram } from "./nodes.ts";
+import { printFn } from "./print.ts";
+import { checkCapabilities } from "./verify-caps.ts";
+import { checkFlow } from "./verify-flow.ts";
+import { checkFnPhase, checkTablePhase } from "./verify-phase.ts";
+import { checkIds, checkReferences } from "./verify-refs.ts";
+import { type MirIssue, printDamaged, VerifyContext, type VerifyOptions } from "./verify-report.ts";
+import { checkDeclarations, checkLabels } from "./verify-scope.ts";
+import { checkTables } from "./verify-tables.ts";
+import { checkTypes } from "./verify-types.ts";
+import { checkPlaces, checkStatements } from "./verify-typing.ts";
+
+export { capModeCovers, requiredCaps } from "./verify-caps.ts";
+export { definiteInit, type InitFacts, type LocalUse } from "./verify-init.ts";
+export { coversEveryValue, type VariantTables } from "./verify-match.ts";
+export { type IssueSeverity, MIR_RULES, type MirIssue, type MirRule, type VerifyOptions } from "./verify-report.ts";
+export { RT_RESULT_RULES, type RtRule, type RtTyping } from "./verify-rt.ts";
+
+/** Every issue of the program, those of the tables first. An empty list means the program is well formed. */
+export function verifyMir(program: MirProgram, types: TypeInterner, options: VerifyOptions = {}): MirIssue[] {
+  const cx = new VerifyContext(program, types, options);
+  checkIds(cx);
+  if (cx.has("table-id")) return cx.issues;
+  checkReferences(cx);
+  checkTypes(cx);
+  if (cx.has("dangling-id")) return cx.issues;
+  checkTables(cx);
+  checkTablePhase(cx);
+  const typed = !cx.has("type-layout");
+  for (const fn of program.fns) {
+    checkFnPhase(cx, fn);
+    if (typed) checkBody(cx, fn);
+    if (options.capabilities !== false) checkCapabilities(cx, fn);
+  }
+  return cx.issues;
+}
+
+function checkBody(cx: VerifyContext, fn: MirFn): void {
+  const { body } = fn;
+  if (body === null) return;
+  const structured = cx.passes(() => {
+    checkDeclarations(cx, fn, body);
+    checkLabels(cx, fn, body);
+  });
+  if (!cx.passes(() => checkPlaces(cx, fn, body))) return;
+  checkStatements(cx, fn, body);
+  if (structured) checkFlow(cx, fn, body);
+}
+
+/** Issues listed in the message of an exception; the rest are counted. */
+const LISTED = 20;
+
+/** Throws CompilerBug when the program has an issue that is not a warning. `passName` is the pass that produced it. */
+export function assertMirValid(program: MirProgram, types: TypeInterner, passName: string, options: VerifyOptions = {}): void {
+  const errors = verifyMir(program, types, options).filter((issue) => issue.severity === "error");
+  const [first] = errors;
+  if (first === undefined) return;
+  const lines = errors.slice(0, LISTED).map((issue) => `  ${issueText(program, issue)}`);
+  if (errors.length > LISTED) lines.push(`  … and ${errors.length - LISTED} more`);
+  const message = `invalid MIR after "${passName}" (phase ${program.phase}):\n${lines.join("\n")}`;
+  const faulty = errors.find((issue) => issue.fn !== null)?.fn ?? null;
+  if (faulty === null) throw new CompilerBug(message, { pass: passName });
+  const detail = printDamaged(() => printFn(program.fns.get(faulty), program, types));
+  throw new CompilerBug(message, { pass: passName, detail });
+}
+
+function issueText({ fns }: MirProgram, { rule, message, fn, stmt }: MirIssue): string {
+  const where = fn === null ? "" : ` in "${fns.get(fn).name}"`;
+  return `[${rule}]${where}: ${message}${stmt === null ? "" : `\n      at ${stmt}`}`;
+}
