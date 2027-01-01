@@ -69,6 +69,17 @@ export function skipView(runner: RunnerName): CaseOutcome {
   return { kind: "skipped", reason: `the ${runner} runner does not mount components yet` };
 }
 
+/**
+ * The number of cases that run at a time: `MICROTS_TEST_JOBS` when it is a positive integer,
+ * else four, and never more than the processors. A case of the guest and of native code is a
+ * process of its own, so this bounds the processes one run starts.
+ */
+function caseJobs(): number {
+  const requested = Number(process.env["MICROTS_TEST_JOBS"]);
+  const jobs = Number.isInteger(requested) && requested > 0 ? requested : 4;
+  return Math.max(1, Math.min(jobs, availableParallelism()));
+}
+
 /** Runs the cases on a bounded number of concurrent tasks; results keep the order of `cases`. */
 export async function runConcurrently(
   cases: readonly ConformanceCase[],
@@ -79,7 +90,7 @@ export async function runConcurrently(
   const worker = async (): Promise<void> => {
     for (const testCase of queue) outcomes.set(testCase.name, await run(testCase));
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(8, availableParallelism())) }, worker));
+  await Promise.all(Array.from({ length: caseJobs() }, worker));
   return new Map(cases.flatMap(({ name }) => {
     const outcome = outcomes.get(name);
     return outcome === undefined ? [] : [[name, outcome] as const];
