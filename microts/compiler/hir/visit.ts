@@ -3,9 +3,9 @@
 
 import { unreachable } from "../support/assert.ts";
 import type { HirBlock, HirExpr, HirFnDef, HirGlobalExpr, HirLocalExpr, HirProgram, HirStmt } from "./nodes.ts";
-import type { SolidEquals, SolidPropInit } from "./ops-solid.ts";
+import type { SolidEquals } from "./ops-solid.ts";
 import type { HostAttr } from "./ops-view.ts";
-import type { VueRefValueExpr, VueSfcInfo } from "./ops-vue.ts";
+import type { VueReactiveValueExpr, VueRefValueExpr, VueSfcInfo } from "./ops-vue.ts";
 
 export { exprKinds, stmtKinds } from "./kinds.ts";
 
@@ -19,8 +19,9 @@ type OnExpr = (expr: HirExpr) => void;
  * The direct sub-expressions, in evaluation order. Alternatives of which at most one is
  * evaluated (`cond`, a `Show` and its fallback) come after their condition.
  *
- * Not included: the body of a `lambda`, which is a definition of its own, and the
- * statements of a `seq`, which `seqStmts` gives and which run before its value.
+ * Not included: the body of a `lambda`, which is a definition of its own also when it is
+ * the thunk of a deferred position, and the statements of a `seq`, which `seqStmts` gives
+ * and which run before its value.
  */
 export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
   switch (expr.kind) {
@@ -32,10 +33,10 @@ export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
     case "lambda":
     case "error":
     case "view.classLit":
-    case "view.imageLit":
     case "view.createNodeRef":
     case "solid.text":
     case "vue.model":
+    case "vue.hasSlot":
       return;
     case "unary":
       return fn(expr.operand);
@@ -83,7 +84,6 @@ export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
     case "seq":
     case "solid.insert":
     case "vue.reactive":
-    case "vue.unref":
     case "vue.provide":
       return fn(expr.value);
 
@@ -111,6 +111,13 @@ export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
       fn(expr.node);
       return fn(expr.value);
 
+    case "view.classList":
+      for (const part of expr.parts) {
+        fn(part.value);
+        optional(part.when, fn);
+      }
+      return;
+
     case "solid.createSignal":
       optional(expr.init, fn);
       return equalsExpr(expr.equals, fn);
@@ -133,6 +140,7 @@ export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
     case "solid.onCleanup":
     case "solid.children":
     case "vue.watchEffect":
+    case "vue.onWatcherCleanup":
     case "vue.lifecycle":
       return fn(expr.fn);
     case "solid.createContext":
@@ -154,7 +162,11 @@ export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
       return each(expr.children, fn);
     case "solid.component":
       fn(expr.callee);
-      return eachSolidProp(expr.props, fn);
+      return eachValue(expr.props, fn);
+    case "solid.cond":
+      fn(expr.test);
+      fn(expr.then);
+      return optional(expr.else, fn);
     case "solid.show":
       fn(expr.when);
       fn(expr.children);
@@ -178,7 +190,10 @@ export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
     case "vue.ref":
       return optional(expr.init, fn);
     case "vue.refValue":
+    case "vue.triggerRef":
       return fn(expr.ref);
+    case "vue.reactiveValue":
+      return fn(expr.reactive);
     case "vue.computed":
       fn(expr.get);
       return optional(expr.set, fn);
@@ -190,6 +205,8 @@ export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
     case "vue.nextTick":
       return optional(expr.fn, fn);
     case "vue.element":
+      // `createVNode(type, { key, …attrs }, children)`.
+      optional(expr.key, fn);
       eachAttr(expr.attrs, fn);
       each(expr.children, fn);
       // `withDirectives(vnode, …)`: the condition is an argument after the element.
@@ -197,23 +214,27 @@ export function forEachChildExpr(expr: HirExpr, fn: OnExpr): void {
     case "vue.if":
       for (const branch of expr.branches) {
         optional(branch.cond, fn);
-        each(branch.children, fn);
+        fn(branch.body);
       }
       return;
     case "vue.for":
       fn(expr.source);
       optional(expr.key, fn);
-      return each(expr.children, fn);
+      return fn(expr.row);
     case "vue.component":
+      optional(expr.key, fn);
       eachValue(expr.props, fn);
-      for (const model of expr.models) fn(model.target);
+      eachAttr(expr.attrs, fn);
       for (const listener of expr.listeners) fn(listener.handler);
-      for (const slot of expr.slots) fn(slot.content);
-      return;
+      optional(expr.ref, fn);
+      for (const slot of expr.slots) {
+        optional(slot.when, fn);
+        fn(slot.content);
+      }
+      return optional(expr.show, fn);
     case "vue.slotOutlet":
       eachValue(expr.props, fn);
-      if (expr.fallback !== null) each(expr.fallback, fn);
-      return;
+      return optional(expr.fallback, fn);
     default:
       return unreachable(expr, "HIR expression");
   }
@@ -257,19 +278,6 @@ function eachAttr(attrs: readonly HostAttr[], fn: OnExpr): void {
   }
 }
 
-function eachSolidProp(props: readonly SolidPropInit[], fn: OnExpr): void {
-  for (const prop of props) {
-    switch (prop.kind) {
-      case "prop":
-      case "spread":
-        fn(prop.value);
-        break;
-      default:
-        unreachable(prop, "Solid prop");
-    }
-  }
-}
-
 function equalsExpr(equals: SolidEquals, fn: OnExpr): void {
   switch (equals.kind) {
     case "identity":
@@ -286,6 +294,7 @@ function each(exprs: readonly HirExpr[], fn: OnExpr): void {
   for (const expr of exprs) fn(expr);
 }
 
+/** For parts whose every kind holds one expression, `value`. */
 function eachValue(parts: readonly { readonly value: HirExpr }[], fn: OnExpr): void {
   for (const part of parts) fn(part.value);
 }
@@ -427,7 +436,7 @@ export function walkFn(fn: HirFnDef, visitor: HirVisitor): void {
   if (fn.vue !== null) eachValue(fn.vue.expose, onExpr);
 }
 
-/** Every function of the program once, in definition order; a lambda is a definition like any other. */
+/** Every function of the program once, in definition order; a lambda or a thunk is a definition like any other. */
 export function walkProgram(program: HirProgram, visitor: HirVisitor): void {
   for (const def of program.defs) if (def.kind === "fn") walkFn(def, visitor);
 }
@@ -437,7 +446,7 @@ export function walkProgram(program: HirProgram, visitor: HirVisitor): void {
 // ------------------------------------------------------------------------------------
 
 /** What holds the storage a place is part of. */
-export type HirPlaceRoot = HirLocalExpr | HirGlobalExpr | VueRefValueExpr;
+export type HirPlaceRoot = HirLocalExpr | HirGlobalExpr | VueRefValueExpr | VueReactiveValueExpr;
 
 /** The root of a place expression, or null when the expression is not a place; see `HirAssignExpr`. */
 export function placeRoot(expr: HirExpr): HirPlaceRoot | null {
@@ -447,6 +456,7 @@ export function placeRoot(expr: HirExpr): HirPlaceRoot | null {
       case "local":
       case "global":
       case "vue.refValue":
+      case "vue.reactiveValue":
         return at;
       case "field":
       case "keyedField":

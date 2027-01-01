@@ -29,7 +29,7 @@ mod utf16;
 
 pub(crate) use display::join_into;
 pub use display::{FormatParts, JsDisplay, append, format};
-pub use number::to_fixed;
+pub use number::{from_int_radix, to_fixed};
 pub use replace::{replace, replace_all};
 pub use search::{compare, ends_with, eq, includes, index_of, last_index_of, split, starts_with};
 pub use shape::{
@@ -37,7 +37,7 @@ pub use shape::{
     trim_start,
 };
 pub use utf16::{
-    at, char_at, char_code_at, code_point_at, code_point_count, code_points, from_char_code,
+    at, char_at, char_code_at, chars, code_point_at, code_point_count, code_points, from_char_code,
     from_code_point, length, slice, substring,
 };
 

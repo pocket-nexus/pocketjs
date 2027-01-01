@@ -281,16 +281,17 @@ describe.skipIf(cargo === undefined)("native runner, repeated", () => {
     const literals = bits.map((b) => `f64::from_bits(${b})`).join(", ");
     const text = `${String.fromCharCode(...Array.from({ length: 0x900 }, (_, i) => i))}\u2028\u2029\ufeff\uffff\u{1f600}`;
     const escaped = Array.from(text, (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`).join("");
-    const keys = ["b", "a", "A", "10", "9", "", "a-b", "\uff21", "\u{1f600}"];
+    const keys = ["b", "a", "A", "10", "9", "", "a-b", "\uff21", "\u{1f600}", "a:1,b", "$_1"];
     const object = keys.map((key, i) => `object.field("${key}", &${i});`).join(" ");
     const call = `{
       struct O;
       impl microts::canon::Canon for O {
         fn canon(&self, out: &mut String) { let mut object = microts::canon::ObjectWriter::new(); ${object} object.finish(out); }
       }
-      (vec![${literals}], "${escaped}", O, None::<i32>, ())
+      (vec![${literals}], "${escaped}", O, None::<i32>, (), 0.1f32, Some(&O), Box::new(1))
     }`;
-    const expected = canon([numbers, text, Object.fromEntries(keys.map((key, i) => [key, i])), undefined, undefined]);
+    const record = Object.fromEntries(keys.map((key, i) => [key, i]));
+    const expected = canon([numbers, text, record, undefined, undefined, Math.fround(0.1), record, 1]);
     const [line] = await results("canon", call, cases.slice(0, 1));
     expect(line === `x result case_a ${expected}`).toBe(true);
   }, TIMEOUT);

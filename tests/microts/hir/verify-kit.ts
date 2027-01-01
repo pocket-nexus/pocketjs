@@ -63,10 +63,6 @@ export function defNamed(program: HirProgram, name: string): HirDef {
   return found([...program.defs].find((def) => def.name === name), name);
 }
 
-export function localNamed(program: HirProgram, name: string): HirLocal {
-  return found([...program.locals].find((local) => local.name === name), name);
-}
-
 export function moduleNamed(program: HirProgram, name: string): HirModule {
   return found([...program.modules].find((module) => module.name === name), name);
 }

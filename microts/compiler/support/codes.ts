@@ -61,8 +61,13 @@ export const CODES = {
   MT1042: { title: "type expands without end", category: "types" },
   MT1043: { title: "callable type is not a single plain call signature", category: "types" },
   MT1044: { title: "enum member has a computed value", category: "types" },
+  MT1045: { title: "`undefined` is removed from a type parameter that allows it", category: "types" },
 
   // MT2xxx — core language
+  MT2001: { title: "language construct is not supported", category: "language" },
+  MT2002: { title: "property name is not a constant", category: "language" },
+  MT2003: { title: "compound assignment does not yield the type of its target", category: "language" },
+  MT2004: { title: "class instance is used as an interface with methods", category: "language" },
   MT2040: { title: "aggregates are compared by object identity", category: "language" },
 
   // MT3xxx — Solid
@@ -77,6 +82,8 @@ export const CODES = {
   MT7010: { title: "escaping closure captures a mutable local", category: "analysis" },
   MT7020: { title: "component instantiates itself unconditionally", category: "analysis" },
   MT7030: { title: "mutation of an aggregate is observable through another name", category: "analysis" },
+  MT7031: { title: "mutation target can name more than one object", category: "analysis" },
+  MT7032: { title: "object is mutated through a name of a narrower type", category: "analysis" },
 
   // MT9xxx — internal compiler errors
   MT9000: { title: "internal compiler error", category: "internal" },

@@ -1,7 +1,7 @@
 // Rows of the groups num and math.
 
 import * as std from "../../../framework/src/std-microts.ts";
-import { DOUBLES, FLOATS, PAIR_DOUBLES, RANDOM_DOUBLES, RANDOM_FLOATS } from "./inputs.ts";
+import { DOUBLES, FLOATS, PAIR_DOUBLES, RANDOM_DOUBLES, RANDOM_FLOATS, SPACES } from "./inputs.ts";
 import { bool, f32, f64, int, str, Table } from "./row.ts";
 import type { Value } from "./row.ts";
 
@@ -126,6 +126,18 @@ export function parseInteger(text: string, radix: number): number {
   return Math.sign(engine) * Number(value);
 }
 
+/** `Number(text)`, with the integer literals of the radixes 16, 8 and 2 converted through BigInt, which rounds once. */
+export function numberFromText(text: string): number {
+  const engine = Number(text);
+  return /^0[xob]/i.test(text.trim()) && !Number.isNaN(engine) ? Number(BigInt(text.trim())) : engine;
+}
+
+const LITERALS: readonly string[] = [
+  "0x1f", "0XfF", "0o17", "0O7", "0b101", "0B1", "0b", "0o", "0o8", "0b2", "0xg", "0x1.5", "0x-1", "0x+1", "+0x10", "-0b1", "+0o7", "0x 1", " 0x1f\n", "0x1_0",
+  "0x20000000000001", "0x20000000000003", "0xffffffffffffffffffffffffffffffff", `0b1${"0".repeat(52)}11`, "0o777777777777777777777", `0x${"f".repeat(256)}`, `0x${"0".repeat(300)}1`,
+  "1 2", "1\t", "\n-1.5e3\r\n", "- 1", "1,5", "1n", "1f", "1e5e5", "1e+", "Infinity ", " -Infinity", "--Infinity", "INFINITY", "Infinity1", "+", "-", "++1", "1-", "00012", "-00.50",
+];
+
 function parseRows(table: Table): void {
   for (const text of INTEGER_TEXTS) {
     table.add("num.parseInt", str(text), int(0), f64(parseInt(text)));
@@ -142,6 +154,9 @@ function parseRows(table: Table): void {
   ];
   for (const text of texts) table.add("num.parseFloat", str(text), f64(parseFloat(text)));
   for (const value of [...DOUBLES, ...RANDOM_DOUBLES]) table.add("num.parseFloat", str(String(value)), f64(value === 0 ? 0 : value));
+  const spaced = SPACES.flatMap((space) => [space, `${space}1`, `1${space}`, `${space}-1.5${space}${space}`, `1${space}2`]);
+  for (const text of [...texts, ...LITERALS, ...spaced]) table.add("num.fromString", str(text), f64(numberFromText(text)));
+  for (const value of [...DOUBLES, ...RANDOM_DOUBLES]) table.add("num.fromString", str(String(value)), f64(Number(String(value))));
 }
 
 export function numTable(): Table {

@@ -6,23 +6,26 @@ import type { VerifyContext } from "./verify-context.ts";
 /** Checks a switch whose scrutinee and labels have usable types. */
 export function verifySwitch(cx: VerifyContext, stmt: HirSwitchStmt): void {
   const { scrutinee, clauses } = stmt;
-  for (const clause of clauses) {
-    for (const test of clause.tests) {
-      cx.expr(test, "switch-test", constantOf(test) !== null, "a case label is a literal");
-      cx.expr(test, "switch-test", test.ty === scrutinee.ty, `a case label has the type ${cx.tyText(scrutinee.ty)} of the operand`, test.ty);
-    }
-  }
   cx.stmt(stmt, "switch-default", clauses.filter((clause) => clause.isDefault).length <= 1, "a switch has at most one default clause");
-  if (!stmt.exhaustive) return;
-
   const covered = new Set<Constant>();
-  for (const clause of clauses) {
-    for (const test of clause.tests) {
+  let comparable = true;
+  for (const { tests } of clauses) {
+    for (const test of tests) {
       const constant = constantOf(test);
-      if (constant !== null) covered.add(constant);
+      cx.expr(test, "switch-test", constant !== null, "a case label is a literal");
+      cx.expr(test, "switch-test", test.ty === scrutinee.ty, `a case label has the type ${cx.tyText(scrutinee.ty)} of the operand`, test.ty);
+      if (constant === null || test.ty !== scrutinee.ty) comparable = false;
+      else covered.add(constant);
     }
   }
-  cx.stmt(stmt, "switch-exhaustive", covered.size === valueCount(cx, scrutinee.ty), "the labels of an exhaustive switch are all values of the type", scrutinee.ty);
+  // A label that is no value of the type says nothing about what is covered.
+  if (!comparable) return;
+  const count = valueCount(cx, scrutinee.ty);
+  // No label can name a value of `never`, so the flag has no meaning there.
+  if (count === 0) return;
+  const complete = covered.size === count;
+  const law = complete ? "a switch whose labels are all values of the type is exhaustive" : "the labels of an exhaustive switch are all values of the type";
+  cx.stmt(stmt, "switch-exhaustive", stmt.exhaustive === complete, law, scrutinee.ty);
 }
 
 /** The value of a label, such that equal labels of one type are one value. */

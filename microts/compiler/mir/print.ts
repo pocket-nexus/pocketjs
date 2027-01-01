@@ -15,6 +15,8 @@
  * - A name after `_N:` with no blank before it is the name of the local; the ":" of a
  *   type annotation has a blank after it.
  * - After the "." of a projection, digits are a whole Int: `_1.0.1` is two projections.
+ * - The "(" of `.inner(`, `.unit(` and `.cell(` comes without a blank. After a blank it is not
+ *   a part of the place: `sortBy _0.unit (` sorts the field `unit`.
  *
  * References
  *   Ref        = Name [ "#" Int ]          the number is present when the table has the name twice
@@ -38,29 +40,35 @@
  *   Field      = [ "boxed" ] [ "readonly" ] [ "optional" ] Name ":" Type
  *                Type is the stored type: of an optional field, an option. "?" can be left
  *                out there, and "optional x: never" is stored as unit
- *   Enum       = "enum" Ref "{" [ Name "=" (String | Number) { "," … } ] "}"
- *   Union      = "union" Ref "by" Name "{" [ Name "=" String ":" Type { "," … } ] "}"
+ *   Enum       = "enum" Ref "{" [ Name "=" Literal { "," Name "=" Literal } ] "}"
+ *   Union      = "union" Ref "by" Name "{" [ Name "=" Literal ":" Type { "," … } ] "}"
+ *   Literal    = String | Number | Bool
+ *   Number     = Int | Float
+ *   Bool       = "true" | "false"
  *   Newtype    = "newtype" Ref [ "of" String ] "=" Type [ "unit" Word ]
  *                "of" gives the source name when it is not the name of the layout
  *   Sum        = "sum" Ref Word "{" [ SumVariant { "," SumVariant } ] "}"
- *   SumVariant = Name [ "{" Name ":" Type { "," Name ":" Type } "}" ]
+ *   SumVariant = Name [ "{" SumField { "," SumField } "}" ]
+ *   SumField   = [ "boxed" ] Name ":" Type
  *   Cap        = "cap" CapRef ( "unit" Ref | "ui" | "sched" | "host" | "extern" Int )
  *   Unit       = "unit" Ref "{" NL
- *                  "kind" Word NL [ "parent" Ref "via" Word NL ]
+ *                  "kind" Word NL [ "lexical" Ref NL ] [ "link" Ref NL ]      a unit, a cell
  *                  "storage" ( "singleton" | "arena" | "pool" "(" Int ")" ) NL "cap" CapRef NL
  *                  [ "cells" Refs NL ] [ "reactions" Refs NL ] [ "tasks" Refs NL ]
  *                  { "child" Ref "via" Word [ "controller" Ref ] NL }
  *                  "setup" FnRef NL "dispose" FnRef NL [ "def" Int NL ] "}"
  *   Refs       = Ref { "," Ref }
  *   Cell       = "cell" Ref ":" Type "unit" Ref "kind" CellKind
- *   CellKind   = "signal" "(" Equals ")" | "ref" "(" ( "deep" | "shallow" ) ")"
+ *   CellKind   = "signal" "(" Equals ")" | ( "ref" | "reactive" ) "(" ( "deep" | "shallow" ) ")"
  *              | "memo" "(" Ref "," Equals ")" | "computed" "(" Ref ")" | "plain" | "prop" | "node"
+ *              | "link" | "rowItem" "(" ( "lent" | "owned" ) ")" | "reactionState" "(" Ref ")"
  *   Equals     = "identity" | "never" | FnRef
  *   Reaction   = "reaction" Ref "{" NL
- *                  "unit" Ref NL "role" Word NL "body" FnRef NL
+ *                  "unit" Ref NL "role" Word NL "body" FnRef NL [ "refresh" FnRef NL ]
  *                  [ "reads" DepKey { "," DepKey } NL ] [ "writes" DepKey { "," DepKey } NL ]
  *                  "dynamicDeps" Bool NL "info" Info NL "}"
- *   DepKey     = Ref { "." Name | "[*]" }
+ *   DepKey     = Ref "@" Via { "." Name | "[" "*" "]" | "[" "length" "]" }      field, elem, length
+ *   Via        = "self" | "up" "(" Int ")" | "singleton" | "dynamic"
  *   Info       = "solid" "firstRun=" Word "explicitDeps=" Bool "defer=" Bool
  *              | "vue" "flush=" Word "explicitDeps=" Bool "immediate=" Bool "once=" Bool
  *   Task       = "task" Ref "unit" Ref "fn" FnRef "result" Type
@@ -78,7 +86,7 @@
  *   Atom       = "error" | "never" | "unit" | "bool" | "i8" … "u64" | "usize" | "f32" | "f64"
  *              | "str" | "noderef" | "view" | "[" Type "]" | "[" Type ";" Int "]"
  *              | "(" [ Type { "," Type } ] ")" | "cap" "<" Type "," Int ">" | "task" "<" Type ">"
- *              | "unitref" "<" Ref ">" | Name
+ *              | "unitref" "<" Ref ">" | "unitdata" "<" Ref ">" | "instance" | Name
  *              | ( "struct" | "enum" | "union" | "newtype" | "sum" ) Name "#" Int
  *                the long form: another nominal type or a word of RESERVED_TYPE_NAMES has the name
  *   Kinds that are not MIR types print as `fn<…>`, `async fn<…>`, `cellref<…>` and
@@ -86,23 +94,29 @@
  *
  * Functions
  *   Fn         = "fn" FnRef "(" [ LocalDecl { "," LocalDecl } ] ")" "->" Type "role=" Word [ "async" ]
+ *                [ "retref=" ( "param" "(" Local ")" | "cap" "(" CapRef ")" ) ]
  *                [ "caps=[" CapRef Word { "," CapRef Word } "]" ] [ "labels=" Int ] [ "def=" Int ]
  *                [ "{" NL { "local" LocalDecl NL } { Stmt NL } "}" ]      no braces: a null body
  *   LocalDecl  = [ "mut" ] Local [ ":" Name ] ":" [ "&" | "&mut" ] Type
  *                "mut" is `mutable`, "&" the binding "ref", "&mut" the binding "mut"
- *   "local" lists the locals that no parameter, `let` or loop declares.
+ *   "local" lists the locals that no parameter and no statement declares. Statements
+ *   declare locals in `let`, `for`, `unwrap`, `sortBy` and the arms of `match`.
  *
  * Statements
  *   Stmt       = "let" LocalDecl [ "=" Rvalue ] | Place "=" Rvalue | "eval" Rvalue
  *              | "if" Operand Block [ "else" Block ]
- *              | "match" Place "{" NL { Pattern "=>" Block NL } "}"
+ *              | "match" Place [ "exhaustive" ] "{" NL { Pattern [ Binds ] "=>" Block NL } "}"
+ *              | "unwrap" Pattern [ Binds ] "=" Place "else" "trap" Word
  *              | "loop" Label Block
  *              | "for" Label LocalDecl "in" [ "reverse" ] "range" "(" Operand "," Operand ")" Block
- *              | "for" Label LocalDecl [ "," LocalDecl ] "in" "each" Place Block      item, index
+ *              | "for" Label LocalDecl [ "," LocalDecl ] "in" "each" Operand Block      item, index
+ *              | "sortBy" Place "(" LocalDecl "," LocalDecl ")" "->" LocalDecl Block      a, b, result
  *              | "block" [ Label ] Block | "break" Label | "continue" Label
- *              | "return" [ Operand ] | "trap" Word
+ *              | "return" [ Operand ] | "trap" Word [ Operand ]      reason, message
  *   Block      = "{" NL { Stmt NL } "}"
  *   Pattern    = "variant" Name | "some" | "none" | "const" Bare { "," Bare } | "default"
+ *   Binds      = "(" Bind { "," Bind } ")"      left out when there are none
+ *   Bind       = [ Name "=" ] LocalDecl          the field of a sum variant comes first
  *
  * Rvalues
  *   Rvalue     = Operand | Unary Operand | Binary Operand "," Operand
@@ -113,7 +127,8 @@
  *              | "call" FnRef "(" [ Operands ] ")"
  *              | "rt" RtOp [ "<" Type { "," Type } ">" ] [ "[" RtStatic { "," RtStatic } "]" ]
  *                "(" [ Operands ] ")" ":" Type
- *              | "await" Wait | "ref" [ "mut" ] Place | "clone" "[" Word "]" "(" Operand ")"
+ *              | "await" Wait | "ref" [ "mut" ] Place | "take" Place
+ *              | "replace" Place "with" Operand | "clone" "[" Word "]" "(" Operand ")"
  *   Unary, Binary, RtOp = the names of MirUnaryOp, MirBinaryOp and RT_OPS
  *   Operands   = Operand { "," Operand }
  *   Items      = "{" [ [ Name "=" ] Operand { "," [ Name "=" ] Operand } ] "}"
@@ -122,13 +137,18 @@
  *   Wait       = "frames" "(" Operand ")" | "after" "(" Operand ")" | "until" FnRef "(" [ Operands ] ")"
  *              | "task" "(" Operand ")" | "join" "(" Operand ")"
  *              | ( "all" | "any" ) "(" [ Wait { "," Wait } ] ")" | "flush"
+ *              | "animation" "(" Operand ")" | "request" "(" Operand ")"
  *
  * Operands and places
  *   Operand    = ( "read" | "copy" | "move" ) Place | "&" Place | "&" "mut" Place | Const
- *   Place      = Base { "." Name | "." Int | "[" Operand "]" | "as" Name | "?" | ".inner()"
- *              | ".unit" "(" Operand ")" | ".cell" "(" Ref ")" }
- *                field, tupleField, index, variant, some, inner, unit, cell
- *   Base       = Local | "cell" "(" Ref "@" Operand ")" | "cap" "(" CapRef ")" | "static" "(" Ref ")"
+ *   Place      = Base { "." Name | "." Int | "[" Operand "]" | "as" Name | "as" Name "::" Name
+ *              | "?" | ".inner()" | ".unit" "(" Operand ")" | ".cell" "(" Ref ")" }
+ *                field, tupleField, index, variant, variantField, some, inner, unit, cell.
+ *                The operand of an index, a unit and a cell base is a Const or a read or
+ *                copy of a Local
+ *   Base       = Local | "cell" "(" Ref "@" Operand [ "," ( "untracked" | "raw" ) ] ")"
+ *                without a word the access is "tracked"
+ *              | "cap" "(" CapRef ")" | "static" "(" Ref ")"
  *   Const      = "true" | "false" | String | "unit"        of the types bool, str and unit
  *              | Int IntType | Float FloatType | Type "::" Name | "singleton" "<" Ref ">"
  *              | Bare ":" Type

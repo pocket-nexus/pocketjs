@@ -20,13 +20,16 @@ import { aliasDeclarationOf, referencedSymbol, resolveAlias } from "../../syntax
 import type { WellKnownSymbols } from "../../syntax/wellknown.ts";
 import type { FieldDef } from "../../types/defs.ts";
 import type { TypeInterner } from "../../types/interner.ts";
+import { compareLiterals } from "../../types/keys.ts";
+import { literalText } from "../../types/print.ts";
 import { isNumeric } from "../../types/ty.ts";
 import { TypeForms } from "./types-describe.ts";
 import { type ObjectForm, type ParamForm, type Problem, problem, samePresentType, type TypeEnv, type TypeForm, typeText } from "./types-form.ts";
+import { discriminantOf, type Tag } from "./types-literal.ts";
 import { signatureForm } from "./types-object.ts";
+import { SourceOrder } from "./types-order.ts";
 import { type NominalIdentity, RecursionQuery } from "./types-recursion.ts";
 import { type Entry, type Part, TypeReporter } from "./types-report.ts";
-import { discriminantOf, orderedMembers } from "./types-union.ts";
 
 export interface LowerOptions {
   /**
@@ -85,6 +88,7 @@ export class TypeLowering {
   private readonly forms: TypeForms;
   private readonly recursion: RecursionQuery;
   private readonly reporter: TypeReporter;
+  private readonly order: SourceOrder;
   private readonly outermost: Scope = { params: new Map(), entries: new Map() };
   /** Innermost scope last. */
   private readonly scopes: Scope[] = [this.outermost];
@@ -100,6 +104,7 @@ export class TypeLowering {
     this.forms = new TypeForms(this.env);
     this.recursion = new RecursionQuery(this.forms);
     this.reporter = new TypeReporter(session, program);
+    this.order = new SourceOrder(this.env);
   }
 
   /** The type of something used at `at`, where problems of the type are reported. */
@@ -177,7 +182,7 @@ export class TypeLowering {
     if (form.kind === "number") return { kind: "plain" };
     if (form.kind === "same") return this.numericClass(form.as);
     if (form.kind !== "leaf" && form.kind !== "newtype") return null;
-    const { ty } = this.entryOf(type, undefined);
+    const { ty } = this.entryOf(type);
     return this.isNumber(ty) ? { kind: "branded", ty } : null;
   }
 
@@ -197,7 +202,7 @@ export class TypeLowering {
   }
 
   private lowerWritten(type: ts.Type, node: ts.TypeNode | undefined, at: ts.Node, options: LowerOptions): TyId {
-    const entry = this.entryOf(type, node);
+    const entry = this.entryOf(type);
     if (node !== undefined) this.addAliasName(node, entry.ty);
     this.reporter.report(entry, at, options.plainNumber !== "inferred");
     return entry.ty;
@@ -219,9 +224,9 @@ export class TypeLowering {
   }
 
   /** A complete entry: every shape it reaches is defined. */
-  private entryOf(type: ts.Type, node: ts.TypeNode | undefined): Entry {
+  private entryOf(type: ts.Type): Entry {
     try {
-      const entry = this.visit(type, node);
+      const entry = this.visit(type);
       // Last in, first out: an endless chain of instances reaches its limit before it branches.
       for (let next = this.pending.pop(); next !== undefined; next = this.pending.pop()) {
         this.current = next;
@@ -237,7 +242,7 @@ export class TypeLowering {
     }
   }
 
-  private visit(type: ts.Type, node: ts.TypeNode | undefined): Entry {
+  private visit(type: ts.Type): Entry {
     for (const { entries } of this.scopes) {
       const known = entries.get(type);
       if (known !== undefined) return known;
@@ -254,8 +259,7 @@ export class TypeLowering {
     const form = this.forms.of(type);
     const identity = form.kind === "object" ? this.recursion.nominal(type, form) : null;
     this.active.add(type);
-    const entry =
-      form.kind === "object" && identity !== null ? this.visitNominal(type, form, identity) : this.build(type, form, node);
+    const entry = form.kind === "object" && identity !== null ? this.visitNominal(type, form, identity) : this.build(type, form);
     this.active.delete(type);
     if (!this.abandoned) this.keep(type, entry);
     return entry;
@@ -271,7 +275,7 @@ export class TypeLowering {
     let instances = 0;
     for (let parent = this.current; parent !== null; parent = parent.parent) if (parent.symbol === decl.symbol) instances++;
     if (instances >= MAX_INSTANCES) return this.abandon(type);
-    const own = args.map((arg) => this.visit(arg, undefined));
+    const own = args.map((arg) => this.visit(arg));
     const shape = types.reserveShape({ name: decl.name, span: this.declSpan(decl.node), args: own.map((arg) => arg.ty) });
     const parts: Part[] = [];
     this.pending.push({ shape, form, symbol: decl.symbol, parts, parent: this.current });
@@ -284,7 +288,7 @@ export class TypeLowering {
     };
   }
 
-  private build(type: ts.Type, form: TypeForm, node: ts.TypeNode | undefined): Entry {
+  private build(type: ts.Type, form: TypeForm): Entry {
     const { types } = this.env;
     switch (form.kind) {
       case "leaf":
@@ -296,19 +300,17 @@ export class TypeLowering {
         return { ...entryFor(types.param(def)), usesParams: true };
       }
       case "same":
-        return this.compose([form.as], ([as]) => as ?? types.error, node);
+        return this.compose([form.as], ([as]) => as ?? types.error);
       case "array":
         return this.compose([form.elem], ([elem]) => types.array(elem ?? types.error));
       case "tuple":
         return this.compose(form.elems, (elems) => types.tuple(elems));
       case "option":
-        return this.compose([form.inner], ([inner]) => types.option(inner ?? types.error), node);
-      case "enum": {
-        const values = orderedMembers(form.members, type, node, this.env.checker).map(literalValue);
-        return entryFor(types.enumOf(types.internEnum(values, form.name ?? undefined)));
-      }
+        return this.compose([form.inner], ([inner]) => types.option(inner ?? types.error));
+      case "enum":
+        return entryFor(types.enumOf(types.internEnum(this.order.literals(form.values), form.name ?? undefined)));
       case "newtype": {
-        const base = this.visit(form.base, undefined);
+        const base = this.visit(form.base);
         const ty = types.newtypeOf(types.internNewtype(form.name, base.ty));
         return { ...entryFor(ty), parts: [{ entry: base, field: null, owner: form.baseNode }], usesParams: base.usesParams };
       }
@@ -329,7 +331,7 @@ export class TypeLowering {
       case "object":
         return this.buildShape(form);
       case "union":
-        return this.buildUnion(type, form.members, form.name, node);
+        return this.buildUnion(form.type, form.name);
       case "problem":
         return this.failed(form.problem);
       default:
@@ -350,7 +352,7 @@ export class TypeLowering {
 
   private lowerFields(form: ObjectForm, parts: Part[]): FieldDef[] {
     return form.fields.map((field) => {
-      const entry = this.visit(field.type, field.annotation);
+      const entry = this.visit(field.type);
       if (field.annotation !== undefined) this.addAliasName(field.annotation, entry.ty);
       parts.push({ entry, field, owner: field.owner });
       // The interner drops the `undefined` an optional property adds to its type.
@@ -358,10 +360,11 @@ export class TypeLowering {
     });
   }
 
-  private buildUnion(type: ts.Type, unordered: readonly ts.Type[], name: string | null, node: ts.TypeNode | undefined): Entry {
+  private buildUnion(type: ts.UnionType, name: string | null): Entry {
     const { types, checker } = this.env;
-    const members = orderedMembers(unordered, type, node, checker);
-    const entries = members.map((member) => this.visit(member, undefined));
+    const order = this.order.union(type);
+    const members = [...type.types].sort(order.compare);
+    const entries = members.map((member) => this.visit(member));
     const parts = entries.map((entry): Part => ({ entry, field: null, owner: null }));
     const usesParams = entries.some((entry) => entry.usesParams);
     const [first] = entries;
@@ -379,15 +382,21 @@ export class TypeLowering {
       objects.push(form);
       shapes.push(ty.shape);
     }
-    const discriminant = objects.length === members.length ? discriminantOf(objects) : null;
+    const discriminant = objects.length === members.length ? discriminantOf(objects, checker) : null;
     if (discriminant === null) return this.failed(this.unionProblem(type, objects.length === members.length));
-    const { tags } = discriminant;
-    const variants = tags.map((tag, i) => ({ tag: tag.value, shape: itemAt(shapes, i) }));
-    for (const [i, variant] of variants.entries()) {
-      const other = variants.findIndex(({ tag, shape }) => tag === variant.tag && shape !== variant.shape);
-      if (other > i) return this.failed(repeatedTag(type, discriminant.name, variant.tag, [itemAt(tags, i).field, itemAt(tags, other).field], this.env));
+    const variants = discriminant.tags.map((tag, i) => ({ tag, shape: itemAt(shapes, i), member: itemAt(members, i) }));
+    variants.sort((a, b) => order.compare(a.member, b.member) || compareLiterals(a.tag.value, b.tag.value));
+    for (const [i, { tag, shape }] of variants.entries()) {
+      const other = variants.find((next, k) => k > i && next.tag.value === tag.value && next.shape !== shape);
+      if (other !== undefined) return this.failed(repeatedTag(type, discriminant.name, [tag, other.tag], this.env));
     }
-    return { ...entryFor(types.unionOf(types.internUnion(discriminant.name, variants, name ?? undefined))), parts, usesParams };
+    const union = types.internUnion(
+      discriminant.name,
+      variants.map(({ tag, shape }) => ({ tag: tag.value, shape })),
+      name ?? undefined,
+      order.declaredAt,
+    );
+    return { ...entryFor(types.unionOf(union)), parts, usesParams };
   }
 
   private unionProblem(type: ts.Type, objects: boolean): Problem {
@@ -395,19 +404,19 @@ export class TypeLowering {
       "MT1032",
       type,
       objects
-        ? `the object types in ${typeText(type, this.env)} have no common property with a string literal type`
+        ? `the object types in ${typeText(type, this.env)} have no common property with a literal type`
         : `the union ${typeText(type, this.env)} is not a set of literals, a union of object types, or \`T | undefined\``,
       {
         help: objects
-          ? "add a property such as `kind` with a different string literal type to every member"
+          ? "add a property such as `kind` with a different literal type to every member"
           : "use one type, or a union of object types with a property such as `kind: \"text\"` in each",
       },
     ).problem;
   }
 
-  /** The entry of a type with parts and no properties. The node passes the order of a union through. */
-  private compose(parts: readonly ts.Type[], make: (tys: readonly TyId[]) => TyId, node?: ts.TypeNode): Entry {
-    const entries = parts.map((part) => this.visit(part, node));
+  /** The entry of a type with parts and no properties. */
+  private compose(parts: readonly ts.Type[], make: (tys: readonly TyId[]) => TyId): Entry {
+    const entries = parts.map((part) => this.visit(part));
     return {
       ...entryFor(make(entries.map((entry) => entry.ty))),
       parts: entries.map((entry) => ({ entry, field: null, owner: null })),
@@ -455,19 +464,9 @@ function itemAt<T>(items: readonly T[], position: number): T {
   return items[position] ?? bug(`no item at position ${position}`);
 }
 
-function literalValue(type: ts.Type): string | number {
-  return type.isStringLiteral() || type.isNumberLiteral() ? type.value : bug("an enum member is not a literal type");
-}
-
-function repeatedTag(
-  type: ts.Type,
-  name: string,
-  tag: string,
-  fields: readonly { readonly declaration: ts.Declaration | null }[],
-  env: TypeEnv,
-): Problem {
-  const nodes = fields.flatMap(({ declaration }) => (declaration === null ? [] : [declaration]));
-  return problem("MT1036", type, `two members of ${typeText(type, env)} have the value \`${JSON.stringify(tag)}\` for \`${name}\``, {
+function repeatedTag(type: ts.Type, name: string, tags: readonly [Tag, Tag], env: TypeEnv): Problem {
+  const nodes = tags.flatMap(({ field: { declaration } }) => (declaration === null ? [] : [declaration]));
+  return problem("MT1036", type, `two members of ${typeText(type, env)} have the value \`${literalText(tags[0].value)}\` for \`${name}\``, {
     labels: nodes.map((node) => ({ node, message: "this member has the value" })),
     help: "give every member its own value",
   }).problem;

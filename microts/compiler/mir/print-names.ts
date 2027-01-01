@@ -40,14 +40,14 @@ const IDENTIFIER = /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u;
 export const RESERVED_TYPE_NAMES: ReadonlySet<string> = new Set([
   // Types
   "error", "never", "unit", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "str",
-  "cap", "unitref", "task", "noderef", "view", "fn", "async", "cellref", "param", "struct", "enum", "union", "newtype", "sum",
+  "cap", "unitref", "unitdata", "instance", "task", "noderef", "view", "fn", "async", "cellref", "param", "struct", "enum", "union", "newtype", "sum",
   // Bindings: `&mut` comes before a type
   "mut",
   // Operands
   "read", "copy", "move", "true", "false", "none", "nan", "inf", "singleton",
   // Rvalues
   "not", "neg", "bitNot", "add", "sub", "mul", "div", "rem", "bitAnd", "bitOr", "bitXor", "shl", "shr", "ushr",
-  "eq", "ne", "lt", "le", "gt", "ge", "cast", "make", "array", "call", "rt", "await", "ref", "clone",
+  "eq", "ne", "lt", "le", "gt", "ge", "cast", "make", "array", "call", "rt", "await", "ref", "take", "replace", "clone",
 ]);
 
 /** A name as an identifier, or in quotes when it is not one. */

@@ -39,6 +39,8 @@ export class Substitution {
       case "noderef":
       case "sum":
       case "unitref":
+      case "instance":
+      case "unitdata":
         return id;
       case "param":
         return this.mapping.get(ty.def) ?? id;

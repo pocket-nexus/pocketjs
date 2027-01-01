@@ -124,6 +124,11 @@ describe("unions of object types", () => {
     enum K { A = "a", B = "b" } declare const byEnum: { k: K.A; n: i32 } | { k: K.B };
     type Based = { id: i32 } & ({ kind: "p" } | { kind: "q"; n: i32 }); declare const based: Based;
     interface P { x: i32 } interface Q { x: i32 } declare const same: P | Q;
+    type Outcome<T, E> = { ok: true; value: T } | { ok: false; error: E }; declare const outcome: Outcome<i32, string>;
+    declare const digits: { kind: 1; n: i32 } | { kind: 0 }; enum Op { Push, Pop = 4 } declare const byOp: { op: Op.Pop } | { op: Op.Push; n: i32 };
+    declare const mixed: { k: "1"; a: i32 } | { k: 1 } | { k: true; b: i32 } | { k: "true" };
+    interface Front { a: "1"; b: "x" } interface Back { b: "y"; n: i32; a: "2" } type FB = Front | Back; type BF = Back | Front;
+    declare const fb: FB; declare const bf: BF;
   `);
   const union = (name: string) => {
     const ty = f.types.get(f.lower(name));
@@ -140,6 +145,27 @@ describe("unions of object types", () => {
     expect(union("byEnum")).toEqual(["k", ["a", "b"], []]);
     expect(union("based")).toEqual(["kind", ["p", "q"], ["Based"]]);
     expect(f.diagnostics()).toEqual([]);
+  });
+
+  test("tags are booleans, numbers, members of numeric enums, and a mix of kinds", () => {
+    expect(union("outcome")).toEqual(["ok", [true, false], []]);
+    expect(union("digits")).toEqual(["kind", [1, 0], []]);
+    expect(union("byOp")).toEqual(["op", [4, 0], []]);
+    expect(union("mixed")).toEqual(["k", ["1", 1, true, "true"], []]);
+    expect(f.show("outcome")).toBe("{ ok: true; value: i32 } | { ok: false; error: string }");
+    expect(f.show("mixed")).toBe('{ k: "1"; a: i32 } | { k: 1 } | { k: true; b: i32 } | { k: "true" }');
+    expect(f.diagnostics()).toEqual([]);
+  });
+
+  test("the discriminant of a member is a literal type", () => {
+    const ty = f.types.get(f.lower("outcome"));
+    const [first] = ty.kind === "union" ? f.types.unionDef(ty.def).variants : [];
+    if (first === undefined) throw new Error("no union");
+    expect(f.types.fieldOf(first.shape, "ok")?.ty).toBe(f.types.enumOf(f.types.internEnum([true])));
+  });
+
+  test("the discriminant does not depend on the order of the members", () => {
+    expect(f.lower("bf")).toBe(f.lower("fb"));
   });
 
   test("a member has one shape inside and outside the union", () => {

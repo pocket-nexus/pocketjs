@@ -6,28 +6,20 @@ import { isInteger } from "../types/ty.ts";
 import type { MirBlock, MirFn, MirStmt } from "./nodes.ts";
 import { operandType, type PlaceEnv, typePlace } from "./place.ts";
 import { constProblem } from "./verify-const.ts";
-import { checkMatch } from "./verify-match.ts";
+import { checkMatch, checkUnwrap } from "./verify-match.ts";
 import type { MirRule, VerifyContext } from "./verify-report.ts";
 import { RvalueTyping } from "./verify-rvalue.ts";
+import { checkSort } from "./verify-sort.ts";
 import { forEachOperand, forEachPlace, forEachStmt } from "./walk.ts";
 
 /** Each place against its projections. The other rules rely on `Place.ty`. */
 export function checkPlaces(cx: VerifyContext, fn: MirFn, body: MirBlock): void {
   const env: PlaceEnv = { interner: cx.types, tables: cx.program, locals: fn.locals };
   forEachStmt(body, (stmt) =>
-    forEachPlace(stmt, (place) => {
-      const { base } = place;
-      const result = typePlace(env, base, place.proj);
+    forEachPlace(stmt, fn, ({ base, proj, ty }) => {
+      const result = typePlace(env, base, proj);
       if (!result.ok) cx.report("place-type", result.message, fn, stmt);
-      else if (result.ty !== place.ty) {
-        cx.report("place-type", `a place of the type ${cx.show(result.ty)} carries the type ${cx.show(place.ty)}`, fn, stmt);
-      }
-      if (base.kind !== "cell") return;
-      const instance = operandType(base.instance);
-      const { name, unit } = cx.program.cells.get(base.cell);
-      if (instance !== cx.types.unitref(unit)) {
-        cx.report("place-type", `the instance of the cell "${name}" has the type ${cx.show(instance)}`, fn, stmt);
-      }
+      else if (result.ty !== ty) cx.report("place-type", `a place of the type ${cx.show(result.ty)} carries the type ${cx.show(ty)}`, fn, stmt);
     }),
   );
 }
@@ -67,6 +59,11 @@ function checkStatement(cx: VerifyContext, fn: MirFn, stmt: MirStmt): void {
     }
     case "match":
       return checkMatch(cx, fn, stmt);
+    case "unwrap":
+      if (stmt.trap === "throw") bad("trap-message", "an unwrap has no message for a throw");
+      return checkUnwrap(cx, fn, stmt);
+    case "sortBy":
+      return checkSort(cx, fn, stmt);
     case "forRange": {
       const variable = typeOfLocal(stmt.local);
       const fits = isInteger(types.get(variable)) && operandType(stmt.from) === variable && operandType(stmt.to) === variable;
@@ -74,8 +71,9 @@ function checkStatement(cx: VerifyContext, fn: MirFn, stmt: MirStmt): void {
       return;
     }
     case "forEach": {
-      const elem = types.elementType(stmt.source.ty);
-      if (elem === undefined) bad("loop-type", `a loop over ${cx.show(stmt.source.ty)}, which has no elements`);
+      const source = operandType(stmt.source);
+      const elem = types.elementType(source);
+      if (elem === undefined) bad("loop-type", `a loop over ${cx.show(source)}, which has no elements`);
       else if (typeOfLocal(stmt.item) !== elem) bad("loop-type", `the item has the type ${cx.show(typeOfLocal(stmt.item))}, the elements ${cx.show(elem)}`);
       if (stmt.index !== null && !isInteger(types.get(typeOfLocal(stmt.index)))) bad("loop-type", "the index of a loop is an integer");
       return;
@@ -85,11 +83,17 @@ function checkStatement(cx: VerifyContext, fn: MirFn, stmt: MirStmt): void {
       if (found !== fn.ret) bad("return-type", `${cx.show(found)} is returned from a function that returns ${cx.show(fn.ret)}`);
       return;
     }
+    case "trap": {
+      const { reason, message } = stmt;
+      if ((reason === "throw") !== (message !== null)) bad("trap-message", `a trap with the reason "${reason}" has ${message === null ? "no" : "a"} message`);
+      const found = message === null ? types.str : operandType(message);
+      if (found !== types.str) bad("trap-message", `the message of a trap has the type ${cx.show(found)}`);
+      return;
+    }
     case "loop":
     case "block":
     case "break":
     case "continue":
-    case "trap":
       return;
     default:
       return unreachable(stmt, "statement");

@@ -177,9 +177,21 @@ function checkSfc(cx: VerifyContext, fn: HirFnDef, scope: ReadonlySet<DefId>): v
 
 function checkMacroTypes(cx: VerifyContext, fn: HirFnDef, info: VueSfcInfo, scope: ReadonlySet<DefId>): void {
   const subject = { kind: "def", def: fn.id } as const;
-  for (const prop of info.props) cx.usable(prop.ty, scope, subject, prop.span);
+  for (const { name, ty, absent, default: value, span } of info.props) {
+    if (!cx.usable(ty, scope, subject, span)) continue;
+    const law = (ok: boolean, text: string): void => {
+      if (!ok) cx.report("sfc-absent", subject, span, `${fn.name}: ${text}`);
+    };
+    law((absent === "default") === (value !== null), `the prop ${name} has a default exactly when an absent value is the default`);
+    law(absent !== "false" || ty === cx.types.bool, `an absent value of the prop ${name} is false, so the prop is a bool`);
+  }
   for (const emit of info.emits) for (const ty of emit.params) cx.usable(ty, scope, subject, emit.span);
   for (const model of info.models) cx.usable(model.ty, scope, subject, model.span);
+  for (const { name, props, span } of info.slots) {
+    if (props === null) continue;
+    if (!cx.types.isShapeDefined(props)) cx.report("type-undefined", subject, span, `${fn.name}: the shape of the props of the slot ${name} is defined`);
+    else for (const field of cx.q.fields(props)) cx.usable(field.ty, scope, subject, span);
+  }
 }
 
 // ------------------------------------------------------------------------------------

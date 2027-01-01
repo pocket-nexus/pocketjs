@@ -1,6 +1,7 @@
 import { unreachable } from "../support/assert.ts";
 import type { Writer } from "../support/writer.ts";
 import type { TypeInterner } from "../types/interner.ts";
+import type { LiteralValue } from "../types/keys.ts";
 import type {
   CapKind,
   CellDef,
@@ -8,6 +9,8 @@ import type {
   CellKind,
   ConstTree,
   DepKey,
+  DepStep,
+  DepVia,
   EnumLayout,
   ExternModule,
   HandlerDef,
@@ -83,7 +86,7 @@ export class DeclPrinter {
     const { variants } = this.types.enumDef(def);
     const items = variantNames.map((name, i) => {
       const value = variants[i];
-      const text = value === undefined ? "" : ` = ${typeof value === "string" ? quote(value) : value}`;
+      const text = value === undefined ? "" : ` = ${literal(value)}`;
       return nameText(name) + text;
     });
     return `enum ${this.names.enumDecl(def)} ${braces(items)}`;
@@ -93,7 +96,7 @@ export class DeclPrinter {
     const { discriminant, variants } = this.types.unionDef(def);
     const items = variantNames.map((name, i) => {
       const member = variants[i];
-      return nameText(name) + (member === undefined ? "" : ` = ${quote(member.tag)}: ${this.names.struct(member.shape)}`);
+      return nameText(name) + (member === undefined ? "" : ` = ${literal(member.tag)}: ${this.names.struct(member.shape)}`);
     });
     return `union ${this.names.unionDecl(def)} by ${nameText(discriminant)} ${braces(items)}`;
   }
@@ -107,7 +110,7 @@ export class DeclPrinter {
   private sum({ id, origin, variants }: SumDef): string {
     const items = variants.map(({ name, fields }) => {
       if (fields.length === 0) return nameText(name);
-      return `${nameText(name)} ${braces(fields.map((field) => `${nameText(field.name)}: ${this.body.type(field.ty)}`))}`;
+      return `${nameText(name)} ${braces(fields.map((field) => `${field.boxed ? "boxed " : ""}${nameText(field.name)}: ${this.body.type(field.ty)}`))}`;
     });
     return `sum ${this.names.sumDecl(id)} ${origin} ${braces(items)}`;
   }
@@ -135,7 +138,8 @@ export class DeclPrinter {
     };
     out.line(`unit ${this.names.unit(unit.id)} {`).block(() => {
       out.line(`kind ${unit.kind}`);
-      if (unit.parent !== null) out.line(`parent ${this.names.unit(unit.parent.unit)} via ${unit.parent.via}`);
+      if (unit.lexical !== null) out.line(`lexical ${this.names.unit(unit.lexical)}`);
+      if (unit.link !== null) out.line(`link ${this.names.cell(unit.link)}`);
       out.line(`storage ${storageText(unit.storage)}`).line(`cap ${this.names.cap(unit.cap)}`);
       list("cells", unit.cells.map((id) => this.names.cell(id)));
       list("reactions", unit.reactions.map((id) => this.names.reaction(id)));
@@ -159,14 +163,20 @@ export class DeclPrinter {
       case "signal":
         return `signal(${this.equals(kind.equals)})`;
       case "ref":
-        return `ref(${kind.deep ? "deep" : "shallow"})`;
+      case "reactive":
+        return `${kind.kind}(${kind.deep ? "deep" : "shallow"})`;
       case "memo":
         return `memo(${this.names.reaction(kind.reaction)}, ${this.equals(kind.equals)})`;
       case "computed":
         return `computed(${this.names.reaction(kind.reaction)})`;
+      case "rowItem":
+        return `rowItem(${kind.storage})`;
+      case "reactionState":
+        return `reactionState(${this.names.reaction(kind.reaction)})`;
       case "plain":
       case "prop":
       case "node":
+      case "link":
         return kind.kind;
       default:
         return unreachable(kind, "cell kind");
@@ -191,6 +201,7 @@ export class DeclPrinter {
     };
     out.line(`reaction ${this.names.reaction(reaction.id)} {`).block(() => {
       out.line(`unit ${this.names.unit(reaction.unit)}`).line(`role ${reaction.role}`).line(`body ${this.names.fn(reaction.body)}`);
+      if (reaction.refresh !== null) out.line(`refresh ${this.names.fn(reaction.refresh)}`);
       keys("reads", reaction.mayRead);
       keys("writes", reaction.mayWrite);
       out.line(`dynamicDeps ${reaction.dynamicDeps}`).line(`info ${infoText(reaction.info)}`);
@@ -198,8 +209,8 @@ export class DeclPrinter {
     out.line("}");
   }
 
-  private depKey({ cell, path }: DepKey): string {
-    return this.names.cell(cell) + path.map((step) => (step === "*" ? "[*]" : `.${nameText(step)}`)).join("");
+  private depKey({ cell, via, path }: DepKey): string {
+    return `${this.names.cell(cell)}@${viaText(via)}${path.map(depStepText).join("")}`;
   }
 
   private task(task: TaskDef): string {
@@ -261,6 +272,36 @@ export class DeclPrinter {
 
 function braces(items: readonly string[]): string {
   return items.length === 0 ? "{}" : `{ ${items.join(", ")} }`;
+}
+
+function literal(value: LiteralValue): string {
+  return typeof value === "string" ? quote(value) : String(value);
+}
+
+function viaText(via: DepVia): string {
+  switch (via.kind) {
+    case "up":
+      return `up(${via.levels})`;
+    case "self":
+    case "singleton":
+    case "dynamic":
+      return via.kind;
+    default:
+      return unreachable(via, "dependency instance");
+  }
+}
+
+function depStepText(step: DepStep): string {
+  switch (step.kind) {
+    case "field":
+      return `.${nameText(step.name)}`;
+    case "elem":
+      return "[*]";
+    case "length":
+      return "[length]";
+    default:
+      return unreachable(step, "dependency step");
+  }
 }
 
 function storageText(storage: UnitStorage): string {

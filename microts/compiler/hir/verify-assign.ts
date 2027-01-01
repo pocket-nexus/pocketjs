@@ -30,7 +30,7 @@ export function verifyAssign(cx: VerifyContext, expr: HirAssignExpr): void {
       return yields(fits ? value.ty : inner);
     }
     case "concat":
-      takes(cx.q.is(cx.q.underlying(place.ty), "str"), "writes a string", place.ty);
+      takes(place.ty === cx.types.str, "writes a string", place.ty);
       takes(cx.q.isDisplayable(value.ty), "takes a value with a text form", value.ty);
       return yields(place.ty);
     case "add":
@@ -56,10 +56,9 @@ export function verifyAssign(cx: VerifyContext, expr: HirAssignExpr): void {
 
 /**
  * Checks that `place` can be written and returns whether it is a place at all. A path
- * below a `const` binding is writable: `mutable` is about the binding. Also used for the
- * target of a two-way binding.
+ * below a `const` binding is writable: `mutable` is about the binding.
  */
-export function verifyTarget(cx: VerifyContext, expr: HirExpr, place: HirExpr): boolean {
+function verifyTarget(cx: VerifyContext, expr: HirAssignExpr, place: HirExpr): boolean {
   const root = placeRoot(place);
   cx.expr(expr, "assign-place", root !== null, `the target is a place, not a "${place.kind}"`);
   if (root === null) return false;
@@ -79,6 +78,9 @@ export function verifyTarget(cx: VerifyContext, expr: HirExpr, place: HirExpr): 
       if (cell !== null) cx.expr(expr, "assign-mutable", cell.access !== "read", "the ref can be written", root.ref.ty);
       return true;
     }
+    case "vue.reactiveValue":
+      // `vue.reactiveValue` admits cells that can be written and no others.
+      return true;
     default:
       return unreachable(root, "place root");
   }

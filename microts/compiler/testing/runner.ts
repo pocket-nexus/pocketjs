@@ -40,18 +40,29 @@ function skippedByGuest(marker: CaseMarker | undefined): boolean {
   }
 }
 
-/** A runner that handles each headless case in this process, such as the MIR interpreter. */
+/**
+ * A runner that handles each headless case in this process, such as the MIR interpreter. An
+ * exception of `run` is the failure of that case.
+ */
 export function inProcessRunner(name: RunnerName, run: (testCase: HeadlessCase) => CaseOutcome | Promise<CaseOutcome>): CaseRunner {
   return {
     name,
     async run(cases) {
       const outcomes = new Map<string, CaseOutcome>();
       for (const testCase of cases) {
-        outcomes.set(testCase.name, testCase.kind === "headless" ? await run(testCase) : skipView(name));
+        outcomes.set(testCase.name, testCase.kind === "headless" ? await runGuarded(run, testCase) : skipView(name));
       }
       return outcomes;
     },
   };
+}
+
+async function runGuarded(run: (testCase: HeadlessCase) => CaseOutcome | Promise<CaseOutcome>, testCase: HeadlessCase): Promise<CaseOutcome> {
+  try {
+    return await run(testCase);
+  } catch (error) {
+    return { kind: "failed", message: error instanceof Error ? (error.stack ?? error.message) : String(error), observations: [] };
+  }
 }
 
 export function skipView(runner: RunnerName): CaseOutcome {

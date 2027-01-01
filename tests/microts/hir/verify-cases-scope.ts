@@ -1,7 +1,7 @@
 // Verifier cases for declarations, references and control flow.
 
 import type { HirExpr, HirStmt, HirSwitchClause } from "../../../microts/compiler/hir/nodes.ts";
-import type { DefId } from "../../../microts/compiler/support/ids.ts";
+import type { DefId, TyId } from "../../../microts/compiler/support/ids.ts";
 import type { HirStmtFields } from "../../../microts/compiler/hir/builder.ts";
 import { type FnKit, Kit, type ModuleKit, type Sample, SPAN } from "./kit.ts";
 import { bodyCase, exprCase, inFn, type RuleCase } from "./verify-kit.ts";
@@ -34,6 +34,26 @@ function foreignLocal(): Sample {
   m.finish();
   return k.sample("foreign-local", { kind: "headless", module: m.id });
 }
+
+/** `switch (value)` over an option of `"idle" | "busy"`, with a label for both, and one for an absent value if `none`. */
+function optionalPhases(f: FnKit, k: Kit, none: boolean): void {
+  const def = k.t.internEnum(["idle", "busy"]);
+  const absent = (): HirExpr => k.b.none(k.t.option(k.t.enumOf(def)), SPAN);
+  const labels = ["idle", "busy"].map((label) => k.some(k.b.enumLit(def, label, SPAN)));
+  switchOn(f, k, { scrutinee: absent(), exhaustive: true, clauses: [clause(f, none ? [...labels, absent()] : labels)] });
+}
+
+/** `switch (flag)` with the given labels. */
+function flags(f: FnKit, k: Kit, labels: readonly boolean[], exhaustive: boolean): void {
+  switchOn(f, k, { scrutinee: k.b.bool(true, SPAN), exhaustive, clauses: labels.map((label) => clause(f, [k.b.bool(label, SPAN)])) });
+}
+
+/** A nested generic function and a reference to it with the given type arguments. */
+const nested = (typeArgs: (k: Kit) => TyId[], ty: (k: Kit) => TyId) => (): Sample =>
+  inFn((f, k, m) => {
+    const same = k.generic(m.id, f.id, "same", (T) => ({ params: [["x", T]], ret: T }), (g, _, x) => g.return(k.local(x)));
+    return k.b.expr("lambda", { def: same, typeArgs: typeArgs(k) }, k.t.fn([ty(k)], ty(k)), SPAN);
+  });
 
 /** `second` refers to the lambda `inner`, which is nested in `first`. */
 function foreignLambda(): Sample {
@@ -71,7 +91,7 @@ export const scopeCases: readonly RuleCase[] = [
     valid: () =>
       inFn((f, k) => {
         const x = f.const("x", k.i32(1));
-        f.do(f.thunk("read", k.t.i32, () => k.local(x)));
+        f.do(f.thunk("read", () => k.local(x)));
       }),
     broken: foreignLocal,
   },
@@ -121,6 +141,28 @@ export const scopeCases: readonly RuleCase[] = [
     broken: foreignLambda,
   },
   {
+    rule: "lambda-def",
+    when: "a function refers to one nested in its own nested function",
+    valid: () =>
+      inFn((f, k) => {
+        // A nested function that refers to its sibling.
+        const first = f.fn("first", {}, nothing);
+        return f.lambda("second", {}, (g) => g.do(k.lambda(first)));
+      }),
+    broken: () =>
+      inFn((f, k) => {
+        let deep: DefId | undefined;
+        f.fn("first", {}, (g) => void (deep = g.fn("deep", {}, nothing)));
+        if (deep !== undefined) f.do(k.lambda(deep));
+      }),
+  },
+  {
+    rule: "lambda-def",
+    when: "a lambda node names a module-level function",
+    valid: () => inFn((f) => f.lambda("inner", {}, nothing)),
+    broken: () => inFn((_, k, m) => k.lambda(m.fn("helper", {}, nothing))),
+  },
+  {
     rule: "fn-ref-def",
     when: "a reference names an init function",
     valid: () => inFn((_, k, m) => k.fnRef(m.fn("helper", {}, nothing))),
@@ -138,6 +180,8 @@ export const scopeCases: readonly RuleCase[] = [
     valid: () => inFn((_, k, m) => k.fnRef(m.fn("helper", {}, nothing))),
     broken: () => inFn((_, k, m) => k.b.expr("fnRef", { def: m.fn("helper", {}, nothing), typeArgs: [k.t.i32] }, k.t.fn([], k.t.unit), SPAN)),
   },
+  { rule: "type-args", when: "a nested generic function gets no type argument", valid: nested((k) => [k.t.i32], (k) => k.t.i32), broken: nested(() => [], (k) => k.t.i32) },
+  { rule: "reference-type", when: "the type of a nested function is that of other type arguments", valid: nested((k) => [k.t.i32], (k) => k.t.i32), broken: nested((k) => [k.t.i32], (k) => k.t.str) },
   exprCase(
     "reference-type",
     "a local is read at another type",
@@ -202,6 +246,16 @@ export const scopeCases: readonly RuleCase[] = [
     (f, k) => switchOn(f, k, { scrutinee: k.i32(1), exhaustive: false, clauses: [clause(f, [], true), clause(f, [], true)] }),
   ),
   bodyCase("switch-exhaustive", "a variant has no label", (f, k) => phases(f, k, ["idle", "busy"], true), (f, k) => phases(f, k, ["idle"], true)),
+  bodyCase("switch-exhaustive", "every variant has a label and the flag is false", (f, k) => phases(f, k, ["idle"], false), (f, k) => phases(f, k, ["idle", "busy"], false)),
+  bodyCase("switch-exhaustive", "both booleans have a label and the flag is false", (f, k) => flags(f, k, [true, false], true), (f, k) => flags(f, k, [true, false], false)),
+  bodyCase("switch-exhaustive", "one label is written twice", (f, k) => flags(f, k, [true, true], false), (f, k) => flags(f, k, [true, true], true)),
+  bodyCase("switch-exhaustive", "the absent value has no label", (f, k) => optionalPhases(f, k, true), (f, k) => optionalPhases(f, k, false)),
+  bodyCase(
+    "switch-exhaustive",
+    "labels cannot cover the integers",
+    (f, k) => switchOn(f, k, { scrutinee: k.i32(1), exhaustive: false, clauses: [clause(f, [k.i32(1)])] }),
+    (f, k) => switchOn(f, k, { scrutinee: k.i32(1), exhaustive: true, clauses: [clause(f, [k.i32(1)])] }),
+  ),
   bodyCase(
     "for-init",
     "the header holds a return",

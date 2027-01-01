@@ -42,8 +42,11 @@ probe case_increment count 1
   made while the modules initialise belong to the function name `init`. Callbacks a function
   leaves behind (promises, timers) do not run.
 - An exception or a panic is a `trap` line, and the next function runs. The trap message is
-  printed and not compared. After a trap in a module initialiser no function runs. An import
-  that does not resolve, or a `SyntaxError` while the modules load, fails the case instead.
+  printed and not compared, and the probes are not read. State written before the trap stays.
+  After a trap in a module initialiser no function runs. An import that does not resolve, or a
+  `SyntaxError` while the modules load, fails the case instead.
+- A function whose name starts with `case_trap_` traps on the guest, and no other function does.
+  A case with traps has a directory `trap-<cause>`.
 - A case fails when it prints more than 16 MiB or runs longer than the time limit.
 - Helper modules may lie next to the entry and are imported with relative paths.
 - The name of a case directory has lowercase letters, digits, `-` and `_`. Two names in a
@@ -53,22 +56,49 @@ probe case_increment count 1
 
 A result or probe is a boolean, number, string, `undefined`, array or plain object.
 `-0` prints as `0`. Object keys are sorted, and keys with the value `undefined` are left out.
-A key has no quotes or escapes, so one with a control character or a lone surrogate has no text.
+A key that is not an identifier is written as a JSON string.
 `null`, functions, symbols, bigints and class instances (`Map`, `Date`, a promise) have no
-text and fail the case. An `f32` prints with the digits of a double in the guest and of a
-single in native code, so a function that returns one such as `f32(0.1)` needs a marker, and
-one that returns `f32(0.5)` does not. `microts/compiler/testing/canon.ts` defines the format.
+text and fail the case. An `f32` prints as the double of the same value, so `f32(0.1)` is
+`0.10000000149011612` in all runners. `microts/compiler/testing/canon.ts` defines the format.
 
 ## Markers
 
-The guest computes in doubles and the native code in the declared type. A function that
-depends on the difference carries a marker in the comment lines directly above it:
+The guest computes in doubles and the native code in the declared type, an array has no holes
+in native code, and `!` on an absent value is a trap there. A function that depends on such a
+difference carries a marker in the comment lines directly above it:
 
 - `// @native-only` or `// @native-only: <reason>`: the guest does not call the function. State the function
   writes is not written in the guest, so later functions must not read it.
 - `// @differs: <reason>`: the guest calls the function and its observations are reported.
 
-Both leave the comparison between the interpreter and the native code in place.
+Both leave the comparison between the interpreter and the native code in place. In `core/` the
+reason ends with what the native code does: `native value <value>` or `native trap`.
+
+Differences that need a marker:
+
+- integer arithmetic outside the range of the type, and integer division or remainder by zero;
+- `f32` arithmetic whose result is not converted with `f32()`, and an inexact `f32` in text;
+- a write `xs[i] = v` beyond the length, which leaves holes on the guest. At the length it appends;
+- `xs[i]!` outside the array in a position where the guest goes on with `undefined`.
+
+The elementary functions (`sin`, `exp`, …) may differ in the last digit. A case rounds their result
+before it returns it.
+
+## Types
+
+`corpus.typecheck.test.ts` checks every case with the options the compiler forces: `strict` and
+`noUncheckedIndexedAccess`. `xs[i]` has the type `T | undefined` and is `undefined` outside the
+array. `xs[i]!` states that the element exists. The two are different programs, and the corpus
+has both.
+
+Arithmetic gives the TypeScript type `number`, so TypeScript accepts operands of two numeric types
+and the compiler does not. A case converts one of them, or both are of one type.
+
+## Objects with several names
+
+An object, array or tuple is a reference. The corpus has the programs the compiler accepts
+(`alias-*`, `arr-swap-objects`, `arr-remove-by-last`, `obj-parameters`), and
+`tests/microts/negative` has those it rejects.
 
 ## Component case: `App.tsx` or `App.vue`
 

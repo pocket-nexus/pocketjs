@@ -9,18 +9,21 @@
 //                        every other character (including U+007F, U+2028, U+2029) as itself
 //   array                [a,b]          no spaces; an undefined element or a hole is `undefined`
 //   object               {k:v,k:v}      no spaces; keys sorted; undefined values omitted
+//   key                  as it is when it is an identifier, [A-Za-z_$][A-Za-z0-9_$]*; any other
+//                        key as a string, so {"a:1,b":2} and {a:1,b:2} differ
+//
+// An `f32` prints as the double of the same value: f32(0.1) is 0.10000000149011612. A JavaScript
+// number does not say that its type is `f32`, and the Rust side widens before it prints. Text the
+// application formats is another matter: `text::format` prints an `f32` with the shortest digits
+// of single precision, 0.1.
 //
 // Points the specification leaves open, and the choice made here:
-//   - A key is written as it is, without quotes or escapes. A key with a control character
-//     or a lone surrogate has no canonical text: the first could end the line, and the second
-//     has no UTF-8 form.
 //   - Keys sort by UTF-16 code units. UTF-8 byte order gives the same result unless one key
 //     has a character above U+FFFF where the other has one in U+E000..U+FFFF.
 //   - Omission goes by value: a field of type `void` is omitted like an absent optional.
-//   - A JavaScript number does not say that its type is `f32`, so it prints as the double it
-//     is: `f32(0.1)` is 0.10000000149011612. The Rust side prints an `f32` with the shortest
-//     digits of single precision, 0.1. The texts agree for a value whose shortest digits are
-//     the same in both precisions, such as 0.5.
+
+/** A key that is written without quotes. */
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /** The value has no canonical text, so a conformance case must not produce it. */
 export class CanonError extends Error {
@@ -71,19 +74,9 @@ function writeAggregate(value: object, path: string, ancestors: readonly object[
   for (const key of [...fields.keys()].sort()) {
     const field = fields.get(key);
     if (field === undefined) continue;
-    if (!isWritableKey(key)) return unsupported("a key with a control character or a lone surrogate", path);
-    parts.push(`${key}:${write(field, `${path}.${key}`, inner)}`);
+    parts.push(`${IDENTIFIER.test(key) ? key : JSON.stringify(key)}:${write(field, `${path}.${key}`, inner)}`);
   }
   return `{${parts.join(",")}}`;
-}
-
-function isWritableKey(key: string): boolean {
-  for (const char of key) {
-    const code = char.codePointAt(0) ?? 0;
-    // The iterator joins surrogate pairs, so a surrogate it yields is a lone one.
-    if (code < 0x20 || (code >= 0xd800 && code <= 0xdfff)) return false;
-  }
-  return true;
 }
 
 function unsupported(what: string, path: string): never {

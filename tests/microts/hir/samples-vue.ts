@@ -1,16 +1,25 @@
 import type { HirExpr } from "../../../microts/compiler/hir/nodes.ts";
+import type { HostAttr, HostElement } from "../../../microts/compiler/hir/ops-view.ts";
 import type { VueSfcInfo } from "../../../microts/compiler/hir/ops-vue.ts";
-import type { TyId } from "../../../microts/compiler/support/ids.ts";
-import { field, object, optional } from "../types/helpers.ts";
-import { Kit, type Sample, SPAN } from "./kit.ts";
+import type { DefId, TyId } from "../../../microts/compiler/support/ids.ts";
+import { field, object } from "../types/helpers.ts";
+import { type Body, classAttr, eventAttr, FnKit, Kit, type ModuleKit, type ParamSpec, type Sample, SPAN, styleAttr, styleProp, styleSpread, type Value } from "./kit.ts";
 import { itemTy } from "./samples-core.ts";
 
-const NO_MACROS: VueSfcInfo = { props: [], emits: [], models: [], slots: [], expose: [] };
+export const NO_MACROS: VueSfcInfo = { props: [], emits: [], models: [], slots: [], expose: [] };
 
-/** The Vue operations the samples use more than once. */
-class VueKit extends Kit {
+/** The Vue operations the samples use more than once. `f` is the function around a template expression. */
+export class VueKit extends Kit {
   constructor() {
     super("vue");
+  }
+
+  /** A single-file component. `macros` runs first, with the setup function as the parent of its defaults. */
+  component(m: ModuleKit, name: string, props: TyId, macros: (f: FnKit) => VueSfcInfo, body: Body): DefId {
+    const params: readonly ParamSpec[] = [["props", props]];
+    const id = m.declare(name, { role: "sfc-setup", exported: true, params, ret: this.t.view });
+    this.define(id, m.id, params, macros(new FnKit(this, m.id, id)), body);
+    return id;
   }
 
   refTy(value: TyId): TyId {
@@ -21,162 +30,117 @@ class VueKit extends Kit {
     return this.b.expr("vue.ref", { init, shallow: false }, this.refTy(init.ty), SPAN);
   }
 
-  value(ref: HirExpr, ty: TyId): HirExpr {
-    return this.b.expr("vue.refValue", { ref }, ty, SPAN);
+  /** `ref<T>()` for an option type. */
+  emptyRef(ty: TyId): HirExpr {
+    return this.b.expr("vue.ref", { init: null, shallow: false }, this.refTy(ty), SPAN);
   }
 
-  vueText(...parts: (string | HirExpr)[]): HirExpr {
-    const text = parts.map((part) => (typeof part === "string" ? ({ kind: "text", value: part } as const) : ({ kind: "expr", value: part } as const)));
+  value(ref: HirExpr): HirExpr {
+    return this.b.refValue(ref, SPAN);
+  }
+
+  /** Template text. A function is an interpolation, which the render function evaluates again. */
+  vueText(f: FnKit, ...parts: (string | Value)[]): HirExpr {
+    const text = parts.map((part) => (typeof part === "string" ? ({ kind: "text", value: part } as const) : ({ kind: "expr", value: f.thunk("text", part) } as const)));
     return this.b.expr("vue.text", { parts: text }, this.t.view, SPAN);
   }
 
-  textNode(...parts: (string | HirExpr)[]): HirExpr {
-    return this.b.expr("vue.element", { element: "Text", attrs: [], children: [this.vueText(...parts)], show: null }, this.t.view, SPAN);
+  textNode(f: FnKit, ...parts: (string | Value)[]): HirExpr {
+    return this.element("Text", [], [this.vueText(f, ...parts)]);
+  }
+
+  element(element: HostElement, attrs: readonly HostAttr[], children: readonly HirExpr[], { show = null, key = null }: { show?: HirExpr | null; key?: HirExpr | null } = {}): HirExpr {
+    return this.b.expr("vue.element", { element, attrs, children, show, key }, this.t.view, SPAN);
   }
 }
 
-/** A single-file component with a ref, a computed, `v-if`/`v-else` and `v-for`. */
+/** A single-file component with a ref, a computed, `v-if`/`v-else` and a keyed `v-for`. */
 export function vueCounter(): Sample {
   const k = new VueKit();
   const { t, b } = k;
   const { i32, str, view } = t;
   const item = itemTy(k);
-  const propsTy = object(t, [field("title", str), optional("start", i32), field("items", t.array(item))], "CounterProps");
+  // `start` has a default, so a read of it always yields a value.
+  const propsTy = object(t, [field("title", str), field("start", i32), field("items", t.array(item))], "CounterProps");
   const m = k.module("Counter");
 
-  const vue: VueSfcInfo = {
+  const macros = (f: FnKit): VueSfcInfo => ({
     ...NO_MACROS,
     props: [
-      { name: "title", ty: str, required: true, default: null, span: SPAN },
-      { name: "start", ty: i32, required: false, default: k.i32(0), span: SPAN },
-      { name: "items", ty: t.array(item), required: true, default: null, span: SPAN },
+      { name: "title", ty: str, required: true, absent: "none", default: null, span: SPAN },
+      { name: "start", ty: i32, required: false, absent: "default", default: f.thunk("start", () => k.i32(0)), span: SPAN },
+      { name: "items", ty: t.array(item), required: true, absent: "none", default: null, span: SPAN },
     ],
     emits: [{ event: "change", params: [i32], span: SPAN }],
-  };
-  const counter = m.fn("Counter", { role: "sfc-setup", exported: true, params: [["props", propsTy]], ret: view, vue }, (f, props) => {
-    const count = f.const("count", k.ref(b.narrow("some", "flow", k.field(k.local(props), "start"), i32)));
-    const read = () => k.value(k.local(count), i32);
-    const get = f.thunk("get", i32, () => k.bin("mul", read(), k.i32(2)));
+  });
+  const counter = k.component(m, "Counter", propsTy, macros, (f, props) => {
+    const prop = (name: string) => k.field(k.local(props), name);
+    const count = f.const("count", k.ref(prop("start")));
+    const read = () => k.value(k.local(count));
+    const get = f.arrow("get", [], i32, () => k.bin("mul", read(), k.i32(2)));
     const doubled = f.const("doubled", b.expr("vue.computed", { get, set: null }, t.cell(i32, "read", "vue-computed"), SPAN));
-    const press = f.lambda("press", {}, (g) => {
+    // function press() { count.value++; emit("change", count.value); }
+    const press = f.fn("press", {}, (g) => {
       g.do(k.set(read(), k.i32(1), "add"));
       g.do(b.expr("vue.emit", { event: "change", args: [read()] }, t.unit, SPAN));
     });
 
-    const row = f.local("item", item, "binder");
-    const index = f.local("index", i32, "binder");
-    const rows = b.expr(
-      "vue.for",
-      {
-        source: k.field(k.local(props), "items"),
-        sourceKind: "array",
-        value: row,
-        index,
-        key: k.field(k.local(row), "id"),
-        children: [k.textNode(k.local(index), ". ", k.field(k.local(row), "label"))],
-      },
-      view,
-      SPAN,
-    );
+    // <Text v-for="(item, index) in items" :key="item.id">{{ index }}. {{ item.label }}</Text>
+    const list = (g: FnKit): HirExpr => {
+      const row = g.arrow("row", [["item", item], ["index", i32]], view, (h, it, index) => k.textNode(h, () => k.local(index), ". ", () => k.field(k.local(it), "label")));
+      const key = g.arrow("key", [["item", item], ["index", i32]], i32, (_, it) => k.field(k.local(it), "id"));
+      return b.expr("vue.for", { source: g.thunk("source", () => prop("items")), sourceKind: "array", row, key }, view, SPAN);
+    };
     const branches = [
-      { cond: k.bin("gt", read(), k.i32(0)), children: [rows], span: SPAN },
-      { cond: null, children: [k.textNode("Nothing yet")], span: SPAN },
+      { cond: f.thunk("cond", () => k.bin("gt", read(), k.i32(0))), body: f.thunk("body", list), span: SPAN },
+      { cond: null, body: f.thunk("body", (g) => k.textNode(g, "Nothing yet")), span: SPAN },
     ];
-    f.return(
-      b.expr(
-        "vue.element",
-        {
-          element: "View",
-          attrs: [
-            { kind: "class", value: k.classLit("p-2"), span: SPAN },
-            { kind: "event", event: "press", handler: press, span: SPAN },
-          ],
-          children: [
-            k.textNode(k.field(k.local(props), "title"), ": ", k.value(k.local(doubled), i32)),
-            b.expr("vue.if", { branches }, view, SPAN),
-          ],
-          show: null,
-        },
-        view,
-        SPAN,
-      ),
-    );
+    const title = k.textNode(f, () => prop("title"), ": ", () => k.value(k.local(doubled)));
+    f.return(k.element("View", [classAttr(k.classLit("p-2")), eventAttr("press", k.lambda(press))], [title, b.expr("vue.if", { branches }, view, SPAN)]));
   });
   m.finish();
   return k.sample("vue-counter", { kind: "app", module: m.id, component: counter });
 }
 
-/** Two components and the Vue operations `vueCounter` does not use. */
-export function vueForms(): Sample {
+/** A list whose rows write through their item, a chain of three conditions, a range and bound attributes. */
+export function vueTasks(): Sample {
   const k = new VueKit();
   const { t, b } = k;
-  const { i32, str, view, unit, bool } = t;
-  const stop = t.fn([], unit);
+  const { i32, str, view, bool } = t;
+  const task = object(t, [field("id", i32), field("text", str), field("done", bool)], "Task");
+  const m = k.module("Tasks");
+  const tasks = k.component(m, "Tasks", object(t, []), () => NO_MACROS, (f) => {
+    const list = f.const("list", k.ref(k.array(task, k.object(task, { id: k.i32(1), text: k.str("one"), done: b.bool(false, SPAN) }))));
+    const pages = f.const("pages", k.ref(k.i32(3)));
+    const base = f.const("base", k.object(object(t, [field("gap", t.f32)]), { gap: k.f32(4) }));
+    const items = () => k.value(k.local(list));
+    const count = () => k.length(items());
 
-  const fieldModule = k.module("Field");
-  const slotProps = object(t, [field("size", i32)], "SlotProps");
-  const fieldProps = object(t, [optional("label", str), field("modelValue", i32)], "FieldProps");
-  const vue: VueSfcInfo = {
-    props: [{ name: "label", ty: str, required: false, default: null, span: SPAN }],
-    emits: [{ event: "submit", params: [], span: SPAN }],
-    models: [{ name: "modelValue", ty: i32, required: true, default: null, span: SPAN }],
-    slots: [{ name: "default", props: t.internShape([field("size", i32)]), span: SPAN }, { name: "footer", props: null, span: SPAN }],
-    expose: [{ name: "version", value: k.i32(2), span: SPAN }],
-  };
-  const fieldDef = fieldModule.fn("Field", { role: "sfc-setup", exported: true, params: [["props", fieldProps]], ret: view, vue }, (f) => {
-    const model = f.const("model", b.expr("vue.model", { name: "modelValue" }, t.cell(i32, "readwrite", "vue-computed"), SPAN));
-    const theme = f.const("theme", b.expr("vue.inject", { key: { kind: "name", name: "theme" }, default: k.str("light") }, str, SPAN));
-    const outlet = b.expr("vue.slotOutlet", { name: "default", props: [{ name: "size", value: k.value(k.local(model), i32), span: SPAN }], fallback: [k.textNode(k.local(theme))] }, view, SPAN);
-    const footer = b.expr("vue.slotOutlet", { name: "footer", props: [], fallback: null }, view, SPAN);
-    f.return(b.expr("vue.fragment", { children: [outlet, footer] }, view, SPAN));
+    // <View v-for="task in list" :key="task.id" :class="['row', { done: task.done }]" @press="task.done = !task.done">
+    const rows = (g: FnKit): HirExpr => {
+      const row = g.arrow("row", [["task", task], ["index", i32]], view, (h, it) => {
+        const done = () => k.field(k.local(it), "done");
+        const flip = h.lambda("press", {}, (p) => p.do(k.set(done(), k.not(done()))));
+        const classes = h.thunk("class", () => b.expr("view.classList", { parts: [{ value: k.classLit("row"), when: null }, { value: k.classLit("done"), when: done() }] }, k.styleClass, SPAN));
+        return k.element("View", [classAttr(classes, true), eventAttr("press", flip)], [k.textNode(h, () => k.field(k.local(it), "text"))]);
+      });
+      const key = g.arrow("key", [["task", task], ["index", i32]], i32, (_, it) => k.field(k.local(it), "id"));
+      return b.expr("vue.for", { source: g.thunk("source", items), sourceKind: "array", row, key }, view, SPAN);
+    };
+    const branches = [
+      { cond: f.thunk("cond", () => k.bin("eq", count(), k.i32(0))), body: f.thunk("body", (g) => k.textNode(g, "Nothing to do")), span: SPAN },
+      { cond: f.thunk("cond", () => k.bin("gt", count(), k.i32(9))), body: f.thunk("body", (g) => k.textNode(g, count, " tasks")), span: SPAN },
+      { cond: null, body: f.thunk("body", rows), span: SPAN },
+    ];
+    // <Text v-for="page in pages">{{ page }}</Text>
+    const dot = f.arrow("row", [["page", i32], ["index", i32]], view, (g, page) => k.textNode(g, () => k.local(page)));
+    const dots = b.expr("vue.for", { source: f.thunk("source", () => k.value(k.local(pages))), sourceKind: "range", row: dot, key: null }, view, SPAN);
+
+    // <View :style="[base, { opacity: list.length > 0 ? 1 : 0.5 }]">
+    const opacity = f.thunk("opacity", () => k.cond(k.bin("gt", count(), k.i32(0)), k.f32(1), k.f32(0.5)));
+    const style = styleAttr(styleSpread(f.thunk("style", () => k.local(base)), true), styleProp("opacity", opacity, true));
+    f.return(k.element("View", [style], [b.expr("vue.if", { branches }, view, SPAN), dots]));
   });
-  fieldModule.finish();
-
-  const m = k.module("App");
-  const noProps = object(t, []);
-  const stateTy = object(t, [field("open", bool)], "State");
-  const app = m.fn("App", { role: "sfc-setup", exported: true, params: [["props", noProps]], ret: view, vue: NO_MACROS }, (f) => {
-    const size = f.const("size", k.ref(k.i32(1)));
-    const readSize = () => k.value(k.local(size), i32);
-    const draft = b.expr("vue.ref", { init: null, shallow: true }, t.cell(t.option(str), "readwrite", "vue-shallow-ref"), SPAN);
-    f.const("draft", draft);
-    const initial = b.expr("object", { shape: t.internShape([field("open", bool)]), parts: [{ kind: "field", name: "open", value: b.bool(true, SPAN), span: SPAN }] }, stateTy, SPAN);
-    const state = f.const("state", b.expr("vue.reactive", { value: initial, shallow: false }, stateTy, SPAN));
-    const open = f.const("open", b.expr("vue.toRef", { source: k.local(state), key: "open" }, k.refTy(bool), SPAN));
-    f.const("now", b.expr("vue.unref", { value: k.local(size), callGetters: true }, i32, SPAN));
-
-    const set = f.lambda("set", { params: [["value", i32]] }, (g, value) => g.do(k.set(readSize(), k.local(value))));
-    const get = f.thunk("get", i32, () => readSize());
-    f.const("clamped", b.expr("vue.computed", { get, set }, t.cell(i32, "readwrite", "vue-computed"), SPAN));
-
-    const changed = f.lambda("changed", { params: [["value", i32], ["old", i32]] }, (g, value) => g.do(k.log("size ", k.local(value))));
-    f.const("stop", b.expr("vue.watch", { sources: [k.local(size)], single: true, callback: changed, immediate: true, once: false, deep: false, flush: "pre" }, stop, SPAN));
-    const pair = t.tuple([i32, bool]);
-    const either = f.lambda("either", { params: [["values", pair], ["old", pair]] }, (g) => g.do(k.log("changed")));
-    f.do(b.expr("vue.watch", { sources: [k.local(size), k.local(open)], single: false, callback: either, immediate: false, once: true, deep: false, flush: "post" }, stop, SPAN));
-    f.do(b.expr("vue.watchEffect", { fn: f.lambda("track", {}, (g) => g.do(k.log("size ", readSize()))), flush: "pre" }, stop, SPAN));
-    f.do(b.expr("vue.provide", { key: { kind: "name", name: "theme" }, value: k.str("dark") }, unit, SPAN));
-    const mounted = f.lambda("mounted", {}, (g) => g.do(b.expr("vue.nextTick", { fn: g.lambda("settled", {}, (h) => h.do(k.log("settled"))) }, t.task(unit), SPAN)));
-    f.do(b.expr("vue.lifecycle", { hook: "mounted", fn: mounted }, unit, SPAN));
-
-    const submit = f.lambda("submit", {}, (g) => g.do(k.set(k.field(k.local(state), "open"), b.bool(false, SPAN))));
-    const content = f.lambda("content", { params: [["slot", slotProps]], ret: view }, (g, slot) => g.return(k.textNode("size ", k.field(k.local(slot), "size"))));
-    const child = b.expr(
-      "vue.component",
-      {
-        component: fieldDef,
-        typeArgs: [],
-        props: [{ name: "label", value: b.coerce("some", k.str("Size"), t.option(str)), span: SPAN }],
-        models: [{ name: "modelValue", target: readSize(), span: SPAN }],
-        listeners: [{ event: "submit", handler: submit, span: SPAN }],
-        slots: [{ name: "default", content, span: SPAN }],
-      },
-      view,
-      SPAN,
-    );
-    const dots = b.expr("vue.for", { source: readSize(), sourceKind: "range", value: null, index: null, key: null, children: [k.textNode(".")] }, view, SPAN);
-    f.return(b.expr("vue.element", { element: "View", attrs: [], children: [child, dots], show: k.value(k.local(open), bool) }, view, SPAN));
-  });
-  m.finish(undefined, [fieldModule.id]);
-  return k.sample("vue-forms", { kind: "app", module: m.id, component: app });
+  m.finish();
+  return k.sample("vue-tasks", { kind: "app", module: m.id, component: tasks });
 }

@@ -6,6 +6,7 @@ import type { TypeInterner } from "../types/interner.ts";
 import type {
   AggregateField,
   AggregateKind,
+  MatchBind,
   MatchPattern,
   MirBlock,
   MirConst,
@@ -17,6 +18,7 @@ import type {
   Place,
   PlaceBase,
   Projection,
+  RetRef,
   RtStatic,
   Rvalue,
 } from "./nodes.ts";
@@ -43,6 +45,7 @@ export class BodyPrinter {
     const params = fn.params.map((p) => this.localDecl(fn, p)).join(", ");
     const head = [`fn ${this.names.fn(fn.id)}(${params}) -> ${this.type(fn.ret)}`, `role=${fn.role}`];
     if (fn.async) head.push("async");
+    if (fn.retRef !== null) head.push(`retref=${this.retRef(fn.retRef)}`);
     if (fn.caps.length > 0) head.push(`caps=[${fn.caps.map((use) => `${this.names.cap(use.cap)} ${use.mode}`).join(", ")}]`);
     if (fn.labelCount > 0) head.push(`labels=${fn.labelCount}`);
     if (fn.origin.def !== null) head.push(`def=${fn.origin.def}`);
@@ -57,6 +60,17 @@ export class BodyPrinter {
       this.stmts(out, fn, body);
     });
     out.line("}");
+  }
+
+  private retRef(ret: RetRef): string {
+    switch (ret.kind) {
+      case "param":
+        return `param(_${ret.local})`;
+      case "cap":
+        return `cap(${this.names.cap(ret.cap)})`;
+      default:
+        return unreachable(ret, "reference result");
+    }
   }
 
   // Statements
@@ -84,15 +98,19 @@ export class BodyPrinter {
         return;
       }
       case "match":
-        line(`match ${this.place(stmt.scrutinee)} {`);
+        line(`match ${this.place(stmt.scrutinee)}${stmt.exhaustive ? " exhaustive" : ""} {`);
         out.block(() => {
           for (const arm of stmt.arms) {
-            out.line(`${this.pattern(arm.pattern, stmt.scrutinee.ty)} => {`);
+            out.line(`${this.pattern(arm.pattern, stmt.scrutinee.ty)}${this.binds(fn, arm.binds)} => {`);
             out.block(() => this.stmts(out, fn, arm.body)).line("}");
           }
         });
         out.line("}");
         return;
+      case "unwrap": {
+        const pattern = this.pattern(stmt.pattern, stmt.place.ty) + this.binds(fn, stmt.binds);
+        return line(`unwrap ${pattern} = ${this.place(stmt.place)} else trap ${stmt.trap}`);
+      }
       case "loop":
         return nested(`loop ${label(stmt.label)}`, stmt.body);
       case "forRange": {
@@ -101,7 +119,11 @@ export class BodyPrinter {
       }
       case "forEach": {
         const index = stmt.index === null ? "" : `, ${this.localDecl(fn, stmt.index)}`;
-        return nested(`for ${label(stmt.label)} ${this.localDecl(fn, stmt.item)}${index} in each ${this.place(stmt.source)}`, stmt.body);
+        return nested(`for ${label(stmt.label)} ${this.localDecl(fn, stmt.item)}${index} in each ${this.operand(stmt.source)}`, stmt.body);
+      }
+      case "sortBy": {
+        const [a, b, result] = [stmt.a, stmt.b, stmt.result].map((local) => this.localDecl(fn, local));
+        return nested(`sortBy ${this.place(stmt.target)} (${a}, ${b}) -> ${result}`, stmt.body);
       }
       case "block":
         return nested(stmt.label === null ? "block" : `block ${label(stmt.label)}`, stmt.body);
@@ -112,7 +134,7 @@ export class BodyPrinter {
       case "return":
         return line(stmt.value === null ? "return" : `return ${this.operand(stmt.value)}`);
       case "trap":
-        return line(`trap ${stmt.reason}`);
+        return line(`trap ${stmt.reason}${stmt.message === null ? "" : ` ${this.operand(stmt.message)}`}`);
       default:
         return unreachable(stmt, "statement");
     }
@@ -135,6 +157,12 @@ export class BodyPrinter {
       default:
         return unreachable(pattern, "pattern");
     }
+  }
+
+  private binds(fn: MirFn, binds: readonly MatchBind[]): string {
+    if (binds.length === 0) return "";
+    const items = binds.map(({ field, local }) => (field === null ? "" : `${nameText(field)} = `) + this.localDecl(fn, local));
+    return ` (${items.join(", ")})`;
   }
 
   private localDecl(fn: MirFn, id: MirLocalId): string {
@@ -169,6 +197,10 @@ export class BodyPrinter {
         return `await ${this.wait(value.wait)}`;
       case "ref":
         return `ref ${value.mutable ? "mut " : ""}${this.place(value.place)}`;
+      case "take":
+        return `take ${this.place(value.place)}`;
+      case "replace":
+        return `replace ${this.place(value.place)} with ${this.operand(value.value)}`;
       case "clone":
         return `clone[${value.reason}](${this.operand(value.value)})`;
       default:
@@ -237,6 +269,10 @@ export class BodyPrinter {
       case "all":
       case "any":
         return `${wait.kind}(${wait.members.map((member) => this.wait(member)).join(", ")})`;
+      case "animation":
+        return `animation(${this.operand(wait.animation)})`;
+      case "request":
+        return `request(${this.operand(wait.request)})`;
       case "flush":
         return "flush";
       default:
@@ -276,7 +312,7 @@ export class BodyPrinter {
       case "local":
         return `_${base.local}`;
       case "cell":
-        return `cell(${this.names.cell(base.cell)} @ ${this.operand(base.instance)})`;
+        return `cell(${this.names.cell(base.cell)} @ ${this.operand(base.instance)}${base.access === "tracked" ? "" : `, ${base.access}`})`;
       case "cap":
         return `cap(${this.names.cap(base.cap)})`;
       case "static":
@@ -296,6 +332,8 @@ export class BodyPrinter {
         return `[${this.operand(step.index)}]`;
       case "variant":
         return ` as ${nameText(step.name)}`;
+      case "variantField":
+        return ` as ${nameText(step.variant)}::${nameText(step.field)}`;
       case "some":
         return "?";
       case "inner":
@@ -388,7 +426,7 @@ function floatText(value: number): string {
   return text.includes(".") || text.includes("e") ? text : `${text}.0`;
 }
 
-/** Locals no parameter list, `let` or loop introduces: a pass removed the declaration. */
+/** Locals no parameter list and no statement introduces: a pass removed the declaration. */
 function undeclaredLocals(fn: MirFn, body: MirBlock): MirLocalId[] {
   const declared = new Set(fn.params);
   forEachStmt(body, (stmt) => forEachDeclaredLocal(stmt, (local) => declared.add(local)));

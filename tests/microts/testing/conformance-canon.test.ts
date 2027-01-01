@@ -35,9 +35,13 @@ describe("canon", () => {
     [{ b: 1, a: { d: [true], c: "s" } }, '{a:{c:"s",d:[true]},b:1}'],
     [{ a: undefined, b: [undefined] }, "{b:[undefined]}"],
     [{ $x: 1, _y: 2, Z: 3, a1: 4 }, "{$x:1,Z:3,_y:2,a1:4}"],
-    [{ "a:b": 1, "2": 2, "": 3, é: 4 }, '{:3,2:2,a:b:1,é:4}'],
+    [{ "a:b": 1, "2": 2, "": 3, é: 4 }, '{"":3,"2":2,"a:b":1,"é":4}'],
+    // Without quotes these two would have one text.
+    [{ "a:1,b": 2 }, '{"a:1,b":2}'],
+    [{ a: 1, b: 2 }, "{a:1,b:2}"],
+    [{ "b\nc": 1, "x\ud83d": 2, "a\n": 3, "9a": 4, "$": 5 }, '{$:5,"9a":4,"a\\n":3,"b\\nc":1,"x\\ud83d":2}'],
     // U+1F600 starts with the code unit D83D, which is below FF21.
-    [{ "\uff21": 1, "\u{1f600}": 2 }, '{\u{1f600}:2,\uff21:1}'],
+    [{ "\uff21": 1, "\u{1f600}": 2 }, '{"\u{1f600}":2,"\uff21":1}'],
   ];
   for (const [i, [value, text]] of values.entries()) {
     test(`value ${i}: ${JSON.stringify(text)}`, () => expect(canon(value)).toBe(text));
@@ -66,8 +70,6 @@ describe("canon", () => {
     ["a boxed number", Object(1), "an instance of a class"],
     ["an array subclass", new (class L extends Array<number> {})(), "an instance of a class"],
     ["an object without prototype", Object.create(null), "an instance of a class"],
-    ["a key with a line break", { a: { "b\nc": 1 } }, "a key with a control character or a lone surrogate has no canonical text (at value.a)"],
-    ["a key with a lone surrogate", { "x\ud83d": 1 }, "a key with a control character or a lone surrogate"],
     ["a symbol key", { [Symbol.iterator]: 1 }, "an object with a symbol key"],
     ["a cycle", cyclic, "a reference to an enclosing object has no canonical text (at value[0].self)"],
   ];

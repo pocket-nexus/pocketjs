@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import type { HirFnDef } from "../../../microts/compiler/hir/nodes.ts";
+import type { HirExpr, HirFnDef } from "../../../microts/compiler/hir/nodes.ts";
 import { walkProgram } from "../../../microts/compiler/hir/visit.ts";
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
 import type { DefId } from "../../../microts/compiler/support/ids.ts";
+import { object, optional } from "../types/helpers.ts";
 import { Kit, SPAN } from "./kit.ts";
 import { counter } from "./samples.ts";
 
@@ -41,8 +42,114 @@ test("the types of references follow from the tables", () => {
   expect(k.bin("add", k.f32(1), k.f32(2)).ty).toBe(t.f32);
 });
 
+test("the types of members follow from the operands", () => {
+  const k = new Kit("vue");
+  const { t, b } = k;
+  const m = k.module("m");
+  const points = m.global("points", t.array(t.i32));
+  const pair = m.global("pair", t.fixed(t.str, 2));
+  const at = (def: DefId, index: number) => b.index(k.global(def), k.i32(index), SPAN);
+  expect(at(points, 0).ty).toBe(t.option(t.i32));
+  expect(at(pair, 1).ty).toBe(t.str);
+  expect(at(pair, 2).ty).toBe(t.option(t.str));
+  expect(at(pair, -1).ty).toBe(t.option(t.str));
+  expect(b.index(k.global(pair), at(points, 0), SPAN).ty).toBe(t.option(t.str));
+  expect(b.indexTarget(k.global(points), k.i32(0), SPAN).ty).toBe(t.i32);
+  expect(() => b.index(k.i32(1), k.i32(0), SPAN)).toThrow("an index applies to an array");
+
+  const sizes = m.global("sizes", object(t, [optional("1", t.f32), optional("2", t.f32)]));
+  const level = t.internEnum([1, 2]);
+  expect(b.keyedField(k.global(sizes), b.enumLit(level, 2, SPAN), SPAN).ty).toBe(t.option(t.f32));
+  expect(() => b.keyedField(k.global(sizes), b.enumLit(t.internEnum([true]), true, SPAN), SPAN)).toThrow("the object has no property true");
+
+  const found = m.global("found", t.option(t.i32));
+  const binder = b.local({ name: "x", ty: t.i32, mutable: false, owner: m.init, origin: "binder", span: SPAN });
+  const chain = (body: HirExpr) => b.optChain(k.global(found), binder, body, SPAN).ty;
+  expect(chain(k.i32(1))).toBe(t.option(t.i32));
+  expect(chain(k.global(found))).toBe(t.option(t.i32));
+  expect(chain(b.unitLit(SPAN))).toBe(t.unit);
+
+  const state = m.global("state", t.cell(t.str, "readwrite", "vue-reactive"));
+  expect(b.reactiveValue(k.global(state), SPAN).ty).toBe(t.str);
+  expect(b.refValue(k.global(state), SPAN).ty).toBe(t.str);
+  expect(() => b.reactiveValue(k.i32(1), SPAN)).toThrow('expected a type of kind "cell"');
+});
+
+test("the types of operators and assignments follow from the operands", () => {
+  const k = new Kit("solid");
+  const { t, b } = k;
+  const m = k.module("m");
+  const name = k.global(m.global("name", t.str, { mutable: true }));
+  const cache = k.global(m.global("cache", t.option(t.i32), { mutable: true }));
+  expect(b.unary("isSome", cache, SPAN).ty).toBe(t.bool);
+  expect(b.unary("neg", k.i32(1), SPAN).ty).toBe(t.i32);
+  expect(b.assign(name, "concat", k.i32(1), SPAN).ty).toBe(t.str);
+  // `cache ??= 1` leaves a present value.
+  expect(b.assign(cache, "coalesce", k.i32(1), SPAN).ty).toBe(t.i32);
+  expect(b.throw(name, SPAN)).toEqual({ kind: "throw", value: name, span: SPAN });
+});
+
+test("a generic nested function is instantiated at each reference", () => {
+  const k = new Kit("solid");
+  const { t, b } = k;
+  const m = k.module("m");
+  const same = k.generic(m.id, m.init, "same", (T) => ({ params: [["x", T]], ret: T }), (f, T, x) => {
+    expect(b.lambda(f.id, SPAN, [T]).ty).toBe(t.fn([T], T));
+    f.return(k.local(x));
+  });
+  const reference = b.lambda(same, SPAN, [t.str]);
+  expect([reference.ty, reference.typeArgs]).toEqual([t.fn([t.str], t.str), [t.str]]);
+  expect(() => b.lambda(same, SPAN)).toThrow("same takes 1 type arguments, not 0");
+});
+
+test("a thunk owns what its expression creates and returns the value", () => {
+  const k = new Kit("solid");
+  const { t, b } = k;
+  const m = k.module("m");
+  let inner: DefId | null = null;
+  const outer = m.fn("outer", {}, (f) => {
+    const title = b.thunk({ name: "title", parent: f.id, span: SPAN }, (def) => {
+      const nested = b.thunk({ name: "nested", parent: def, span: SPAN }, (at) => {
+        inner = at;
+        return k.i32(1);
+      });
+      return b.call(nested, [], SPAN);
+    });
+    expect([title.kind, title.typeArgs]).toEqual(["lambda", []]);
+    expect(title.ty).toBe(t.fn([], t.i32));
+    f.do(title);
+  });
+  m.finish();
+  const { defs } = b.finish({ kind: "headless", module: m.id });
+  const thunk = [...defs].find((def) => def.name === "title");
+  if (thunk?.kind !== "fn" || inner === null) throw new Error("the thunk is not a function");
+  const [only, ...more] = thunk.body.stmts;
+  expect({ ...thunk, body: [only?.kind, more.length] }).toEqual({
+    kind: "fn",
+    id: thunk.id,
+    name: "title",
+    module: m.id,
+    span: SPAN,
+    role: "thunk",
+    parent: outer,
+    typeParams: [],
+    params: [],
+    ret: t.i32,
+    async: false,
+    exported: false,
+    body: ["return", 0],
+    vue: null,
+  });
+  expect(defs.get(inner)).toMatchObject({ role: "thunk", parent: thunk.id, module: m.id });
+});
+
 test("an error operand gives an error result", () => {
-  const { b, t } = new Kit("solid");
+  const k = new Kit("solid");
+  const { b, t } = k;
+  expect(b.index(b.error(SPAN), k.i32(0), SPAN).ty).toBe(t.error);
+  expect(b.keyedField(b.error(SPAN), k.str("a"), SPAN).ty).toBe(t.error);
+  expect(b.refValue(b.error(SPAN), SPAN).ty).toBe(t.error);
+  expect(b.thunk({ name: "x", parent: k.module("m").init, span: SPAN }, () => b.error(SPAN)).ty).toBe(t.fn([], t.error));
   expect(b.call(b.error(SPAN), [], SPAN).ty).toBe(t.error);
   expect(b.await(b.error(SPAN), SPAN).ty).toBe(t.error);
 });

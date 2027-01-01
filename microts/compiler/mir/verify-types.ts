@@ -1,14 +1,14 @@
 // Types: every type a program stores or names is one MIR has, and every nominal type
 // has a layout.
 //
-// The walk does not enter the definition of an object type: its fields are those of the
-// `StructDef`, where shape analysis has replaced function and cell types by sums. The
-// shape in the interner still has the types of the source.
+// The walk does not enter the definition of an object type: the fields of every
+// `StructDef` are visited once, and they have the types of the shape.
 
 import { unreachable } from "../support/assert.ts";
-import type { TyId } from "../support/ids.ts";
+import type { MirLocalId, SumId, TyId } from "../support/ids.ts";
+import { OWNED_REPR, TypeFacts } from "../types/facts.ts";
 import type { MirFn, MirStmt, Rvalue } from "./nodes.ts";
-import type { MirRule, VerifyContext } from "./verify-report.ts";
+import { type MirRule, sumFieldTypes, type VerifyContext } from "./verify-report.ts";
 import { forEachOperand, forEachStmt, rvalueOf } from "./walk.ts";
 
 interface Defect {
@@ -42,20 +42,36 @@ class TypeChecker {
   }
 
   private fn(fn: MirFn): void {
-    for (const [id, local] of fn.locals.entries()) this.use(local.ty, `the local _${id}`, fn);
+    const { entry } = this.cx.program;
+    const dispatches = fn.id === entry.runReaction || fn.id === entry.runHandler || fn.id === entry.resumeTask;
+    const erased = new Set<MirLocalId>(dispatches ? fn.params : []);
+    if (fn.body !== null) {
+      forEachStmt(fn.body, (stmt) => {
+        if (stmt.kind === "let" && stmt.value !== null && erases(stmt.value)) erased.add(stmt.local);
+      });
+    }
+    for (const [id, local] of fn.locals.entries()) {
+      const allowed = local.binding !== "value" ? "unitdata-type" : erased.has(id) ? "instance-type" : null;
+      this.use(local.ty, `the local _${id}`, fn, null, allowed);
+    }
     this.use(fn.ret, "the return type", fn);
     if (fn.body === null) return;
     forEachStmt(fn.body, (stmt) => {
       const value = rvalueOf(stmt);
-      if (value !== null) for (const ty of typesIn(value)) this.use(ty, "a value", fn, stmt);
+      if (value !== null) for (const ty of typesIn(value)) this.use(ty, "a value", fn, stmt, erases(value) ? "instance-type" : null);
       forEachOperand(stmt, (operand) => {
         if (operand.kind === "const") this.use(operand.ty, "a constant", fn, stmt);
       });
     });
   }
 
-  private use(ty: TyId, where: string, fn: MirFn | null = null, stmt: MirStmt | null = null): void {
-    for (const { rule, what } of this.defects(ty)) this.cx.report(rule, `${where} has the type ${this.cx.show(ty)}: ${what}`, fn, stmt);
+  /** `allowed` is the rule that does not apply here to the type itself; it still applies to what the type contains. */
+  private use(ty: TyId, where: string, fn: MirFn | null = null, stmt: MirStmt | null = null, allowed: MirRule | null = null): void {
+    const { kind } = this.cx.types.get(ty);
+    const exempt = kind === "instance" || kind === "unitdata" ? allowed : null;
+    for (const { rule, what } of this.defects(ty)) {
+      if (rule !== exempt) this.cx.report(rule, `${where} has the type ${this.cx.show(ty)}: ${what}`, fn, stmt);
+    }
   }
 
   private defects(id: TyId): readonly Defect[] {
@@ -113,6 +129,12 @@ class TypeChecker {
         return nominal.sums.has(ty.def) ? [] : [{ rule: "dangling-id", what: `the sum ${ty.def} does not exist` }];
       case "unitref":
         return program.units.has(ty.unit) ? [] : [{ rule: "dangling-id", what: `the unit ${ty.unit} does not exist` }];
+      case "instance":
+        return [{ rule: "instance-type", what: "a reference to an instance of any unit is not stored" }];
+      case "unitdata": {
+        const exists = program.units.has(ty.unit);
+        return [exists ? { rule: "unitdata-type", what: "the storage of an instance is not a value" } : { rule: "dangling-id", what: `the unit ${ty.unit} does not exist` }];
+      }
       default:
         return unreachable(ty, "type");
     }
@@ -134,8 +156,7 @@ class TypeChecker {
       for (const field of fields) {
         const def = types.fieldOf(shape, field.name);
         const source = def && types.valueType(def);
-        // Where the source type is not one of MIR, a pass has chosen the stored type.
-        if (source === undefined || source === field.ty || this.defects(source).length > 0) continue;
+        if (source === undefined || source === field.ty) continue;
         bad(`the field "${name}.${field.name}" has the type ${this.cx.show(field.ty)}, the shape ${this.cx.show(source)}`);
       }
     }
@@ -148,6 +169,32 @@ class TypeChecker {
       for (const { tag, shape } of variants) if (!structs.has(shape)) bad(`the member "${tag}" of the union "${name}" has no struct`);
     }
   }
+}
+
+function erases(value: Rvalue): boolean {
+  return value.kind === "rt" && value.op === "unit.erase";
+}
+
+/** The rules about sums that need every sum of the program to exist. */
+export function checkSums(cx: VerifyContext): void {
+  const { sums } = cx.program.types;
+  const events = [...sums].filter((sum) => sum.origin === "input-event");
+  for (const { name } of events.slice(1)) cx.report("input-event-sum", `"${name}" is a second sum with the origin input-event`);
+  if (cx.facts === null) return;
+  for (const { id, name, variants } of sums) {
+    if (!cx.facts.recursive(cx.types.sum(id))) continue;
+    for (const variant of variants) {
+      for (const field of variant.fields) {
+        if (!field.boxed && storesSum(cx, id, field.ty)) cx.report("sum-boxed", `the field "${name}::${variant.name}.${field.name}" stores a value of its own sum and is not boxed`);
+      }
+    }
+  }
+}
+
+/** Whether a value of the type `part` holds one of the sum inline: the sum with this field alone is recursive. */
+function storesSum({ program, types }: VerifyContext, sum: SumId, part: TyId): boolean {
+  const facts = new TypeFacts(types, OWNED_REPR, { fields: (id) => (id === sum ? [part] : sumFieldTypes(program, id)) });
+  return facts.recursive(types.sum(sum));
 }
 
 /** The types an rvalue names itself. Those of its places come from declarations. */
@@ -167,6 +214,8 @@ function typesIn(value: Rvalue): readonly TyId[] {
     case "call":
     case "await":
     case "ref":
+    case "take":
+    case "replace":
     case "clone":
       return [];
     default:

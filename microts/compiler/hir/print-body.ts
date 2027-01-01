@@ -138,7 +138,7 @@ export class BodyPrinter {
         w.write(") ");
         return this.block(stmt.body);
       case "switch":
-        this.head("switch", stmt.scrutinee);
+        this.head(stmt.exhaustive ? "switch<exhaustive>" : "switch", stmt.scrutinee);
         w.enclose("{", "}", () => stmt.clauses.forEach((clause) => this.clause(clause)));
         return;
       case "break":
@@ -214,7 +214,7 @@ export class BodyPrinter {
         w.write(literalText(expr.value));
         return;
       case "enumLit":
-        w.write(`enum(${this.variant(expr.def, expr.variant)})`);
+        w.write(`enum${this.contradiction(this.types.enumOf(expr.def), expr.ty)}(${this.variant(expr.def, expr.variant)})`);
         return;
       case "local":
         w.write(this.local(expr.local));
@@ -287,6 +287,7 @@ export class BodyPrinter {
         w.write(")");
         return;
       case "object":
+        w.write(this.contradiction(this.types.object(expr.shape), expr.ty));
         return this.object(expr.shape, expr.parts);
       case "array":
         w.write("[");
@@ -340,6 +341,11 @@ export class BodyPrinter {
   private variant(def: EnumId, index: number): string {
     const value = this.types.enumDef(def).variants[index];
     return value === undefined ? `?${index}` : typeof value === "string" ? quote(value) : String(value);
+  }
+
+  /** The type a literal builds, when the type of the expression is another one. */
+  private contradiction(built: TyId, ty: TyId): string {
+    return built === ty ? "" : `<${this.ty(built)}>`;
   }
 
   /** The name of the shape, when it has one, comes before the braces. */

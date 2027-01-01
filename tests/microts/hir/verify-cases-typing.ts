@@ -42,12 +42,22 @@ function figure(k: Kit): HirExpr {
   return k.b.coerce("variant-to-union", circle, union);
 }
 
+/** A value of the union `{ ok: true } | { ok: false }`. */
+function result(k: Kit): HirExpr {
+  const literal = (value: boolean) => k.t.internEnum([value]);
+  const member = (value: boolean) => k.t.internShape([field("ok", k.t.enumOf(literal(value)))]);
+  const union = k.t.unionOf(k.t.internUnion("ok", [true, false].map((tag) => ({ tag, shape: member(tag) }))));
+  const success = k.b.expr("object", { shape: member(true), parts: [set("ok", k.b.expr("enumLit", { def: literal(true), variant: 0 }, k.t.enumOf(literal(true)), SPAN))] }, k.t.object(member(true)), SPAN);
+  return k.b.coerce("variant-to-union", success, union);
+}
+
 const index = (k: Kit, target: HirExpr, at: HirExpr, ty: TyId): HirExpr => k.b.expr("index", { object: target, index: at }, ty, SPAN);
 
-function keyed(k: Kit, keys: readonly string[]): HirExpr {
-  const shape = k.t.internShape([field("on", k.t.i32), field("off", k.t.i32)]);
-  const table = k.b.expr("object", { shape, parts: [set("on", k.i32(1)), set("off", k.i32(0))] }, k.t.object(shape), SPAN);
-  return k.b.expr("keyedField", { object: table, key: k.b.enumLit(k.t.internEnum(keys), "on", SPAN) }, k.t.i32, SPAN);
+/** `{ on: 1, off: value }[key]` with a key of the enum of `keys`. */
+function keyed(k: Kit, keys: readonly string[], value: HirExpr = k.i32(0), key: HirExpr = k.b.enumLit(k.t.internEnum(keys), "on", SPAN)): HirExpr {
+  const shape = k.t.internShape([field("on", k.t.i32), field("off", value.ty)]);
+  const table = k.b.expr("object", { shape, parts: [set("on", k.i32(1)), set("off", value)] }, k.t.object(shape), SPAN);
+  return k.b.expr("keyedField", { object: table, key }, k.t.i32, SPAN);
 }
 
 const assign = (k: Kit, place: HirExpr, op: HirAssignOp, value: HirExpr, ty = place.ty): HirExpr => k.b.expr("assign", { place, op, value }, ty, SPAN);
@@ -94,6 +104,7 @@ export const typingCases: readonly RuleCase[] = [
 
   exprCase("unary", "a number is negated logically", (k) => k.b.unary("not", bool(k), SPAN), (k) => k.b.unary("not", k.i32(1), SPAN)),
   exprCase("unary", "the presence of a number is tested", (k) => k.b.expr("unary", { op: "isSome", operand: none(k) }, k.t.bool, SPAN), (k) => k.b.expr("unary", { op: "isSome", operand: k.i32(1) }, k.t.bool, SPAN)),
+  exprCase("unary", "a presence test yields the option", (k) => k.isSome(none(k)), (k) => k.b.expr("unary", { op: "isSome", operand: none(k) }, k.t.option(k.t.i32), SPAN)),
   exprCase("unary", "the bits of a float are inverted", (k) => k.b.unary("bitNot", k.i32(1), SPAN), (k) => k.b.unary("bitNot", k.f32(1), SPAN)),
   exprCase("unary", "a string is negated", (k) => k.b.unary("neg", k.f32(1), SPAN), (k) => k.b.unary("neg", str(k), SPAN)),
 
@@ -159,7 +170,11 @@ export const typingCases: readonly RuleCase[] = [
   exprCase("field", "an optional property is read as present", (k) => prop(k, point(k), "name", k.t.option(k.t.str)), (k) => prop(k, point(k), "name", k.t.str)),
   exprCase("field", "one member of the union lacks the property", (k) => prop(k, figure(k), "size", k.t.i32), (k) => prop(k, figure(k), "text", k.t.str)),
   exprCase("field", "the discriminant has the type of one member", (k) => prop(k, figure(k), "kind", literals(k.t, "circle", "label")), (k) => prop(k, figure(k), "kind", literals(k.t, "circle"))),
+  exprCase("field", "a boolean discriminant has the type of one member", (k) => prop(k, result(k), "ok", k.t.bool), (k) => prop(k, result(k), "ok", k.t.enumOf(k.t.internEnum([true])))),
   exprCase("keyed-field", "a key has no property", (k) => keyed(k, ["on", "off"]), (k) => keyed(k, ["on", "auto"])),
+  exprCase("keyed-field", "a property has no key", (k) => keyed(k, ["on", "off"]), (k) => keyed(k, ["on"])),
+  exprCase("keyed-field", "two properties have different types", (k) => keyed(k, ["on", "off"]), (k) => keyed(k, ["on", "off"], k.f32(0))),
+  exprCase("keyed-field", "the key is a string", (k) => keyed(k, ["on", "off"]), (k) => keyed(k, ["on", "off"], k.i32(0), str(k))),
   exprCase(
     "tuple-field",
     "the position is outside the tuple",
@@ -168,6 +183,13 @@ export const typingCases: readonly RuleCase[] = [
   ),
   exprCase("index", "a read of an array cannot miss", (k) => index(k, ints(k, 1), k.i32(0), k.t.option(k.t.i32)), (k) => index(k, ints(k, 1), k.i32(0), k.t.i32)),
   exprCase("index", "a constant index is outside a fixed array", (k) => index(k, fixed(k, 1, 2), k.i32(1), k.t.i32), (k) => index(k, fixed(k, 1, 2), k.i32(2), k.t.i32)),
+  exprCase("index", "a constant index inside a fixed array can miss", (k) => index(k, fixed(k, 1, 2), k.i32(1), k.t.i32), (k) => index(k, fixed(k, 1, 2), k.i32(1), k.t.option(k.t.i32))),
+  exprCase(
+    "index",
+    "a computed index of a fixed array cannot miss",
+    (k, f) => index(k, fixed(k, 1, 2), variable(k, f, k.i32(1)), k.t.option(k.t.i32)),
+    (k, f) => index(k, fixed(k, 1, 2), variable(k, f, k.i32(1)), k.t.i32),
+  ),
   exprCase("index", "the index is a float", (k) => index(k, ints(k, 1), k.i32(0), k.t.option(k.t.i32)), (k) => index(k, ints(k, 1), k.f32(0), k.t.option(k.t.i32))),
   exprCase(
     "index",
@@ -176,6 +198,7 @@ export const typingCases: readonly RuleCase[] = [
     (k, f) => assign(k, index(k, variable(k, f, ints(k)), k.i32(0), k.t.option(k.t.i32)), "set", none(k)),
   ),
   exprCase("opt-chain", "the result cannot be absent", (k, f) => optChain(k, f, k.t.i32, (it) => k.local(it), k.t.option(k.t.i32)), (k, f) => optChain(k, f, k.t.i32, (it) => k.local(it), k.t.i32)),
+  exprCase("opt-chain", "a body without a value yields an option", (k, f) => optChain(k, f, k.t.i32, () => k.b.unitLit(SPAN), k.t.unit), (k, f) => optChain(k, f, k.t.i32, () => k.b.unitLit(SPAN), k.t.option(k.t.i32))),
   exprCase("opt-chain", "the binder is an option", (k, f) => optChain(k, f, k.t.i32, () => k.b.unitLit(SPAN), k.t.unit), (k, f) => optChain(k, f, k.t.option(k.t.i32), () => str(k), k.t.option(k.t.str))),
 
   exprCase("object-type", "the type is another object", (k) => point(k), (k) => point(k, [set("x", k.i32(1))], object(k.t, [field("x", k.t.i32)]))),
@@ -202,14 +225,25 @@ export const typingCases: readonly RuleCase[] = [
   exprCase("template", "a part is an object", (k) => k.text("n=", k.i32(1)), (k) => k.text("p=", point(k))),
 
   exprCase("assign-place", "the target is a literal", (k, f) => assign(k, variable(k, f, k.i32(1)), "set", k.i32(2)), (k) => assign(k, k.i32(1), "set", k.i32(2))),
+  exprCase(
+    "assign-place",
+    "the target is a property of a new object",
+    (k, f) => assign(k, prop(k, k.local(f.const("p", point(k))), "x", k.t.i32), "set", k.i32(2)),
+    (k) => assign(k, prop(k, point(k), "x", k.t.i32), "set", k.i32(2)),
+  ),
+  exprCase("assign-mutable", "a narrowed const is assigned", (k, f) => assign(k, k.present(variable(k, f, none(k))), "set", k.i32(2)), (k, f) => assign(k, k.present(k.local(f.const("n", none(k)))), "set", k.i32(2))),
   exprCase("assign-mutable", "a const is assigned", (k, f) => assign(k, prop(k, k.local(f.const("p", point(k))), "x", k.t.i32), "set", k.i32(2)), (k, f) => assign(k, k.local(f.const("n", k.i32(1))), "set", k.i32(2))),
   exprCase("assign-value", "the value has another type", (k, f) => assign(k, variable(k, f, k.i32(1)), "set", k.i32(2)), (k, f) => assign(k, variable(k, f, k.i32(1)), "set", str(k))),
   exprCase("assign-value", "a number is appended to a number", (k, f) => assign(k, variable(k, f, str(k)), "concat", k.i32(1)), (k, f) => assign(k, variable(k, f, k.i32(1)), "concat", k.i32(1))),
+  exprCase("assign-value", "an object is appended to a string", (k, f) => assign(k, variable(k, f, str(k)), "concat", bool(k)), (k, f) => assign(k, variable(k, f, str(k)), "concat", point(k))),
+  exprCase("assign-type", "an appended string yields the value", (k, f) => assign(k, variable(k, f, str(k)), "concat", k.i32(1)), (k, f) => assign(k, variable(k, f, str(k)), "concat", k.i32(1), k.t.i32)),
   exprCase("assign-value", "an integer is divided in place", (k, f) => assign(k, variable(k, f, k.f32(1)), "div", k.f32(2)), (k, f) => assign(k, variable(k, f, k.i32(1)), "div", k.i32(2))),
   exprCase("assign-value", "the target of ??= cannot be absent", (k, f) => assign(k, variable(k, f, none(k)), "coalesce", k.i32(1), k.t.i32), (k, f) => assign(k, variable(k, f, k.i32(1)), "coalesce", k.i32(1))),
   exprCase("assign-type", "??= with a value yields an option", (k, f) => assign(k, variable(k, f, none(k)), "coalesce", k.i32(1), k.t.i32), (k, f) => assign(k, variable(k, f, none(k)), "coalesce", k.i32(1))),
 
   exprCase("coerce", "a narrower integer is the result", (k) => k.b.coerce("int-widen", k.i32(1), k.t.i64), (k) => k.b.coerce("int-widen", k.i32(1), k.t.u32)),
+  exprCase("coerce", "a function is taken for one with a parameter", (k) => k.b.coerce("to-view", k.i32(1), k.t.view), (k, f) => k.b.coerce("some", f.lambda("g", {}, nothing), k.t.option(k.t.fn([k.t.i32], k.t.unit)))),
+  exprCase("narrow", "an integer is taken for a name", (k) => k.b.narrow("int-to-enum", "assert", k.i32(1), literals(k.t, 0, 1)), (k) => k.b.narrow("int-to-enum", "assert", k.i32(1), literals(k.t, "a", "b"))),
   exprCase("narrow", "a value that is always present is asserted", (k) => k.b.narrow("some", "assert", none(k), k.t.i32), (k) => k.b.narrow("some", "assert", k.i32(1), k.t.i32)),
   exprCase(
     "await-type",

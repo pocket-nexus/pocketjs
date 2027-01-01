@@ -1,23 +1,32 @@
-// Questions the HIR verifier asks about types. None of them interns a type: verifying a
-// valid program leaves the numbering of the type table as it was.
+// Questions the HIR verifier asks about types. None of them interns a type, so that
+// verifying a program leaves the numbering of the type table as it was.
 
 import { unreachable } from "../support/assert.ts";
-import type { ShapeId, TyId } from "../support/ids.ts";
+import type { DefId, ShapeId, TyId } from "../support/ids.ts";
 import type { EnumDef, FieldDef, UnionDef } from "../types/defs.ts";
 import type { TypeInterner } from "../types/interner.ts";
-import { type CellAccess, type CellFlavor, isInteger, isKind, isNumeric, type Ty, type TyKind, type TyOf } from "../types/ty.ts";
+import type { LiteralValue } from "../types/keys.ts";
+import { type CellAccess, type CellFlavor, isInteger, isKind, isMirOnlyKind, isNumeric, type Ty, type TyKind, type TyOf } from "../types/ty.ts";
 
 /** What makes a type unusable in HIR, itself or through a part of it. */
 export type TypeDefect =
   /** A diagnostic was reported where the type was lowered. */
   | "error"
-  /** `sum` or `unitref`, which exist in MIR only. */
+  /** A kind that exists in MIR only, such as `sum`. */
   | "mir-only"
   /** A recursive shape that was reserved and not defined. */
   | "undefined-shape";
 
+interface TypeContent {
+  readonly defect: TypeDefect | null;
+  readonly params: ReadonlySet<DefId>;
+}
+
+/** The set of both booleans has the type `bool`; each alone, or with other literals, is an enum. */
+const BOOLEANS: readonly LiteralValue[] = [false, true];
+
 export class TypeQuery {
-  private readonly defects = new Map<TyId, TypeDefect | null>();
+  private readonly contents = new Map<TyId, TypeContent>();
 
   constructor(readonly types: TypeInterner) {}
 
@@ -43,27 +52,57 @@ export class TypeQuery {
   }
 
   /** The first defect found in the type or anything it is built from. */
-  defect(root: TyId): TypeDefect | null {
-    let known = this.defects.get(root);
+  defect(id: TyId): TypeDefect | null {
+    return this.content(id).defect;
+  }
+
+  /** The type parameters a type without a defect depends on. */
+  params(id: TyId): ReadonlySet<DefId> {
+    return this.content(id).params;
+  }
+
+  private content(id: TyId): TypeContent {
+    let known = this.contents.get(id);
     if (known === undefined) {
-      known = this.findDefect(root);
-      this.defects.set(root, known);
+      known = this.scan(id);
+      this.contents.set(id, known);
     }
     return known;
   }
 
-  private findDefect(root: TyId): TypeDefect | null {
-    const seen = new Set([root]);
+  private scan(root: TyId): TypeContent {
+    const params = new Set<DefId>();
     // The iteration visits the entries that are added while it runs.
-    for (const id of seen) {
+    const types = new Set([root]);
+    for (const id of types) {
       const ty = this.get(id);
-      if (ty.kind === "error") return "error";
-      if (ty.kind === "sum" || ty.kind === "unitref") return "mir-only";
-      if (ty.kind === "object" && !this.types.isShapeDefined(ty.shape)) return "undefined-shape";
-      if (ty.kind === "union" && this.types.unionDef(ty.def).variants.some((v) => !this.types.isShapeDefined(v.shape))) return "undefined-shape";
-      for (const part of this.types.children(id)) seen.add(part);
+      if (isMirOnlyKind(ty.kind)) return { defect: "mir-only", params };
+      switch (ty.kind) {
+        case "error":
+          return { defect: "error", params };
+        case "param":
+          params.add(ty.def);
+          break;
+        // For these two `TypeInterner.children` interns the types of optional fields and of members.
+        case "object":
+          if (!this.addShape(ty.shape, types)) return { defect: "undefined-shape", params };
+          break;
+        case "union":
+          if (!this.types.unionDef(ty.def).variants.every((v) => this.addShape(v.shape, types))) return { defect: "undefined-shape", params };
+          break;
+        default:
+          for (const part of this.types.children(id)) types.add(part);
+      }
     }
-    return null;
+    return { defect: null, params };
+  }
+
+  /** Adds what a shape is built from and returns whether the shape is defined. */
+  private addShape(shape: ShapeId, types: Set<TyId>): boolean {
+    if (!this.types.isShapeDefined(shape)) return false;
+    for (const field of this.fields(shape)) types.add(field.ty);
+    for (const arg of this.types.shapeDecl(shape)?.args ?? []) types.add(arg);
+    return true;
   }
 
   // Options
@@ -124,6 +163,11 @@ export class TypeQuery {
     return ty === null ? null : this.types.enumDef(ty.def);
   }
 
+  /** The literals of a closed set: the variants of an enum, or both booleans for `bool`. */
+  literals(id: TyId): readonly LiteralValue[] | null {
+    return this.is(id, "bool") ? BOOLEANS : (this.enumDef(id)?.variants ?? null);
+  }
+
   unionDef(id: TyId): UnionDef | null {
     const ty = this.as(id, "union");
     return ty === null ? null : this.types.unionDef(ty.def);
@@ -137,6 +181,17 @@ export class TypeQuery {
     return fn !== null && !fn.async && sameTypes(fn.params, params) && (ret === null || fn.ret === ret);
   }
 
+  /** A function that is not async, with `count` parameters of any type. */
+  fnOf(id: TyId, count: number): TyOf<"fn"> | null {
+    const fn = this.as(id, "fn");
+    return fn !== null && !fn.async && fn.params.length === count ? fn : null;
+  }
+
+  /** `inner`, or the type of an `inner` that can be absent. */
+  isMaybe(id: TyId, inner: TyId): boolean {
+    return id === inner || this.isOptionOf(id, inner);
+  }
+
   /** `T` of a getter `fn() → T`. */
   getterValue(id: TyId): TyId | null {
     const fn = this.as(id, "fn");
@@ -146,6 +201,12 @@ export class TypeQuery {
   isCell(id: TyId, inner: TyId, access: CellAccess, flavor: CellFlavor): boolean {
     const cell = this.as(id, "cell");
     return cell !== null && cell.inner === inner && cell.access === access && cell.flavor === flavor;
+  }
+
+  /** `T` of a context object `cell(T, read, context)`. */
+  contextValue(id: TyId): TyId | null {
+    const cell = this.as(id, "cell");
+    return cell !== null && cell.flavor === "context" && cell.access === "read" ? cell.inner : null;
   }
 
   isTaskOf(id: TyId, result: TyId): boolean {
@@ -179,10 +240,27 @@ export class TypeQuery {
     return isNumeric(ty) || ty.kind === "str";
   }
 
-  /** A string, a number or a string enum: a value the UI shows as text. */
-  isText(id: TyId): boolean {
+  /** A number, a string or one of a set of names, also below a newtype: what a style property and a host attribute hold. */
+  isScalar(id: TyId): boolean {
     const ty = this.get(this.underlying(id));
     return isNumeric(ty) || ty.kind === "str" || ty.kind === "enum";
+  }
+
+  /** The sources of `to-view`: a string or a number as text, nothing for a bool or an absent value, a view, and arrays of those. */
+  isShown(id: TyId): boolean {
+    const ty = this.get(id);
+    switch (ty.kind) {
+      case "view":
+      case "str":
+      case "bool":
+        return true;
+      case "option":
+        return this.isShown(ty.inner);
+      case "array":
+        return this.isShown(ty.elem);
+      default:
+        return isNumeric(ty);
+    }
   }
 
   /** `String(value)` is defined by the value: it denotes no function, program state or object without a text form. */
@@ -218,6 +296,8 @@ export class TypeQuery {
       case "task":
       case "sum":
       case "unitref":
+      case "instance":
+      case "unitdata":
         return false;
       default:
         return unreachable(ty, "type");

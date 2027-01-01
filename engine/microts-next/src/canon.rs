@@ -6,23 +6,25 @@
 //! | Value | Text |
 //! |---|---|
 //! | integer | decimal |
-//! | float | `Number.prototype.toString`: `1` for 1.0, `0` for -0, `NaN`, `-Infinity` |
+//! | `f64` | `Number.prototype.toString`: `1` for 1.0, `0` for -0, `NaN`, `-Infinity` |
+//! | `f32` | the text of the `f64` of the same value: `0.10000000149011612` for `0.1f32` |
 //! | `bool` | `true`, `false` |
 //! | string | `JSON.stringify(text)` |
 //! | enum without fields | the literal: a string as above, a number as above |
 //! | `void`, absent value | `undefined` |
 //! | array, tuple | `[a,b]` |
 //! | object, union | `{k:v,k:v}`, keys in UTF-16 order |
+//! | key | an identifier (`[A-Za-z_$][A-Za-z0-9_$]*`) as it is, any other key as a string above |
+//!
+//! The guest holds an `f32` in a double and cannot tell the two types apart, so the text is
+//! that of the double. [`text::format`](crate::text::format), which the application shows,
+//! prints the shortest digits of single precision (`0.1`).
 //!
 //! Choices the specification leaves open:
 //!
-//! - A key is written as it is, without quotes and escapes, whatever characters it has.
 //! - A property whose value is `undefined` is omitted, whether the type declares it with
 //!   `?` or as `T | undefined`. An absent property and one that holds `undefined` are one
 //!   value natively.
-//! - An `f32` has its shortest text at single precision, as in
-//!   [`JsDisplay`]. A runner that holds it in a double prints the
-//!   shortest text that reads back as the same `f32`.
 //! - A tuple is an array. A `heapless` value is the array or string it holds.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
@@ -76,12 +78,25 @@ impl ObjectWriter {
             if index > 0 {
                 out.push(',');
             }
-            out.push_str(key);
+            if is_identifier(key) {
+                out.push_str(key);
+            } else {
+                string(out, key);
+            }
             out.push(':');
             out.push_str(&value);
         }
         out.push('}');
     }
+}
+
+/// `[A-Za-z_$][A-Za-z0-9_$]*`.
+fn is_identifier(key: &str) -> bool {
+    !key.starts_with(|first: char| first.is_ascii_digit())
+        && !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
 }
 
 /// Writes a string as `JSON.stringify` does.
@@ -124,7 +139,13 @@ macro_rules! displayed {
         }
     )* };
 }
-displayed!(i8 i16 i32 i64 u8 u16 u32 u64 usize f32 f64 bool);
+displayed!(i8 i16 i32 i64 u8 u16 u32 u64 usize f64 bool);
+
+impl Canon for f32 {
+    fn canon(&self, out: &mut String) {
+        f64::from(*self).fmt_js(out);
+    }
+}
 
 impl Canon for () {
     fn canon(&self, out: &mut String) {
@@ -133,11 +154,6 @@ impl Canon for () {
 }
 
 impl Canon for str {
-    fn canon(&self, out: &mut String) {
-        string(out, self);
-    }
-}
-impl Canon for &str {
     fn canon(&self, out: &mut String) {
         string(out, self);
     }
@@ -161,7 +177,13 @@ impl<T: Canon> Canon for Option<T> {
         }
     }
 }
-impl<T: Canon> Canon for Box<T> {
+/// A reference and a box are the value they hold.
+impl<T: Canon + ?Sized> Canon for &T {
+    fn canon(&self, out: &mut String) {
+        (**self).canon(out);
+    }
+}
+impl<T: Canon + ?Sized> Canon for Box<T> {
     fn canon(&self, out: &mut String) {
         (**self).canon(out);
     }

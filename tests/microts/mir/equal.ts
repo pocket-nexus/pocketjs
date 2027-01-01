@@ -7,7 +7,11 @@ import type {
   CellEquals,
   CellKind,
   ConstTree,
+  DepKey,
+  DepStep,
+  DepVia,
   HostExport,
+  MatchBind,
   MatchPattern,
   MirBlock,
   MirFn,
@@ -20,6 +24,7 @@ import type {
   PlaceBase,
   Projection,
   ReactionDef,
+  RetRef,
   RtStatic,
   Rvalue,
   UnitDef,
@@ -135,6 +140,7 @@ class Comparison {
       case "str":
       case "view":
       case "noderef":
+      case "instance":
         return b.kind === a.kind;
       case "int":
         return b.kind === a.kind && a.bits === b.bits && a.signed === b.signed;
@@ -151,6 +157,7 @@ class Comparison {
       case "sum":
         return b.kind === a.kind && a.def === b.def;
       case "unitref":
+      case "unitdata":
         return b.kind === a.kind && a.unit === b.unit;
       case "array":
         return b.kind === a.kind && this.ty(a.elem, b.elem);
@@ -200,7 +207,7 @@ class Comparison {
     this.table("sum", a.sums, b.sums, (x, y) =>
       x.id === y.id &&
       x.origin === y.origin &&
-      all(x.variants, y.variants, (v, w) => v.name === w.name && all(v.fields, w.fields, (f, g) => f.name === g.name && this.ty(f.ty, g.ty))),
+      all(x.variants, y.variants, (v, w) => v.name === w.name && all(v.fields, w.fields, (f, g) => f.name === g.name && f.boxed === g.boxed && this.ty(f.ty, g.ty))),
     );
   }
 
@@ -226,7 +233,8 @@ class Comparison {
     return (
       a.id === b.id &&
       a.kind === b.kind &&
-      nullable(a.parent, b.parent, (p, q) => p.unit === q.unit && p.via === q.via) &&
+      a.lexical === b.lexical &&
+      a.link === b.link &&
       a.storage.kind === b.storage.kind &&
       capacity(a) === capacity(b) &&
       a.cap === b.cap &&
@@ -245,14 +253,19 @@ class Comparison {
       case "signal":
         return b.kind === a.kind && this.equals(a.equals, b.equals);
       case "ref":
+      case "reactive":
         return b.kind === a.kind && a.deep === b.deep;
       case "memo":
         return b.kind === a.kind && a.reaction === b.reaction && this.equals(a.equals, b.equals);
       case "computed":
+      case "reactionState":
         return b.kind === a.kind && a.reaction === b.reaction;
+      case "rowItem":
+        return b.kind === a.kind && a.storage === b.storage;
       case "plain":
       case "prop":
       case "node":
+      case "link":
         return b.kind === a.kind;
       default:
         return unreachable(a, "cell kind");
@@ -264,11 +277,37 @@ class Comparison {
   }
 
   private reaction(a: ReactionDef, b: ReactionDef): boolean {
-    const keys = (x: ReactionDef["mayRead"], y: ReactionDef["mayRead"]) => all(x, y, (k, l) => k.cell === l.cell && all(k.path, l.path, is));
+    const key = (x: DepKey, y: DepKey) => x.cell === y.cell && this.via(x.via, y.via) && all(x.path, y.path, (s, t) => this.depStep(s, t));
+    const keys = (x: readonly DepKey[], y: readonly DepKey[]) => all(x, y, key);
     return (
-      a.id === b.id && a.unit === b.unit && a.role === b.role && a.body === b.body && a.dynamicDeps === b.dynamicDeps &&
+      a.id === b.id && a.unit === b.unit && a.role === b.role && a.body === b.body && a.refresh === b.refresh && a.dynamicDeps === b.dynamicDeps &&
       keys(a.mayRead, b.mayRead) && keys(a.mayWrite, b.mayWrite) && this.info(a.info, b.info)
     );
+  }
+
+  private via(a: DepVia, b: DepVia): boolean {
+    switch (a.kind) {
+      case "up":
+        return b.kind === a.kind && a.levels === b.levels;
+      case "self":
+      case "singleton":
+      case "dynamic":
+        return b.kind === a.kind;
+      default:
+        return unreachable(a, "dependency instance");
+    }
+  }
+
+  private depStep(a: DepStep, b: DepStep): boolean {
+    switch (a.kind) {
+      case "field":
+        return b.kind === a.kind && a.name === b.name;
+      case "elem":
+      case "length":
+        return b.kind === a.kind;
+      default:
+        return unreachable(a, "dependency step");
+    }
   }
 
   private info(a: ReactionDef["info"], b: ReactionDef["info"]): boolean {
@@ -300,9 +339,21 @@ class Comparison {
       all(a.caps, b.caps, (x, y) => x.cap === y.cap && x.mode === y.mode) &&
       all(a.params, b.params, is) &&
       this.ty(a.ret, b.ret) &&
+      nullable(a.retRef, b.retRef, (x, y) => this.retRef(x, y)) &&
       all(a.locals, b.locals, local) &&
       nullable(a.body, b.body, this.block)
     );
+  }
+
+  private retRef(a: RetRef, b: RetRef): boolean {
+    switch (a.kind) {
+      case "param":
+        return b.kind === a.kind && a.local === b.local;
+      case "cap":
+        return b.kind === a.kind && a.cap === b.cap;
+      default:
+        return unreachable(a, "reference result");
+    }
   }
 
   private readonly block = (a: MirBlock, b: MirBlock): boolean => all(a.stmts, b.stmts, (x, y) => this.stmt(x, y));
@@ -318,7 +369,14 @@ class Comparison {
       case "if":
         return b.kind === a.kind && this.operand(a.cond, b.cond) && this.block(a.then, b.then) && nullable(a.else, b.else, this.block);
       case "match":
-        return b.kind === a.kind && this.place(a.scrutinee, b.scrutinee) && all(a.arms, b.arms, (x, y) => this.pattern(x.pattern, y.pattern) && this.block(x.body, y.body));
+        return (
+          b.kind === a.kind && a.exhaustive === b.exhaustive && this.place(a.scrutinee, b.scrutinee) &&
+          all(a.arms, b.arms, (x, y) => this.pattern(x.pattern, y.pattern) && this.binds(x.binds, y.binds) && this.block(x.body, y.body))
+        );
+      case "unwrap":
+        return b.kind === a.kind && a.trap === b.trap && this.place(a.place, b.place) && this.pattern(a.pattern, b.pattern) && this.binds(a.binds, b.binds);
+      case "sortBy":
+        return b.kind === a.kind && a.a === b.a && a.b === b.b && a.result === b.result && this.place(a.target, b.target) && this.block(a.body, b.body);
       case "loop":
       case "block":
         return b.kind === a.kind && a.label === b.label && this.block(a.body, b.body);
@@ -328,17 +386,21 @@ class Comparison {
           this.operand(a.from, b.from) && this.operand(a.to, b.to) && this.block(a.body, b.body)
         );
       case "forEach":
-        return b.kind === a.kind && a.label === b.label && a.item === b.item && a.index === b.index && this.place(a.source, b.source) && this.block(a.body, b.body);
+        return b.kind === a.kind && a.label === b.label && a.item === b.item && a.index === b.index && this.operand(a.source, b.source) && this.block(a.body, b.body);
       case "break":
       case "continue":
         return b.kind === a.kind && a.label === b.label;
       case "return":
         return b.kind === a.kind && nullable(a.value, b.value, this.operand);
       case "trap":
-        return b.kind === a.kind && a.reason === b.reason;
+        return b.kind === a.kind && a.reason === b.reason && nullable(a.message, b.message, this.operand);
       default:
         return unreachable(a, "statement");
     }
+  }
+
+  private binds(a: readonly MatchBind[], b: readonly MatchBind[]): boolean {
+    return all(a, b, (x, y) => x.field === y.field && x.local === y.local);
   }
 
   private pattern(a: MatchPattern, b: MatchPattern): boolean {
@@ -381,6 +443,10 @@ class Comparison {
         return b.kind === a.kind && this.wait(a.wait, b.wait);
       case "ref":
         return b.kind === a.kind && a.mutable === b.mutable && this.place(a.place, b.place);
+      case "take":
+        return b.kind === a.kind && this.place(a.place, b.place);
+      case "replace":
+        return b.kind === a.kind && this.place(a.place, b.place) && this.operand(a.value, b.value);
       case "clone":
         return b.kind === a.kind && a.reason === b.reason && this.operand(a.value, b.value);
       default:
@@ -431,6 +497,10 @@ class Comparison {
       case "all":
       case "any":
         return b.kind === a.kind && all(a.members, b.members, (x, y) => this.wait(x, y));
+      case "animation":
+        return b.kind === a.kind && this.operand(a.animation, b.animation);
+      case "request":
+        return b.kind === a.kind && this.operand(a.request, b.request);
       case "flush":
         return b.kind === a.kind;
       default:
@@ -452,7 +522,7 @@ class Comparison {
       case "local":
         return b.kind === a.kind && a.local === b.local;
       case "cell":
-        return b.kind === a.kind && a.cell === b.cell && this.operand(a.instance, b.instance);
+        return b.kind === a.kind && a.cell === b.cell && a.access === b.access && this.operand(a.instance, b.instance);
       case "cap":
         return b.kind === a.kind && a.cap === b.cap;
       case "static":
@@ -467,6 +537,8 @@ class Comparison {
       case "field":
       case "variant":
         return b.kind === a.kind && a.name === b.name;
+      case "variantField":
+        return b.kind === a.kind && a.variant === b.variant && a.field === b.field;
       case "tupleField":
         return b.kind === a.kind && a.index === b.index;
       case "index":

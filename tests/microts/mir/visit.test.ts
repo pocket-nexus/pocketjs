@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { type FnBuilder, MirBuilder, op, proj, rv } from "../../../microts/compiler/mir/builder.ts";
-import type { MirBlock, MirFn, MirStmt, Operand, Place, Rvalue } from "../../../microts/compiler/mir/nodes.ts";
+import type { Binding, MirBlock, MirFn, MirStmt, Operand, Place, Rvalue } from "../../../microts/compiler/mir/nodes.ts";
 import { printFn, printOperand, printPlace, printRvalue, printStmt } from "../../../microts/compiler/mir/print.ts";
 import {
   calledFns,
@@ -16,6 +16,7 @@ import {
   mapRvalueOperands,
   mapRvaluePlaces,
   mapRvalues,
+  type PlaceAccess,
   rewriteBlock,
   usedRtOps,
 } from "../../../microts/compiler/mir/visit.ts";
@@ -51,7 +52,7 @@ const operand = (o: Operand) => printOperand(o, b, t);
 beforeEach(() => {
   t = new TypeInterner();
   b = new MirBuilder(t, "solid");
-  const unit = b.declareUnit({ name: "u", kind: "row", parent: null, storage: { kind: "arena" } });
+  const unit = b.declareUnit({ name: "u", kind: "row", lexical: null, storage: { kind: "arena" } });
   count = b.addCell({ name: "count", unit, ty: t.array(t.i32), kind: { kind: "plain" } });
   order = b.addStatic({ name: "order", ty: t.array(t.usize), value: { kind: "bytes", path: "o" } });
   const params = [{ name: "xs", ty: t.array(t.i32) }, { name: "i", ty: t.usize }, { name: "me", ty: t.unitref(unit) }];
@@ -59,8 +60,8 @@ beforeEach(() => {
   [xs, i, me] = fn.params as [MirLocalId, MirLocalId, MirLocalId];
 });
 
-/** `xs[order[i]]`: an operand in a place in an operand in a place. */
-const nested = (f: FnBuilder) => f.local(xs, proj.index(op.read(f.static(order, proj.index(f.read(i))))));
+/** `cell(count @ me)[i]`: a place with an operand in its base and one in a projection. */
+const nested = (f: FnBuilder) => f.cell(count, f.read(me), "tracked", proj.index(f.read(i)));
 
 /** A place with the operand in an index. */
 const at = (index: Operand): Place => ({ base: { kind: "local", local: xs }, proj: [proj.index(index)], ty: t.i32 });
@@ -77,12 +78,17 @@ function rvalueCases(): readonly RvalueCase[] {
     ["unary", 1, (next) => rv.unary("neg", next())],
     ["binary", 2, (next) => rv.binary("add", next(), next())],
     ["cast", 1, (next) => rv.cast(next(), t.i32)],
+    ["a take", 1, (next) => rv.take(at(next()))],
+    ["replace: the place before the value", 2, (next) => {
+      const target = at(next());
+      return rv.replace(target, next());
+    }],
     ["aggregate", 3, (next) => rv.tuple(t.tuple([]), [next(), next(), next()])],
     ["array", 2, (next) => rv.array(t.i32, [next(), next()])],
     ["call", 2, (next) => rv.call(fn.id, [next(), next()])],
     ["rt", 2, (next) => rv.rt("num.min", [next(), next()], t.i32)],
     ["clone", 1, (next) => rv.clone(next(), "loop-carried")],
-    ["await", 8, (next) =>
+    ["await", 10, (next) =>
       rv.await({
         kind: "all",
         members: [
@@ -92,10 +98,12 @@ function rvalueCases(): readonly RvalueCase[] {
           { kind: "any", members: [{ kind: "task", task: next() }, { kind: "flush" }, { kind: "join", task: next() }] },
           { kind: "task", task: op.read(at(next())) },
           { kind: "frames", count: next() },
+          { kind: "animation", animation: next() },
+          { kind: "request", request: next() },
         ],
       })],
-    ...inPlace((next) => ({ base: { kind: "cell", cell: count, instance: next() }, proj: [proj.index(next()), proj.index(next())], ty: t.i32 }), 3, "a cell"),
-    ...inPlace((next) => ({ base: { kind: "cap", cap: b.units.get(b.cells.get(count).unit).cap }, proj: [proj.unit(next()), proj.cell(count), proj.index(op.read(at(next())))], ty: t.i32 }), 2, "a stored cell"),
+    ...inPlace((next) => ({ base: { kind: "cell", cell: count, instance: next(), access: "raw" }, proj: [proj.index(next()), proj.index(next())], ty: t.i32 }), 3, "a cell"),
+    ...inPlace((next) => ({ base: { kind: "cap", cap: b.units.get(b.cells.get(count).unit).cap }, proj: [proj.unit(next()), proj.cell(count), proj.index(next())], ty: t.i32 }), 2, "a stored cell"),
   ];
 }
 
@@ -103,24 +111,21 @@ describe("reading", () => {
   test("nested operands come before the operand that holds them", () => {
     const seen: string[] = [];
     forEachOperand(one((f) => f.eval(rv.use(op.read(nested(f))))), (o) => seen.push(operand(o)));
-    expect(seen).toEqual(["read _1", "read static(order)[read _1]", "read _0[read static(order)[read _1]]"]);
+    expect(seen).toEqual(["read _2", "read _1", "read cell(count @ read _2)[read _1]"]);
   });
 
   test("every place comes with its access", () => {
     const accesses = (fill: (f: FnBuilder) => void) => {
       const seen: string[] = [];
-      for (const stmt of stmts(fill)) forEachPlace(stmt, (p, access) => seen.push(`${access} ${place(p)}`));
+      for (const stmt of stmts(fill)) forEachPlace(stmt, fn, (p, access) => seen.push(`${access} ${place(p)}`));
       return seen;
     };
-    expect(accesses((f) => f.assign(nested(f), rv.use(f.i32(0))))).toEqual([
-      "read _1",
-      "read static(order)[read _1]",
-      "write _0[read static(order)[read _1]]",
-    ]);
-    expect(accesses((f) => f.assign(f.cell(count, f.read(me)), rv.use(op.move(f.local(xs)))))).toEqual([
-      "move _0",
+    expect(accesses((f) => f.assign(nested(f), rv.use(f.i32(0))))).toEqual(["read _2", "read _1", "write cell(count @ read _2)[read _1]"]);
+    // The operands of the place are evaluated before the value, and the store comes last.
+    expect(accesses((f) => f.assign(f.cell(count, f.read(me), "raw"), rv.use(op.move(f.local(xs)))))).toEqual([
       "read _2",
-      "write cell(count @ read _2)",
+      "move _0",
+      "write cell(count @ read _2, raw)",
     ]);
     expect(accesses((f) => f.eval(rv.ref(f.stored(count, op.copy(f.local(me))))))).toEqual(["read _2", "borrow cap(%u).unit(copy _2).cell(count)"]);
     expect(accesses((f) => f.eval(rv.ref(f.local(xs), true)))).toEqual(["borrowMut _0"]);
@@ -128,9 +133,64 @@ describe("reading", () => {
       accesses((f) => f.eval(rv.rt("seq.concat", [op.borrow(f.local(xs)), op.borrowMut(f.local(xs)), op.copy(f.local(xs))], t.unit))),
     ).toEqual(["borrow _0", "borrowMut _0", "read _0"]);
     expect(accesses((f) => f.match(f.local(xs), []))).toEqual(["read _0"]);
-    expect(accesses((f) => f.forEach({ item: "x", source: f.local(xs) }, () => f.eval(rv.use(f.read(i)))))).toEqual(["read _0"]);
+    expect(accesses((f) => f.forEach({ item: "x", source: f.read(xs) }, () => f.eval(rv.use(f.read(i)))))).toEqual(["read _0"]);
+    expect(accesses((f) => f.forEach({ item: "x", source: op.borrowMut(f.local(xs)) }, () => {}))).toEqual(["borrowMut _0"]);
     expect(accesses((f) => f.forRange({ name: "n", from: op.int(0, t.usize), to: f.read(i) }, () => {}))).toEqual(["read _1"]);
     expect(accesses((f) => f.ret(f.read(i)))).toEqual(["read _1"]);
+    expect(accesses((f) => f.eval(rv.take(nested(f))))).toEqual(["read _2", "read _1", "readWrite cell(count @ read _2)[read _1]"]);
+    expect(accesses((f) => f.eval(rv.replace(f.local(xs, proj.index(f.read(i))), op.copy(f.local(xs, proj.index(f.i32(0)))))))).toEqual([
+      "read _1",
+      "read _0[0i32]",
+      "readWrite _0[read _1]",
+    ]);
+    expect(accesses((f) => f.sortBy({ target: f.local(xs), result: { ty: t.i32 } }, () => f.ret(f.read(i))))).toEqual(["borrowMut _0"]);
+    expect(accesses((f) => f.trap("throw", f.read(i)))).toEqual(["read _1"]);
+  });
+
+  test("the bindings of bound locals give the access to the matched place", () => {
+    const f = b.fnBuilder(fn.id);
+    const fields = ["a", "b"].map((name) => ({ name, ty: t.str, boxed: false }));
+    const value = f.newLocal("value", t.sum(b.addSum("S", "task-state", [{ name: "A", fields }])));
+    const access = (...bindings: readonly Binding[]) => {
+      const binds = bindings.map((binding, n) => ({ name: "x", field: n === 0 ? "a" : "b", binding }));
+      const pattern = { kind: "variant", name: "A" } as const;
+      const found = [
+        (g: FnBuilder) => g.match(g.local(value), [{ pattern, binds, body: () => {} }]),
+        (g: FnBuilder) => void g.unwrap(g.local(value), pattern, binds, "unreachable"),
+      ].map((fill) => {
+        const stmt = one(fill);
+        const seen: PlaceAccess[] = [];
+        forEachPlace(stmt, fn, (_, how) => seen.push(how));
+        mapPlaces(stmt, fn, (p, how) => {
+          seen.push(how);
+          return p;
+        });
+        expect(new Set(seen).size).toBe(1);
+        return seen[0];
+      });
+      expect(found[0]).toBe(found[1]);
+      return found[0];
+    };
+    expect(access()).toBe("read");
+    expect(access("ref")).toBe("borrow");
+    expect(access("value")).toBe("bind");
+    expect(access("mut")).toBe("borrowMut");
+    expect(access("ref", "value")).toBe("bind");
+    expect(access("value", "mut")).toBe("borrowMut");
+  });
+
+  test("the binds of every arm count", () => {
+    const f = b.fnBuilder(fn.id);
+    const value = f.newLocal("value", t.option(t.str));
+    const stmt = one((g) =>
+      g.match(g.local(value), [
+        { pattern: { kind: "none" }, body: () => {} },
+        { pattern: { kind: "some" }, binds: [{ name: "x", binding: "mut" }], body: () => {} },
+      ]),
+    );
+    const seen: PlaceAccess[] = [];
+    forEachPlace(stmt, fn, (_, how) => seen.push(how));
+    expect(seen).toEqual(["borrowMut"]);
   });
 
   test("every operand of every statement and rvalue is reached once, in order", () => {
@@ -142,14 +202,17 @@ describe("reading", () => {
     const cases: readonly (readonly [string, number, (next: () => Operand) => MirStmt])[] = [
       ...rvalueCases().map(([name, count, value]) => [name, count, (next: () => Operand): MirStmt => ({ kind: "eval", value: value(next), span })] as const),
       ["let", 1, (next) => ({ kind: "let", local: xs, value: rv.use(next()), span })],
-      ["assign: the value before the place", 2, (next) => {
-        const value = rv.use(next());
-        return { kind: "assign", value, place: at(next()), span };
+      ["assign: the place before the value", 2, (next) => {
+        const target = at(next());
+        return { kind: "assign", place: target, value: rv.use(next()), span };
       }],
       ["if", 1, (next) => ({ kind: "if", cond: next(), then: body, else: null, span })],
-      ["match", 1, (next) => ({ kind: "match", scrutinee: at(next()), arms: [], span })],
+      ["match", 1, (next) => ({ kind: "match", scrutinee: at(next()), arms: [], exhaustive: false, span })],
+      ["unwrap", 1, (next) => ({ kind: "unwrap", place: at(next()), pattern: { kind: "some" }, binds: [], trap: "unreachable", span })],
       ["forRange", 2, (next) => ({ kind: "forRange", label, local: i, from: next(), to: next(), reverse: false, body, span })],
-      ["forEach", 1, (next) => ({ kind: "forEach", label, item: i, index: null, source: at(next()), body, span })],
+      ["forEach", 1, (next) => ({ kind: "forEach", label, item: i, index: null, source: next(), body, span })],
+      ["sortBy", 1, (next) => ({ kind: "sortBy", target: at(next()), a: i, b: i, result: i, body, span })],
+      ["trap", 1, (next) => ({ kind: "trap", reason: "throw", message: next(), span })],
       ["return", 1, (next) => ({ kind: "return", value: next(), span })],
     ];
     const constants = (stmt: MirStmt) => {
@@ -180,7 +243,7 @@ describe("reading", () => {
   test("the operands inside a place exclude the operand that reads it", () => {
     const seen: string[] = [];
     forEachOperandInPlace(nested(b.fnBuilder(fn.id)), (o) => seen.push(operand(o)));
-    expect(seen).toEqual(["read _1", "read static(order)[read _1]"]);
+    expect(seen).toEqual(["read _2", "read _1"]);
   });
 
   test("statements are visited before the blocks inside them", () => {
@@ -188,31 +251,40 @@ describe("reading", () => {
       stmts: stmts((f) => {
         f.if_(f.bool(true), () => f.trap("unreachable"), () => f.scope(() => f.ret()));
         f.match(f.local(xs), [{ pattern: { kind: "default" }, body: () => f.loop((l) => f.break_(l)) }]);
+        f.sortBy({ target: f.local(xs), result: { ty: t.i32 } }, () => f.eval(rv.use(f.read(i))));
       }),
     };
     const kinds: string[] = [];
     forEachStmt(block, (s) => kinds.push(s.kind));
-    expect(kinds).toEqual(["if", "trap", "block", "return", "match", "loop", "break"]);
+    expect(kinds).toEqual(["if", "trap", "block", "return", "match", "loop", "break", "sortBy", "eval"]);
     const shallow: string[] = [];
     forEachStmtShallow(block, (s) => shallow.push(s.kind));
-    expect(shallow).toEqual(["if", "match"]);
+    expect(shallow).toEqual(["if", "match", "sortBy"]);
     let blocks = 0;
     forEachNestedBlock(block.stmts[0] as MirStmt, () => blocks++);
     expect(blocks).toBe(2);
   });
 
-  test("declared locals are those of let and of the loops", () => {
+  test("declared locals are those of let, the loops, sortBy and every bind", () => {
     const declared: MirLocalId[] = [];
+    const maybe = b.fnBuilder(fn.id).newLocal("maybe", t.option(t.str));
     const before = fn.locals.length;
     for (const stmt of stmts((f) => {
       f.let(t.i32, null);
       f.forRange({ name: "n", from: f.i32(0), to: f.i32(1) }, () => {});
-      f.forEach({ item: "x", source: f.local(xs), index: { name: "k", ty: t.usize } }, () => {});
+      f.forEach({ item: "x", source: f.read(xs), index: { name: "k", ty: t.usize } }, () => {});
+      f.sortBy({ target: f.local(xs), result: { ty: t.i32 } }, () => {});
+      f.match(f.local(maybe), [
+        { pattern: { kind: "some" }, binds: [{ name: "x" }], body: () => {} },
+        { pattern: { kind: "default" }, body: () => {} },
+      ]);
+      f.unwrap(f.local(maybe), { kind: "some" }, [{ name: "y" }], "unreachable");
       f.ret();
     })) {
       forEachDeclaredLocal(stmt, (local) => declared.push(local));
     }
     expect(declared).toEqual([...fn.locals.ids()].slice(before));
+    expect(declared).toHaveLength(9);
   });
 
   test("calledFns finds calls, predicates and function arguments", () => {
@@ -242,12 +314,16 @@ describe("rewriting", () => {
 
   test("mapOperands reaches nested operands and keeps the shape of the statement", () => {
     const cases: readonly (readonly [(f: FnBuilder) => void, string])[] = [
-      [(f) => f.eval(rv.use(op.read(nested(f)))), "eval copy _0[copy static(order)[copy _1]]"],
-      [(f) => f.assign(nested(f), rv.unary("neg", f.read(i))), "_0[copy static(order)[copy _1]] = neg copy _1"],
-      [(f) => f.eval(rv.ref(f.cell(count, f.read(me)))), "eval ref cell(count @ copy _2)"],
+      [(f) => f.eval(rv.use(op.read(nested(f)))), "eval copy cell(count @ copy _2)[copy _1]"],
+      [(f) => f.assign(nested(f), rv.unary("neg", f.read(i))), "cell(count @ copy _2)[copy _1] = neg copy _1"],
+      [(f) => f.eval(rv.ref(f.cell(count, f.read(me), "tracked"))), "eval ref cell(count @ copy _2)"],
       [(f) => f.ret(f.read(i)), "return copy _1"],
       [(f) => f.eval(rv.await({ kind: "any", members: [{ kind: "after", ms: f.read(i) }] })), "eval await any(after(copy _1))"],
-      [(f) => f.match(nested(f), []), "match _0[copy static(order)[copy _1]] {\n}"],
+      [(f) => f.match(nested(f), []), "match cell(count @ copy _2)[copy _1] {\n}"],
+      [(f) => f.eval(rv.take(nested(f))), "eval take cell(count @ copy _2)[copy _1]"],
+      [(f) => f.eval(rv.replace(nested(f), f.read(i))), "eval replace cell(count @ copy _2)[copy _1] with copy _1"],
+      [(f) => f.trap("throw", f.read(i)), "trap throw copy _1"],
+      [(f) => f.forEach({ item: "", source: op.read(f.cell(count, f.read(me), "raw")) }, () => {}), "for 'l0 _3: i32 in each copy cell(count @ copy _2, raw) {\n}"],
       [(f) => f.eval(rv.fixed(t.fixed(t.usize, 2), [f.read(i), f.read(i)])), "eval make fixed [usize; 2] { copy _1, copy _1 }"],
     ];
     for (const [fill, expected] of cases) {
@@ -270,32 +346,50 @@ describe("rewriting", () => {
       f.eval(rv.use(op.read(shared)));
     }) as [MirStmt, MirStmt];
     mapOperands(first, copied);
-    mapPlaces(first, (p) => ({ ...p, base: { kind: "local", local: i } }));
-    expect(text(second)).toBe("eval read _0[read static(order)[read _1]]");
+    mapPlaces(first, fn, (p) => ({ ...p, base: { kind: "local", local: i } }));
+    expect(text(second)).toBe("eval read cell(count @ read _2)[read _1]");
   });
 
-  test("mapPlaces visits like forEachPlace", () => {
-    const fill = (f: FnBuilder) => f.assign(nested(f), rv.call(fn.id, [op.move(f.local(xs)), f.read(i)]));
-    const read: string[] = [];
-    forEachPlace(one(fill), (p, access) => read.push(`${access} ${place(p)}`));
-    const mapped: string[] = [];
+  test.each<[string, (f: FnBuilder) => void]>([
+    ["assign", (f) => f.assign(nested(f), rv.call(fn.id, [op.move(f.local(xs)), f.read(i)]))],
+    ["replace", (f) => f.assign(nested(f), rv.replace(f.local(xs, proj.index(f.read(i))), f.read(i)))],
+    ["take", (f) => f.eval(rv.take(nested(f)))],
+    ["forEach", (f) => f.forEach({ item: "x", source: op.read(f.cell(count, f.read(me), "raw")) }, () => {})],
+    ["sortBy", (f) => f.sortBy({ target: f.cell(count, f.read(me), "raw"), result: { ty: t.i32 } }, () => {})],
+  ])("mapPlaces visits like forEachPlace: %s", (_name, fill) => {
     const stmt = one(fill);
-    mapPlaces(stmt, (p, access) => {
+    const before = text(stmt);
+    const read: string[] = [];
+    forEachPlace(stmt, fn, (p, access) => read.push(`${access} ${place(p)}`));
+    const mapped: string[] = [];
+    mapPlaces(stmt, fn, (p, access) => {
       mapped.push(`${access} ${place(p)}`);
       return p;
     });
     expect(mapped).toEqual(read);
-    expect(stmt).toEqual(one(fill));
+    expect(mapped.length).toBeGreaterThan(1);
+    expect(text(stmt)).toBe(before);
+  });
+
+  test("an operand inside a place has to stay an atom", () => {
+    const stmt = one((f) => f.eval(rv.use(f.read(xs, proj.index(f.read(i))))));
+    const toElement = (f: FnBuilder) => f.static(order, proj.index(f.read(i)));
+    const message = "not a constant or an unprojected local";
+    expect(() => mapOperands(stmt, (o) => (operand(o) === "read _1" ? op.read(toElement(b.fnBuilder(fn.id))) : o))).toThrow(message);
+    expect(() => mapPlaces(stmt, fn, (p) => (place(p) === "_1" ? toElement(b.fnBuilder(fn.id)) : p))).toThrow(message);
+    mapOperands(stmt, (o) => (operand(o) === "read _1" ? op.int(3, t.usize) : o));
+    expect(text(stmt)).toBe("eval read _0[3usize]");
   });
 
   test("identity mappings keep every sample", () => {
     for (const { build } of SAMPLES) {
       const { program } = build();
-      for (const { body } of program.fns) {
+      for (const sampled of program.fns) {
+        const { body } = sampled;
         if (body === null) continue;
         forEachStmt(body, (stmt) => {
           mapOperands(stmt, (o) => o);
-          mapPlaces(stmt, (p) => p);
+          mapPlaces(stmt, sampled, (p) => p);
           mapRvalues(stmt, (v) => v);
         });
         rewriteBlock(body, (stmt) => stmt);
@@ -307,9 +401,9 @@ describe("rewriting", () => {
   test("rvalues are mapped alone and in statements", () => {
     const f = b.fnBuilder(fn.id);
     const value = rv.binary("add", f.read(i), op.read(nested(f)));
-    expect(printRvalue(mapRvalueOperands(value, copied), b, t)).toBe("add copy _1, copy _0[copy static(order)[copy _1]]");
-    expect(printRvalue(mapRvaluePlaces(value, (p) => (p.base.kind === "static" ? f.local(me) : p)), b, t)).toBe("add read _1, read _0[read _2]");
-    expect(printRvalue(value, b, t)).toBe("add read _1, read _0[read static(order)[read _1]]");
+    expect(printRvalue(mapRvalueOperands(value, copied), b, t)).toBe("add copy _1, copy cell(count @ copy _2)[copy _1]");
+    expect(printRvalue(mapRvaluePlaces(value, (p) => (p.base.kind === "cell" ? f.local(xs, ...p.proj) : p)), b, t)).toBe("add read _1, read _0[read _1]");
+    expect(printRvalue(value, b, t)).toBe("add read _1, read cell(count @ read _2)[read _1]");
     const stmt = one((g) => g.eval(value));
     mapRvalues(stmt, () => rv.use(f.i32(1)));
     expect(text(stmt)).toBe("eval 1i32");

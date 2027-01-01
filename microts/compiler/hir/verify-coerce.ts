@@ -5,12 +5,14 @@ import { unreachable } from "../support/assert.ts";
 import type { ShapeId, TyId } from "../support/ids.ts";
 import type { EnumDef, FieldDef, UnionDef, UnionVariant } from "../types/defs.ts";
 import type { TypeInterner } from "../types/interner.ts";
+import type { LiteralValue } from "../types/keys.ts";
 import { isInteger, type Ty } from "../types/ty.ts";
 import type { HirCoerceKind, HirNarrowKind } from "./nodes.ts";
 import { TypeQuery } from "./verify-types.ts";
 
 /** In the order `findCoercion` tries them. */
 const COERCE_KINDS = [
+  "from-never",
   "newtype-wrap",
   "newtype-unwrap",
   "map-option",
@@ -47,7 +49,9 @@ export type MissingNarrowKinds = Nothing<Exclude<HirNarrowKind, (typeof NARROW_K
  * `newtype-wrap`, `plain-to-cap`, `fixed-to-array`, `widen-object`, `variant-to-union`,
  * `union-widen` and the `map-…` kinds) admit any legal coercion of the parts: `i32` to
  * `option(f64)` is `some`, over an `int-to-float`. The other kinds are one step, and a
- * further step is a second node. Two equal types need no coercion, so none is legal.
+ * further step is a second node. `bool` is the set of both booleans, so `enum-widen` and the
+ * narrowing `subenum` relate it to the type of `true`. Two equal types need no coercion, so
+ * none is legal. A function type converts to no other function type.
  */
 export function coercionIsLegal(types: TypeInterner, how: HirCoerceKind, from: TyId, to: TyId): boolean {
   return new Coercions(types).legal(how, from, to);
@@ -91,7 +95,11 @@ class Coercions {
     const { q } = this;
     const source = q.get(from);
     const target = q.get(to);
+    // `never` converts to every type in one step, whatever the target is built from.
+    if (source.kind === "never") return how === "from-never";
     switch (how) {
+      case "from-never":
+        return false;
       case "some":
         return target.kind === "option" && source.kind !== "option" && this.converts(from, target.inner);
       case "int-widen":
@@ -101,7 +109,7 @@ class Coercions {
       case "float-widen":
         return source.kind === "float" && target.kind === "float" && source.bits < target.bits;
       case "enum-widen":
-        return source.kind === "enum" && target.kind === "enum" && isSubEnum(q.types.enumDef(source.def), q.types.enumDef(target.def));
+        return isSubset(q.literals(from), q.literals(to));
       case "enum-to-str":
         return source.kind === "enum" && target.kind === "str" && isStringEnum(q.types.enumDef(source.def));
       case "enum-to-int":
@@ -126,7 +134,7 @@ class Coercions {
       case "union-widen":
         return source.kind === "union" && target.kind === "union" && this.unionConverts(q.types.unionDef(source.def), q.types.unionDef(target.def));
       case "to-view":
-        return target.kind === "view" && q.isText(q.withoutOption(from));
+        return target.kind === "view" && q.isShown(from);
       case "map-option":
         return source.kind === "option" && target.kind === "option" && this.converts(source.inner, target.inner);
       case "map-array":
@@ -219,7 +227,7 @@ function isNarrowing(q: TypeQuery, how: HirNarrowKind, from: TyId, to: TyId): bo
       return q.types.unionDef(target.def).variants.every((v) => hasMember(all, v.shape));
     }
     case "subenum":
-      return source.kind === "enum" && target.kind === "enum" && isSubEnum(q.types.enumDef(target.def), q.types.enumDef(source.def));
+      return isSubset(q.literals(to), q.literals(from));
     case "never":
       return target.kind === "never";
     case "int-to-enum":
@@ -237,8 +245,8 @@ function hasMember(union: UnionDef, shape: ShapeId): boolean {
   return union.variants.some((v) => v.shape === shape);
 }
 
-function isSubEnum(small: EnumDef, large: EnumDef): boolean {
-  return small.variants.every((v) => large.variants.includes(v));
+function isSubset(small: readonly LiteralValue[] | null, large: readonly LiteralValue[] | null): boolean {
+  return small !== null && large !== null && small.every((v) => large.includes(v));
 }
 
 function isStringEnum(def: EnumDef): boolean {

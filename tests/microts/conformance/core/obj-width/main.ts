@@ -1,3 +1,5 @@
+// A function may read an object through a type with fewer properties. Writing through one is
+// `negative/core/narrow-parameter-*.ts`; the generic form is `generic-parameter-mutation`.
 import type { f64, i32 } from "@pocketjs/framework/solid/std";
 
 interface Named {
@@ -55,13 +57,12 @@ export function case_array_element(): string {
   return names.map((thing) => thing.name).join(",");
 }
 
-export function case_mutation_through_narrow_parameter(): Sprite {
-  const rename = (thing: Named, name: string): void => {
-    thing.name = name;
-  };
+// The argument is written before and after the call, by its own name.
+export function case_reading_call_between_writes(): string[] {
   const local: Sprite = { name: "a", width: 1, height: 2, frame: 0 };
-  rename(local, "b");
-  return local;
+  const before = greet(local);
+  local.name = "b";
+  return [before, greet(local)];
 }
 
 export function case_nested_field(): string {

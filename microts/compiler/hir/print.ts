@@ -2,10 +2,15 @@
 //
 // - `name#3` is local 3 and `name@3` is definition 3; `?#3` names an id that is not in
 //   its table, so that a broken program can be printed.
-// - A lambda is printed where it is created as `lambda(name@3)`. Its body is a function of
-//   its module like any other, with `in parent@2` after its header.
+// - A lambda or thunk is printed where it is created as `lambda(name@3)`. Its body is a
+//   function of its module like any other, with `in parent@2` after its header.
 // - Functions show the type they declare: for an async function the awaited type.
-// - A flag or an option of an operation is printed only when it is set.
+// - A flag or an option of an operation is printed only when it is set. A value that is
+//   evaluated again after its first use has the prefix `bind`, or `get` for a Solid prop.
+// - The type of an expression is printed on request. The shape of an object literal and
+//   the enum of an enum literal repeat that type: they are printed where they contradict it.
+// - A function has component macros exactly when its role is `sfc-setup`. A program that
+//   breaks this rule has `with macros` or `without macros` in the header of the function.
 
 import { unreachable } from "../support/assert.ts";
 import type { DefId, ModuleId } from "../support/ids.ts";
@@ -133,6 +138,7 @@ class ProgramPrinter {
     const params = def.params.map((p) => body.binding(p.local)).join(", ");
     w.write(`${def.exported ? "export " : ""}${def.async ? "async " : ""}${role} ${body.def(def.id)}${typeParams}(${params}): ${body.result(def.ret)}`);
     if (parent !== null) w.write(` in ${body.def(parent)}`);
+    if ((role === "sfc-setup") !== (vue !== null)) w.write(vue === null ? " without macros" : " with macros");
     if (vue === null && def.body.stmts.length === 0) {
       w.write(" {}");
       return;
@@ -165,8 +171,8 @@ class ProgramPrinter {
       }
       w.line();
     };
-    for (const { name, ty, required, default: init } of info.props) {
-      w.write(`prop ${propertyKey(name)}${required ? "" : "?"}: ${body.ty(ty)}`);
+    for (const { name, ty, required, absent, default: init } of info.props) {
+      w.write(`prop ${propertyKey(name)}${required ? "" : "?"}: ${body.ty(ty)}${absent === "none" ? "" : ` absent ${absent}`}`);
       value(init);
     }
     for (const { event, params } of info.emits) w.line(`emits ${propertyKey(event)}(${params.map((p) => body.ty(p)).join(", ")})`);

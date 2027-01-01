@@ -10,9 +10,10 @@
  * 4. Functions. The type of a place follows from the tables of the steps before.
  *
  * The parser accepts more than the printer writes: declarations in any order, `{}` for an
- * empty block on one line, and a function without `labels=`, whose label count is then
- * one more than its greatest label. It checks what a program needs to exist, that is
- * names, and types of places; the rest is the verifier's task.
+ * empty block on one line, `tracked` as the access of a cell, and a function without
+ * `labels=`, whose label count is then one more than its greatest label. It checks what a
+ * program needs to exist, that is names, and types of places; the rest is the verifier's
+ * task.
  */
 
 import type { Dialect } from "../hir/nodes.ts";

@@ -4,7 +4,7 @@ import type { DefId, EnumId, NewtypeId, ShapeId, SumId, TyId, UnionId, UnitId } 
 export type IntBits = 8 | 16 | 32 | 64;
 export type FloatBits = 32 | 64;
 export type CellAccess = "read" | "write" | "readwrite";
-export type CellFlavor = "solid-signal" | "solid-memo" | "vue-ref" | "vue-shallow-ref" | "vue-computed" | "context";
+export type CellFlavor = "solid-signal" | "solid-memo" | "vue-ref" | "vue-shallow-ref" | "vue-computed" | "vue-reactive" | "context";
 
 /**
  * The structure of one type. Values are owned by a TypeInterner and referred to by TyId;
@@ -20,7 +20,10 @@ export type Ty =
   | { readonly kind: "usize" }
   | { readonly kind: "float"; readonly bits: FloatBits }
   | { readonly kind: "str" }
-  /** A closed set of string or numeric literals. A literal type is an enum of one variant. */
+  /**
+   * A closed set of string, number and boolean literals. A literal type is an enum of one
+   * variant. The set of both booleans alone is `bool`.
+   */
   | { readonly kind: "enum"; readonly def: EnumId }
   | { readonly kind: "newtype"; readonly def: NewtypeId }
   | { readonly kind: "array"; readonly elem: TyId }
@@ -52,7 +55,11 @@ export type Ty =
    */
   | { readonly kind: "sum"; readonly def: SumId }
   /** MIR only. The reference of one instance of a unit: no heap memory, copied freely. */
-  | { readonly kind: "unitref"; readonly unit: UnitId };
+  | { readonly kind: "unitref"; readonly unit: UnitId }
+  /** MIR only. The reference of an instance of any unit: its slot and generation, copied freely. */
+  | { readonly kind: "instance" }
+  /** MIR only. The storage of one unit instance: the type of a place, never of a value. */
+  | { readonly kind: "unitdata"; readonly unit: UnitId };
 
 export type TyKind = Ty["kind"];
 export type TyOf<K extends TyKind> = Extract<Ty, { readonly kind: K }>;
@@ -77,4 +84,14 @@ export function isNumeric(ty: Ty): ty is TyOf<"int" | "usize" | "float"> {
 /** Reactive references, view content and tasks: they denote program state, not a value. */
 export function isNonData(ty: Ty): ty is TyOf<"cell" | "view" | "task"> {
   return ty.kind === "cell" || ty.kind === "view" || ty.kind === "task";
+}
+
+/** Kinds the lowering to MIR introduces: no type of a source program has one. */
+export function isMirOnlyKind(kind: TyKind): kind is "sum" | "unitref" | "instance" | "unitdata" {
+  return kind === "sum" || kind === "unitref" || kind === "instance" || kind === "unitdata";
+}
+
+/** A place can have the type, a value cannot. */
+export function isPlaceOnly(ty: Ty): ty is TyOf<"unitdata"> {
+  return ty.kind === "unitdata";
 }

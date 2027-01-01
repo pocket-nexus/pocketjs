@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MirBuilder } from "../../../microts/compiler/mir/builder.ts";
+import { MirBuilder, proj } from "../../../microts/compiler/mir/builder.ts";
 import type { MirProgram, MirStmt } from "../../../microts/compiler/mir/nodes.ts";
 import { formatParseError, parseMir } from "../../../microts/compiler/mir/parse.ts";
 import { printProgram } from "../../../microts/compiler/mir/print.ts";
@@ -66,9 +66,11 @@ describe("round trip", () => {
     const all = Array.from({ length: 50 }, (_, seed) => stmts(randomMir(seed + 1).program)).flat();
     const rvalues = all.flatMap((stmt) => rvalueOf(stmt)?.kind ?? []);
     expect([...new Set(all.map((stmt) => stmt.kind))].sort()).toEqual(
-      ["assign", "block", "break", "continue", "eval", "forEach", "forRange", "if", "let", "loop", "match", "return", "trap"],
+      ["assign", "block", "break", "continue", "eval", "forEach", "forRange", "if", "let", "loop", "match", "return", "sortBy", "trap", "unwrap"],
     );
-    expect([...new Set(rvalues)].sort()).toEqual(["aggregate", "array", "await", "binary", "call", "cast", "clone", "ref", "rt", "unary", "use"]);
+    expect([...new Set(rvalues)].sort()).toEqual(
+      ["aggregate", "array", "await", "binary", "call", "cast", "clone", "ref", "replace", "rt", "take", "unary", "use"],
+    );
   });
 
   test("names and fields whose text was ambiguous or incomplete", () => {
@@ -84,6 +86,37 @@ describe("round trip", () => {
     expect(printProgram(sample.program, t)).toContain('struct mut { "\\u2028": i32, optional x: never }');
     expect(printProgram(sample.program, t)).toContain("fn @f(_0: &struct mut#0)");
     expectRoundTrip(sample);
+  });
+
+  test("a sort of a field that has the name of a projection", () => {
+    const t = new TypeInterner();
+    const b = new MirBuilder(t, "solid");
+    const names = ["inner", "unit", "cell"];
+    const box = b.addStructOf(t.internShape(names.map((name) => field(name, t.array(t.i32)))), "Box");
+    const init = b.addFn({ name: "f", role: "entry", params: [{ name: "box", ty: box, binding: "mut" }], ret: t.unit }, (f, x) => {
+      for (const name of names) f.sortBy({ target: f.local(x, proj.field(name)), result: { ty: t.i32 } }, () => {});
+    });
+    const sample = { types: t, program: b.finish({ init }) };
+    expect(printProgram(sample.program, t)).toContain("sortBy _0.unit (_4:a: &i32, _5:b: &i32) -> _6:order: i32 {");
+    expectRoundTrip(sample);
+  });
+
+  test("binds of fields that have the name of a local or of a flag", () => {
+    const text = `mir phase=owned dialect=solid
+
+sum S task-state { a { mut: i32, _1: i32, boxed boxed: S } }
+
+entry init=@f
+
+fn @f(_0: &S) -> unit role=entry {
+  match _0 exhaustive {
+    variant a (mut = mut _1: i32, _1 = _2: i32, boxed = _3: &S) => {
+    }
+  }
+}
+`;
+    const { program, types } = parsed(text);
+    expect(printProgram(program, types)).toBe(text);
   });
 
   test("the number of a type is the position of its declaration", () => {
@@ -114,6 +147,39 @@ describe("the structural comparison", () => {
     changed.program.entry.unmount = idOf<FnId>(0);
     expect(programDifferences(counterSample(), changed)).toEqual(["entry", "fn #0 main.doubled", "fn #2 increment"]);
   });
+
+  const coverage = coverageSample();
+  const text = printProgram(coverage.program, coverage.types);
+  test.each([
+    ["lexical View#1", "lexical row"],
+    ["link link#0", "link link#1"],
+    ["refresh @main.init", "refresh @refresh"],
+    ["label#3@up(2)", "label#3@up(1)"],
+    ["count@singleton", "count@self"],
+    ["length[length]", "length[*]"],
+    ["rowItem(lent)", "rowItem(owned)"],
+    ["reactive(deep)", "reactive(shallow)"],
+    ["reactionState(effect)", "computed(effect)"],
+    ['boxed "the next"', '"the next"'],
+    ["kind { On = true", 'kind { "on" = true'],
+    ["Two = 2", "Two = 3"],
+    ["retref=param(_0)", ""],
+    ["retref=cap(%row)", "retref=cap(%main)"],
+    [", untracked)", ")"],
+    [", raw)", ", tracked)"],
+    ["_4 as add::by", '_4 as add::"the next"'],
+    ["match _2 exhaustive", "match _2"],
+    ["(by = mut _7", "(mut _7"],
+    ["trap assert-variant", "trap unreachable"],
+    ['throw "no value"', "throw"],
+    ["take _6", "read _6"],
+    ['with "new"', 'with "old"'],
+    ["animation(", "request("],
+  ])("finds the edit of %s to %s", (before, after) => {
+    const at = text.indexOf(before);
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(programDifferences(coverage, parsed(text.replace(before, after)))).not.toEqual([]);
+  });
 });
 
 describe("spans", () => {
@@ -139,6 +205,14 @@ fn @f(_0:x: bool) -> unit role=entry {
     const fn = program.fns.get(idOf(0));
     expect(sources.text(fn.origin.span)).toBe("fn @f(_0:x: bool) -> unit role=entry");
     expect([...fn.locals].map(({ span }) => sources.text(span))).toEqual(["_0:x: bool", "_1: i32"]);
+  });
+
+  test("the head of an exhaustive match, of a sort and a whole unwrap", () => {
+    const heads = ["match _0 exhaustive", "unwrap some (_1: i32) = _0 else trap assert-present", "sortBy _2 (_3: &i32, _4: &i32) -> _5: i32"];
+    const [match, unwrap, sort] = heads;
+    const text = withBody(`let _0: i32?\n${match} {\n}\n${unwrap}\nlet _2: [i32]\n${sort} {\n}`);
+    const spans = stmts(parsed(text).program).map(({ span }) => text.slice(span.start, span.end));
+    expect(spans).toEqual(["let _0: i32?", heads[0], heads[1], "let _2: [i32]", heads[2]]);
   });
 
   test("without a file option the text is file 0", () => {
@@ -189,6 +263,26 @@ fn @f() -> A role=entry
   test("a place before the declaration of its local, and a local declared twice", () => {
     const text = withBody("  _0 = 1i32\n  let _0: i32 = 2i32\n  let _0: i32 = 3i32");
     expect(stmts(parsed(text).program).map(({ kind }) => kind)).toEqual(["assign", "let", "let"]);
+  });
+
+  test("a place before the declarations of an arm, an unwrap and a sort", () => {
+    const text = withBody(`  _0 = add read _1, read _4
+  match _5 {
+    some (_0: i32) => {
+    }
+  }
+  unwrap some (_1: i32) = _5 else trap assert-present
+  sortBy _6[read _1].list as a::b? (_2: &i32, _3: &i32) -> _4: i32 {
+  }
+  let _5: i32?
+  let _6: [R]`).replace("entry init", "struct R { list: S }\nsum S cell-set { a { b: [i32]? } }\nentry init");
+    expect(stmts(parsed(text).program).map(({ kind }) => kind)).toEqual(["assign", "match", "unwrap", "sortBy", "let", "let"]);
+  });
+
+  test("the access of a cell in full", () => {
+    const { program, types } = counterSample();
+    const text = printProgram(program, types);
+    expect(printProgram(...args(parsed(text.replaceAll("@ read _0)", "@ read _0, tracked)"))))).toBe(text);
   });
 
   test("a type with a second spelling is interned in its one form", () => {

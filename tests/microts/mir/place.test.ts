@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { base, type FnBuilder, MirBuilder, op, proj } from "../../../microts/compiler/mir/builder.ts";
 import type { Operand, Place, PlaceBase, Projection } from "../../../microts/compiler/mir/nodes.ts";
-import { makePlace, type PlaceEnv, placesOverlap, placeType, project, typePlace } from "../../../microts/compiler/mir/place.ts";
+import { isAtom, makePlace, type PlaceEnv, placesOverlap, placeType, project, typePlace } from "../../../microts/compiler/mir/place.ts";
 import { printPlace } from "../../../microts/compiler/mir/print.ts";
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
 import type { CellId, MirLocalId, StaticId, TyId, UnitId } from "../../../microts/compiler/support/ids.ts";
@@ -25,7 +25,7 @@ beforeEach(() => {
   t = new TypeInterner();
   b = new MirBuilder(t, "solid");
   point = b.addStructOf(t.internShape([field("x", t.i32), field("y", t.i32), optional("note", t.str)]), "Point");
-  const unit = (name: string) => b.declareUnit({ name, kind: "row", parent: null, storage: { kind: "arena" } });
+  const unit = (name: string) => b.declareUnit({ name, kind: "row", lexical: null, storage: { kind: "arena" } });
   row = unit("row");
   other = unit("other");
   const plain = { kind: "plain" } as const;
@@ -68,12 +68,15 @@ describe("placeType", () => {
     expect(placeType(env, shape, [proj.variant("Ring")])).toBe(t.object(ring.shape));
     expect(placeType(env, shape, [proj.variant("Circle"), proj.field("radius")])).toBe(t.f64);
 
-    const sum = t.sum(b.addSum("Fn", "closure-set", [{ name: "add", fields: [{ name: "by", ty: t.i32 }] }]));
+    const sum = t.sum(b.addSum("Fn", "closure-set", [{ name: "add", fields: [{ name: "by", ty: t.i32, boxed: false }] }]));
     const callee = base.local(local(sum));
-    expect(placeType(env, callee, [proj.variant("add"), proj.field("by")])).toBe(t.i32);
-    expect(failure(callee, proj.variant("add"))).toContain("cannot end at");
-    expect(failure(callee, proj.variant("sub"))).toContain('no variant "sub"');
-    expect(failure(callee, proj.field("by"))).toContain('does not apply to a value of kind "sum"');
+    expect(placeType(env, callee, [proj.variantField("add", "by")])).toBe(t.i32);
+    expect(failure(callee, proj.variantField("sub", "by"))).toBe('the sum "Fn" has no variant "sub"');
+    expect(failure(callee, proj.variantField("add", "to"))).toBe('the variant "Fn::add" has no field "to"');
+    expect(failure(callee, proj.variant("add"))).toBe('"variant" does not apply to a place of kind "sum"');
+    expect(failure(callee, proj.field("by"))).toBe('"field" does not apply to a place of kind "sum"');
+    expect(failure(shape, proj.variantField("Circle", "radius"))).toBe('"variantField" does not apply to a place of kind "union"');
+    expect(failure(shape, proj.variant("Square"))).toBe('the union "Shape" has no variant "Square"');
   });
 
   test("the inside of a newtype", () => {
@@ -84,22 +87,47 @@ describe("placeType", () => {
   test("cells through their base and through the capability of their unit", () => {
     const instance = op.read(f.local(local(t.unitref(row))));
     const through = base.cap(b.units.get(row).cap);
-    expect(placeType(env, base.cell(label, instance), [at(0), proj.field("x")])).toBe(t.i32);
+    expect(placeType(env, base.cell(label, instance, "tracked"), [at(0), proj.field("x")])).toBe(t.i32);
     expect(placeType(env, through, [proj.unit(instance), proj.cell(size)])).toBe(t.i32);
     expect(f.stored(size, instance)).toEqual(makePlace(env, through, [proj.unit(instance), proj.cell(size)]));
     expect(failure(through)).toContain("cannot end at");
-    expect(failure(through, proj.unit(instance))).toContain("cannot end at");
+    expect(placeType(env, through, [proj.unit(instance)])).toBe(t.unitdata(row));
+    expect(f.instance(row, instance)).toEqual(makePlace(env, through, [proj.unit(instance)]));
     expect(failure(through, proj.cell(size))).toContain("does not apply to a capability");
     expect(failure(through, proj.unit(instance), proj.cell(foreign))).toContain("belongs to another unit");
     const wrong = op.read(f.local(local(t.unitref(other))));
     expect(failure(through, proj.unit(wrong), proj.cell(size))).toContain("not a reference of the capability's unit");
+    expect(failure(base.cell(size, wrong, "raw"))).toBe("the instance is not a reference of the cell's unit");
+  });
+
+  test("cells through a reference local that names an instance", () => {
+    const data = base.local(f.newLocal("data", t.unitdata(row), { binding: "mut" }));
+    expect(placeType(env, data, [])).toBe(t.unitdata(row));
+    expect(placeType(env, data, [proj.cell(label), at(0)])).toBe(point);
+    expect(failure(data, proj.cell(foreign))).toContain("belongs to another unit");
+    expect(failure(data, proj.field("size"))).toBe('"field" does not apply to a place of kind "unitdata"');
+    expect(failure(base.local(local(point)), proj.cell(size))).toBe('"cell" does not apply to a place of kind "object"');
+  });
+
+  test("the operand of an index and of an instance is an atom", () => {
+    const whole = f.local(local(t.usize));
+    const part = f.local(local(t.array(t.usize)), at(0));
+    expect([op.int(0, t.usize), op.read(whole), op.copy(whole)].map(isAtom)).toEqual([true, true, true]);
+    expect([op.read(part), op.move(whole), op.borrow(whole), op.borrowMut(whole), op.read(f.static(table))].map(isAtom)).toEqual([false, false, false, false, false]);
+    const points = base.local(local(t.array(point)));
+    expect(placeType(env, points, [proj.index(op.read(whole))])).toBe(point);
+    expect(failure(points, proj.index(op.read(part)))).toBe("an index inside a place is a constant or an unprojected local");
+    const reference = op.move(f.local(local(t.unitref(row))));
+    const message = "a unit instance inside a place is a constant or an unprojected local";
+    expect(failure(base.cell(size, reference, "raw"))).toBe(message);
+    expect(failure(base.cap(b.units.get(row).cap), proj.unit(reference))).toBe(message);
   });
 
   test("a projection that does not apply", () => {
     const p = base.local(local(point));
     expect(failure(p, proj.field("z"))).toBe('the struct "Point" has no field "z"');
-    expect(failure(p, proj.some)).toBe('"some" does not apply to a value of kind "object"');
-    expect(failure(p, at(0))).toBe('"index" does not apply to a value of kind "object"');
+    expect(failure(p, proj.some)).toBe('"some" does not apply to a place of kind "object"');
+    expect(failure(p, at(0))).toBe('"index" does not apply to a place of kind "object"');
     expect(failure(base.static(table), proj.index(op.float(1, t.f64)))).toBe('an index has an integer type, not "float"');
     expect(failure(base.local(local(t.tuple([]))), proj.tupleField(0))).toBe("a tuple has no element 0");
     expect(() => placeType(env, p, [proj.inner])).toThrow(CompilerBug);
@@ -155,20 +183,39 @@ describe("placesOverlap", () => {
   });
 
   test("the payloads of two variants share storage", () => {
-    const fields = [{ name: "a", ty: t.i32 }];
-    const sum = local(t.sum(b.addSum("S", "task-state", [{ name: "A", fields }, { name: "B", fields: [...fields, { name: "b", ty: t.i32 }] }])));
-    const payload = (name: string, of: string) => f.local(sum, proj.variant(name), proj.field(of));
+    const fields = ["a", "b"].map((name) => ({ name, ty: t.i32, boxed: false }));
+    const sum = local(t.sum(b.addSum("S", "task-state", [{ name: "A", fields }, { name: "B", fields }])));
+    const payload = (name: string, of: string) => f.local(sum, proj.variantField(name, of));
+    // Another variant: the fields may be at one address, whatever they are called.
     expect(overlap(payload("A", "a"), payload("B", "b"))).toBe(true);
+    expect(overlap(payload("A", "a"), payload("B", "a"))).toBe(true);
+    // One variant: the fields are laid out side by side.
     expect(overlap(payload("B", "a"), payload("B", "b"))).toBe(false);
+    expect(overlap(payload("B", "a"), payload("B", "a"))).toBe(true);
+    expect(overlap(f.local(sum), payload("B", "a"))).toBe(true);
+  });
+
+  test("the members of a union share storage", () => {
+    const members = [variant(t, "a", field("x", t.i32), field("y", t.i32)), variant(t, "b", field("x", t.i32))];
+    for (const [i, { shape }] of members.entries()) b.addStructOf(shape, `Member${i}`);
+    const union = local(b.addUnion({ def: t.internUnion("kind", members), name: "U", variantNames: ["A", "B"] }));
+    const part = (name: string, of: string) => f.local(union, proj.variant(name), proj.field(of));
+    expect(overlap(part("A", "x"), part("A", "y"))).toBe(false);
+    expect(overlap(part("A", "y"), part("B", "x"))).toBe(true);
   });
 
   test("cells overlap when the cell is the same and the instances may be", () => {
     const first = op.read(f.local(local(t.unitref(row))));
     const second = op.read(f.local(local(t.unitref(row))));
     const fixed = (n: number) => op.int(n, t.unitref(row));
-    expect(overlap(f.cell(label, first), f.cell(size, first))).toBe(false);
-    expect(overlap(f.cell(label, first), f.cell(label, second))).toBe(true);
-    expect(overlap(f.cell(label, fixed(0)), f.cell(label, fixed(1)))).toBe(false);
+    expect(overlap(f.cell(label, first, "tracked"), f.cell(size, first, "tracked"))).toBe(false);
+    expect(overlap(f.cell(label, first, "tracked"), f.cell(label, second, "tracked"))).toBe(true);
+    expect(overlap(f.cell(label, fixed(0), "tracked"), f.cell(label, fixed(1), "tracked"))).toBe(false);
+    for (const access of ["untracked", "raw"] as const) {
+      expect(overlap(f.cell(label, first, "tracked"), f.cell(label, first, access))).toBe(true);
+      expect(overlap(f.cell(label, first, "tracked"), f.cell(size, first, access))).toBe(false);
+    }
+    expect(overlap(f.instance(row, first), f.stored(label, second))).toBe(true);
     expect(overlap(f.stored(label, first), f.stored(size, first))).toBe(false);
     expect(overlap(f.stored(label, fixed(0)), f.stored(label, fixed(1)))).toBe(false);
     expect(overlap(f.stored(label, fixed(0)), f.stored(label, second, at(0)))).toBe(true);
@@ -178,7 +225,7 @@ describe("placesOverlap", () => {
   test("no values of the indices make places share storage that do not overlap", () => {
     const pick = random(11);
     const any = <T>(list: readonly T[]): T => list[pick(list.length)] as T;
-    const payload = [{ name: "a", ty: t.array(point) }, { name: "b", ty: t.i32 }];
+    const payload = [{ name: "a", ty: t.array(point), boxed: false }, { name: "b", ty: t.i32, boxed: false }];
     const sum = t.sum(b.addSum("S", "task-state", [{ name: "A", fields: payload }, { name: "B", fields: payload }]));
     const roots = [local(t.array(t.array(point))), local(t.fixed(sum, 3))];
     const names = [local(t.usize), local(t.usize)];
@@ -187,7 +234,7 @@ describe("placesOverlap", () => {
       let p = f.local(any(roots));
       while (pick(5) > 0) {
         const { kind } = t.get(p.ty);
-        if (kind === "sum") p = f.project(p, proj.variant(any(["A", "B"])), proj.field(any(["a", "b"])));
+        if (kind === "sum") p = f.project(p, proj.variantField(any(["A", "B"]), any(["a", "b"])));
         else if (kind === "object") p = f.project(p, proj.field(any(["x", "y"])));
         else if (t.elementType(p.ty) !== undefined) p = f.project(p, indexStep());
         else break;
@@ -201,7 +248,12 @@ describe("placesOverlap", () => {
         return o.place.base.kind === "local" ? (values[names.indexOf(o.place.base.local)] ?? -1) : -1;
       };
       const root = from.kind === "local" ? `_${from.local}` : from.kind;
-      return [root, ...steps.map((step) => (step.kind === "index" ? `[${valueOf(step.index)}]` : step.kind === "field" || step.kind === "variant" ? `${step.kind} ${step.name}` : step.kind))];
+      const parts = steps.flatMap((step) => {
+        if (step.kind === "index") return [`[${valueOf(step.index)}]`];
+        if (step.kind === "variantField") return [`variant ${step.variant}`, step.field];
+        return step.kind === "field" ? [step.name] : [step.kind];
+      });
+      return [root, ...parts];
     };
     const meet = (x: readonly string[], y: readonly string[]): boolean => {
       const split = x.findIndex((part, n) => n < y.length && part !== y[n]);
@@ -222,7 +274,7 @@ describe("placesOverlap", () => {
 
   test("a cell base is the storage behind the capability", () => {
     const first = op.read(f.local(local(t.unitref(row))));
-    expect(overlap(f.cell(label, first), f.stored(label, first))).toBe(true);
-    expect(overlap(f.cell(label, first), f.stored(size, first))).toBe(false);
+    expect(overlap(f.cell(label, first, "tracked"), f.stored(label, first))).toBe(true);
+    expect(overlap(f.cell(label, first, "tracked"), f.stored(size, first))).toBe(false);
   });
 });

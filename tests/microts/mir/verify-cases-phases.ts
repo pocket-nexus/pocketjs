@@ -1,10 +1,10 @@
 // Cases of the rules about phases and capabilities.
 
-import { op, rv } from "../../../microts/compiler/mir/builder.ts";
-import type { MirPhase } from "../../../microts/compiler/mir/nodes.ts";
+import { type FnBuilder, op, proj, rv } from "../../../microts/compiler/mir/builder.ts";
+import type { CapMode, MirPhase, Place } from "../../../microts/compiler/mir/nodes.ts";
 import { type RtOpInfo, rtOpInfo } from "../../../microts/compiler/mir/rtops.ts";
 import { idOf, type ModuleId } from "../../../microts/compiler/support/ids.ts";
-import type { Case, Kit } from "./verify-kit.ts";
+import { type Case, type Kit, must } from "./verify-kit.ts";
 
 /** Every operation as RT_OPS describes it, with some properties replaced. */
 const rtInfo = (change: Partial<RtOpInfo>) => (name: Parameters<typeof rtOpInfo>[0]): RtOpInfo => ({ ...rtOpInfo(name), ...change });
@@ -24,20 +24,14 @@ export const PHASE_CASES: readonly Case[] = [
   },
   {
     rule: "phase-operand",
-    name: "a move nested in an index",
-    says: 'an operand "move"',
+    name: "a copy nested in an index before ownership",
+    says: 'an operand "copy" in the phase built',
     build: (k) =>
       k.body((f) => {
         const xs = f.let(k.t.array(k.t.i32), rv.array(k.t.i32, []));
         const i = f.let(k.t.i32, rv.use(f.i32(0)));
-        f.eval(rv.use(f.read(xs, { kind: "index", index: op.move(f.local(i)) })));
+        f.eval(rv.use(f.read(xs, { kind: "index", index: op.copy(f.local(i)) })));
       }),
-  },
-  {
-    rule: "phase-binding",
-    name: "a reference parameter before ownership",
-    says: 'the local _0 has the binding "ref" in the phase repr-selected',
-    build: (k) => k.body((f) => void (f.fn.locals.get(f.param(0)).binding = "ref"), { params: [k.t.str], phase: "repr-selected" }),
   },
   {
     rule: "phase-rvalue",
@@ -64,6 +58,28 @@ export const PHASE_CASES: readonly Case[] = [
     build: (k) => cellRead(k, "view-lowered", "stored"),
   },
   {
+    rule: "phase-downcast",
+    name: "a downcast of a present option after ownership",
+    says: 'a place with the projection "some" in the phase owned',
+    build: (k) => k.body((f, p) => f.eval(rv.use(op.copy(f.local(must(p), proj.some)))), { params: [k.t.option(k.t.i32)], phase: "owned" }),
+  },
+  {
+    rule: "phase-bind",
+    name: "an arm that binds its payload before ownership",
+    says: "an arm of a match binds locals in the phase repr-selected",
+    build: (k) =>
+      k.body((f, p) => f.match(f.local(must(p)), [{ pattern: { kind: "some" }, binds: [{ name: "x" }], body: () => {} }]), {
+        params: [k.t.option(k.t.i32)],
+        phase: "repr-selected",
+      }),
+  },
+  {
+    rule: "phase-unwrap",
+    name: "an unwrap before ownership",
+    says: "an unwrap in the phase built",
+    build: (k) => k.body((f, p) => void f.unwrap(f.local(must(p)), { kind: "some" }, [{ name: "x" }], "assert-present"), { params: [k.t.option(k.t.i32)] }),
+  },
+  {
     rule: "phase-async",
     name: "an async function after the task lowering",
     says: "an async function in the phase tasks-lowered",
@@ -81,7 +97,7 @@ export const PHASE_CASES: readonly Case[] = [
     says: 'the task "load" lacks a part of its lowered form',
     build: (k) => {
       taskOf(k, false);
-      return k.finish("tasks-lowered", { resumeTask: k.entry("resume") });
+      return k.finish("tasks-lowered", { resumeTask: k.dispatchEntry("resume") });
     },
   },
   {
@@ -148,7 +164,7 @@ export const CAPABILITY_CASES: readonly Case[] = [
     says: 'a place needs the capability "main" in the mode shared',
     build: (k) => {
       const c = k.plain(k.module(), "c", k.t.i32);
-      return k.body((f) => f.eval(rv.use(op.read(f.cell(c, f.singleton(idOf(0)))))));
+      return k.body((f) => f.eval(rv.use(op.read(f.cell(c, f.singleton(idOf(0)), "tracked")))));
     },
   },
   {
@@ -158,7 +174,7 @@ export const CAPABILITY_CASES: readonly Case[] = [
     build: (k) => {
       const main = k.module();
       const c = k.plain(main, "c", k.t.i32);
-      k.uses(k.fn({ name: "f" }, (f) => f.assign(f.cell(c, f.singleton(main)), rv.use(f.i32(1)))), [k.capOf(main), "shared"]);
+      k.uses(k.fn({ name: "f" }, (f) => f.assign(f.cell(c, f.singleton(main), "tracked"), rv.use(f.i32(1)))), [k.capOf(main), "shared"]);
       return k.finish();
     },
   },
@@ -169,7 +185,7 @@ export const CAPABILITY_CASES: readonly Case[] = [
     build: (k) => {
       const main = k.module();
       const c = k.plain(main, "c", k.t.array(k.t.i32));
-      k.uses(k.fn({ name: "f" }, (f) => f.eval(rv.rt("seq.clear", [op.read(f.cell(c, f.singleton(main)))], k.t.unit))), [k.capOf(main), "shared"]);
+      k.uses(k.fn({ name: "f" }, (f) => f.eval(rv.rt("seq.clear", [op.read(f.cell(c, f.singleton(main), "tracked"))], k.t.unit))), [k.capOf(main), "shared"]);
       return k.finish();
     },
   },
@@ -181,13 +197,40 @@ export const CAPABILITY_CASES: readonly Case[] = [
       const main = k.module();
       const c = k.plain(main, "c", k.t.array(k.t.str));
       const f = k.fn({ name: "f" }, (f) =>
-        f.forEach({ item: "x", source: f.stored(c, f.singleton(main)) }, (x) => {
-          f.fn.locals.get(x).binding = "mut";
-          f.assign(f.local(x), rv.use(f.str("a")));
-        }),
+        f.forEach({ item: "x", binding: "mut", source: op.read(f.cell(c, f.singleton(main), "tracked")) }, (x) => f.assign(f.local(x), rv.use(f.str("a")))),
       );
       k.uses(f, [k.capOf(main), "shared"]);
-      return k.finish("owned");
+      return k.finish();
+    },
+  },
+  {
+    rule: "capability",
+    name: "a call that writes a cell",
+    says: '"g" needs the capability "main" in the mode exclusive',
+    build: (k) => {
+      const main = k.module();
+      const c = k.plain(main, "c", k.t.i32);
+      const g = k.fn({ name: "g", params: [{ name: "x", ty: k.t.i32, binding: "mut" }] });
+      k.uses(k.fn({ name: "f" }, (f) => f.eval(rv.call(g, [op.read(f.cell(c, f.singleton(main), "raw"))]))), [k.capOf(main), "shared"]);
+      return k.finish();
+    },
+  },
+  storedCase("a take of a cell", (f, place) => f.eval(rv.take(place))),
+  storedCase("a replace of a cell", (f, place) => f.eval(rv.replace(place, f.i32(1)))),
+  storedCase("a mutable reference to a cell", (f, place) => void f.letRef("mut", place)),
+  {
+    rule: "capability",
+    name: "a notification without the scheduler",
+    says: '"cell.notify" needs a capability the program does not have',
+    build: (k) => notification(k, "exclusive"),
+  },
+  {
+    rule: "capability",
+    name: "a notification, which takes the unit from its cell",
+    says: '"cell.notify" needs the capability "main" in the mode exclusive',
+    build: (k) => {
+      k.b.addCap("sched", { kind: "sched" });
+      return notification(k, "shared");
     },
   },
   {
@@ -237,10 +280,35 @@ export const CAPABILITY_CASES: readonly Case[] = [
   },
 ];
 
+/** A use of the stored cell `c` by a function that holds its capability shared. */
+function storedCase(name: string, use: (f: FnBuilder, place: Place) => void): Case {
+  return {
+    rule: "capability",
+    name,
+    says: 'a place needs the capability "main" in the mode exclusive',
+    build: (k) => {
+      const main = k.module();
+      const c = k.plain(main, "c", k.t.i32);
+      k.uses(k.fn({ name: "f" }, (f) => use(f, f.stored(c, f.singleton(main)))), [k.capOf(main), "shared"]);
+      return k.finish("reactive-lowered");
+    },
+  };
+}
+
+/** A notification of a cell, by a function with the scheduler, if there is one, and the unit in the given mode. */
+function notification(k: Kit, mode: CapMode) {
+  const main = k.module();
+  const c = k.plain(main, "c", k.t.i32);
+  const sched = [...k.b.caps].find((cap) => cap.kind.kind === "sched");
+  const f = k.fn({ name: "f" }, (f) => f.eval(rv.rt("cell.notify", [f.singleton(main)], k.t.unit, { statics: [{ kind: "cell", cell: c }] })));
+  k.uses(f, ...(sched === undefined ? [] : [[sched.id, "exclusive"] as const]), [k.capOf(main), mode]);
+  return k.finish();
+}
+
 function cellRead(k: Kit, phase: MirPhase, how: "cell" | "stored") {
   const main = k.module();
   const c = k.plain(main, "c", k.t.i32);
-  k.uses(k.fn({ name: "f" }, (f) => f.eval(rv.use(op.read(f[how](c, f.singleton(main)))))), [k.capOf(main), "shared"]);
+  k.uses(k.fn({ name: "f" }, (f) => f.eval(rv.use(op.read(how === "cell" ? f.cell(c, f.singleton(main), "raw") : f.stored(c, f.singleton(main)))))), [k.capOf(main), "shared"]);
   return k.finish(phase);
 }
 

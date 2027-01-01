@@ -16,6 +16,7 @@ export function typeText(types: TypeInterner, names: MirNames, id: TyId): string
     case "str":
     case "view":
     case "noderef":
+    case "instance":
       return ty.kind;
     case "int":
       return `${ty.signed ? "i" : "u"}${ty.bits}`;
@@ -45,6 +46,8 @@ export function typeText(types: TypeInterner, names: MirNames, id: TyId): string
       return `task<${text(ty.result)}>`;
     case "unitref":
       return `unitref<${names.unit(ty.unit)}>`;
+    case "unitdata":
+      return `unitdata<${names.unit(ty.unit)}>`;
     // The kinds below are not MIR types. They print so that a dump of a wrong program works.
     case "fn":
       return `${ty.async ? "async " : ""}fn<(${ty.params.map(text).join(", ")}), ${text(ty.ret)}>`;

@@ -48,6 +48,57 @@ pub(super) fn write_u64(out: &mut String, mut magnitude: u64, negative: bool) {
     push_ascii(out, digits.iter().skip(start));
 }
 
+/// `value.toString(radix)` of an integer: lower-case digits after a `-` for a negative value.
+///
+/// # Panics
+///
+/// For a radix outside 2..=36, in every build: JavaScript throws a `RangeError`.
+pub fn from_int_radix<T: crate::num::Int>(value: T, radix: i32) -> String {
+    let (magnitude, negative) = value.magnitude();
+    radix_digits(magnitude, negative, radix)
+}
+
+fn radix_digits(mut magnitude: u64, negative: bool, radix: i32) -> String {
+    let radix = match radix {
+        2..=36 => radix as u32,
+        _ => panic!("toString() radix must be between 2 and 36"),
+    };
+    // 64 binary digits and a sign.
+    let mut digits = [0u8; 65];
+    let mut start = digits.len();
+    let mut push = |digit: u8| {
+        start -= 1;
+        digits[start] = digit;
+    };
+    let digit = |value: u32| match value as u8 {
+        value @ 0..=9 => b'0' + value,
+        value => b'a' - 10 + value,
+    };
+    // The quotient is divided in 64 bits only while it does not fit 32.
+    let mut low = loop {
+        match u32::try_from(magnitude) {
+            Ok(low) => break low,
+            Err(_) => {
+                push(digit((magnitude % u64::from(radix)) as u32));
+                magnitude /= u64::from(radix);
+            }
+        }
+    };
+    loop {
+        push(digit(low % radix));
+        low /= radix;
+        if low == 0 {
+            break;
+        }
+    }
+    if negative {
+        push(b'-');
+    }
+    let mut out = String::with_capacity(digits.len() - start);
+    push_ascii(&mut out, digits.iter().skip(start));
+    out
+}
+
 /// Words of the fixed-point number in [`to_fixed`]: 34 words of fraction hold every bit of
 /// a double down to 2^-1074, and 3 words of integer hold values below 1e21 < 2^70.
 const FRACTION_WORDS: usize = 34;

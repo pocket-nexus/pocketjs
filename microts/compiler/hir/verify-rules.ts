@@ -3,10 +3,9 @@
 import type { DefId, ModuleId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { HirExpr, HirStmt } from "./nodes.ts";
-import type { HostElement } from "./ops-view.ts";
 import type { SolidExpr } from "./ops-solid.ts";
 import type { TaskExpr } from "./ops-task.ts";
-import type { ViewExpr } from "./ops-view.ts";
+import type { HostElement, ViewExpr } from "./ops-view.ts";
 import type { VueExpr } from "./ops-vue.ts";
 
 /** Operations whose typing and structure are one rule each, named after the node kind. */
@@ -30,6 +29,10 @@ export const HIR_CORE_RULES = [
   "entry",
   /** `vue` is present exactly for role "sfc-setup", which takes the props object and returns a view. */
   "sfc-setup",
+  /** The default of a prop or a model is a thunk of the declared type. */
+  "sfc-default",
+  /** A prop has a default exactly when an absent value is the default; an absent value is `false` only for a `bool`. */
+  "sfc-absent",
   /** A type parameter and the function that owns it name each other. */
   "type-param-owner",
   /** Exactly the lambdas and thunks have an enclosing function, of their own module; the chain ends. */
@@ -63,8 +66,16 @@ export const HIR_CORE_RULES = [
   "global-init-place",
   "global-init-once",
   "global-init-type",
-  /** `lambda` names a lambda or thunk of the current function or of a lexically enclosing one. */
+  /**
+   * `lambda` names a lambda or thunk of the current function or of a lexically enclosing
+   * one; the current function itself is one of its parent's.
+   */
   "lambda-def",
+  /**
+   * A position that is evaluated apart from its parent, or again, holds a `lambda` of a
+   * thunk definition; a position that is evaluated in place holds no thunk.
+   */
+  "deferred",
   /** `fnRef` names a function, method, constructor or extern function. */
   "fn-ref-def",
   /** `global` names a module-level binding. */
@@ -81,6 +92,7 @@ export const HIR_CORE_RULES = [
   "return-type",
   "switch-test",
   "switch-default",
+  /** `exhaustive` is true exactly when the labels are all values of the type of the operand. */
   "switch-exhaustive",
   "for-init",
 
@@ -107,9 +119,12 @@ export const HIR_CORE_RULES = [
   "intrinsic-place",
   "intrinsic-callback",
   "field",
+  /** The object has one property per variant of the key's enum and no other, all of the type of the node. */
   "keyed-field",
   "tuple-field",
+  /** A read yields `option(elem)`, or `elem` at a constant position inside a fixed array; a target has the type `elem`. */
   "index",
+  /** The type is an option of the body's type, or `unit` for a body of type `unit`. */
   "opt-chain",
   "object-type",
   "object-part",

@@ -2,6 +2,7 @@ import { assert, bug } from "../support/assert.ts";
 import { type DefId, type EnumId, type ExprId, idOf, IndexVec, type LocalId, type ModuleId, type TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { TypeInterner } from "../types/interner.ts";
+import type { LiteralValue } from "../types/keys.ts";
 import { expectKind } from "../types/ty.ts";
 import type {
   Dialect,
@@ -54,6 +55,12 @@ export interface HirFnHeader extends Pick<HirFnDef, "name" | "module" | "span" |
   readonly signature?: HirFnSignature;
 }
 
+/** A thunk takes its module from the function around it and its result type from its value. */
+export interface HirThunkHeader extends Pick<HirFnDef, "name" | "span"> {
+  /** The function that evaluates the position the thunk fills. */
+  readonly parent: DefId;
+}
+
 /** Parameters in signature order, each a local of origin "param" owned by the function. */
 export type HirFnBody = Pick<HirFnDef, "params" | "body" | "vue">;
 export type HirModuleHeader = Pick<HirModule, "file" | "name" | "kind">;
@@ -69,7 +76,8 @@ interface PendingFn {
  * the order of the tables: modules are declared in initialisation order, the entry last.
  *
  * Functions and modules are made in two steps, `declare…` and `define…`/`finish…`, so
- * that an expression can refer to a function whose body is not built yet.
+ * that an expression can refer to a function whose body is not built yet. `thunk` makes
+ * the function of a deferred position in one call.
  *
  * `expr` and `stmt` construct every kind; the named constructors below them cover the
  * kinds whose type follows from their operands or from the tables.
@@ -133,6 +141,20 @@ export class HirBuilder {
     assert((vue !== null) === (role === "sfc-setup"), `${name}: component macros belong to an "sfc-setup" function`);
     const def: HirFnDef = { kind: "fn", id, name, module, span, role, parent, typeParams, params, ret, async, exported, body, vue };
     this.defs.set(id, def);
+  }
+
+  /**
+   * The value of a deferred position: a `lambda` of a new "thunk" definition in `parent`
+   * whose body returns the expression `build` makes. `build` gets the definition, which is
+   * the owner of the locals and the parent of the functions made for that expression. The
+   * node has the type `fn() → T` for a value of type `T`.
+   */
+  thunk({ name, parent, span }: HirThunkHeader, build: (def: DefId) => HirExpr): HirExprOf<"lambda"> {
+    const def = this.declareFn({ name, module: this.moduleOf(parent), span, role: "thunk", parent, async: false, exported: false });
+    const value = build(def);
+    this.setSignature(def, { typeParams: [], params: [], ret: value.ty });
+    this.defineFn(def, { params: [], body: this.block([this.return(value, span)], span), vue: null });
+    return this.lambda(def, span);
   }
 
   typeParam(fields: Omit<HirTypeParamDef, "kind" | "id">): DefId {
@@ -221,6 +243,10 @@ export class HirBuilder {
     return this.stmt("return", { value }, span);
   }
 
+  throw(value: HirExpr, span: Span): HirStmtOf<"throw"> {
+    return this.stmt("throw", { value }, span);
+  }
+
   // Constants
 
   literal(value: HirLiteral, ty: TyId, span: Span): HirExprOf<"literal"> {
@@ -254,7 +280,7 @@ export class HirBuilder {
   }
 
   /** The variant of `def` with the value `value`. */
-  enumLit(def: EnumId, value: string | number, span: Span): HirExprOf<"enumLit"> {
+  enumLit(def: EnumId, value: LiteralValue, span: Span): HirExprOf<"enumLit"> {
     const variant = this.types.enumDef(def).variants.indexOf(value);
     assert(variant >= 0, `an enum has no variant ${value}`);
     return this.expr("enumLit", { def, variant }, this.types.enumOf(def), span);
@@ -281,8 +307,47 @@ export class HirBuilder {
     return this.expr("fnRef", { def, typeArgs }, this.fnType(def, typeArgs), span);
   }
 
+  /** `typeArgs` are the arguments of a generic nested function. */
   lambda(def: DefId, span: Span, typeArgs: readonly TyId[] = []): HirExprOf<"lambda"> {
     return this.expr("lambda", { def, typeArgs }, this.fnType(def, typeArgs), span);
+  }
+
+  // Members
+
+  /** A read of an element: an option, or the element type for a constant index inside a fixed array. */
+  index(object: HirExpr, index: HirExpr, span: Span): HirExprOf<"index"> {
+    const target = this.indexTarget(object, index, span);
+    return this.isError(target.ty) || this.isInsideFixed(object.ty, index) ? target : { ...target, ty: this.types.option(target.ty) };
+  }
+
+  /** An element as the target of an assignment: the element type. */
+  indexTarget(object: HirExpr, index: HirExpr, span: Span): HirExprOf<"index"> {
+    const elem = this.isError(object.ty) ? object.ty : this.types.elementType(object.ty);
+    return this.expr("index", { object, index }, elem ?? bug("an index applies to an array"), span);
+  }
+
+  /** The type is that of the property each variant of the key's enum names. */
+  keyedField(object: HirExpr, key: HirExpr, span: Span): HirExprOf<"keyedField"> {
+    const failed = [object, key].find((part) => this.isError(part.ty));
+    if (failed !== undefined) return this.expr("keyedField", { object, key }, failed.ty, span);
+    const [variant] = this.types.enumDef(expectKind(this.types.get(key.ty), "enum").def).variants;
+    const ty = variant === undefined ? undefined : this.types.fieldType(object.ty, String(variant));
+    return this.expr("keyedField", { object, key }, ty ?? bug(`the object has no property ${variant}`), span);
+  }
+
+  /** The type is an option of the body's, and `unit` for a body of type `unit`. */
+  optChain(base: HirExpr, binder: LocalId, body: HirExpr, span: Span): HirExprOf<"optChain"> {
+    return this.expr("optChain", { base, binder, body }, this.isError(body.ty) ? body.ty : this.types.option(body.ty), span);
+  }
+
+  /** `ref.value`. The type is that of the value the cell holds. */
+  refValue(ref: HirExpr, span: Span): HirExprOf<"vue.refValue"> {
+    return this.expr("vue.refValue", { ref }, this.cellValue(ref), span);
+  }
+
+  /** The object a `reactive(…)` cell holds. */
+  reactiveValue(reactive: HirExpr, span: Span): HirExprOf<"vue.reactiveValue"> {
+    return this.expr("vue.reactiveValue", { reactive }, this.cellValue(reactive), span);
   }
 
   // Operators
@@ -307,9 +372,9 @@ export class HirBuilder {
     return this.expr("call", { callee, args }, async ? this.types.task(ret) : ret, span);
   }
 
-  /** The type is that of the place. */
+  /** The type is that of the place; for `coalesce` that of the value, since the place then holds one. */
   assign(place: HirExpr, op: HirAssignOp, value: HirExpr, span: Span): HirExprOf<"assign"> {
-    return this.expr("assign", { place, op, value }, place.ty, span);
+    return this.expr("assign", { place, op, value }, op === "coalesce" ? value.ty : place.ty, span);
   }
 
   coerce(how: HirCoerceKind, value: HirExpr, ty: TyId): HirExprOf<"coerce"> {
@@ -327,6 +392,26 @@ export class HirBuilder {
   }
 
   // Internals
+
+  private isError(ty: TyId): boolean {
+    return ty === this.types.error;
+  }
+
+  private isInsideFixed(array: TyId, index: HirExpr): boolean {
+    const ty = this.types.get(array);
+    if (ty.kind !== "fixed" || index.kind !== "literal" || index.value.kind !== "int") return false;
+    return index.value.value >= 0n && index.value.value < BigInt(ty.len);
+  }
+
+  private cellValue(cell: HirExpr): TyId {
+    return this.isError(cell.ty) ? cell.ty : expectKind(this.types.get(cell.ty), "cell").inner;
+  }
+
+  private moduleOf(fn: DefId): ModuleId {
+    const def = this.defs.get(fn);
+    if (def.kind === "pendingFn") return def.header.module;
+    return def.kind === "fn" ? def.module : bug(`definition ${fn} is a "${def.kind}", not a function`);
+  }
 
   private callable(id: DefId): HirFnSignature & { readonly name: string; readonly async: boolean } {
     const def = this.defs.get(id);

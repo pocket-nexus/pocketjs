@@ -1,0 +1,59 @@
+// The values of literal types, and the property that tells the members of a union apart.
+import ts from "typescript";
+import { compareText, type LiteralValue } from "../../types/keys.ts";
+import type { FieldForm, ObjectForm } from "./types-form.ts";
+
+/** The value of a literal type or of an enum member. Undefined for any other type. */
+export function literalValueOf(type: ts.Type, checker: ts.TypeChecker): LiteralValue | undefined {
+  if (type.isStringLiteral() || type.isNumberLiteral()) return type.value;
+  // The public API has the two literal types and no value on them. A type in an
+  // expression can be a second object for the same literal, so identity does not do.
+  if ((type.flags & ts.TypeFlags.BooleanLiteral) !== 0) return checker.isTypeAssignableTo(type, checker.getTrueType());
+  return undefined;
+}
+
+export interface Discriminant {
+  readonly name: string;
+  /** One per member, in the order of the members. */
+  readonly tags: readonly Tag[];
+}
+
+export interface Tag {
+  readonly value: LiteralValue;
+  readonly field: FieldForm;
+}
+
+/**
+ * The property that has one literal type in every member, with distinct values. Of several,
+ * the one that is declared first, over all members: the order of the members has no
+ * influence, so `A | B` and `B | A` are one type. Without one, a property whose values
+ * repeat; null when no property qualifies.
+ */
+export function discriminantOf(members: readonly ObjectForm[], checker: ts.TypeChecker): Discriminant | null {
+  const candidates = (members[0]?.fields ?? []).flatMap(({ name }) => candidate(name, members, checker));
+  const [best] = candidates.sort(
+    (a, b) => Number(b.distinct) - Number(a.distinct) || a.position - b.position || compareText(a.name, b.name),
+  );
+  return best ?? null;
+}
+
+interface Candidate extends Discriminant {
+  readonly distinct: boolean;
+  /** The sum of the positions in the members. */
+  readonly position: number;
+}
+
+function candidate(name: string, members: readonly ObjectForm[], checker: ts.TypeChecker): readonly Candidate[] {
+  const tags: Tag[] = [];
+  let position = 0;
+  for (const { fields } of members) {
+    const index = fields.findIndex((other) => other.name === name);
+    const field = fields[index];
+    const value = field === undefined || field.optional ? undefined : literalValueOf(field.type, checker);
+    // The value of an enum member can be `0 / 0`; its type has been reported.
+    if (field === undefined || value === undefined || (typeof value === "number" && !Number.isFinite(value))) return [];
+    tags.push({ value, field });
+    position += index;
+  }
+  return [{ name, tags, position, distinct: new Set(tags.map((tag) => tag.value)).size === tags.length }];
+}

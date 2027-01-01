@@ -3,7 +3,7 @@ import { type FileId, idOf } from "../../../microts/compiler/support/ids.ts";
 import { field, literals, object, optional, variant } from "../types/helpers.ts";
 import { Kit, type Sample, SPAN } from "./kit.ts";
 
-/** An extern module, generic functions, a class, and every core expression and statement that is valid. */
+/** An extern module, a generic function, a class and the ordinary expressions and statements. `languageForms` has the rest. */
 export function coreForms(): Sample {
   const k = new Kit("solid");
   const { t, b } = k;
@@ -17,28 +17,24 @@ export function coreForms(): Sample {
   const m = k.module("core");
   const total = m.global("total", i32, { mutable: true });
 
-  // function last<T>(items: T[]): T { return items[items.length - 1] }
-  const last = m.item("last", false, b.declareFn({ name: "last", module: m.id, span: SPAN, role: "function", parent: null, async: false, exported: false }));
-  const T = b.typeParam({ name: "T", span: SPAN, owner: last, constraint: null });
-  const item = t.param(T);
-  b.setSignature(last, { typeParams: [T], params: [t.array(item)], ret: item });
-  k.define(last, m.id, [["items", t.array(item)]], null, (f, items) => {
-    const index = k.bin("sub", k.length(k.local(items)), k.i32(1));
-    f.return(b.expr("index", { object: k.local(items), index }, item, SPAN));
-  });
+  // function last<T>(items: T[]): T { return items[items.length - 1]! }
+  const last = m.item(
+    "last",
+    false,
+    k.generic(m.id, null, "last", (T) => ({ params: [["items", t.array(T)]], ret: T }), (f, _, items) => {
+      f.return(k.present(k.index(k.local(items), k.bin("sub", k.length(k.local(items)), k.i32(1))), "assert"));
+    }),
+  );
 
   const pointShape = t.internShape([field("x", i32), field("y", i32), optional("name", t.str)], { name: "Point" });
   const point = t.object(pointShape);
-  const literal = (x: HirExpr, y: HirExpr) =>
-    b.expr("object", { shape: pointShape, parts: [{ kind: "field", name: "x", value: x, span: SPAN }, { kind: "field", name: "y", value: y, span: SPAN }] }, point, SPAN);
   const makePoint = m.fn("Point", { role: "constructor", params: [["x", i32]], ret: point }, (f, x) => {
-    f.return(literal(k.local(x), k.i32(0)));
+    f.return(k.object(point, { x: k.local(x), y: k.i32(0) }));
   });
   const norm = m.fn("norm", { role: "method", params: [["this", point]], ret: i32 }, (f, self) => {
     f.return(k.bin("add", k.field(k.local(self), "x"), k.field(k.local(self), "y")));
   });
 
-  const phase = literals(t, "idle", "busy");
   const phaseDef = t.internEnum(["idle", "busy"]);
   const circle = variant(t, "circle", field("radius", i32));
   const square = variant(t, "square", field("side", i32));
@@ -53,16 +49,16 @@ export function coreForms(): Sample {
     f.const("seven", k.tupleField(k.local(pair), 1, t.str));
     const more = b.expr("array", { parts: [{ kind: "spread", value: k.local(names) }, { kind: "item", value: k.str("z") }] }, t.array(t.str), SPAN);
     f.const("longest", k.call(k.fnRef(last, t.str), more));
-    f.const("phase", b.expr("cond", { cond: k.local(flag), then: b.enumLit(phaseDef, "idle", SPAN), else: b.enumLit(phaseDef, "busy", SPAN) }, phase, SPAN));
-    const both = b.expr("logical", { op: "and", left: b.unary("not", k.local(flag), SPAN), right: b.bool(true, SPAN) }, t.bool, SPAN);
+    f.const("phase", k.cond(k.local(flag), b.enumLit(phaseDef, "idle", SPAN), b.enumLit(phaseDef, "busy", SPAN)));
+    const both = b.expr("logical", { op: "and", left: k.not(k.local(flag)), right: b.bool(true, SPAN) }, t.bool, SPAN);
     f.const("both", both);
     f.const("wide", b.coerce("int-to-float", b.unary("neg", k.i32(1), SPAN), t.f64));
     const found = f.const("found", k.call(k.fnRef(read), k.str("level")));
-    f.const("level", b.expr("logical", { op: "coalesce", left: k.local(found), right: k.global(volume) }, i32, SPAN));
-    f.const("sure", b.narrow("some", "assert", k.local(found), i32));
+    f.const("level", k.coalesce(k.local(found), k.global(volume)));
+    f.const("sure", k.present(k.local(found), "assert"));
     const binder = f.local("value", i32, "binder");
-    f.const("doubled", b.expr("optChain", { base: k.local(found), binder, body: k.bin("mul", k.local(binder), k.i32(2)) }, t.option(i32), SPAN));
-    const radius = k.field(b.narrow("variant", "flow", k.local(shape), t.object(circle.shape)), "radius");
+    f.const("doubled", b.optChain(k.local(found), binder, k.bin("mul", k.local(binder), k.i32(2)), SPAN));
+    const radius = k.field(b.narrow("variant", "assert", k.local(shape), t.object(circle.shape)), "radius");
     const old = f.local("old", i32, "temp");
     const postfix = b.expr("seq", { stmts: [b.let(old, k.global(total), SPAN), b.exprStmt(k.set(k.global(total), k.i32(1), "add"))], value: k.local(old) }, i32, SPAN);
     f.const("before", postfix);
@@ -88,8 +84,7 @@ export function coreForms(): Sample {
     f.add(b.stmt("labeled", { label: "outer", body: loop }, SPAN));
 
     const each = f.local("each", i32, "binder");
-    const values = b.expr("array", { parts: [{ kind: "item", value: k.i32(1) }, { kind: "item", value: k.i32(2) }] }, t.array(i32), SPAN);
-    f.add(b.stmt("forOf", { binder: each, iterable: values, body: f.block(() => f.do(add(k.local(each)))) }, SPAN));
+    f.add(b.stmt("forOf", { binder: each, iterable: k.array(i32, k.i32(1), k.i32(2)), body: f.block(() => f.do(add(k.local(each)))) }, SPAN));
     f.add(
       b.stmt(
         "switch",
@@ -144,7 +139,7 @@ export function asyncTasks(): Sample {
   m.fn("sequence", { async: true, exported: true }, (f) => {
     const node = f.const("node", b.expr("view.createNodeRef", {}, t.noderef, SPAN));
     f.do(k.await(b.expr("task.after", { ms: b.int(16n, ms, SPAN) }, wait, SPAN)));
-    f.do(k.await(b.expr("task.until", { predicate: f.thunk("ready", t.bool, () => b.bool(true, SPAN)) }, wait, SPAN)));
+    f.do(k.await(b.expr("task.until", { predicate: f.arrow("ready", [], t.bool, () => b.bool(true, SPAN)) }, wait, SPAN)));
     f.const("outcome", k.await(b.expr("task.join", { task: start(1) }, t.task(joined), SPAN)));
     f.const("both", k.await(b.expr("task.all", { members: [start(1), start(2)] }, t.task(t.tuple([i32, i32])), SPAN)));
     f.const("first", k.await(b.expr("task.any", { members: [start(3), start(4)] }, t.task(i32), SPAN)));
@@ -166,7 +161,7 @@ export function rejected(): Sample {
   return k.sample("rejected", { kind: "headless", module: m.id });
 }
 
-/** The type of a list row in the view samples. */
+/** The type of a list item in the view samples. */
 export function itemTy({ t }: Kit) {
   return object(t, [field("id", t.i32), field("label", t.str)], "Item");
 }

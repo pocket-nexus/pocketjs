@@ -30,6 +30,7 @@ fn arrays_equal_the_guest() {
             "seq.length" => seq::length(&items()).value(),
             "seq.slice" => seq::slice(&items(), int(1), int(2)).value(),
             "seq.concat" => seq::concat(&items(), &row.arg::<Vec<i32>>(1)).value(),
+            "seq.flat" => seq::flat(&row.arg::<Vec<Vec<i32>>>(0)).value(),
             "seq.join" => join(row),
             "seq.filled" => seq::filled(int(0), &int(1)).value(),
             "seq.fillRange" => written(items(), |xs| seq::fill_range(xs, int(1), int(2), &int(3))),
@@ -71,7 +72,7 @@ fn arrays_equal_the_guest() {
                 )
             }),
             _ => {
-                let (mut vec, mut cap) = (items(), seq::cap_from::<i32, 8>(items()));
+                let (mut vec, mut cap) = (items(), seq::cap_from::<i32, 16>(items()));
                 let result = mutate(&mut vec, row);
                 assert_eq!(mutate(&mut cap, row), result);
                 assert_eq!(cap[..], vec[..]);
@@ -155,6 +156,7 @@ fn mutate<B: seq::SeqBuf<Item = i32> + std::ops::DerefMut<Target = [i32]>>(
         "seq.insert" => seq::insert(target, int(1), int(2)).value(),
         "seq.removeAt" => seq::remove_at(target, int(1)).value(),
         "seq.removeRange" => seq::remove_range(target, int(1), int(2)).value(),
+        "seq.splice" => seq::splice(target, int(1), int(2), row.arg(3)).value(),
         "seq.clear" => seq::clear(target).value(),
         "seq.truncate" => seq::truncate(target, int(1)).value(),
         "seq.reverse" => seq::reverse(target).value(),
@@ -169,7 +171,7 @@ type Overflow = (&'static str, fn(&mut Cap<3>), [i32; 3]);
 /// build and throws in a development build.
 #[test]
 fn a_full_buffer_keeps_the_first_elements_or_traps() {
-    let cases: [Overflow; 5] = [
+    let cases: [Overflow; 9] = [
         ("push", |xs| seq::push(xs, 9), [1, 2, 3]),
         ("unshift", |xs| seq::unshift(xs, 9), [9, 1, 2]),
         ("insert inside", |xs| seq::insert(xs, 1, 9), [1, 9, 2]),
@@ -179,6 +181,26 @@ fn a_full_buffer_keeps_the_first_elements_or_traps() {
             [1, 2, 9],
         ),
         ("insert at the end", |xs| seq::insert(xs, 3, 9), [1, 2, 3]),
+        (
+            "splice drops the tail",
+            |xs| assert!(seq::splice(xs, 1, 0, vec![8]).is_empty()),
+            [1, 8, 2],
+        ),
+        (
+            "splice drops items and the tail",
+            |xs| assert_eq!(seq::splice(xs, 1, 1, vec![7, 8, 9]), [2]),
+            [1, 7, 8],
+        ),
+        (
+            "splice at the end",
+            |xs| assert!(seq::splice(xs, 3, 1, vec![8]).is_empty()),
+            [1, 2, 3],
+        ),
+        (
+            "splice of everything",
+            |xs| assert_eq!(seq::splice(xs, 0, 3, vec![6, 7, 8, 9]), [1, 2, 3]),
+            [6, 7, 8],
+        ),
     ];
     for (name, run, kept) in cases {
         let mut items: Cap<3> = seq::cap_from(vec![1, 2, 3]);

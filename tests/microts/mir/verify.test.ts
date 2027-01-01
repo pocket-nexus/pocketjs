@@ -4,19 +4,32 @@ import { MIR_PHASES } from "../../../microts/compiler/mir/nodes.ts";
 import { assertMirValid, MIR_RULES, type MirRule, requiredCaps, verifyMir } from "../../../microts/compiler/mir/verify.ts";
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
 import { coverageSample } from "./coverage.ts";
-import { asyncSample, closureSetSample, counterSample, SAMPLES } from "./samples.ts";
+import { asyncSample, cellAccessSample, closureSetSample, counterSample, rowsSample, SAMPLES } from "./samples.ts";
 import { STRUCTURE_CASES, TYPING_CASES } from "./verify-cases-bodies.ts";
+import { ACCEPTED } from "./verify-accepts.ts";
 import { CAPABILITY_CASES, PHASE_CASES } from "./verify-cases-phases.ts";
+import { REFERENCE_CASES, STATEMENT_CASES } from "./verify-cases-refs.ts";
+import { HANDLE_CASES, SLOT_CASES, UNIT_CASES } from "./verify-cases-state.ts";
 import { TABLE_CASES, tablesProgram, TYPE_CASES } from "./verify-cases-tables.ts";
 import { fnNamed, Kit } from "./verify-kit.ts";
 
-const CASES = [...TABLE_CASES, ...TYPE_CASES, ...STRUCTURE_CASES, ...TYPING_CASES, ...PHASE_CASES, ...CAPABILITY_CASES];
+const CASES = [
+  ...TABLE_CASES, ...TYPE_CASES, ...UNIT_CASES, ...SLOT_CASES, ...HANDLE_CASES, ...STRUCTURE_CASES, ...TYPING_CASES,
+  ...REFERENCE_CASES, ...STATEMENT_CASES, ...PHASE_CASES, ...CAPABILITY_CASES,
+];
 
 describe("well-formed programs", () => {
   for (const { name, build } of SAMPLES) {
     test(`the sample ${name} has no issue`, () => {
       const { program, types } = build();
       expect(verifyMir(program, types)).toEqual([]);
+    });
+  }
+
+  for (const { rule, name, build, options } of ACCEPTED) {
+    test(`${rule} accepts ${name}`, () => {
+      const k = new Kit();
+      expect(verifyMir(build(k), k.t, options)).toEqual([]);
     });
   }
 
@@ -96,10 +109,10 @@ describe("assertMirValid", () => {
 
   test("an issue of a table has no function to print", () => {
     const k = new Kit();
-    k.child(k.module(), "view");
+    k.unit("view", "branch", null);
     const program = k.finish();
     const error = caught(() => assertMirValid(program, k.t, "lower"));
-    expect(error.message).toContain("[unit-tree]: the parent of the unit");
+    expect(error.message).toContain('[unit-lexical]: the branch unit "view"');
     expect(error.detail).toBeUndefined();
   });
 
@@ -129,6 +142,16 @@ describe("requiredCaps", () => {
     expect(capsOf(sample, "main.log")).toEqual(["host exclusive", "main shared"]);
     expect(capsOf(sample, "init")).toEqual(["main exclusive"]);
     expect(capsOf(asyncSample(), "watch")).toEqual(["main exclusive"]);
+  });
+
+  test("a tracked read and a tracked write need the unit of the cell and not the scheduler", () => {
+    const sample = rowsSample();
+    expect(capsOf(sample, "row.text")).toEqual(["host exclusive", "List shared", "row shared"]);
+    expect(capsOf(sample, "row.press")).toEqual(["List exclusive", "row exclusive"]);
+  });
+
+  test("an operation on a cell needs the unit that holds it", () => {
+    expect(capsOf(cellAccessSample(), "main.watch")).toEqual(["host exclusive", "sched exclusive", "main exclusive"]);
   });
 
   test("a function that reaches no state needs nothing", () => {

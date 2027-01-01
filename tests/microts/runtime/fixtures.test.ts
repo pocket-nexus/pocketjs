@@ -40,11 +40,17 @@ test("the random rows are a function of the seed", () => {
   }
 });
 
-test("every runtime operation of the core groups has rows", () => {
+test("every runtime operation has fixture rows", () => {
+  const group = (op: string): string => op.slice(0, op.indexOf("."));
+  const ops = Object.keys(RT_OPS);
+  const covered = ["num", "math", "text", "seq", "val"];
+  // The groups without rows: their operations act on the storage of the generated program or on
+  // the host. A new group fails this test until it is added to one of the two lists.
+  const skipped = ["cell", "unit", "host"];
+  expect([...new Set(ops.map(group))].filter((name) => !covered.includes(name))).toEqual(skipped);
+
   const rows = new Set([...generated.values()].flatMap((text) => text.trimEnd().split("\n").map((line) => line.split(/[\t:]/, 1)[0] ?? "")));
   // Operations without a JavaScript counterpart. The Rust tests of the crate cover them.
   const native = ["text.append", "text.enumName", "seq.withCapacity", "seq.capacity", "val.default"];
-  const groups = ["num.", "math.", "text.", "seq.", "val."];
-  const expected = Object.keys(RT_OPS).filter((op) => groups.some((group) => op.startsWith(group)));
-  expect(expected.filter((op) => !rows.has(op))).toEqual(native);
+  expect(ops.filter((op) => covered.includes(group(op)) && !rows.has(op))).toEqual(native);
 });

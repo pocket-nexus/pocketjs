@@ -163,6 +163,25 @@ test("a unit reference is a plain comparable value", () => {
   expect(row(f, t.option(ref))).toBe("copy eq default");
 });
 
+test("an instance reference is a plain comparable value", () => {
+  const { t, f } = setup();
+  expect(row(f, t.instance())).toBe("copy eq");
+  expect(row(f, t.array(t.instance()))).toBe("drop heap eq default");
+});
+
+test("the storage of a unit instance has no value facts", () => {
+  const { t, f } = setup();
+  const data = t.unitdata(unitId(0));
+  const facts = [f.copy, f.needsDrop, f.hasHeap, f.eq, f.defaultable, f.display].map((fact) => () => fact.call(f, data));
+  for (const fact of [...facts, ...facts]) expect(fact).toThrow(CompilerBug);
+  expect(f.recursive(data)).toBe(false);
+});
+
+test("literals of every kind are scalars", () => {
+  const { t, f } = setup();
+  for (const id of [literals(t, true), literals(t, 1, 2), literals(t, false, 1, "a")]) expect(row(f, id)).toBe("copy eq default display");
+});
+
 test("a sum without a query is opaque", () => {
   const { t, f } = setup();
   const sum = t.sum(sumId(0));

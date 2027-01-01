@@ -4,7 +4,7 @@ import { base, type FnBuilder, op, proj, rv } from "../../../microts/compiler/mi
 import type { MatchPattern, MirConst, MirWait, Operand } from "../../../microts/compiler/mir/nodes.ts";
 import { idOf, type LabelId, type MirLocalId, type TyId } from "../../../microts/compiler/support/ids.ts";
 import { field } from "../types/helpers.ts";
-import { type Case, type Kit, params } from "./verify-kit.ts";
+import { type Case, type Kit, must, params } from "./verify-kit.ts";
 
 const nothing = () => {};
 const int = (value: number): MirConst => ({ kind: "int", value: BigInt(value) });
@@ -171,10 +171,7 @@ export const STRUCTURE_CASES: readonly Case[] = [
     name: "a loop that writes the elements of an immutable local",
     says: "the local _0 is not mutable",
     build: (k) =>
-      k.body((f, xs) => f.forEach({ item: "x", source: f.local(must(xs)) }, (x) => void (f.fn.locals.get(x).binding = "mut")), {
-        params: [k.t.array(k.t.i32)],
-        phase: "owned",
-      }),
+      k.body((f, xs) => f.forEach({ item: "x", binding: "mut", source: f.read(must(xs)) }, nothing), { params: [k.t.array(k.t.i32)] }),
   },
   {
     rule: "not-writable",
@@ -203,12 +200,12 @@ export const TYPING_CASES: readonly Case[] = [
   {
     rule: "place-type",
     name: "a cell reached through another unit",
-    says: 'the instance of the cell "c" has the type unitref<b>',
+    says: "the instance is not a reference of the cell's unit",
     options: { capabilities: false },
     build: (k) => {
       const c = k.plain(k.module("a"), "c", k.t.i32);
       const other = k.module("b");
-      return k.body((f) => f.eval(rv.use(op.read(f.cell(c, f.singleton(other))))));
+      return k.body((f) => f.eval(rv.use(op.read({ base: base.cell(c, f.singleton(other), "raw"), proj: [], ty: k.t.i32 }))));
     },
   },
   constCase("an integer out of range", "the integer 300 is not a value of the type u8", (k) => op.int(300, k.t.u8)),
@@ -274,9 +271,6 @@ export const TYPING_CASES: readonly Case[] = [
     rv.rt("math.sqrt", [op.float(1, k.t.f64), op.float(1, k.t.f64)], k.t.f64),
   ),
   valueCase("rt-args", "no string to append to", '"text.append" takes at least 1 operands, not 0', (_f, k) => rv.rt("text.append", [], k.t.unit)),
-  valueCase("rt-args", "a constant that is written", '"text.append" writes its operand 0, which is a constant', (f, k) =>
-    rv.rt("text.append", [f.str("a")], k.t.unit),
-  ),
   valueCase("rt-type", "a float root of an integer type", "not of one float type", (_f, k) => rv.rt("math.sqrt", [op.float(1, k.t.f64)], k.t.f32)),
   {
     rule: "rt-type",
@@ -312,6 +306,41 @@ export const TYPING_CASES: readonly Case[] = [
     return rv.rt("seq.push", [f.read(f.let(ty, rv.fixed(ty, [f.i32(1)]), "", { mutable: true })), f.i32(2)], k.t.unit);
   }),
   valueCase("rt-type", "the capacity of a plain array", "operand 0 has no capacity: [i32]", (f, k) => rv.rt("seq.capacity", [xsOf(f, k)], k.t.usize)),
+  valueCase("rt-type", "the digits of a float in a radix", "operand 0 has a type that is not integer", (f, k) => rv.rt("text.fromIntRadix", [op.float(1, k.t.f64), f.i32(2)], k.t.str)),
+  valueCase("rt-type", "a number from an integer", "operand 0 is a string, not i32", (f, k) => rv.rt("num.fromString", [f.i32(1)], k.t.f64)),
+  valueCase("rt-type", "the characters of a string as a string", "the result has the type [str], not str", (f, k) => rv.rt("text.chars", [f.str("a")], k.t.str)),
+  valueCase("rt-type", "a flat array of numbers", "the elements of operand 0 are arrays, not i32", (f, k) => rv.rt("seq.flat", [xsOf(f, k)], k.t.array(k.t.i32))),
+  valueCase("rt-type", "a reference of a number", "operand 0 has a type that is not unitref", (f, k) => rv.rt("unit.erase", [f.i32(1)], k.t.instance())),
+  {
+    rule: "rt-type",
+    name: "a splice that inserts one element",
+    says: '"seq.splice": operand 3 is a sequence of i32, not i32',
+    build: (k) =>
+      k.body((f, xs) => f.eval(rv.rt("seq.splice", [f.read(must(xs)), f.i32(0), f.i32(0), f.i32(1)], k.t.array(k.t.i32))), { params: [{ ty: k.t.array(k.t.i32), mutable: true }] }),
+  },
+  {
+    rule: "rt-type",
+    name: "a cast to another unit than that of the static",
+    says: '"unit.cast": the result has the type unitref<a>, not unitref<b>',
+    build: (k) => {
+      const [a, b] = [k.module("a"), k.module("b")];
+      return k.body((f) => {
+        const any = f.let(k.t.instance(), rv.rt("unit.erase", [f.singleton(a)], k.t.instance()));
+        f.eval(rv.rt("unit.cast", [f.read(any)], k.t.unitref(b), { statics: [{ kind: "unit", unit: a }] }));
+      });
+    },
+  },
+  {
+    rule: "rt-type",
+    name: "a notification of a cell in an instance of another unit",
+    says: 'operand 0 is the instance that holds the cell "c", of the type unitref<a>',
+    options: { capabilities: false },
+    build: (k) => {
+      const c = k.plain(k.module("a"), "c", k.t.i32);
+      const other = k.module("b");
+      return k.body((f) => f.eval(rv.rt("cell.notify", [f.singleton(other)], k.t.unit, { statics: [{ kind: "cell", cell: c }] })));
+    },
+  },
   waitCase("a count that is a string", "a count of frames is a number, not str", (f) => ({ kind: "frames", count: f.str("a") })),
   waitCase("a wait for a number", "has an operand of the type i32", (f) => ({ kind: "all", members: [{ kind: "task", task: f.i32(1) }] })),
   waitCase("a predicate that returns nothing", '"g" is not a predicate', (_f, k) => ({ kind: "until", fn: k.fn({ name: "g" }), args: [] })),
@@ -332,7 +361,7 @@ export const TYPING_CASES: readonly Case[] = [
     name: "an item of another type",
     says: "the item has the type str, the elements i32",
     build: (k) =>
-      k.body((f, xs) => f.forEach({ item: "x", source: f.local(must(xs)) }, (x) => void (f.fn.locals.get(x).ty = k.t.str)), { params: [k.t.array(k.t.i32)] }),
+      k.body((f, xs) => f.forEach({ item: "x", source: f.read(must(xs)) }, (x) => void (f.fn.locals.get(x).ty = k.t.str)), { params: [k.t.array(k.t.i32)] }),
   },
   {
     rule: "loop-type",
@@ -342,7 +371,7 @@ export const TYPING_CASES: readonly Case[] = [
       k.body(
         (f, x) => {
           const item = f.newLocal("x", k.t.i32);
-          f.push({ kind: "forEach", label: f.newLabel(), item, index: null, source: f.local(must(x)), body: { stmts: [] }, span: f.span });
+          f.push({ kind: "forEach", label: f.newLabel(), item, index: null, source: f.read(must(x)), body: { stmts: [] }, span: f.span });
         },
         { params: [k.t.i32] },
       ),
@@ -396,10 +425,4 @@ function point(k: Kit): TyId {
 /** A local with an empty array of `i32`. */
 function xsOf(f: FnBuilder, k: Kit): Operand {
   return f.read(f.let(k.t.array(k.t.i32), rv.array(k.t.i32, [])));
-}
-
-/** A parameter the case has declared. */
-function must(local: MirLocalId | undefined): MirLocalId {
-  if (local === undefined) throw new Error("the case declares no such parameter");
-  return local;
 }

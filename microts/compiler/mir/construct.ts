@@ -1,10 +1,15 @@
-// Constructors for operands and rvalues. They hold no state, so passes use them on a
+// Constructors for operands, rvalues, the parts of a place and dependency keys. They hold no state, so passes use them on a
 // program that is past its construction as well.
 
+import { assert } from "../support/assert.ts";
 import type { CapId, CellId, FnId, MirLocalId, StaticId, TyId } from "../support/ids.ts";
 import type {
   AggregateField,
+  CellAccessMode,
   CloneReason,
+  DepKey,
+  DepStep,
+  DepVia,
   MirBinaryOp,
   MirConst,
   MirUnaryOp,
@@ -81,12 +86,16 @@ export const rv = {
   }),
   await: (wait: MirWait): Rvalue => ({ kind: "await", wait }),
   ref: (place: Place, mutable = false): Rvalue => ({ kind: "ref", place, mutable }),
+  /** The value of the place; the default value of its type stays there. */
+  take: (place: Place): Rvalue => ({ kind: "take", place }),
+  /** What the place held before `value` is stored in it. */
+  replace: (place: Place, value: Operand): Rvalue => ({ kind: "replace", place, value }),
   clone: (value: Operand, reason: CloneReason): Rvalue => ({ kind: "clone", value, reason }),
 };
 
 export const base = {
   local: (local: MirLocalId): PlaceBase => ({ kind: "local", local }),
-  cell: (cell: CellId, instance: Operand): PlaceBase => ({ kind: "cell", cell, instance }),
+  cell: (cell: CellId, instance: Operand, access: CellAccessMode): PlaceBase => ({ kind: "cell", cell, instance, access }),
   cap: (cap: CapId): PlaceBase => ({ kind: "cap", cap }),
   static: (id: StaticId): PlaceBase => ({ kind: "static", static: id }),
 };
@@ -96,10 +105,30 @@ export const proj = {
   tupleField: (index: number): Projection => ({ kind: "tupleField", index }),
   index: (index: Operand): Projection => ({ kind: "index", index }),
   variant: (name: string): Projection => ({ kind: "variant", name }),
+  variantField: (variant: string, field: string): Projection => ({ kind: "variantField", variant, field }),
   some: { kind: "some" } as const satisfies Projection,
   inner: { kind: "inner" } as const satisfies Projection,
   unit: (instance: Operand): Projection => ({ kind: "unit", instance }),
   cell: (cell: CellId): Projection => ({ kind: "cell", cell }),
+};
+
+/** Where the instance of a dependency is, seen from the instance that owns the reaction. */
+export const via = {
+  self: { kind: "self" } as const satisfies DepVia,
+  /** The lexical ancestor `levels` links up. */
+  up: (levels: number): DepVia => {
+    assert(Number.isInteger(levels) && levels >= 1, `a lexical ancestor is at least one link up, not ${levels}`);
+    return { kind: "up", levels };
+  },
+  singleton: { kind: "singleton" } as const satisfies DepVia,
+  dynamic: { kind: "dynamic" } as const satisfies DepVia,
+};
+
+export const dep = {
+  key: (cell: CellId, from: DepVia, ...path: readonly DepStep[]): DepKey => ({ cell, via: from, path }),
+  field: (name: string): DepStep => ({ kind: "field", name }),
+  elem: { kind: "elem" } as const satisfies DepStep,
+  length: { kind: "length" } as const satisfies DepStep,
 };
 
 function named(fields: readonly (readonly [name: string, value: Operand])[]): AggregateField[] {

@@ -3,7 +3,7 @@ import { idOf } from "../../../microts/compiler/support/ids.ts";
 import { Span } from "../../../microts/compiler/support/span.ts";
 import type { FieldDef } from "../../../microts/compiler/types/defs.ts";
 import type { TypeInterner } from "../../../microts/compiler/types/interner.ts";
-import type { ShapeDecl } from "../../../microts/compiler/types/keys.ts";
+import type { LiteralValue, ShapeDecl } from "../../../microts/compiler/types/keys.ts";
 
 /** A required, writable field. */
 export function field(name: string, ty: TyId, flags: { optional?: boolean; readonly?: boolean } = {}): FieldDef {
@@ -18,12 +18,12 @@ export function object(t: TypeInterner, fields: readonly FieldDef[], name?: stri
   return t.object(t.internShape(fields, name === undefined ? {} : { name }));
 }
 
-export function literals(t: TypeInterner, ...variants: (string | number)[]): TyId {
+export function literals(t: TypeInterner, ...variants: LiteralValue[]): TyId {
   return t.enumOf(t.internEnum(variants));
 }
 
 /** A member of a union over `kind`. */
-export function variant(t: TypeInterner, tag: string, ...fields: FieldDef[]): { tag: string; shape: ShapeId } {
+export function variant(t: TypeInterner, tag: LiteralValue, ...fields: FieldDef[]): { tag: LiteralValue; shape: ShapeId } {
   return { tag, shape: t.internShape([field("kind", literals(t, tag)), ...fields]) };
 }
 

@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { discoverSuite } from "../../../microts/compiler/testing/cases.ts";
 import { diffObservations, formatReport, runSuite } from "../../../microts/compiler/testing/conformance.ts";
 import type { SuiteOptions, SuiteReport } from "../../../microts/compiler/testing/conformance.ts";
 import { guestRunner } from "../../../microts/compiler/testing/guest.ts";
@@ -98,12 +99,30 @@ describe("runSuite", () => {
   });
 
   test("a runner that throws fails its cases and keeps the results of the others", async () => {
-    const throws = inProcessRunner("interp", () => {
-      throw new Error("invariant broken");
-    });
+    const throws: CaseRunner = {
+      name: "interp",
+      run: () => Promise.reject(new Error("invariant broken")),
+    };
     const report = await run([fixed("guest", { b: ["result case_y 1"] }), throws], { cases: ["b"] });
     expect(report.cases[0]).toMatchObject({ status: "failed", failures: [expect.stringContaining("invariant broken")] });
     expect(report.cases[0]?.outcomes.get("guest")?.kind).toBe("observed");
+  });
+
+  test("an exception in an in-process runner fails that case only", async () => {
+    const runner = inProcessRunner("interp", async ({ name }) => {
+      if (name === "a") throw new Error("invariant broken");
+      return { kind: "observed", observations: observations("result case_y 1") };
+    });
+    const report = await run([fixed("guest", { a: SAME, b: ["result case_y 1"] }), runner]);
+    expect(report.cases.map(({ name, status }) => `${name} ${status}`)).toEqual(["a failed", "b passed", "view skipped"]);
+    expect(report.cases[0]?.failures).toEqual([expect.stringContaining("invariant broken")]);
+    expect(report.cases[0]?.outcomes.get("interp")).toMatchObject({ kind: "failed", observations: [] });
+
+    const sync = inProcessRunner("interp", () => {
+      throw "not an error object";
+    });
+    const outcomes = await sync.run(discoverSuite(suite.directory).cases.filter(({ kind }) => kind === "headless"));
+    expect([...outcomes.values()].map((outcome) => outcome.kind === "failed" && outcome.message)).toEqual(["not an error object", "not an error object"]);
   });
 
   test("a suite without cases is not a success", async () => {

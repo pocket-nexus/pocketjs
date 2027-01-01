@@ -2,35 +2,71 @@
 
 import { unreachable } from "../support/assert.ts";
 import type { FnId, MirLocalId } from "../support/ids.ts";
-import type { MirBlock, MirFn, MirStmt, MirWait, Operand, Place, Projection, Rvalue } from "./nodes.ts";
+import type { MatchBind, MirBlock, MirFn, MirStmt, MirWait, Operand, Place, Projection, RtStatic, Rvalue } from "./nodes.ts";
 import type { RtOp } from "./rtops.ts";
 
 /**
- * "read" covers the operand modes `read` and `copy`, the scrutinee of a `match` and the
- * source of a `forEach` (the item's binding says what the loop does with the elements).
+ * What a statement does at a place.
+ * - "read": the operand modes `read` and `copy`, and the scrutinee of a `match` that
+ *   binds nothing. Before the phase "owned" an operand carries no mode, so the argument
+ *   for a `mut` parameter and the source of a `forEach` with a "mut" item are reads too:
+ *   the callee and the item say that the place is written.
+ * - "bind": "value" locals take parts of the place. Each part is copied or moved, as its
+ *   type says.
+ * - "move": the value leaves the place.
+ * - "write": the value of the place is replaced and the old one is not used.
+ * - "readWrite": `take` and `replace`, which yield the old value and store another.
+ * - "borrow", "borrowMut": a reference to the place, for the statement or for the life
+ *   of the local that holds it. The target of a `sortBy` is a "borrowMut".
  */
-export type PlaceAccess = "read" | "move" | "write" | "borrow" | "borrowMut";
+export type PlaceAccess = "read" | "bind" | "move" | "write" | "readWrite" | "borrow" | "borrowMut";
+
+/** The locals of a function; a `MirFn` qualifies. */
+export type LocalTable = Pick<MirFn, "locals">;
 
 interface Visitor {
   operand(operand: Operand): void;
   place(place: Place, access: PlaceAccess): void;
+  /** The access to a place whose parts the binds receive. */
+  bound(binds: readonly MatchBind[]): PlaceAccess;
 }
 
 const ignore = () => {};
+const readOnly = (): PlaceAccess => "read";
 
 /** Every operand of a statement or rvalue, nested ones included. */
 export function forEachOperand(node: Rvalue | MirStmt, fn: (operand: Operand) => void): void {
-  visitNode(node, { operand: fn, place: ignore });
+  visitNode(node, { operand: fn, place: ignore, bound: readOnly });
 }
 
-/** Every place of a statement or rvalue with the way it is used, nested ones included. */
-export function forEachPlace(node: Rvalue | MirStmt, fn: (place: Place, access: PlaceAccess) => void): void {
-  visitNode(node, { operand: ignore, place: fn });
+/**
+ * Every place of a statement or rvalue with the way it is used, nested ones included.
+ * `fn` is the function the node is in: the bindings of its locals decide how a `match`
+ * or an `unwrap` uses its place.
+ */
+export function forEachPlace(node: Rvalue | MirStmt, fn: LocalTable, visit: (place: Place, access: PlaceAccess) => void): void {
+  visitNode(node, { operand: ignore, place: visit, bound: (binds) => accessOfBinds(binds, fn) });
+}
+
+/**
+ * The strongest access the bindings of bound locals need: exclusive for a "mut" local,
+ * else "bind" for a "value" local, else shared.
+ */
+export function accessOfBinds(binds: readonly MatchBind[], { locals }: LocalTable): PlaceAccess {
+  if (binds.length === 0) return "read";
+  const bindings = new Set(binds.map(({ local }) => locals.get(local).binding));
+  if (bindings.has("mut")) return "borrowMut";
+  return bindings.has("value") ? "bind" : "borrow";
+}
+
+/** The binds of a statement, those of every arm of a `match` in order. */
+export function bindsOf(stmt: Extract<MirStmt, { readonly kind: "match" | "unwrap" }>): readonly MatchBind[] {
+  return stmt.kind === "unwrap" ? stmt.binds : stmt.arms.flatMap((arm) => arm.binds);
 }
 
 /** The operands nested in a place. */
 export function forEachOperandInPlace(place: Place, fn: (operand: Operand) => void): void {
-  visitInsidePlace(place, { operand: fn, place: ignore });
+  visitInsidePlace(place, { operand: fn, place: ignore, bound: readOnly });
 }
 
 /** Every statement of a block and of the blocks nested in it, a statement before its blocks. */
@@ -59,12 +95,14 @@ export function forEachNestedBlock(stmt: MirStmt, fn: (block: MirBlock) => void)
     case "loop":
     case "forRange":
     case "forEach":
+    case "sortBy":
     case "block":
       fn(stmt.body);
       return;
     case "let":
     case "assign":
     case "eval":
+    case "unwrap":
     case "break":
     case "continue":
     case "return":
@@ -75,7 +113,11 @@ export function forEachNestedBlock(stmt: MirStmt, fn: (block: MirBlock) => void)
   }
 }
 
-/** The locals a statement declares: those of a `let` and the loop variables. */
+/**
+ * The locals a statement declares: that of a `let`, the loop variables, and those an
+ * `unwrap`, a `sortBy` or an arm of a `match` binds. The ones of `let` and `unwrap` are
+ * in scope after the statement, all others in the block they are declared for.
+ */
 export function forEachDeclaredLocal(stmt: MirStmt, fn: (local: MirLocalId) => void): void {
   switch (stmt.kind) {
     case "let":
@@ -86,10 +128,18 @@ export function forEachDeclaredLocal(stmt: MirStmt, fn: (local: MirLocalId) => v
       fn(stmt.item);
       if (stmt.index !== null) fn(stmt.index);
       return;
+    case "sortBy":
+      fn(stmt.a);
+      fn(stmt.b);
+      fn(stmt.result);
+      return;
+    case "match":
+    case "unwrap":
+      for (const { local } of bindsOf(stmt)) fn(local);
+      return;
     case "assign":
     case "eval":
     case "if":
-    case "match":
     case "loop":
     case "block":
     case "break":
@@ -111,9 +161,11 @@ export function rvalueOf(stmt: MirStmt): Rvalue | null {
       return stmt.value;
     case "if":
     case "match":
+    case "unwrap":
     case "loop":
     case "forRange":
     case "forEach":
+    case "sortBy":
     case "block":
     case "break":
     case "continue":
@@ -132,14 +184,53 @@ export function rvalueOf(stmt: MirStmt): Rvalue | null {
  */
 export function calledFns(fn: MirFn): ReadonlySet<FnId> {
   const called = new Set<FnId>();
-  forEachRvalue(fn, (value) => {
-    if (value.kind === "call") called.add(value.fn);
-    else if (value.kind === "await") addPredicates(value.wait, called);
-    else if (value.kind === "rt") {
-      for (const arg of value.statics) if (arg.kind === "fn") called.add(arg.fn);
-    }
-  });
+  forEachRvalue(fn, (value) => addCallees(value, called));
   return called;
+}
+
+function addCallees(value: Rvalue, into: Set<FnId>): void {
+  switch (value.kind) {
+    case "call":
+      into.add(value.fn);
+      return;
+    case "await":
+      return addPredicates(value.wait, into);
+    case "rt":
+      for (const arg of value.statics) addStaticFn(arg, into);
+      return;
+    case "use":
+    case "unary":
+    case "binary":
+    case "cast":
+    case "aggregate":
+    case "array":
+    case "ref":
+    case "take":
+    case "replace":
+    case "clone":
+      return;
+    default:
+      return unreachable(value, "rvalue");
+  }
+}
+
+function addStaticFn(arg: RtStatic, into: Set<FnId>): void {
+  switch (arg.kind) {
+    case "fn":
+      into.add(arg.fn);
+      return;
+    case "cell":
+    case "reaction":
+    case "unit":
+    case "task":
+    case "handler":
+    case "static":
+    case "name":
+    case "int":
+      return;
+    default:
+      return unreachable(arg, "static argument");
+  }
 }
 
 /** The runtime operations of a body, in the order of their first use. */
@@ -174,39 +265,52 @@ function addPredicates(wait: MirWait, into: Set<FnId>): void {
     case "task":
     case "join":
     case "flush":
+    case "animation":
+    case "request":
       return;
     default:
       return unreachable(wait, "wait");
   }
 }
 
+/**
+ * In the order of evaluation: the operands inside a place come first, the access to a
+ * place that is written comes last.
+ */
 function visitNode(node: Rvalue | MirStmt, v: Visitor): void {
   switch (node.kind) {
     case "let":
       if (node.value !== null) visitNode(node.value, v);
       return;
     case "assign":
+      visitInsidePlace(node.place, v);
       visitNode(node.value, v);
-      return visitPlace(node.place, "write", v);
+      return v.place(node.place, "write");
     case "eval":
       return visitNode(node.value, v);
     case "if":
       return visitOperand(node.cond, v);
     case "match":
-      return visitPlace(node.scrutinee, "read", v);
+      return visitPlace(node.scrutinee, v.bound(bindsOf(node)), v);
+    case "unwrap":
+      return visitPlace(node.place, v.bound(bindsOf(node)), v);
     case "forRange":
       visitOperand(node.from, v);
       return visitOperand(node.to, v);
     case "forEach":
-      return visitPlace(node.source, "read", v);
+      return visitOperand(node.source, v);
+    case "sortBy":
+      return visitPlace(node.target, "borrowMut", v);
     case "return":
       if (node.value !== null) visitOperand(node.value, v);
+      return;
+    case "trap":
+      if (node.message !== null) visitOperand(node.message, v);
       return;
     case "loop":
     case "block":
     case "break":
     case "continue":
-    case "trap":
       return;
     case "use":
     case "unary":
@@ -230,6 +334,12 @@ function visitNode(node: Rvalue | MirStmt, v: Visitor): void {
       return visitWait(node.wait, v);
     case "ref":
       return visitPlace(node.place, node.mutable ? "borrowMut" : "borrow", v);
+    case "take":
+      return visitPlace(node.place, "readWrite", v);
+    case "replace":
+      visitInsidePlace(node.place, v);
+      visitOperand(node.value, v);
+      return v.place(node.place, "readWrite");
     default:
       return unreachable(node, "statement or rvalue");
   }
@@ -251,6 +361,10 @@ function visitWait(wait: MirWait, v: Visitor): void {
     case "any":
       for (const member of wait.members) visitWait(member, v);
       return;
+    case "animation":
+      return visitOperand(wait.animation, v);
+    case "request":
+      return visitOperand(wait.request, v);
     case "flush":
       return;
     default:
@@ -285,6 +399,7 @@ function operandOfStep(step: Projection): Operand | null {
     case "field":
     case "tupleField":
     case "variant":
+    case "variantField":
     case "some":
     case "inner":
     case "cell":

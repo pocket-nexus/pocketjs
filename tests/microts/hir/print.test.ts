@@ -1,21 +1,8 @@
 import { expect, test } from "bun:test";
-import type { HirExpr } from "../../../microts/compiler/hir/nodes.ts";
-import { type HirPrintOptions, printDef, printExpr, printModule, printProgram, printStmt } from "../../../microts/compiler/hir/print.ts";
-import { type DefId, idOf, type LocalId, type ModuleId } from "../../../microts/compiler/support/ids.ts";
-import { field } from "../types/helpers.ts";
-import { Kit, type Sample, SPAN } from "./kit.ts";
-import { allSamples, asyncTasks, coreForms, counter, solidForms, solidList, vueCounter, vueForms } from "./samples.ts";
-
-function defNamed({ program, types }: Sample, name: string, options?: HirPrintOptions): string {
-  const def = [...program.defs].find((d) => d.name === name);
-  if (def === undefined) throw new Error(`no definition ${name}`);
-  return printDef(program, types, def.id, options);
-}
-
-/** The lines between the backticks without the indentation of the test. */
-function text(strings: TemplateStringsArray): string {
-  return strings.join("").split("\n").slice(1, -1).map((line) => line.slice(4)).join("\n");
-}
+import { printModule, printProgram } from "../../../microts/compiler/hir/print.ts";
+import { idOf, type ModuleId } from "../../../microts/compiler/support/ids.ts";
+import { defNamed, text } from "./golden.ts";
+import { allSamples, asyncTasks, coreForms, counter, solidList, vueCounter } from "./samples.ts";
 
 test("a counter module with signals, a memo and an effect", () => {
   const { program, types } = counter();
@@ -55,40 +42,58 @@ test("a counter module with signals, a memo and an effect", () => {
 test("a component with elements, Show, For and a child component", () => {
   const { program, types } = solidList();
   expect(printProgram(program, types).trimEnd()).toBe(text`
-    solid program, app App@2 in "app"
+    solid program, app App@3 in "app"
 
     source module "app" {
-      export App = App@2
+      export App = App@3
       init init@0
       module-init init@0(): void {}
       function Row@1(props#0: RowProps): JSX.Element {
         return solid.element<Text>() [
-          solid.insert(props#0.label)
+          solid.insert<bound>(lambda(insert@2))
         ]
       }
-      export function App@2(): JSX.Element {
+      thunk insert@2(): JSX.Element in Row@1 {
+        return coerce<to-view>(props#0.label)
+      }
+      export function App@3(): JSX.Element {
         const pair#1: [() => Item[], Setter<Item[]>] = solid.createSignal([Item { id: 1, label: "one" }])
         const items#2: () => Item[] = pair#1.0
         const setItems#3: Setter<Item[]> = pair#1.1
-        return solid.element<View>({ class: view.classLit("flex-col p-2"), style: { opacity: 1.0 }, focusable: true, @press: lambda(clear@3) }) [
-          solid.show(arr.length(items#2()) > 0) {
-            children: solid.for<keyed>(items#2(), { by: lambda(by@4) }) {
-              children: lambda(children@5)
-            }
-            fallback: solid.element<Text>() [
-              solid.text("Empty")
-            ]
+        return solid.element<View>({ class: view.classLit("flex-col p-2"), style: { opacity: 1.0 }, focusable: true, @press: lambda(clear@4) }) [
+          solid.show(lambda(when@5)) {
+            children: lambda(children@6)
+            fallback: lambda(fallback@11)
           }
         ]
       }
-      lambda clear@3(): void in App@2 {
+      lambda clear@4(): void in App@3 {
         solid.setSignal(setItems#3, [])
       }
-      lambda by@4(item#4: Item): i32 in App@2 {
+      thunk when@5(): boolean in App@3 {
+        return arr.length(items#2()) > 0
+      }
+      thunk children@6(): JSX.Element in App@3 {
+        return solid.for<keyed>(lambda(each@7), { by: lambda(by@8) }) {
+          children: lambda(row@9)
+        }
+      }
+      thunk each@7(): Item[] in children@6 {
+        return items#2()
+      }
+      lambda by@8(item#4: Item): i32 in children@6 {
         return item#4.id
       }
-      lambda children@5(item#5: () => Item, index#6: () => i32): JSX.Element in App@2 {
-        return solid.component(Row@1, { get label: item#5().label })
+      lambda row@9(item#5: () => Item, index#6: () => i32): JSX.Element in children@6 {
+        return solid.component(Row@1, { get label: lambda(label@10) })
+      }
+      thunk label@10(): string in row@9 {
+        return item#5().label
+      }
+      thunk fallback@11(): JSX.Element in App@3 {
+        return solid.element<Text>() [
+          solid.text("Empty")
+        ]
       }
     }
   `);
@@ -105,37 +110,64 @@ test("a single-file component with a ref, a computed, v-if and v-for", () => {
       module-init init@0(): void {}
       export sfc-setup Counter@1(props#0: CounterProps): JSX.Element {
         prop title: string
-        prop start?: i32 = 0
+        prop start?: i32 absent default = lambda(start@2)
         prop items: Item[]
         emits change(i32)
-        const count#1: Ref<i32> = vue.ref(narrow<some,flow>(props#0.start))
-        const doubled#2: ComputedRef<i32> = vue.computed(lambda(get@2))
-        return vue.element<View>({ class: view.classLit("p-2"), @press: lambda(press@3) }) [
+        const count#1: Ref<i32> = vue.ref(props#0.start)
+        const doubled#2: ComputedRef<i32> = vue.computed(lambda(get@3))
+        return vue.element<View>({ class: view.classLit("p-2"), @press: lambda(press@4) }) [
           vue.element<Text>() [
-            vue.text(\`\${props#0.title}: \${vue.refValue(doubled#2)}\`)
+            vue.text(\`\${lambda(text@13)}: \${lambda(text@14)}\`)
           ]
           vue.if {
-            branch(vue.refValue(count#1) > 0) [
-              vue.for<array>(props#0.items, { value: item#3: Item, index: index#4: i32, key: item#3.id }) [
-                vue.element<Text>() [
-                  vue.text(\`\${index#4}. \${item#3.label}\`)
-                ]
-              ]
-            ]
-            else [
-              vue.element<Text>() [
-                vue.text(\`Nothing yet\`)
-              ]
-            ]
+            branch(lambda(cond@5)): lambda(body@6)
+            else: lambda(body@12)
           }
         ]
       }
-      lambda get@2(): i32 in Counter@1 {
+      thunk start@2(): i32 in Counter@1 {
+        return 0
+      }
+      lambda get@3(): i32 in Counter@1 {
         return vue.refValue(count#1) * 2
       }
-      lambda press@3(): void in Counter@1 {
+      lambda press@4(): void in Counter@1 {
         vue.refValue(count#1) += 1
         vue.emit<"change">(vue.refValue(count#1))
+      }
+      thunk cond@5(): boolean in Counter@1 {
+        return vue.refValue(count#1) > 0
+      }
+      thunk body@6(): JSX.Element in Counter@1 {
+        return vue.for<array>(lambda(source@11), lambda(row@7), { key: lambda(key@10) })
+      }
+      lambda row@7(item#3: Item, index#4: i32): JSX.Element in body@6 {
+        return vue.element<Text>() [
+          vue.text(\`\${lambda(text@8)}. \${lambda(text@9)}\`)
+        ]
+      }
+      thunk text@8(): i32 in row@7 {
+        return index#4
+      }
+      thunk text@9(): string in row@7 {
+        return item#3.label
+      }
+      lambda key@10(item#5: Item, index#6: i32): i32 in body@6 {
+        return item#5.id
+      }
+      thunk source@11(): Item[] in body@6 {
+        return props#0.items
+      }
+      thunk body@12(): JSX.Element in Counter@1 {
+        return vue.element<Text>() [
+          vue.text(\`Nothing yet\`)
+        ]
+      }
+      thunk text@13(): string in Counter@1 {
+        return props#0.title
+      }
+      thunk text@14(): i32 in Counter@1 {
+        return vue.refValue(doubled#2)
       }
     }
   `);
@@ -186,7 +218,7 @@ test("async functions with awaits in a loop and every task operation", () => {
 test("core expressions and statements", () => {
   expect(defNamed(coreForms(), "last")).toBe(text`
     function last@4<T@5>(items#0: T@5[]): T@5 {
-      return items#0[arr.length(items#0) - 1]
+      return narrow<some,assert>(items#0[arr.length(items#0) - 1])
     }
   `);
   expect(defNamed(coreForms(), "expressions")).toBe(text`
@@ -213,7 +245,7 @@ test("core expressions and statements", () => {
       const absent#22: i32 | undefined = none
       const ratio#23: f64 = 1.0 / 0.5
       undefined
-      return \`r=\\\`\${narrow<variant,flow>(figure#4).radius}\\\`\`
+      return \`r=\\\`\${narrow<variant,assert>(figure#4).radius}\\\`\`
     }
   `);
   expect(defNamed(coreForms(), "statements")).toBe(text`
@@ -255,97 +287,6 @@ test("core expressions and statements", () => {
   `);
 });
 
-test("the other Solid operations", () => {
-  expect(defNamed(solidForms(), "Panel")).toBe(text`
-    function Panel@2(props#0: PanelProps): JSX.Element {
-      const merged#1: PanelProps = solid.mergeProps({ size: coerce<some>(4) }, props#0)
-      const split#2: [{ size?: i32 }, { title: string; children?: JSX.Element }] = solid.splitProps(merged#1, { groups: [["size"]] })
-      const rest#3: { title: string; children?: JSX.Element } = split#2.1
-      const content#4: () => JSX.Element = solid.children(lambda(resolve@3))
-      const color#5: string = solid.useContext(theme@1)
-      return solid.fragment [
-        solid.element<Text>() [
-          solid.insert(rest#3.title)
-          solid.insert(color#5)
-        ]
-        solid.insert(content#4())
-      ]
-    }
-  `);
-  expect(defNamed(solidForms(), "App")).toBe(text`
-    export function App@4(): JSX.Element {
-      const pair#6: [() => i32, Setter<i32>] = solid.createSignal(0)
-      const page#7: () => i32 = pair#6.0
-      const setPage#8: Setter<i32> = pair#6.1
-      const loose#11: [() => i32 | undefined, Setter<i32 | undefined>] = solid.createSignal({ equals: never })
-      const exact#12: [() => i32, Setter<i32>] = solid.createSignal(0, { equals: lambda(equals@5) })
-      const selected#13: (a: i32) => boolean = solid.createSelector(page#7)
-      solid.createEffect<render>(solid.on(page#7, lambda(changed@6), { defer: true }))
-      const go#15: () => void = lambda(go@7)
-      solid.onMount(lambda(mounted@8))
-      solid.onCleanup(lambda(cleanup@9))
-      const node#16: NodeRef = view.createNodeRef()
-      return solid.provider(theme@1, "dark") {
-        children: solid.component(Panel@2, { title: "Pages", get children: solid.switch {
-          match(selected#13(0)) {
-            children: solid.element<Image>({ ref: node#16, src: view.imageLit("./logo.png") })
-          }
-          match(selected#13(1)) {
-            children: solid.element<Image>({ ref: node#16, src: view.imageLit("./logo.png") })
-          }
-          fallback: solid.text("none")
-        } })
-      }
-    }
-  `);
-});
-
-test("the other Vue operations", () => {
-  expect(defNamed(vueForms(), "Field")).toBe(text`
-    export sfc-setup Field@1(props#0: FieldProps): JSX.Element {
-      prop label?: string
-      emits submit()
-      model modelValue: i32
-      slot default(SlotProps)
-      slot footer()
-      expose version = 2
-      const model#1: WritableComputedRef<i32> = vue.model("modelValue")
-      const theme#2: string = vue.inject<"theme">("light")
-      return vue.fragment [
-        vue.slotOutlet("default", { size: vue.refValue(model#1) }) [
-          vue.element<Text>() [
-            vue.text(\`\${theme#2}\`)
-          ]
-        ]
-        vue.slotOutlet("footer")
-      ]
-    }
-  `);
-  expect(defNamed(vueForms(), "App")).toBe(text`
-    export sfc-setup App@3(props#3: {}): JSX.Element {
-      const size#4: Ref<i32> = vue.ref(1)
-      const draft#5: ShallowRef<string | undefined> = vue.ref<shallow>()
-      const state#6: State = vue.reactive(State { open: true })
-      const open#7: Ref<boolean> = vue.toRef(state#6, { key: "open" })
-      const now#8: i32 = vue.unref(size#4, { callGetters: true })
-      const clamped#10: WritableComputedRef<i32> = vue.computed(lambda(get@5), { set: lambda(set@4) })
-      const stop#13: () => void = vue.watch<pre>(size#4, lambda(changed@6), { immediate: true })
-      vue.watch<post>(lambda(either@7), { sources: [size#4, open#7], once: true })
-      vue.watchEffect<pre>(lambda(track@8))
-      vue.provide<"theme">("dark")
-      vue.lifecycle<mounted>(lambda(mounted@9))
-      return vue.element<View>({ v-show: vue.refValue(open#7) }) [
-        vue.component(Field@1, { label: coerce<some>("Size"), v-model:modelValue: vue.refValue(size#4), @submit: lambda(submit@11), #default: lambda(content@12) })
-        vue.for<range>(vue.refValue(size#4)) [
-          vue.element<Text>() [
-            vue.text(\`.\`)
-          ]
-        ]
-      ]
-    }
-  `);
-});
-
 test("the type of every expression on request", () => {
   expect(defNamed(counter(), "next", { types: "all" })).toBe(text`
     lambda next@5(c#0: i32): i32 in increment@4 {
@@ -371,43 +312,4 @@ test("every sample prints the same text again", () => {
     const print = () => allSamples().map(({ program, types }) => printProgram(program, types, options));
     expect(print()).toEqual(print());
   }
-});
-
-test("operators are parenthesised where their order would be lost", () => {
-  const k = new Kit("solid");
-  const { t, b } = k;
-  const m = k.module("m");
-  const g = m.global("g", t.i32, { mutable: true });
-  const weird = t.internShape([field("a-b", t.i32)]);
-  const x = () => k.global(g);
-  const sum = () => k.bin("add", x(), k.i32(1));
-  const shape = b.expr("object", { shape: weird, parts: [{ kind: "field", name: "a-b", value: x(), span: SPAN }] }, t.object(weird), SPAN);
-  const cases: [HirExpr, string][] = [
-    [k.bin("mul", sum(), x()), "(g@1 + 1) * g@1"],
-    [k.bin("ushr", x(), k.i32(3)), "g@1 >>> 3"],
-    [b.unary("neg", k.i32(5), SPAN), "-(5)"],
-    [k.i32(-5), "-5"],
-    [b.unary("neg", b.unary("neg", x(), SPAN), SPAN), "-(-g@1)"],
-    [b.unary("bitNot", sum(), SPAN), "~(g@1 + 1)"],
-    [b.assign(x(), "coalesce", x(), SPAN), "g@1 ??= g@1"],
-    [b.expr("field", { object: shape, name: "a-b" }, t.i32, SPAN), '{ "a-b": g@1 }["a-b"]'],
-    [k.f32(2), "2.0"],
-    [k.f32(-0), "-0.0"],
-    [k.f32(1e30), "1e+30"],
-    [k.str('a"\n'), '"a\\"\\n"'],
-    [k.text("`", x(), "${\n"), "`\\`${g@1}\\${\\n`"],
-    [b.expr("array", { parts: [] }, t.array(t.i32), SPAN), "[]"],
-  ];
-  const init = b.globalInit(g, k.i32(0), SPAN);
-  m.finish();
-  const program = b.finish({ kind: "headless", module: m.id });
-  for (const [expr, text] of cases) expect(printExpr(program, t, expr)).toBe(text);
-  expect(printStmt(program, t, init)).toBe("init g@1 = 0");
-});
-
-test("an id outside its table is printed, not thrown on", () => {
-  const { program, types } = counter();
-  const base = { id: idOf<HirExpr["id"]>(0), ty: types.i32, span: SPAN };
-  expect(printExpr(program, types, { ...base, kind: "local", local: idOf<LocalId>(99) })).toBe("?#99");
-  expect(printExpr(program, types, { ...base, kind: "global", def: idOf<DefId>(99) })).toBe("?@99");
 });

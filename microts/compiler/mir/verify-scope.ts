@@ -38,23 +38,31 @@ class ScopeWalk {
     const declared: MirLocalId[] = [];
     for (const stmt of stmts) {
       this.uses(stmt);
-      // A `let` is visible to the statements that follow, a loop variable inside the loop.
-      if (stmt.kind === "let") {
-        this.visible.add(stmt.local);
-        declared.push(stmt.local);
-        continue;
+      // These two are visible to the statements that follow, every other local in the block it is declared for.
+      if (stmt.kind === "let" || stmt.kind === "unwrap") {
+        forEachDeclaredLocal(stmt, (local) => {
+          this.visible.add(local);
+          declared.push(local);
+        });
+      } else if (stmt.kind === "match") {
+        for (const { binds, body } of stmt.arms) this.within(binds.map(({ local }) => local), () => this.block(body));
+      } else {
+        const variables: MirLocalId[] = [];
+        forEachDeclaredLocal(stmt, (local) => variables.push(local));
+        this.within(variables, () => forEachNestedBlock(stmt, (nested) => this.block(nested)));
       }
-      const loopVariables: MirLocalId[] = [];
-      forEachDeclaredLocal(stmt, (local) => loopVariables.push(local));
-      for (const local of loopVariables) this.visible.add(local);
-      forEachNestedBlock(stmt, (nested) => this.block(nested));
-      for (const local of loopVariables) this.visible.delete(local);
     }
     for (const local of declared) this.visible.delete(local);
   }
 
+  private within(locals: readonly MirLocalId[], run: () => void): void {
+    for (const local of locals) this.visible.add(local);
+    run();
+    for (const local of locals) this.visible.delete(local);
+  }
+
   private uses(stmt: MirStmt): void {
-    forEachPlace(stmt, ({ base }) => {
+    forEachPlace(stmt, this.fn, ({ base }) => {
       if (base.kind !== "local" || this.visible.has(base.local) || !this.scoped.has(base.local)) return;
       this.cx.report("local-scope", `the local _${base.local} is used outside the scope of its declaration`, this.fn, stmt);
     });
@@ -92,10 +100,12 @@ export function checkLabels(cx: VerifyContext, fn: MirFn, body: MirBlock): void 
         return;
       case "if":
       case "match":
+      case "sortBy":
         return forEachNestedBlock(stmt, visitBlock);
       case "let":
       case "assign":
       case "eval":
+      case "unwrap":
       case "return":
       case "trap":
         return;

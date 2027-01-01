@@ -4,10 +4,12 @@ import { bug, unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { TypeMatch } from "../../syntax/wellknown.ts";
 import type { WellKnownTypeName } from "../../syntax/wellknown-modules.ts";
+import type { LiteralValue } from "../../types/keys.ts";
 import { newtypeForm } from "./types-brand.ts";
 import { hasFlag, isReference, problem, type TypeEnv, type TypeForm, typeText } from "./types-form.ts";
+import { literalValueOf } from "./types-literal.ts";
 import { UnchangedCopies } from "./types-mapped.ts";
-import { intersectionForm, isRecord, objectForm } from "./types-object.ts";
+import { intersectionForm, isRecord, objectForm, presentParameterUnion } from "./types-object.ts";
 
 /** The forms of one program's types, computed once per type. */
 export class TypeForms {
@@ -75,7 +77,7 @@ export function partsOf(form: TypeForm): readonly ts.Type[] {
     case "object":
       return form.fields.map((field) => field.type);
     case "union":
-      return form.members;
+      return form.type.types;
     default:
       return unreachable(form, "type form");
   }
@@ -93,10 +95,9 @@ function describe(type: ts.Type, env: TypeEnv): TypeForm {
   if (hasFlag(type, ts.TypeFlags.Never)) return leaf(types.never);
   if (hasFlag(type, ts.TypeFlags.Undefined | ts.TypeFlags.Void)) return leaf(types.unit);
   // `boolean` is the union of its two literal types.
-  if (hasFlag(type, ts.TypeFlags.BooleanLike)) return leaf(types.bool);
-  if (hasFlag(type, ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral)) {
-    return literalForm(type, [type], aliasName(type) ?? nameOfOneMemberEnum(type, checker), env);
-  }
+  if (hasFlag(type, ts.TypeFlags.Boolean)) return leaf(types.bool);
+  const value = literalValueOf(type, checker);
+  if (value !== undefined) return literalForm(type, [value], aliasName(type) ?? nameOfOneMemberEnum(type, checker), env);
   if (hasFlag(type, ts.TypeFlags.String)) return leaf(types.str);
   if (hasFlag(type, ts.TypeFlags.Number)) return { kind: "number" };
   if (hasFlag(type, ts.TypeFlags.Enum)) {
@@ -250,25 +251,26 @@ function unionForm(type: ts.UnionType, env: TypeEnv): TypeForm {
     const inner = checker.getNonNullableType(type);
     if (inner !== type) return { kind: "option", inner };
   }
+  const parameter = presentParameterUnion(type, env);
+  if (parameter !== undefined) return parameter;
   const newtype = newtypeForm(type, (part) => isRecord(part, env), env);
   if (newtype !== undefined) return newtype;
   const name = aliasName(type) ?? enumName(type);
-  if (type.types.every((member) => member.isStringLiteral() || member.isNumberLiteral())) {
-    return literalForm(type, type.types, name, env);
-  }
+  const values = type.types.flatMap((member) => literalValueOf(member, checker) ?? []);
+  if (values.length === type.types.length) return literalForm(type, values, name, env);
   const branded = brandedScalar(type, env);
   if (branded !== undefined) return { kind: "same", as: branded };
-  return { kind: "union", members: type.types, name };
+  return { kind: "union", type, name };
 }
 
 /** The checker evaluates `0 / 0` and `1 / 0` in an enum to a literal type too. */
-function literalForm(type: ts.Type, members: readonly ts.Type[], name: string | null, env: TypeEnv): TypeForm {
-  if (members.some((member) => member.isNumberLiteral() && !Number.isFinite(member.value))) {
+function literalForm(type: ts.Type, values: readonly LiteralValue[], name: string | null, env: TypeEnv): TypeForm {
+  if (values.some((value) => typeof value === "number" && !Number.isFinite(value))) {
     return problem("MT1044", type, `the enum ${typeText(type, env)} has a member whose value is not a finite number`, {
       help: "give every member a finite value",
     });
   }
-  return { kind: "enum", members, name };
+  return { kind: "enum", values, name };
 }
 
 /**

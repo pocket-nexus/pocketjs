@@ -11,6 +11,8 @@ import type {
   CellKind,
   ChildSite,
   DepKey,
+  DepStep,
+  DepVia,
   ExternModule,
   HandlerDef,
   HostExport,
@@ -19,7 +21,6 @@ import type {
   ReactionDef,
   TaskDef,
   UnitDef,
-  UnitParent,
   UnitStorage,
 } from "./nodes.ts";
 import type { TypeInterner } from "../types/interner.ts";
@@ -27,12 +28,16 @@ import type { Cursor } from "./parse-cursor.ts";
 import type { ConstParser } from "./parse-expr.ts";
 import type { DeclSite, DeclTable, RefParser } from "./parse-index.ts";
 import type { TypeParser } from "./parse-type.ts";
-import { DIALECTS, FIRST_RUNS, FLUSHES, HANDLER_SOURCES, PARENT_LINKS, REACTION_ROLES, UNIT_KINDS } from "./parse-words.ts";
+import { CHILD_VIAS, DIALECTS, FIRST_RUNS, FLUSHES, HANDLER_SOURCES, REACTION_ROLES, UNIT_KINDS } from "./parse-words.ts";
 
 const CAP_KINDS = { unit: true, ui: true, sched: true, host: true, extern: true } as const satisfies Record<CapKind["kind"], true>;
 const STORAGES = { singleton: true, pool: true, arena: true } as const satisfies Record<UnitStorage["kind"], true>;
-const CELL_KINDS = { signal: true, ref: true, memo: true, computed: true, plain: true, prop: true, node: true } as const satisfies Record<CellKind["kind"], true>;
-const REF_DEPTHS = { deep: true, shallow: true } as const;
+const CELL_KINDS = {
+  signal: true, ref: true, reactive: true, memo: true, computed: true, plain: true, prop: true, node: true, link: true, rowItem: true, reactionState: true,
+} as const satisfies Record<CellKind["kind"], true>;
+const DEPTHS = { deep: true, shallow: true } as const;
+const ROW_STORAGES = { lent: true, owned: true } as const satisfies Record<Extract<CellKind, { readonly kind: "rowItem" }>["storage"], true>;
+const DEP_VIAS = { self: true, up: true, singleton: true, dynamic: true } as const satisfies Record<DepVia["kind"], true>;
 const STATIC_VALUES = { const: true, bytes: true } as const;
 const EXPORTS = { state: true, fn: true } as const satisfies Record<HostExport["kind"], true>;
 
@@ -116,10 +121,11 @@ export class DeclParser {
     cursor.punct("{");
     cursor.endOfLine();
     const kind = this.property("kind", () => cursor.choice(UNIT_KINDS, "the kind of a unit"));
-    const parent = this.optional("parent", (): UnitParent => ({ unit: this.unitRef(), via: this.via() }));
+    const lexical = this.optional("lexical", () => this.unitRef());
+    const link = this.optional("link", () => this.cellRef());
     const storage = this.property("storage", () => this.storage());
     const cap = this.property("cap", () => refs.cap());
-    const cells = this.optional("cells", () => cursor.series(() => refs.ref(index.cells))) ?? [];
+    const cells = this.optional("cells", () => cursor.series(() => this.cellRef())) ?? [];
     const reactions = this.optional("reactions", () => cursor.series(() => refs.ref(index.reactions))) ?? [];
     const tasks = this.optional("tasks", () => cursor.series(() => refs.ref(index.tasks))) ?? [];
     const children: ChildSite[] = [];
@@ -128,7 +134,7 @@ export class DeclParser {
     const dispose = this.property("dispose", () => refs.fn());
     const def = this.optional("def", () => idOf<NonNullable<UnitDef["origin"]["def"]>>(cursor.count("the id of a definition")));
     cursor.punct("}");
-    return { id, name, kind, parent, storage, cap, origin: { def, span }, cells, reactions, tasks, children, setup, dispose };
+    return { id, name, kind, lexical, link, storage, cap, origin: { def, span }, cells, reactions, tasks, children, setup, dispose };
   }
 
   private storage(): UnitStorage {
@@ -143,13 +149,9 @@ export class DeclParser {
 
   private child(): ChildSite {
     const unit = this.unitRef();
-    const via = this.via();
-    return { unit, via, controller: this.cursor.takeWord("controller") ? this.reactionRef() : null };
-  }
-
-  private via(): UnitParent["via"] {
     this.cursor.word("via");
-    return this.cursor.choice(PARENT_LINKS, "the link to the parent");
+    const via = this.cursor.choice(CHILD_VIAS, "how the unit mounts the child");
+    return { unit, via, controller: this.cursor.takeWord("controller") ? this.reactionRef() : null };
   }
 
   private cell(id: CellId, { name, head }: DeclSite): CellDef {
@@ -167,7 +169,8 @@ export class DeclParser {
       case "signal":
         return this.parenthesized(() => ({ kind, equals: this.equals() }));
       case "ref":
-        return this.parenthesized(() => ({ kind, deep: cursor.choice(REF_DEPTHS, "the depth of a ref") === "deep" }));
+      case "reactive":
+        return this.parenthesized(() => ({ kind, deep: cursor.choice(DEPTHS, "the depth of the cell") === "deep" }));
       case "memo":
         return this.parenthesized(() => {
           const reaction = this.reactionRef();
@@ -175,10 +178,14 @@ export class DeclParser {
           return { kind, reaction, equals: this.equals() };
         });
       case "computed":
+      case "reactionState":
         return this.parenthesized(() => ({ kind, reaction: this.reactionRef() }));
+      case "rowItem":
+        return this.parenthesized(() => ({ kind, storage: cursor.choice(ROW_STORAGES, "the storage of a row item") }));
       case "plain":
       case "prop":
       case "node":
+      case "link":
         return { kind };
       default:
         return unreachable(kind, "cell kind");
@@ -201,26 +208,39 @@ export class DeclParser {
     const unit = this.property("unit", () => this.unitRef());
     const role = this.property("role", () => cursor.choice(REACTION_ROLES, "the role of a reaction"));
     const body = this.property("body", () => this.refs.fn());
+    const refresh = this.optional("refresh", () => this.refs.fn());
     const mayRead = this.optional("reads", () => cursor.series(() => this.depKey())) ?? [];
     const mayWrite = this.optional("writes", () => cursor.series(() => this.depKey())) ?? [];
     const dynamicDeps = this.property("dynamicDeps", () => cursor.bool("a truth value"));
     const info = this.property("info", () => this.info());
     cursor.punct("}");
-    return { id, name, unit, role, body, mayRead, mayWrite, dynamicDeps, info, span };
+    return { id, name, unit, role, body, refresh, mayRead, mayWrite, dynamicDeps, info, span };
   }
 
   private depKey(): DepKey {
     const { cursor } = this;
-    const cell = this.refs.ref(this.refs.index.cells);
-    const path: string[] = [];
+    const cell = this.cellRef();
+    cursor.punct("@");
+    const via = this.depVia();
+    const path: DepStep[] = [];
     for (;;) {
-      if (cursor.takePunct(".")) path.push(cursor.name("the name of a field"));
-      else if (cursor.takePunct("[")) {
-        cursor.punct("*");
-        cursor.punct("]");
-        path.push("*");
-      } else return { cell, path };
+      if (cursor.takePunct(".")) path.push({ kind: "field", name: cursor.name("the name of a field") });
+      else if (cursor.takePunct("[")) path.push(this.elementStep());
+      else return { cell, via, path };
     }
+  }
+
+  private depVia(): DepVia {
+    const kind = this.cursor.choice(DEP_VIAS, "where the instance of the cell is");
+    return kind === "up" ? this.parenthesized(() => ({ kind, levels: this.cursor.count("the number of links") })) : { kind };
+  }
+
+  /** `[*]` or `[length]` after the "[". */
+  private elementStep(): DepStep {
+    const { cursor } = this;
+    const step: DepStep = cursor.takePunct("*") ? { kind: "elem" } : cursor.takeWord("length") ? { kind: "length" } : cursor.expected('"*" or "length"');
+    cursor.punct("]");
+    return step;
   }
 
   private info(): ReactionDef["info"] {
@@ -253,7 +273,7 @@ export class DeclParser {
       if (ty.kind !== "sum") return cursor.fail(`the state of a task is a sum, not "${ty.kind}"`, at);
       state = ty.def;
     }
-    const cell = cursor.takeWord("cell") ? refs.ref(refs.index.cells) : null;
+    const cell = cursor.takeWord("cell") ? this.cellRef() : null;
     return { id, name, unit, fn, state, cell, resume: cursor.takeWord("resume") ? refs.fn() : null, result };
   }
 
@@ -291,7 +311,7 @@ export class DeclParser {
     const name = cursor.name("the name of the export");
     cursor.punct("=");
     if (kind === "fn") return { kind, name, fn: refs.fn() };
-    const cell = refs.ref(refs.index.cells);
+    const cell = this.cellRef();
     return { kind, name, cell, writable: cursor.takeWord("writable") };
   }
 
@@ -311,6 +331,10 @@ export class DeclParser {
 
   private unitRef(): UnitId {
     return this.refs.ref(this.refs.index.units);
+  }
+
+  private cellRef(): CellId {
+    return this.refs.ref(this.refs.index.cells);
   }
 
   private reactionRef(): ReactionId {

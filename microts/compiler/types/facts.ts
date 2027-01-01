@@ -1,7 +1,7 @@
 import { assert, bug, unreachable } from "../support/assert.ts";
 import type { ShapeId, SumId, TyId } from "../support/ids.ts";
 import type { TypeInterner } from "./interner.ts";
-import { isNonData, type Ty } from "./ty.ts";
+import { isNonData, isPlaceOnly, type Ty } from "./ty.ts";
 
 /** How the strings of one storage location are represented: `String` or `&'static str`. */
 export type StrRepr = "owned" | "static";
@@ -72,9 +72,10 @@ class Conjunction {
 
 /**
  * Derived properties of types. Answers are computed on demand and kept until `reset`.
- * A type parameter has no facts: asking for one is a CompilerBug. The error type has
- * every permissive fact, so a reported error causes no further ones. The ownership facts
- * take the representation of the strings at the location that holds the value.
+ * A type parameter has no facts, and the storage of a unit instance has none about a
+ * value: asking for one is a CompilerBug. The error type has every permissive fact, so a
+ * reported error causes no further ones. The ownership facts take the representation of
+ * the strings at the location that holds the value.
  *
  * Without a SumQuery the contents of a sum are unknown: it is not copy, owns heap
  * memory, has no equality, and `recursive` does not see a cycle that runs through it.
@@ -182,7 +183,10 @@ export class TypeFacts {
       case "task":
       case "sum":
       case "unitref":
+      case "instance":
         return false;
+      case "unitdata":
+        return noValue();
       case "param":
         return noFacts();
       default:
@@ -215,7 +219,10 @@ export class TypeFacts {
       case "enum":
       case "noderef":
       case "unitref":
+      case "instance":
         return true;
+      case "unitdata":
+        return noValue();
       case "str":
         return str === "static";
       case "array":
@@ -270,7 +277,10 @@ export class TypeFacts {
       case "task":
       case "sum":
       case "unitref":
+      case "instance":
         return false;
+      case "unitdata":
+        return noValue();
       case "newtype":
       case "fixed":
       case "tuple":
@@ -323,6 +333,8 @@ export class TypeFacts {
       case "noderef":
       case "task":
       case "unitref":
+      case "instance":
+      case "unitdata":
         return [];
       case "param":
         return noFacts();
@@ -359,6 +371,7 @@ export class TypeFacts {
 
   private blocksEquality(ty: Ty): boolean {
     if (ty.kind === "param") return noFacts();
+    if (isPlaceOnly(ty)) return noValue();
     if (ty.kind === "sum") return this.sums === undefined;
     return ty.kind === "fn" || isNonData(ty);
   }
@@ -375,4 +388,8 @@ function locatedAt(str: StrRepr, types: readonly TyId[]): readonly Part[] {
 
 function noFacts(): never {
   return bug("a type parameter has no facts before instantiation");
+}
+
+function noValue(): never {
+  return bug("the storage of a unit instance is a place: no value has its type");
 }

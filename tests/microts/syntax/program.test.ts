@@ -95,7 +95,7 @@ test("the nearest tsconfig supplies the options, except those the compiler requi
   const options = program.program.getCompilerOptions();
   expect([options.noUnusedLocals, options.strict, options.strictNullChecks, options.composite]).toEqual([
     true,
-    false,
+    true,
     true,
     false,
   ]);

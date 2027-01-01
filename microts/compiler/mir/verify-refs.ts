@@ -4,7 +4,7 @@
 
 import { unreachable } from "../support/assert.ts";
 import type { AnyId, FnId, IdMap, IndexVec, LabelId } from "../support/ids.ts";
-import type { CellEquals, CellKind, DepKey, MirFn, MirProgram, MirStmt, MirWait, Place, RtStatic, Rvalue } from "./nodes.ts";
+import type { CellEquals, CellKind, DepKey, MirFn, MirProgram, MirStmt, MirWait, Place, RetRef, RtStatic, Rvalue } from "./nodes.ts";
 import type { VerifyContext } from "./verify-report.ts";
 import { forEachDeclaredLocal, forEachPlace, forEachStmt, rvalueOf } from "./walk.ts";
 
@@ -80,7 +80,8 @@ function checkTableReferences(refs: References): void {
   for (const { name, kind } of caps) if (kind.kind === "unit") refs.need(units, kind.unit, "unit", `the capability "${name}"`);
   for (const unit of units) {
     const from = `the unit "${unit.name}"`;
-    refs.need(units, unit.parent?.unit ?? null, "unit", from);
+    refs.need(units, unit.lexical, "unit", from);
+    refs.need(cells, unit.link, "cell", from);
     refs.need(caps, unit.cap, "capability", from);
     for (const cell of unit.cells) refs.need(cells, cell, "cell", from);
     for (const reaction of unit.reactions) refs.need(reactions, reaction, "reaction", from);
@@ -102,6 +103,7 @@ function checkTableReferences(refs: References): void {
     const keys: readonly DepKey[] = [...reaction.mayRead, ...reaction.mayWrite];
     refs.need(units, reaction.unit, "unit", from);
     refs.fnRef(reaction.body, from);
+    refs.fnRef(reaction.refresh, from);
     for (const key of keys) refs.need(cells, key.cell, "cell", from);
   }
   for (const task of tasks) {
@@ -137,11 +139,15 @@ function checkCellKind(refs: References, kind: CellKind, from: string): void {
       equals(kind.equals);
       return refs.need(refs.program.reactions, kind.reaction, "reaction", from);
     case "computed":
+    case "reactionState":
       return refs.need(refs.program.reactions, kind.reaction, "reaction", from);
     case "ref":
+    case "reactive":
     case "plain":
     case "prop":
     case "node":
+    case "link":
+    case "rowItem":
       return;
     default:
       return unreachable(kind, "cell kind");
@@ -151,16 +157,34 @@ function checkCellKind(refs: References, kind: CellKind, from: string): void {
 function checkFnReferences(refs: References, fn: MirFn): void {
   for (const param of fn.params) refs.need(fn.locals, param, "local", "the parameter list");
   for (const use of fn.caps) refs.need(refs.program.caps, use.cap, "capability", "the capability list");
+  if (fn.retRef !== null) checkRetRef(refs, fn, fn.retRef);
   if (fn.body === null) return;
   forEachStmt(fn.body, (stmt) => {
     refs.stmt = stmt;
-    forEachDeclaredLocal(stmt, (local) => refs.need(fn.locals, local, "local", "a declaration"));
+    // The walk over places looks up the bindings of the locals a match or an unwrap binds.
+    let declared = true;
+    forEachDeclaredLocal(stmt, (local) => {
+      refs.need(fn.locals, local, "local", "a declaration");
+      declared &&= fn.locals.has(local);
+    });
     const label = labelOf(stmt);
     if (label !== null) refs.label(label, fn.labelCount);
-    forEachPlace(stmt, (place) => checkPlace(refs, fn, place));
+    if (declared) forEachPlace(stmt, fn, (place) => checkPlace(refs, fn, place));
     const value = rvalueOf(stmt);
     if (value !== null) checkRvalue(refs, value);
   });
+}
+
+function checkRetRef(refs: References, { locals }: MirFn, retRef: RetRef): void {
+  const from = "the returned reference";
+  switch (retRef.kind) {
+    case "param":
+      return refs.need(locals, retRef.local, "local", from);
+    case "cap":
+      return refs.need(refs.program.caps, retRef.cap, "capability", from);
+    default:
+      return unreachable(retRef, "reference result");
+  }
 }
 
 /** The label a statement declares or jumps to. */
@@ -178,6 +202,8 @@ function labelOf(stmt: MirStmt): LabelId | null {
     case "eval":
     case "if":
     case "match":
+    case "unwrap":
+    case "sortBy":
     case "return":
     case "trap":
       return null;
@@ -255,6 +281,8 @@ export function calleesOf(value: Rvalue): readonly FnId[] {
     case "aggregate":
     case "array":
     case "ref":
+    case "take":
+    case "replace":
     case "clone":
       return [];
     default:
@@ -274,6 +302,8 @@ function predicatesOf(wait: MirWait): readonly FnId[] {
     case "task":
     case "join":
     case "flush":
+    case "animation":
+    case "request":
       return [];
     default:
       return unreachable(wait, "wait");

@@ -21,7 +21,7 @@ import type {
 import { type Cursor, isKey } from "./parse-cursor.ts";
 import type { RefParser } from "./parse-index.ts";
 import type { TypeParser } from "./parse-type.ts";
-import { BINARY_OPS, CLONE_REASONS, UNARY_OPS } from "./parse-words.ts";
+import { BINARY_OPS, CELL_ACCESS, CLONE_REASONS, UNARY_OPS } from "./parse-words.ts";
 import { type PlaceTables, typePlace } from "./place.ts";
 import { isRtOp, type RtOp } from "./rtops.ts";
 
@@ -29,7 +29,9 @@ const INT_SUFFIXES = { i8: true, i16: true, i32: true, i64: true, u8: true, u16:
 const FLOAT_SUFFIXES = { f32: true, f64: true } as const;
 const POSITIONAL = { struct: true, tuple: true, fixed: true, some: true, newtype: true } as const;
 const AGGREGATES = { ...POSITIONAL, union: true, sum: true } as const;
-const WAITS = { frames: true, after: true, until: true, task: true, join: true, all: true, any: true, flush: true } as const satisfies Record<MirWait["kind"], true>;
+const WAITS = {
+  frames: true, after: true, until: true, task: true, join: true, all: true, any: true, flush: true, animation: true, request: true,
+} as const satisfies Record<MirWait["kind"], true>;
 const RT_STATICS = {
   cell: true, reaction: true, unit: true, task: true, handler: true, fn: true, static: true, name: true, int: true,
 } as const satisfies Record<RtStatic["kind"], true>;
@@ -174,6 +176,14 @@ export class ExprParser extends ConstParser {
         const mutable = cursor.takeWord("mut");
         return { kind: "ref", place: this.place(), mutable };
       }
+      case "take":
+        return cursor.next(), { kind: "take", place: this.place() };
+      case "replace": {
+        cursor.next();
+        const place = this.place();
+        cursor.word("with");
+        return { kind: "replace", place, value: this.operand() };
+      }
       case "clone": {
         cursor.next();
         cursor.punct("[");
@@ -271,6 +281,10 @@ export class ExprParser extends ConstParser {
         case "any":
           cursor.punct("(");
           return { kind, members: cursor.list(")", () => this.wait()) };
+        case "animation":
+          return { kind, animation: this.parenthesized() };
+        case "request":
+          return { kind, request: this.parenthesized() };
         case "flush":
           return { kind };
         default:
@@ -344,7 +358,9 @@ export class ExprParser extends ConstParser {
       cursor.punct("(");
       const cell = refs.ref(refs.index.cells);
       cursor.punct("@");
-      return { kind: "cell", cell, instance: this.closing(")", this.operand()) };
+      const instance = this.operand();
+      const access = cursor.takePunct(",") ? cursor.choice(CELL_ACCESS, "how the cell is accessed") : "tracked";
+      return { kind: "cell", cell, instance, access: this.closing(")", access) };
     }
     if (cursor.takeWord("cap")) {
       cursor.punct("(");
@@ -368,17 +384,25 @@ export class ExprParser extends ConstParser {
     const { cursor, refs } = this;
     if (cursor.takePunct("?")) return { kind: "some" };
     if (cursor.takePunct("[")) return { kind: "index", index: this.closing("]", this.operand()) };
-    if (cursor.takeWord("as")) return { kind: "variant", name: cursor.name("the name of a variant") };
+    if (cursor.takeWord("as")) {
+      const name = cursor.name("the name of a variant");
+      return cursor.takePunct("::") ? { kind: "variantField", variant: name, field: cursor.name("the name of a field") } : { kind: "variant", name };
+    }
     if (!cursor.takePunct(".")) return null;
     if (cursor.peek().kind === "int") return { kind: "tupleField", index: cursor.count("the position of an element") };
-    // `inner`, `unit` and `cell` are names of fields unless "(" follows.
-    if (cursor.isPunct("(", 1)) {
+    // `inner`, `unit` and `cell` are names of fields unless "(" follows without a blank.
+    if (isProjectionCall(cursor)) {
       if (cursor.takeWord("inner")) return cursor.punct("("), this.closing(")", { kind: "inner" });
       if (cursor.takeWord("unit")) return { kind: "unit", instance: this.parenthesized() };
       if (cursor.takeWord("cell")) return cursor.punct("("), { kind: "cell", cell: this.closing(")", refs.ref(refs.index.cells)) };
     }
     return { kind: "field", name: cursor.name("a field or a position") };
   }
+}
+
+/** A name with its "(" directly after it; in `sortBy _0.unit (…` the "(" is not a part of the place. */
+export function isProjectionCall(cursor: Cursor): boolean {
+  return cursor.peek().kind === "identifier" && cursor.isPunct("(", 1) && !cursor.peek(1).spaced;
 }
 
 /** The id in `_12`; null for any other token. */

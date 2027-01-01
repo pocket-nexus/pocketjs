@@ -4,10 +4,11 @@
 import type { TyId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import { isInteger, isNumeric, type Ty } from "../types/ty.ts";
-import type { RtStatic } from "./nodes.ts";
+import type { MirProgram, RtStatic } from "./nodes.ts";
 import type { RtOp } from "./rtops.ts";
 
 export interface RtTyping {
+  readonly program: MirProgram;
   readonly types: TypeInterner;
   /** The operand types; their number is that of the operation. */
   readonly args: readonly TyId[];
@@ -75,6 +76,24 @@ const onText = (rule: RtRule, ...at: readonly number[]): RtRule => (use) => {
   return rule(use);
 };
 
+const returnsNumber: RtRule = ({ types, ty, show }) => (isNumeric(types.get(ty)) ? null : `the result is a number, not ${show(ty)}`);
+
+/** An operation on the cell its first static names, in the instance operand 0 refers to. */
+const onCell: RtRule = (use) => {
+  const cell = use.statics[0];
+  if (cell?.kind !== "cell") return "the first static argument is a cell";
+  const { name, unit } = use.program.cells.get(cell.cell);
+  const owner = use.types.unitref(unit);
+  return use.args[0] === owner ? returnsUnit(use) : `operand 0 is the instance that holds the cell "${name}", of the type ${use.show(owner)}`;
+};
+
+/** An instance of an unknown unit as one of the unit the first static names. */
+const castsInstance: RtRule = (use) => {
+  const unit = use.statics[0];
+  if (unit?.kind !== "unit") return "the first static argument is a unit";
+  return use.args[0] === use.types.instance() ? returns(use, use.types.unitref(unit.unit)) : "operand 0 has a type that is not instance";
+};
+
 export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "num.truncToInt": fromFloat(returnsInt),
   "num.floorToInt": fromFloat(returnsInt),
@@ -92,6 +111,7 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "num.isInteger": fromNumber(returnsBool),
   "num.parseInt": onText(returnsFloat, 0),
   "num.parseFloat": onText(returnsFloat, 0),
+  "num.fromString": onText(returnsFloat, 0),
   "math.floor": sameFloat,
   "math.ceil": sameFloat,
   "math.round": sameFloat,
@@ -115,6 +135,7 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "text.format": returnsStr,
   "text.append": onText(returnsUnit, 0),
   "text.toFixed": fromFloat(returnsStr),
+  "text.fromIntRadix": takes("integer", isInteger)(returnsStr),
   "text.eq": onText(returnsBool, 0, 1),
   "text.compare": onText(returnsInt, 0, 1),
   "text.codePointCount": onText(returnsInt, 0),
@@ -145,6 +166,7 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
     const elem = types.elementType(ty);
     return elem !== undefined && isInteger(types.get(elem)) ? null : `the result is an array of integers, not ${show(ty)}`;
   }, 0),
+  "text.chars": onText((use) => returns(use, use.types.array(use.types.str)), 0),
   "text.fromCodePoint": returnsStr,
   "text.fromCharCode": returnsStr,
   "text.enumName": takes("enum", (ty) => ty.kind === "enum")(returnsStr),
@@ -158,6 +180,11 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "seq.slice": elemArray,
   "seq.concat": withSeq(1, elemArray),
   "seq.join": onText(onSeq(returnsStr), 1),
+  "seq.flat": (use) =>
+    onElem(use, (inner) => {
+      const elem = use.types.elementType(inner);
+      return elem === undefined ? `the elements of operand 0 are arrays, not ${use.show(inner)}` : returns(use, use.types.array(elem));
+    }),
   "seq.push": resizes(stores(1)),
   "seq.pop": resizes(elemOption),
   "seq.shift": resizes(elemOption),
@@ -165,6 +192,7 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   "seq.insert": resizes(stores(2)),
   "seq.removeAt": resizes(elemOption),
   "seq.removeRange": resizes(elemArray),
+  "seq.splice": resizes(withSeq(3, elemArray)),
   "seq.clear": resizes(onSeq(returnsUnit)),
   "seq.truncate": resizes(onSeq(returnsUnit)),
   "seq.reverse": onSeq(returnsUnit),
@@ -179,7 +207,15 @@ export const RT_RESULT_RULES: Readonly<Partial<Record<RtOp, RtRule>>> = {
   },
 
   "val.equals": (use) => (use.args[0] === use.args[1] ? returnsBool(use) : "the operands have one type"),
+
+  "cell.notify": onCell,
+  "cell.track": onCell,
+  "unit.erase": takes("unitref", (ty) => ty.kind === "unitref")((use) => returns(use, use.types.instance())),
+  "unit.cast": castsInstance,
+
   "host.log": returnsUnit,
+  "host.random": returnsFloat,
+  "host.now": returnsNumber,
 };
 
 function isText(types: TypeInterner, id: TyId): boolean {

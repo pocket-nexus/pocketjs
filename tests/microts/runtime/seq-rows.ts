@@ -30,6 +30,7 @@ function readRows(table: Table): void {
     for (const other of ARRAYS) table.add("seq.concat", ints(items), ints(other), ints(items.concat(other)));
     for (const separator of ["", ",", ", "]) table.add("seq.join", ints(items), str(separator), str(items.join(separator)));
   }
+  for (const parts of [[], [[]], [[], [1], []], [[1, 2], [3], [4, 5, 6]], ARRAYS]) table.add("seq.flat", list(parts.map(ints)), ints(parts.flat()));
   table.add("seq.join", list([str("a"), absent, str("b")]), str("-"), str(["a", undefined, "b"].join("-")));
   table.add("seq.join", list([f64(0.1), f64(-0), f64(NaN)]), str(" "), str([0.1, -0, NaN].join(" ")));
   for (const count of [-2147483648, -1, 0, 1, 4]) table.add("seq.filled", int(count), int(7), ints(std.fill(count, 7)));
@@ -40,6 +41,13 @@ function mutation(table: Table, op: string, items: readonly number[], args: read
   const target = [...items];
   const result = run(target);
   table.add(op, ints(items), ...args.map(int), list([result, ints(target)]));
+}
+
+/** `splice` with inserted items. The row has the form of `mutation`, with the items as its last argument. */
+export function spliceRow(table: Table, items: readonly number[], start: number, count: number, inserted: readonly number[]): void {
+  const target = [...items];
+  const removed = target.splice(start, count, ...inserted);
+  table.add("seq.splice", ints(items), int(start), int(count), ints(inserted), list([ints(removed), ints(target)]));
 }
 
 /** The operations that change `items` in place. */
@@ -152,6 +160,8 @@ export function seqTable(): Table {
   searchGrid(table);
   readRows(table);
   for (const items of ARRAYS) lengthRows(table, items, RANGE_INDICES, RANGE_INDICES);
+  for (const items of ARRAYS) for (const start of RANGE_INDICES) for (const count of RANGE_INDICES) for (const inserted of [[], [7], [7, 8, 9]])
+    spliceRow(table, items, start, count, inserted);
   windowRows(table);
   equalityRows(table);
   return table;

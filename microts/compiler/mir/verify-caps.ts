@@ -3,14 +3,16 @@
 // needs are the lists in `MirFn.caps`. The effect analysis computes the lists as the
 // least fixpoint of `requiredCaps` over the call graph.
 //
-// Before the reactive lowering, a tracked read and a notifying write also imply
-// scheduler work. That work is not counted here: it has no operation in the body yet.
+// Before the reactive lowering, tracking, refreshing a memo and notification are implicit
+// in an access to a cell. That work is not counted here: a cell access needs the
+// capability of the cell's unit, shared for a read and exclusive for a write, whatever
+// its access mode.
 
-import { bug } from "../support/assert.ts";
+import { bug, unreachable } from "../support/assert.ts";
 import type { CapId, FnId } from "../support/ids.ts";
-import type { CapDef, CapMode, CapUse, MirFn, MirProgram, MirStmt, Place, Rvalue } from "./nodes.ts";
+import type { CapDef, CapMode, CapUse, MirFn, MirProgram, MirStmt, Place, RtStatic } from "./nodes.ts";
 import { type RtCap, type RtOp, rtOpInfo, type RtOpInfo } from "./rtops.ts";
-import { writtenSource } from "./verify-flow.ts";
+import { implicitWrites } from "./verify-args.ts";
 import { calleesOf } from "./verify-refs.ts";
 import type { VerifyContext } from "./verify-report.ts";
 import { forEachPlace, forEachStmt, type PlaceAccess, rvalueOf } from "./walk.ts";
@@ -71,37 +73,32 @@ function needsOf(program: MirProgram, fn: MirFn, rtInfo: (op: RtOp) => RtOpInfo)
   if (fn.body === null) return needs;
   forEachStmt(fn.body, (stmt) => {
     const need = (cap: CapId | null, mode: CapMode, use: string) => void needs.push({ cap, mode, use, stmt });
-    forEachPlace(stmt, (place, access) => {
+    forEachPlace(stmt, fn, (place, access) => {
       const cap = capOfPlace(program, place);
       if (cap !== null) need(cap, modeOf(access), "a place");
     });
-    const source = writtenSource(fn, stmt);
-    const sourceCap = source === null ? null : capOfPlace(program, source);
-    if (sourceCap !== null) need(sourceCap, "exclusive", "a loop over mutable elements");
+    for (const { place, by } of implicitWrites(program, fn, stmt, rtInfo)) {
+      const cap = capOfPlace(program, place);
+      if (cap !== null) need(cap, "exclusive", by);
+    }
     const value = rvalueOf(stmt);
     if (value === null) return;
     for (const callee of calleesOf(value)) {
       const { name, caps } = program.fns.get(callee);
       for (const { cap, mode } of caps) need(cap, mode, `"${name}"`);
     }
-    if (value.kind === "rt") rtNeeds(program, value, rtInfo(value.op), need);
+    if (value.kind !== "rt") return;
+    for (const { cap, mode } of rtInfo(value.op).caps) need(cap === "unit" ? unitCap(program, value.statics) : serviceCap(program, cap), mode, `"${value.op}"`);
   });
   return needs;
 }
 
-function rtNeeds(
-  program: MirProgram,
-  { op, args, statics }: Extract<Rvalue, { readonly kind: "rt" }>,
-  { params, rest, caps }: RtOpInfo,
-  need: (cap: CapId | null, mode: CapMode, use: string) => void,
-): void {
+/** The storage a runtime operation works on: that of its first `unit` static, else that of the unit of its first `cell` static. */
+function unitCap({ units, cells }: MirProgram, statics: readonly RtStatic[]): CapId | null {
   const unit = statics.find((arg) => arg.kind === "unit");
-  for (const { cap, mode } of caps) need(cap === "unit" ? (unit === undefined ? null : program.units.get(unit.unit).cap) : serviceCap(program, cap), mode, `"${op}"`);
-  // Before the phase "owned" the operand that is written is a `read` like the others.
-  for (const [i, arg] of args.entries()) {
-    const cap = arg.kind === "const" || (params[i] ?? rest) !== "mut" ? null : capOfPlace(program, arg.place);
-    if (cap !== null) need(cap, "exclusive", `"${op}"`);
-  }
+  if (unit !== undefined) return units.get(unit.unit).cap;
+  const cell = statics.find((arg) => arg.kind === "cell");
+  return cell === undefined ? null : units.get(cells.get(cell.cell).unit).cap;
 }
 
 function capOfPlace({ units, cells }: MirProgram, { base }: Place): CapId | null {
@@ -109,9 +106,22 @@ function capOfPlace({ units, cells }: MirProgram, { base }: Place): CapId | null
   return base.kind === "cell" ? units.get(cells.get(base.cell).unit).cap : null;
 }
 
-/** A moved value leaves its place without one, which is a write. */
 function modeOf(access: PlaceAccess): CapMode {
-  return access === "read" || access === "borrow" ? "shared" : "exclusive";
+  switch (access) {
+    case "read":
+    case "borrow":
+    // A value local copies the part it binds: nothing is moved out of a capability.
+    case "bind":
+      return "shared";
+    // A moved value leaves its place without one, which is a write.
+    case "move":
+    case "write":
+    case "readWrite":
+    case "borrowMut":
+      return "exclusive";
+    default:
+      return unreachable(access, "place access");
+  }
 }
 
 function serviceCap({ caps }: MirProgram, kind: Exclude<RtCap, "unit">): CapId | null {

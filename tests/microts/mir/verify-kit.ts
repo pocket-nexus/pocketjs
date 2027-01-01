@@ -3,10 +3,18 @@
 
 import { type FnBuilder, MirBuilder } from "../../../microts/compiler/mir/builder.ts";
 import type { FnSpec, ParamSpec } from "../../../microts/compiler/mir/builder.ts";
-import type { CapMode, MirEntry, MirFn, MirPhase, MirProgram, SolidReactionInfo } from "../../../microts/compiler/mir/nodes.ts";
+import type { CapMode, CellKind, MirEntry, MirFn, MirPhase, MirProgram, SolidReactionInfo, UnitKind, UnitStorage } from "../../../microts/compiler/mir/nodes.ts";
 import type { MirRule, VerifyOptions } from "../../../microts/compiler/mir/verify.ts";
 import type { CapId, CellId, FnId, MirLocalId, ReactionId, TyId, UnitId } from "../../../microts/compiler/support/ids.ts";
 import { TypeInterner } from "../../../microts/compiler/types/interner.ts";
+
+/** A program without an issue that comes close to breaking the rule. */
+export interface Accepted {
+  readonly rule: MirRule;
+  readonly name: string;
+  readonly build: (k: Kit) => MirProgram;
+  readonly options?: VerifyOptions;
+}
 
 /** A program that breaks one rule, possibly several times. */
 export interface Case {
@@ -19,6 +27,14 @@ export interface Case {
 }
 
 export const SOLID: SolidReactionInfo = { dialect: "solid", firstRun: "immediate", explicitDeps: false, defer: false };
+
+interface BodyOptions {
+  /** A type stands for a "value" parameter that is not mutable. */
+  readonly params?: readonly (TyId | Omit<ParamSpec, "name">)[];
+  readonly ret?: TyId;
+  readonly async?: boolean;
+  readonly phase?: MirPhase;
+}
 
 export class Kit {
   readonly t = new TypeInterner();
@@ -35,12 +51,18 @@ export class Kit {
     return this.b.addFn({ name, role: "entry", ret: this.t.unit }, () => {});
   }
 
+  /** A dispatch function of the entry table: the number and the instance, then `more`. */
+  dispatchEntry(name: string, more: readonly TyId[] = []): FnId {
+    return this.b.addFn({ name, role: "entry", params: params(this.t.u32, this.t.instance(), ...more), ret: this.t.unit }, () => {});
+  }
+
   /** A program with one function `f`. */
   body(
     fill: (f: FnBuilder, ...params: MirLocalId[]) => void,
-    { params = [], ret = this.t.unit, async = false, phase = "built" }: { params?: readonly TyId[]; ret?: TyId; async?: boolean; phase?: MirPhase } = {},
+    { params = [], ret = this.t.unit, async = false, phase = "built" }: BodyOptions = {},
   ): MirProgram {
-    this.fn({ name: "f", params: params.map((ty, i) => ({ name: `p${i}`, ty })), ret, async }, fill);
+    const named = params.map((param, i) => ({ name: `p${i}`, ...(typeof param === "number" ? { ty: param } : param) }));
+    this.fn({ name: "f", params: named, ret, async }, fill);
     return this.finish(phase);
   }
 
@@ -50,27 +72,34 @@ export class Kit {
 
   /** A module unit with its setup and dispose functions. */
   module(name = "main"): UnitId {
-    const unit = this.b.declareUnit({ name, kind: "module", parent: null, storage: { kind: "singleton" } });
+    return this.unit(name, "module", null);
+  }
+
+  component(name: string, storage: UnitStorage = { kind: "arena" }): UnitId {
+    return this.unit(name, "component", null, storage);
+  }
+
+  unit(name: string, kind: UnitKind, lexical: UnitId | null, storage: UnitStorage = { kind: "singleton" }): UnitId {
+    const unit = this.b.declareUnit({ name, kind, lexical, storage });
     this.defineUnit(unit);
     return unit;
   }
 
   defineUnit(unit: UnitId): void {
-    const { name } = this.b.units.get(unit);
+    const { name, lexical } = this.b.units.get(unit);
     const ref = this.t.unitref(unit);
-    const setup = this.b.addFn({ name: `${name}.setup`, role: "unit-setup", ret: ref }, (f) => f.trap("unreachable"));
-    const dispose = this.fn({ name: `${name}.dispose`, role: "unit-dispose", params: [{ name: "self", ty: ref }] });
+    const outer = lexical === null ? [] : [{ name: "outer", ty: this.t.unitref(lexical) }];
+    const setup = this.b.addFn({ name: `${name}.setup`, role: "unit-setup", params: outer, ret: ref }, (f) => f.trap("unreachable"));
+    const dispose = this.fn({ name: `${name}.dispose`, role: "unit-dispose", params: this.self(unit) });
     this.b.defineUnit(unit, { setup, dispose });
-  }
-
-  child(parent: UnitId, name: string): UnitId {
-    const unit = this.b.declareUnit({ name, kind: "component", parent: { unit: parent, via: "child" }, storage: { kind: "singleton" } });
-    this.defineUnit(unit);
-    return unit;
   }
 
   plain(unit: UnitId, name: string, ty: TyId): CellId {
     return this.b.addCell({ name, unit, ty, kind: { kind: "plain" } });
+  }
+
+  cell(unit: UnitId, name: string, ty: TyId, kind: CellKind): CellId {
+    return this.b.addCell({ name, unit, ty, kind });
   }
 
   /** A reaction whose body returns `ret`. */
@@ -96,6 +125,12 @@ export class Kit {
 
 export function params(...tys: readonly TyId[]): ParamSpec[] {
   return tys.map((ty, i) => ({ name: `p${i}`, ty }));
+}
+
+/** A parameter the case has declared. */
+export function must(local: MirLocalId | undefined): MirLocalId {
+  if (local === undefined) throw new Error("the case declares no such parameter");
+  return local;
 }
 
 export function fnNamed(program: MirProgram, name: string): MirFn {

@@ -1,13 +1,19 @@
 // The mutating half of visit.ts.
 
-import { unreachable } from "../support/assert.ts";
-import type { MirBlock, MirStmt, MirWait, Operand, Place, PlaceBase, Projection, Rvalue } from "./nodes.ts";
-import { accessOf, forEachNestedBlock, type PlaceAccess } from "./walk.ts";
+import { assert, unreachable } from "../support/assert.ts";
+import type { MatchBind, MirBlock, MirStmt, MirWait, Operand, Place, PlaceBase, Projection, Rvalue } from "./nodes.ts";
+import { isAtom } from "./place.ts";
+import { accessOf, accessOfBinds, bindsOf, forEachNestedBlock, type LocalTable, type PlaceAccess } from "./walk.ts";
 
+/** Both functions receive a node whose nested operands and places are mapped already. */
 interface Mapper {
   operand(operand: Operand): Operand;
   place(place: Place, access: PlaceAccess): Place;
+  /** The access to a place whose parts the binds receive. */
+  bound(binds: readonly MatchBind[]): PlaceAccess;
 }
+
+const readOnly = (): PlaceAccess => "read";
 
 /**
  * Replaces every operand of a statement. `fn` receives an operand whose place has its
@@ -17,9 +23,13 @@ export function mapOperands(stmt: MirStmt, fn: (operand: Operand) => Operand): v
   mapStmt(stmt, operandMapper(fn));
 }
 
-/** Replaces every place of a statement, in the order and with the access of `forEachPlace`. */
-export function mapPlaces(stmt: MirStmt, fn: (place: Place, access: PlaceAccess) => Place): void {
-  mapStmt(stmt, placeMapper(fn));
+/**
+ * Replaces every place of a statement, in the order and with the access of
+ * `forEachPlace`. `fn` is the function the statement is in. A local inside a place has
+ * to stay an atom (`isAtom`).
+ */
+export function mapPlaces(stmt: MirStmt, fn: LocalTable, map: (place: Place, access: PlaceAccess) => Place): void {
+  mapStmt(stmt, placeMapper(map, (binds) => accessOfBinds(binds, fn)));
 }
 
 /** Replaces the rvalue of a `let`, `assign` or `eval`. */
@@ -34,9 +44,11 @@ export function mapRvalues(stmt: MirStmt, fn: (value: Rvalue) => Rvalue): void {
       return;
     case "if":
     case "match":
+    case "unwrap":
     case "loop":
     case "forRange":
     case "forEach":
+    case "sortBy":
     case "block":
     case "break":
     case "continue":
@@ -55,7 +67,7 @@ export function mapRvalueOperands(value: Rvalue, fn: (operand: Operand) => Opera
 
 /** `mapPlaces` for an rvalue outside a statement: returns the new rvalue. */
 export function mapRvaluePlaces(value: Rvalue, fn: (place: Place, access: PlaceAccess) => Place): Rvalue {
-  return mapRvalue(value, placeMapper(fn));
+  return mapRvalue(value, placeMapper(fn, readOnly));
 }
 
 /**
@@ -76,19 +88,11 @@ export function rewriteBlock(block: MirBlock, fn: (stmt: MirStmt) => MirStmt | r
 }
 
 function operandMapper(fn: (operand: Operand) => Operand): Mapper {
-  const mapper: Mapper = {
-    operand: (operand) => fn(operand.kind === "const" ? operand : { kind: operand.kind, place: mapInsidePlace(operand.place, mapper) }),
-    place: (place) => mapInsidePlace(place, mapper),
-  };
-  return mapper;
+  return { operand: fn, place: (place) => place, bound: readOnly };
 }
 
-function placeMapper(fn: (place: Place, access: PlaceAccess) => Place): Mapper {
-  const mapper: Mapper = {
-    operand: (operand) => (operand.kind === "const" ? operand : { kind: operand.kind, place: mapper.place(operand.place, accessOf(operand)) }),
-    place: (place, access) => fn(mapInsidePlace(place, mapper), access),
-  };
-  return mapper;
+function placeMapper(fn: Mapper["place"], bound: Mapper["bound"]): Mapper {
+  return { operand: (operand) => operand, place: fn, bound };
 }
 
 function mapStmt(stmt: MirStmt, m: Mapper): void {
@@ -96,34 +100,44 @@ function mapStmt(stmt: MirStmt, m: Mapper): void {
     case "let":
       if (stmt.value !== null) stmt.value = mapRvalue(stmt.value, m);
       return;
-    case "assign":
+    case "assign": {
+      const place = mapInsidePlace(stmt.place, m);
       stmt.value = mapRvalue(stmt.value, m);
-      stmt.place = m.place(stmt.place, "write");
+      stmt.place = m.place(place, "write");
       return;
+    }
     case "eval":
       stmt.value = mapRvalue(stmt.value, m);
       return;
     case "if":
-      stmt.cond = m.operand(stmt.cond);
+      stmt.cond = mapOperand(stmt.cond, m);
       return;
     case "match":
-      stmt.scrutinee = m.place(stmt.scrutinee, "read");
+      stmt.scrutinee = mapPlace(stmt.scrutinee, m.bound(bindsOf(stmt)), m);
+      return;
+    case "unwrap":
+      stmt.place = mapPlace(stmt.place, m.bound(bindsOf(stmt)), m);
       return;
     case "forRange":
-      stmt.from = m.operand(stmt.from);
-      stmt.to = m.operand(stmt.to);
+      stmt.from = mapOperand(stmt.from, m);
+      stmt.to = mapOperand(stmt.to, m);
       return;
     case "forEach":
-      stmt.source = m.place(stmt.source, "read");
+      stmt.source = mapOperand(stmt.source, m);
+      return;
+    case "sortBy":
+      stmt.target = mapPlace(stmt.target, "borrowMut", m);
       return;
     case "return":
-      if (stmt.value !== null) stmt.value = m.operand(stmt.value);
+      if (stmt.value !== null) stmt.value = mapOperand(stmt.value, m);
+      return;
+    case "trap":
+      if (stmt.message !== null) stmt.message = mapOperand(stmt.message, m);
       return;
     case "loop":
     case "block":
     case "break":
     case "continue":
-    case "trap":
       return;
     default:
       return unreachable(stmt, "statement");
@@ -136,22 +150,29 @@ function mapRvalue(value: Rvalue, m: Mapper): Rvalue {
     case "unary":
     case "cast":
     case "clone":
-      return { ...value, value: m.operand(value.value) };
+      return { ...value, value: mapOperand(value.value, m) };
     case "binary": {
-      const left = m.operand(value.left);
-      return { ...value, left, right: m.operand(value.right) };
+      const left = mapOperand(value.left, m);
+      return { ...value, left, right: mapOperand(value.right, m) };
     }
     case "aggregate":
-      return { ...value, fields: value.fields.map(({ name, value }) => ({ name, value: m.operand(value) })) };
+      return { ...value, fields: value.fields.map(({ name, value }) => ({ name, value: mapOperand(value, m) })) };
     case "array":
-      return { ...value, items: value.items.map((item) => m.operand(item)) };
+      return { ...value, items: value.items.map((item) => mapOperand(item, m)) };
     case "call":
     case "rt":
-      return { ...value, args: value.args.map((arg) => m.operand(arg)) };
+      return { ...value, args: value.args.map((arg) => mapOperand(arg, m)) };
     case "await":
       return { ...value, wait: mapWait(value.wait, m) };
     case "ref":
-      return { ...value, place: m.place(value.place, value.mutable ? "borrowMut" : "borrow") };
+      return { ...value, place: mapPlace(value.place, value.mutable ? "borrowMut" : "borrow", m) };
+    case "take":
+      return { ...value, place: mapPlace(value.place, "readWrite", m) };
+    case "replace": {
+      const place = mapInsidePlace(value.place, m);
+      const stored = mapOperand(value.value, m);
+      return { ...value, place: m.place(place, "readWrite"), value: stored };
+    }
     default:
       return unreachable(value, "rvalue");
   }
@@ -160,22 +181,42 @@ function mapRvalue(value: Rvalue, m: Mapper): Rvalue {
 function mapWait(wait: MirWait, m: Mapper): MirWait {
   switch (wait.kind) {
     case "frames":
-      return { ...wait, count: m.operand(wait.count) };
+      return { ...wait, count: mapOperand(wait.count, m) };
     case "after":
-      return { ...wait, ms: m.operand(wait.ms) };
+      return { ...wait, ms: mapOperand(wait.ms, m) };
     case "until":
-      return { ...wait, args: wait.args.map((arg) => m.operand(arg)) };
+      return { ...wait, args: wait.args.map((arg) => mapOperand(arg, m)) };
     case "task":
     case "join":
-      return { ...wait, task: m.operand(wait.task) };
+      return { ...wait, task: mapOperand(wait.task, m) };
     case "all":
     case "any":
       return { ...wait, members: wait.members.map((member) => mapWait(member, m)) };
+    case "animation":
+      return { ...wait, animation: mapOperand(wait.animation, m) };
+    case "request":
+      return { ...wait, request: mapOperand(wait.request, m) };
     case "flush":
       return wait;
     default:
       return unreachable(wait, "wait");
   }
+}
+
+function mapOperand(operand: Operand, m: Mapper): Operand {
+  if (operand.kind === "const") return m.operand(operand);
+  return m.operand({ kind: operand.kind, place: mapPlace(operand.place, accessOf(operand), m) });
+}
+
+function mapPlace(place: Place, access: PlaceAccess, m: Mapper): Place {
+  return m.place(mapInsidePlace(place, m), access);
+}
+
+/** An operand inside a place. A mapping that replaces one by something other than an atom breaks the place. */
+function mapAtom(operand: Operand, m: Mapper): Operand {
+  const mapped = mapOperand(operand, m);
+  assert(isAtom(mapped), "a mapping replaced an operand inside a place by one that is not a constant or an unprojected local");
+  return mapped;
 }
 
 function mapInsidePlace({ base, proj, ty }: Place, m: Mapper): Place {
@@ -185,7 +226,7 @@ function mapInsidePlace({ base, proj, ty }: Place, m: Mapper): Place {
 function mapBase(base: PlaceBase, m: Mapper): PlaceBase {
   switch (base.kind) {
     case "cell":
-      return { ...base, instance: m.operand(base.instance) };
+      return { ...base, instance: mapAtom(base.instance, m) };
     case "local":
     case "cap":
     case "static":
@@ -198,12 +239,13 @@ function mapBase(base: PlaceBase, m: Mapper): PlaceBase {
 function mapStep(step: Projection, m: Mapper): Projection {
   switch (step.kind) {
     case "index":
-      return { ...step, index: m.operand(step.index) };
+      return { ...step, index: mapAtom(step.index, m) };
     case "unit":
-      return { ...step, instance: m.operand(step.instance) };
+      return { ...step, instance: mapAtom(step.instance, m) };
     case "field":
     case "tupleField":
     case "variant":
+    case "variantField":
     case "some":
     case "inner":
     case "cell":

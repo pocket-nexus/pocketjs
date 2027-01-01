@@ -4,7 +4,6 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { discoverSuite, type CaseFunction, type HeadlessCase } from "../../../microts/compiler/testing/cases.ts";
 import { guestRunner } from "../../../microts/compiler/testing/guest.ts";
-import { formatObservation } from "../../../microts/compiler/testing/observation.ts";
 import type { CaseOutcome } from "../../../microts/compiler/testing/runner.ts";
 
 const suite = discoverSuite(fileURLToPath(new URL("./core", import.meta.url)));
@@ -16,6 +15,7 @@ beforeAll(async () => {
 }, 180_000);
 
 const runsOnGuest = ({ marker }: CaseFunction): boolean => marker?.kind !== "native-only";
+const trapsOnGuest = ({ name }: CaseFunction): boolean => name.startsWith("case_trap_");
 
 describe("core corpus", () => {
   test("every directory is a headless case", () => {
@@ -23,10 +23,10 @@ describe("core corpus", () => {
     expect(headless.map(({ name }) => name)).toEqual(suite.cases.map(({ name }) => name));
   });
 
-  test("a marker states the value of the native code", () => {
+  test("a marker states what the native code does", () => {
     const missing = headless.flatMap(({ name, functions }) =>
       functions
-        .filter(({ marker }) => marker !== undefined && !marker.reason.includes("native value"))
+        .filter(({ marker }) => marker !== undefined && !/; native (value .+|trap)$|^native value .+$/.test(marker.reason))
         .map((fn) => `${name}/${fn.name}`),
     );
     expect(missing).toEqual([]);
@@ -39,11 +39,12 @@ describe("core corpus on the guest", () => {
       const outcome = outcomes.get(name);
       if (outcome?.kind !== "observed") throw new Error(`not observed: ${Bun.inspect(outcome)}`);
       const { observations } = outcome;
-      expect(observations.filter(({ kind }) => kind === "trap").map(formatObservation)).toEqual([]);
+      const outcomeOf = functions.filter(runsOnGuest).map((fn) => `${trapsOnGuest(fn) ? "trap" : "result"} ${fn.name}`);
+      const observed = observations.filter(({ kind }) => kind === "trap" || kind === "result");
+      expect(observed.map(({ kind, fn }) => `${kind} ${fn}`)).toEqual(outcomeOf);
 
-      const expected = functions.filter(runsOnGuest).map((fn) => fn.name);
-      expect(observations.filter(({ kind }) => kind === "result").map(({ fn }) => fn)).toEqual(expected);
-      expect(observations.filter(({ kind }) => kind === "probe")).toHaveLength(expected.length * probes.length);
+      const returned = observed.filter(({ kind }) => kind === "result");
+      expect(observations.filter(({ kind }) => kind === "probe")).toHaveLength(returned.length * probes.length);
     });
   }
 });

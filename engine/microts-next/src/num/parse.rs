@@ -1,6 +1,6 @@
-//! `parseInt` and `parseFloat`.
+//! `parseInt`, `parseFloat` and `Number(text)`.
 
-use crate::text::borrowed::trim_start;
+use crate::text::borrowed::{trim, trim_start};
 
 /// `parseInt(text, radix)`. Radix 0 stands for an absent radix: 16 after a `0x` prefix,
 /// else 10. Leading white space and one sign are accepted, and the digits end at the first
@@ -24,7 +24,14 @@ pub fn parse_int(text: &str, radix: i32) -> f64 {
             None => {}
         }
     }
-    let mut digits = digits.chars().map_while(|c| c.to_digit(base)).peekable();
+    let value = integer_prefix(digits, base);
+    if negative { -value } else { value }
+}
+
+/// The double nearest to the integer that the leading digits of `text` write; NaN without
+/// digits.
+fn integer_prefix(text: &str, base: u32) -> f64 {
+    let mut digits = text.chars().map_while(|c| c.to_digit(base)).peekable();
     if digits.peek().is_none() {
         return f64::NAN;
     }
@@ -34,18 +41,13 @@ pub fn parse_int(text: &str, radix: i32) -> f64 {
             .checked_mul(base.into())
             .and_then(|v| v.checked_add(digit.into()));
         let Some(next) = next else {
-            let wide = wide_integer(value, digits, base);
-            return if negative { -wide } else { wide };
+            return wide_integer(value, digits, base);
         };
         value = next;
         digits.next();
     }
     // The conversion rounds to nearest, ties to even.
-    if negative {
-        -(value as f64)
-    } else {
-        value as f64
-    }
+    value as f64
 }
 
 /// 32-bit words of an integer below 2^1056. Every value at or above 2^1024 is infinite as
@@ -91,14 +93,49 @@ fn wide_integer(head: u64, rest: impl Iterator<Item = u32>, base: u32) -> f64 {
 /// The conversion is `core`'s `f64::from_str`, which is correctly rounded for a literal of
 /// any length and adds 20 KB of flash on thumbv8m.
 pub fn parse_float(text: &str) -> f64 {
-    let text = trim_start(text);
-    let (negative, unsigned) = sign(text);
-    if unsigned.starts_with("Infinity") {
-        return if negative {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
+    let (negative, unsigned) = sign(trim_start(text));
+    let (value, _) = decimal_prefix(unsigned);
+    if negative { -value } else { value }
+}
+
+/// `Number(text)`: the value of a text that is one numeric literal between white space.
+///
+/// The literal is a decimal one or `Infinity`, with an optional sign, or digits after `0x`,
+/// `0o` or `0b` without a sign. A text of white space is 0. Every other text is NaN, also
+/// one with a literal at its start (`12px`) or with numeric separators (`1_000`). The
+/// conversions are those of [`parse_float`] and [`parse_int`]: 22 KB of flash on thumbv8m, of
+/// which 1 KB is added to a program that calls both.
+pub fn from_string(text: &str) -> f64 {
+    let text = trim(text);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let base = match text.as_bytes() {
+        [b'0', b'x' | b'X', ..] => 16,
+        [b'0', b'o' | b'O', ..] => 8,
+        [b'0', b'b' | b'B', ..] => 2,
+        _ => {
+            let (negative, unsigned) = sign(text);
+            return match decimal_prefix(unsigned) {
+                (value, "") if negative => -value,
+                (value, "") => value,
+                _ => f64::NAN,
+            };
+        }
+    };
+    let digits = &text[2..];
+    if digits.chars().all(|c| c.is_digit(base)) {
+        integer_prefix(digits, base)
+    } else {
+        f64::NAN
+    }
+}
+
+/// The value of the longest prefix that is a decimal literal without sign or `Infinity`,
+/// and the text after it. NaN without such a prefix.
+fn decimal_prefix(unsigned: &str) -> (f64, &str) {
+    if let Some(rest) = unsigned.strip_prefix("Infinity") {
+        return (f64::INFINITY, rest);
     }
     let bytes = unsigned.as_bytes();
     let run = |from: usize| {
@@ -116,7 +153,7 @@ pub fn parse_float(text: &str) -> f64 {
         end += 1 + fraction;
     }
     if whole + fraction == 0 {
-        return f64::NAN;
+        return (f64::NAN, unsigned);
     }
     if matches!(bytes.get(end), Some(b'e' | b'E')) {
         let signed = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
@@ -125,12 +162,9 @@ pub fn parse_float(text: &str) -> f64 {
             end += 1 + signed + exponent;
         }
     }
-    // The prefix is ASCII and a valid literal of `f64::from_str`, so neither fallback is taken.
-    let value: f64 = unsigned
-        .get(..end)
-        .and_then(|literal| literal.parse().ok())
-        .unwrap_or(f64::NAN);
-    if negative { -value } else { value }
+    let (literal, rest) = unsigned.split_at(end);
+    // The prefix is a valid literal of `f64::from_str`, so the fallback is not taken.
+    (literal.parse().unwrap_or(f64::NAN), rest)
 }
 
 /// Splits off one leading sign; true for `-`.

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { type FnBuilder, rv } from "../../../microts/compiler/mir/builder.ts";
+import { type FnBuilder, op, rv } from "../../../microts/compiler/mir/builder.ts";
 import type { MatchPattern } from "../../../microts/compiler/mir/nodes.ts";
-import { definiteInit, type VariantTables } from "../../../microts/compiler/mir/verify.ts";
+import { definiteInit } from "../../../microts/compiler/mir/verify.ts";
 import type { MirLocalId } from "../../../microts/compiler/support/ids.ts";
 import { fnNamed, Kit } from "./verify-kit.ts";
 
@@ -14,7 +14,7 @@ beforeEach(() => {
 type Fill = (f: FnBuilder, x: MirLocalId, flag: MirLocalId) => void;
 
 /** The analysis of a body with the parameter `flag` (_0) and the local `x` (_1) declared without a value. */
-function analyse(fill: Fill, tables = false) {
+function analyse(fill: Fill) {
   const program = k.body(
     (f) => {
       const x = f.let(k.t.i32, null, "x");
@@ -22,9 +22,8 @@ function analyse(fill: Fill, tables = false) {
     },
     { params: [k.t.bool] },
   );
-  const types: VariantTables = { types: k.t, nominal: program.types };
-  const facts = tables ? definiteInit(fnNamed(program, "f"), types) : definiteInit(fnNamed(program, "f"));
-  return { uninitialised: facts.uninitialised.map((use) => use.local), overwrites: facts.overwrites.map((use) => use.local), end: facts.endReachable, facts };
+  const facts = definiteInit(fnNamed(program, "f"));
+  return { uninitialised: facts.uninitialised.map((use) => use.local), overwrites: facts.overwrites.map((use) => use.local), sorts: facts.openSorts.length, end: facts.endReachable, facts };
 }
 
 const set = (f: FnBuilder, x: MirLocalId) => f.assign(f.local(x), rv.use(f.i32(1)));
@@ -75,7 +74,7 @@ const CLEAN: readonly (readonly [string, Fill])[] = [
       f.match(f.local(flag), [
         { pattern: { kind: "const", values: [{ kind: "bool", value: true }] }, body: () => set(f, x) },
         { pattern: { kind: "default" }, body: () => f.continue_(outer) },
-      ]);
+      ], { exhaustive: true });
       f.break_(outer);
     });
     use(f, x);
@@ -110,7 +109,7 @@ const UNINITIALISED: readonly (readonly [string, Fill])[] = [
     });
     use(f, x);
   }],
-  ["a match without an arm for every value", (f, x, flag) => {
+  ["a match that is not exhaustive", (f, x, flag) => {
     f.match(f.local(flag), [{ pattern: { kind: "const", values: [{ kind: "bool", value: true }] }, body: () => set(f, x) }]);
     use(f, x);
   }],
@@ -160,38 +159,72 @@ describe("definite initialisation", () => {
 });
 
 describe("matches", () => {
-  const assignInEach = (ty: () => ReturnType<Kit["t"]["option"]>, ...patterns: readonly MatchPattern[]): Fill => (f, x) => {
-    const of = f.let(ty(), rv.rt("val.default", [], ty()), "of");
-    f.match(f.local(of), patterns.map((pattern) => ({ pattern, body: () => set(f, x) })));
+  const bool = (value: boolean): MatchPattern => ({ kind: "const", values: [{ kind: "bool", value }] });
+  const assignInEach = (exhaustive: boolean): Fill => (f, x, flag) => {
+    f.match(f.local(flag), [true, false].map((value) => ({ pattern: bool(value), body: () => set(f, x) })), { exhaustive });
     use(f, x);
   };
-  const constant = (...variants: readonly number[]): MatchPattern => ({ kind: "const", values: variants.map((variant) => ({ kind: "enum", variant })) });
-  const mode = () => k.t.enumOf(k.t.internEnum(["a", "b"]));
-  const addMode = () => void k.b.addEnum({ def: k.t.internEnum(["a", "b"]), name: "Mode", variantNames: ["A", "B"] });
 
-  test("a default and the two cases of an option cover every value", () => {
-    expect(analyse(assignInEach(() => k.t.i32, { kind: "default" })).uninitialised).toEqual([]);
+  test("the flag decides whether execution continues without an arm, not the arms", () => {
+    expect(analyse(assignInEach(true)).uninitialised).toEqual([]);
     k = new Kit();
-    expect(analyse(assignInEach(() => k.t.option(k.t.i32), { kind: "none" }, { kind: "some" })).uninitialised).toEqual([]);
-    k = new Kit();
-    expect(analyse(assignInEach(() => k.t.option(k.t.i32), { kind: "some" })).uninitialised).toHaveLength(1);
+    expect(analyse(assignInEach(false)).uninitialised.map(Number)).toEqual([1]);
   });
 
-  test("all variants cover every value when the tables are given", () => {
-    addMode();
-    expect(analyse(assignInEach(mode, constant(0), constant(1)), true).uninitialised).toEqual([]);
-    k = new Kit();
-    addMode();
-    expect(analyse(assignInEach(mode, constant(0), constant(1))).uninitialised).toHaveLength(1);
-    k = new Kit();
-    addMode();
-    expect(analyse(assignInEach(mode, constant(0)), true).uninitialised).toHaveLength(1);
+  test("a bound local has a value in its arm", () => {
+    const { uninitialised, overwrites } = analyse((f) => {
+      const some = f.let(k.t.option(k.t.i32), rv.use(op.none(k.t.option(k.t.i32))), "some");
+      f.match(f.local(some), [{ pattern: { kind: "some" }, binds: [{ name: "y" }], body: (y) => use(f, y) }]);
+    });
+    expect([uninitialised, overwrites]).toEqual([[], []]);
   });
 
-  test("the variants of a sum cover it", () => {
-    const sum = k.b.addSum("S", "closure-set", [{ name: "a", fields: [] }, { name: "b", fields: [] }]);
-    const arms: readonly MatchPattern[] = [{ kind: "variant", name: "b" }, { kind: "variant", name: "a" }];
-    expect(analyse(assignInEach(() => k.t.sum(sum), ...arms), true).uninitialised).toEqual([]);
+  test("the locals of an unwrap have a value after it, also in a second turn", () => {
+    const { uninitialised, overwrites } = analyse((f) => {
+      const some = f.let(k.t.option(k.t.i32), rv.use(op.none(k.t.option(k.t.i32))), "some");
+      f.loop(() => {
+        const [y] = f.unwrap(f.local(some), { kind: "some" }, [{ name: "y" }], "assert-present");
+        use(f, y);
+      });
+    });
+    expect([uninitialised, overwrites]).toEqual([[], []]);
+  });
+});
+
+describe("sorts", () => {
+  const sorted = (body: (f: FnBuilder, order: MirLocalId, x: MirLocalId, flag: MirLocalId) => void): Fill => (f, x, flag) => {
+    const xs = f.let(k.t.array(k.t.i32), rv.array(k.t.i32, []), "xs", { mutable: true });
+    f.sortBy({ target: f.local(xs), result: { ty: k.t.i32 } }, (_a, _b, order) => body(f, order, x, flag));
+  };
+
+  test("a result on every path is complete and is not an overwrite in the next comparison", () => {
+    const { sorts, overwrites } = analyse(sorted((f, order, _x, flag) => f.if_(f.read(flag), () => set(f, order), () => set(f, order))));
+    expect([sorts, overwrites.length]).toEqual([0, 0]);
+  });
+
+  test("a path that traps needs no result", () => {
+    expect(analyse(sorted((f, order, _x, flag) => f.if_(f.read(flag), () => set(f, order), () => f.trap("unreachable")))).sorts).toBe(0);
+  });
+
+  test("a path without a result leaves the sort open, once also when the body is analysed twice", () => {
+    const open = analyse(
+      sorted((f, order, x, flag) => {
+        set(f, x);
+        f.if_(f.read(flag), () => set(f, order));
+      }),
+    );
+    expect([open.sorts, open.overwrites.map(Number)]).toEqual([1, [1]]);
+  });
+
+  test("the body may not run: what it assigns is not there after the sort", () => {
+    const { uninitialised } = analyse((f, x, flag) => {
+      sorted((g, order, outer) => {
+        set(g, outer);
+        set(g, order);
+      })(f, x, flag);
+      use(f, x);
+    });
+    expect(uninitialised.map(Number)).toEqual([1]);
   });
 });
 

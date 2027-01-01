@@ -15,21 +15,27 @@ const DEFAULTS: Readonly<ts.CompilerOptions> = {
   lib: ["lib.esnext.d.ts"],
   types: [],
   jsx: ts.JsxEmit.Preserve,
-  strict: true,
   forceConsistentCasingInFileNames: true,
 };
 
 /**
  * Settings the compiler depends on, whatever the tsconfig says.
+ * - `strict`: the types of an expression depend on it. Without it the checker gives `any`
+ *   to an unannotated parameter and compares function parameters in both directions.
  * - `strictNullChecks`: without it the checker erases `undefined` from types, and an
- *   optional value cannot be told from a present one.
+ *   optional value cannot be told from a present one. A tsconfig can turn it off below
+ *   `strict`, so both are set.
+ * - `noUncheckedIndexedAccess`: a read `xs[i]` is absent outside the array, and its type
+ *   has to say so.
  * - `skipLibCheck: false`: the option also skips the `.d.ts` modules the application
  *   wrote. Diagnostics are requested per application file, so library files stay unchecked.
  * - `noCheck: false`: analysis runs only on a program that type-checks.
  * - The rest removes output files and build state.
  */
 const REQUIRED: Readonly<ts.CompilerOptions> = {
+  strict: true,
   strictNullChecks: true,
+  noUncheckedIndexedAccess: true,
   skipLibCheck: false,
   noCheck: false,
   allowImportingTsExtensions: true,

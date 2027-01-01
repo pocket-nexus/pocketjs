@@ -24,6 +24,7 @@ fn numbers_equal_javascript() {
             },
             None => match row.op.as_str() {
                 "num.parseInt" => num::parse_int(&row.arg::<String>(0), row.arg(1)).value(),
+                "num.fromString" => num::from_string(&row.arg::<String>(0)).value(),
                 "num.parseFloat" => num::parse_float(&row.arg::<String>(0)).value(),
                 _ => either_float(row),
             },

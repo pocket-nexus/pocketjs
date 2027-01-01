@@ -21,6 +21,7 @@ import {
   typeText,
 } from "./types-form.ts";
 import { hasUnresolvedKeys, isReadonlyProperty, isSymbolKeyed } from "./types-internals.ts";
+import { literalValueOf } from "./types-literal.ts";
 
 /** An object type that is not an array, a tuple or a type of the library table. */
 export function objectForm(type: ts.Type, env: TypeEnv): TypeForm {
@@ -47,7 +48,9 @@ export function intersectionForm(type: ts.IntersectionType, env: TypeEnv): TypeF
   // `T & {}` is T without `undefined` and `null`, as NonNullable writes it.
   const parts = type.types.filter((part) => !isEmptyRecord(part, env));
   const [only, second] = parts;
-  if (only !== undefined && second === undefined) return { kind: "same", as: only };
+  if (only !== undefined && second === undefined) {
+    return hasFlag(only, ts.TypeFlags.TypeParameter) ? presentParameter(type, only, env) : { kind: "same", as: only };
+  }
   // The library's awaitables are `PromiseLike<T>` with the description of the wait. A task
   // has no properties, so the promise alone says what the value is.
   // Properties that the application adds to a promise have no representation.
@@ -68,6 +71,34 @@ export function intersectionForm(type: ts.IntersectionType, env: TypeEnv): TypeF
     });
   }
   return recordForm(type, env);
+}
+
+/**
+ * `T & {}` for a type parameter T: what NonNullable and a comparison with `undefined` give.
+ * It is T when no argument can contain `undefined`. Otherwise an instance with the argument
+ * `X | undefined` has the type X here, which a parameter cannot express.
+ */
+function presentParameter(type: ts.Type, parameter: ts.Type, env: TypeEnv): TypeForm {
+  const constraint = env.checker.getBaseConstraintOfType(parameter);
+  const alternatives = constraint?.isUnion() === true ? constraint.types : [constraint];
+  const allowed = alternatives.some(
+    (part) => part === undefined || hasFlag(part, ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Unknown | ts.TypeFlags.Any),
+  );
+  if (!allowed) return { kind: "same", as: parameter };
+  const name = typeText(parameter, env);
+  return problem("MT1045", type, `${typeText(type, env)} is ${name} without \`undefined\`, and ${name} can be a type that contains \`undefined\``, {
+    help: `constrain the parameter, as in \`${parameter.getSymbol()?.name ?? "T"} extends {}\``,
+  });
+}
+
+/** `T & ({} | null)`, which `value !== undefined` gives. The checker distributes it to `(T & {}) | (T & null)`. */
+export function presentParameterUnion(type: ts.UnionType, env: TypeEnv): TypeForm | undefined {
+  const [first] = type.types;
+  const parameter = first?.isIntersection() === true ? first.types.find((part) => hasFlag(part, ts.TypeFlags.TypeParameter)) : undefined;
+  if (parameter === undefined) return undefined;
+  const rest = (part: ts.Type): boolean => part === parameter || hasFlag(part, ts.TypeFlags.Null) || isEmptyRecord(part, env);
+  const matches = type.types.every((member) => member.isIntersection() && member.types.includes(parameter) && member.types.every(rest));
+  return matches ? presentParameter(type, parameter, env) : undefined;
 }
 
 function isOfApplication(type: ts.Type, { program }: TypeEnv): boolean {
@@ -286,16 +317,17 @@ function unionMemberDecl(type: ts.Type, checker: ts.TypeChecker): ObjectDecl | n
     parent = parent.parent;
   }
   if (!inUnion || !ts.isTypeAliasDeclaration(parent)) return null;
-  const tag = literalProperty(node);
+  const tag = literalProperty(node, checker);
   const name = tag === undefined ? parent.name.text : `${parent.name.text}.${tag}`;
   return { symbol, name, node, args: null, union: checker.getSymbolAtLocation(parent.name) ?? null };
 }
 
-/** The value of the first property with a string literal type, which tells union members apart. */
-function literalProperty(node: ts.TypeLiteralNode): string | undefined {
+/** The value of the first property with a literal type, which tells union members apart. */
+function literalProperty(node: ts.TypeLiteralNode, checker: ts.TypeChecker): string | undefined {
   for (const member of node.members) {
     if (!ts.isPropertySignature(member) || member.type === undefined || !ts.isLiteralTypeNode(member.type)) continue;
-    if (ts.isStringLiteral(member.type.literal)) return member.type.literal.text;
+    const value = literalValueOf(checker.getTypeFromTypeNode(member.type), checker);
+    if (value !== undefined) return String(value);
   }
   return undefined;
 }

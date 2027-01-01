@@ -686,8 +686,17 @@ export type HirCoerceKind =
   | "variant-to-union"
   /** A union to a union that has every member of the source. */
   | "union-widen"
-  /** A string, a number, or an option of one, to the view that shows it as text; an absent value shows nothing. */
+  /**
+   * A value written where a view is expected, to the view that shows it: a string or a
+   * number as text, a present option as its value, an array as its elements in order.
+   * An absent option and a `bool` show nothing.
+   */
   | "to-view"
+  /**
+   * An expression of type `never` (a call of a function that does not return, a `throw`
+   * in expression position) where a value of the target type is expected.
+   */
+  | "from-never"
   /** The same conversion applied to the value of an option, or to every element. */
   | "map-option"
   | "map-array"

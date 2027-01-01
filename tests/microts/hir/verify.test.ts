@@ -1,20 +1,58 @@
 import { describe, expect, test } from "bun:test";
 import { exprKinds } from "../../../microts/compiler/hir/kinds.ts";
+import { hostVocab } from "../../../microts/compiler/hir/vocab.ts";
 import { assertHirValid, HIR_CORE_RULES, verifyHir } from "../../../microts/compiler/hir/verify.ts";
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
 import { Kit, SPAN } from "./kit.ts";
 import { rejected, validSamples } from "./samples.ts";
 import { scopeCases } from "./verify-cases-scope.ts";
+import { solidCases } from "./verify-cases-solid.ts";
 import { tableCases } from "./verify-cases-tables.ts";
+import { solidViewCases } from "./verify-cases-solid-views.ts";
 import { typingCases } from "./verify-cases-typing.ts";
-import { brokenRules, inFn } from "./verify-kit.ts";
+import { viewCases } from "./verify-cases-view.ts";
+import { vueComponentCases } from "./verify-cases-vue-components.ts";
+import { vueCases } from "./verify-cases-vue.ts";
+import { brokenRules, inFn, patch } from "./verify-kit.ts";
 
-const cases = [...tableCases, ...scopeCases, ...typingCases];
+/**
+ * Samples that give an operation the callback as the author wrote it, with fewer parameters
+ * than the operation passes, and the rules this breaks. A frontend completes the list.
+ */
+const SHORT_CALLBACKS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["counter", ["solid.createEffect", "solid.createMemo"]],
+  ["solid-forms", ["solid.createEffect", "solid.on"]],
+  ["vue-forms", ["vue.watch"]],
+]);
+
+const cases = [...tableCases, ...scopeCases, ...typingCases, ...viewCases, ...solidCases, ...solidViewCases, ...vueCases, ...vueComponentCases];
 
 describe("samples", () => {
   for (const sample of validSamples()) {
-    test(sample.name, () => expect(verifyHir(sample.program, sample.types)).toEqual([]));
+    const short = SHORT_CALLBACKS.get(sample.name);
+    if (short !== undefined) {
+      test(`${sample.name}: nothing but the parameters of callbacks`, () => {
+        expect(brokenRules(sample, { vocab: hostVocab })).toEqual([...short]);
+      });
+      continue;
+    }
+    test(sample.name, () => {
+      const issues = verifyHir(sample.program, sample.types, { vocab: hostVocab });
+      expect(issues.map(({ rule, message }) => `[${rule}] ${message}`)).toEqual([]);
+    });
   }
+
+  test("every thunk is in a position that has to hold one", () => {
+    for (const sample of validSamples()) {
+      const before = brokenRules(sample);
+      for (const thunk of sample.program.defs) {
+        if (thunk.kind !== "fn" || thunk.role !== "thunk") continue;
+        const defs = sample.program.defs.map((def) => (def === thunk ? { ...thunk, role: "lambda" as const } : def));
+        const after = brokenRules(patch(sample, () => ({ defs })));
+        expect({ thunk: `${sample.name}: ${thunk.name}`, added: after.filter((rule) => !before.includes(rule)) }).toEqual({ thunk: `${sample.name}: ${thunk.name}`, added: ["deferred"] });
+      }
+    }
+  });
 });
 
 describe("rules", () => {
@@ -50,9 +88,10 @@ test("with a reported diagnostic a declaration may be missing", () => {
 
 test("verifying a valid program adds no type", () => {
   for (const { program, types } of validSamples()) {
-    const before = types.fn([types.never], types.never);
+    // Two types no sample has: their ids are consecutive when nothing was added in between.
+    const before = types.fixed(types.u64, 97);
     verifyHir(program, types);
-    expect(types.fn([types.never, types.never], types.never)).toBe((before + 1) as typeof before);
+    expect(Number(types.fixed(types.u64, 98))).toBe(before + 1);
   }
 });
 

@@ -9,6 +9,9 @@
  *
  * Operations are grouped by the module of the runtime crate that implements them. A
  * lowering pass that introduces an operation adds its entry here.
+ *
+ * Before the phase "owned" the argument for a "mut" operand is a `read` of a place and
+ * denotes the place. A cell passed that way notifies once, after the operation.
  */
 
 import type { CapMode, MirPhase } from "./nodes.ts";
@@ -30,7 +33,10 @@ export interface RtOpInfo {
   /** One mode per operand; `rest` is the mode of every operand past the listed ones. */
   readonly params: readonly RtParamMode[];
   readonly rest: RtParamMode | null;
-  /** Capabilities the operation uses. "unit" is the storage of the unit named by the first `unit` static. */
+  /**
+   * Capabilities the operation uses. "unit" is the storage of the unit named by the
+   * first `unit` static, or of the unit that holds the cell named by the first `cell` static.
+   */
   readonly caps: readonly { readonly cap: RtCap; readonly mode: CapMode }[];
   /** No effect besides the result: the operation can be removed when the result is unused. */
   readonly pure: boolean;
@@ -69,6 +75,8 @@ export const RT_OPS = {
   "num.isInteger": pure("copy"),
   "num.parseInt": pure("ref", "copy"),
   "num.parseFloat": pure("ref"),
+  /** `Number(text)`: the whole text is a numeric literal; the empty string is 0, anything else is NaN. */
+  "num.fromString": pure("ref"),
   "math.floor": pure("copy"),
   "math.ceil": pure("copy"),
   "math.round": pure("copy"),
@@ -95,6 +103,8 @@ export const RT_OPS = {
   /** Appends the formatted operands to the string place in operand 0. */
   "text.append": { params: ["mut"], rest: "ref", caps: NO_CAPS, pure: false, from: "built", until: "owned" },
   "text.toFixed": pure("copy", "copy"),
+  /** The digits of an integer in a radix from 2 to 36. */
+  "text.fromIntRadix": pure("copy", "copy"),
   "text.eq": pure("ref", "ref"),
   /** Three-way comparison in UTF-16 code unit order: negative, zero or positive. */
   "text.compare": pure("ref", "ref"),
@@ -123,6 +133,8 @@ export const RT_OPS = {
   "text.replace": pure("ref", "ref", "ref"),
   "text.replaceAll": pure("ref", "ref", "ref"),
   "text.codePoints": pure("ref"),
+  /** An array with one string per code point. */
+  "text.chars": pure("ref"),
   "text.fromCodePoint": pure("copy"),
   "text.fromCharCode": pure("copy"),
   /** The static name of an enum variant. */
@@ -139,6 +151,8 @@ export const RT_OPS = {
   "seq.slice": pure("ref", "copy", "copy"),
   "seq.concat": pure("ref", "ref"),
   "seq.join": pure("ref", "ref"),
+  /** The elements of the arrays of an array, in order. */
+  "seq.flat": pure("ref"),
   "seq.push": effect(["mut", "own"]),
   /** Removes and returns the last element as an option. */
   "seq.pop": effect(["mut"]),
@@ -148,6 +162,8 @@ export const RT_OPS = {
   /** Removes and returns the element at an index as an option. */
   "seq.removeAt": effect(["mut", "copy"]),
   "seq.removeRange": effect(["mut", "copy", "copy"]),
+  /** Removes the range `(start, count)`, inserts the elements of operand 3 there and returns the removed elements. */
+  "seq.splice": effect(["mut", "copy", "copy", "own"]),
   "seq.clear": effect(["mut"]),
   "seq.truncate": effect(["mut", "copy"]),
   "seq.reverse": effect(["mut"]),
@@ -165,9 +181,28 @@ export const RT_OPS = {
   /** The default value of a type: zero, false, the empty string or array, the first enum variant. */
   "val.default": pure(),
 
+  // --- cell: reactive storage --------------------------------------------------------
+  /**
+   * Statics: the cell. Operand: the `unitref` of the instance that holds it. Marks the
+   * reactions that depend on the cell; none runs before the batch ends.
+   */
+  "cell.notify": effect(["copy"], [{ cap: "sched", mode: "exclusive" }, { cap: "unit", mode: "exclusive" }]),
+  /** Statics: the cell. Operand: the `unitref`. Records the cell as a dependency of the running reaction, when there is one. */
+  "cell.track": effect(["copy"], [{ cap: "sched", mode: "exclusive" }, { cap: "unit", mode: "exclusive" }]),
+
+  // --- unit: unit instances ----------------------------------------------------------
+  /** A `unitref` as an `instance`. */
+  "unit.erase": pure("copy"),
+  /** Statics: the unit. An `instance` as the `unitref` of that unit; the instance is one of that unit. */
+  "unit.cast": pure("copy"),
+
   // --- host --------------------------------------------------------------------------
   /** Emits a log command with the formatted operands. */
   "host.log": { params: [], rest: "ref", caps: [{ cap: "host", mode: "exclusive" }], pure: false, from: "built", until: "owned" },
+  /** A float in [0, 1) from the host's random source. */
+  "host.random": effect([], [{ cap: "host", mode: "exclusive" }]),
+  /** The model clock in milliseconds. */
+  "host.now": { params: [], rest: null, caps: [{ cap: "host", mode: "shared" }], pure: true, from: "built", until: "owned" },
 } as const satisfies Record<string, RtOpInfo>;
 
 export type RtOp = keyof typeof RT_OPS;

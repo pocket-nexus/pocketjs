@@ -97,6 +97,13 @@ pub fn code_points(text: &str) -> Vec<i32> {
     out
 }
 
+/// `[...text]`: one string per code point.
+pub fn chars(text: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(text.chars().count());
+    out.extend(text.chars().map(String::from));
+    out
+}
+
 /// std `fromCodePoint(code)`: U+FFFD for a value that is not a code point or is a surrogate.
 pub fn from_code_point(code: i32) -> String {
     String::from(char::from_u32(code as u32).unwrap_or(char::REPLACEMENT_CHARACTER))

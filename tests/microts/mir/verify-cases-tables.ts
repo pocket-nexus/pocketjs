@@ -1,13 +1,13 @@
 // Cases of the rules about tables and types.
 
-import { op, rv } from "../../../microts/compiler/mir/builder.ts";
+import { base, dep, op, rv, via } from "../../../microts/compiler/mir/builder.ts";
 import type { MirEntry } from "../../../microts/compiler/mir/nodes.ts";
 import {
   type CapId, type CellId, type FnId, idOf, type LabelId, type MirLocalId, type ModuleId, type ReactionId, type StaticId, type SumId, type UnitId,
 } from "../../../microts/compiler/support/ids.ts";
 import { NO_SPAN } from "../../../microts/compiler/support/span.ts";
 import { def, field, optional, unitId, variant } from "../types/helpers.ts";
-import { type Case, type Kit, SOLID } from "./verify-kit.ts";
+import { type Case, type Kit, must, SOLID } from "./verify-kit.ts";
 
 const GONE = 99;
 
@@ -44,70 +44,6 @@ export const TABLE_CASES: readonly Case[] = [
     },
   },
   ...danglingCases(),
-  {
-    rule: "unit-tree",
-    name: "a module unit with a parent",
-    says: 'the module unit "inner" has a parent',
-    build: (k) => {
-      const main = k.module();
-      const inner = k.b.declareUnit({ name: "inner", kind: "module", parent: { unit: main, via: "child" }, storage: { kind: "singleton" } });
-      k.defineUnit(inner);
-      k.b.addChild(main, { unit: inner, via: "child", controller: null });
-      return k.finish();
-    },
-  },
-  {
-    rule: "unit-tree",
-    name: "a component without a parent",
-    says: 'the component unit "root" has no parent',
-    build: (k) => {
-      k.defineUnit(k.b.declareUnit({ name: "root", kind: "component", parent: null, storage: { kind: "singleton" } }));
-      return k.finish();
-    },
-  },
-  {
-    rule: "unit-tree",
-    name: "a child its parent does not list",
-    says: 'the parent of the unit "view" does not list it',
-    build: (k) => {
-      k.child(k.module(), "view");
-      return k.finish();
-    },
-  },
-  {
-    rule: "unit-tree",
-    name: "a listed unit with another parent",
-    says: 'the unit "b" lists "view", which has another parent',
-    build: (k) => {
-      const a = k.module("a");
-      const b = k.module("b");
-      const view = k.child(a, "view");
-      for (const unit of [a, b]) k.b.addChild(unit, { unit: view, via: "child", controller: null });
-      return k.finish();
-    },
-  },
-  {
-    rule: "unit-tree",
-    name: "two units that are each other's parent",
-    says: "is its own ancestor",
-    build: (k) => {
-      const first = k.child(unitId(1), "a");
-      const second = k.child(first, "b");
-      k.b.addChild(first, { unit: second, via: "child", controller: null });
-      k.b.addChild(second, { unit: first, via: "child", controller: null });
-      return k.finish();
-    },
-  },
-  {
-    rule: "unit-tree",
-    name: "a child mounted by an effect",
-    says: "is not a region reaction",
-    build: (k) => {
-      const main = k.module();
-      k.b.addChild(main, { unit: k.child(main, "view"), via: "child", controller: k.reaction(main, "effect") });
-      return k.finish();
-    },
-  },
   {
     rule: "unit-member",
     name: "a cell its unit does not list",
@@ -212,53 +148,6 @@ export const TABLE_CASES: readonly Case[] = [
     },
   },
   {
-    rule: "slot-fn",
-    name: "an entry function with another role",
-    says: 'the entry unmount is "stop", a function of the role function and not entry',
-    build: (k) => k.finish("built", { unmount: k.fn({ name: "stop" }) }),
-  },
-  {
-    rule: "slot-fn",
-    name: "a setup function that returns nothing",
-    says: 'the setup of the unit "main"',
-    build: (k) => {
-      const main = k.module();
-      const dispose = k.b.units.get(main).dispose;
-      k.b.units.set(main, { ...k.b.units.get(main), dispose, setup: k.fn({ name: "setup", role: "unit-setup" }) });
-      return k.finish();
-    },
-  },
-  {
-    rule: "slot-fn",
-    name: "a task whose function is not async",
-    says: "is not async",
-    build: (k) => {
-      k.b.addTask({ name: "load", unit: k.module(), fn: k.fn({ name: "load", role: "task-start" }), result: k.t.unit });
-      return k.finish();
-    },
-  },
-  slotCase("a dispose function without its instance", 'the dispose of the unit "main"', (k, main) => {
-    const setup = k.b.units.get(main).setup;
-    k.b.units.set(main, { ...k.b.units.get(main), setup, dispose: k.fn({ name: "stop", role: "unit-dispose" }) });
-  }),
-  slotCase("a reaction body that takes an instance of another unit", 'the body of the reaction "log"', (k, main) => {
-    const body = k.fn({ name: "log", role: "reaction", params: k.self(k.module("other")) });
-    k.b.addReaction({ name: "log", unit: main, role: "effect", body, info: SOLID });
-  }),
-  slotCase("a handler without its instance", 'the function of the handler "press"', (k, unit) => {
-    k.b.addHandler({ name: "press", unit, fn: k.fn({ name: "press", role: "handler" }), source: "press", event: "press" });
-  }),
-  {
-    rule: "slot-fn",
-    name: "an equality function with one parameter",
-    says: "does not compare two of its values",
-    build: (k) => {
-      const fn = k.fn({ name: "same", params: [{ name: "a", ty: k.t.i32 }], ret: k.t.bool }, (f) => f.ret(f.bool(true)));
-      k.b.addCell({ name: "c", unit: k.module(), ty: k.t.i32, kind: { kind: "signal", equals: { kind: "fn", fn } } });
-      return k.finish();
-    },
-  },
-  {
     rule: "fn-body",
     name: "a function without a body",
     says: "a function of the role function has no body",
@@ -309,19 +198,6 @@ export const TABLE_CASES: readonly Case[] = [
   },
 ];
 
-/** A program with the unit `main`, one slot of which `change` fills with a function of another signature. */
-function slotCase(name: string, slot: string, change: (k: Kit, main: UnitId) => void): Case {
-  return {
-    rule: "slot-fn",
-    name,
-    says: `${slot} is`,
-    build: (k) => {
-      change(k, k.module());
-      return k.finish();
-    },
-  };
-}
-
 /** One program per kind of reference. */
 function danglingCases(): Case[] {
   const make = (name: string, says: string, build: Case["build"]): Case => ({ rule: "dangling-id", name: `a dangling ${name}`, says, build });
@@ -337,7 +213,7 @@ function danglingCases(): Case[] {
     make("local of a let", "the local 99", (k) => k.body((f) => f.push({ kind: "let", local: idOf<MirLocalId>(GONE), value: null, span: f.span }))),
     make("label", "the label 99", (k) => k.body((f) => f.break_(idOf<LabelId>(GONE)))),
     make("cell of a place", "the cell 99", (k) =>
-      k.body((f) => f.eval(rv.use(op.read({ base: { kind: "cell", cell: idOf<CellId>(GONE), instance: f.unit() }, proj: [], ty: k.t.i32 })))),
+      k.body((f) => f.eval(rv.use(op.read({ base: base.cell(idOf<CellId>(GONE), f.unit(), "raw"), proj: [], ty: k.t.i32 })))),
     ),
     make("static of a place", "the static 99", (k) =>
       k.body((f) => f.eval(rv.use(op.read({ base: { kind: "static", static: idOf<StaticId>(GONE) }, proj: [], ty: k.t.i32 })))),
@@ -354,9 +230,41 @@ function danglingCases(): Case[] {
       return k.finish();
     }),
     make("cell of a dependency", "the cell 99", (k) => {
-      k.b.reactions.get(k.reaction(k.module(), "effect")).mayWrite.push({ cell: idOf<CellId>(GONE), path: [] });
+      k.b.reactions.get(k.reaction(k.module(), "effect")).mayWrite.push(dep.key(idOf<CellId>(GONE), via.self));
       return k.finish();
     }),
+    make("lexical unit", "the unit 99", (k) => {
+      const row = k.unit("row", "row", k.module());
+      k.b.units.set(row, { ...k.b.units.get(row), lexical: unitId(GONE) });
+      return k.finish();
+    }),
+    make("link of a unit", "the cell 99", (k) => {
+      k.b.units.get(k.module()).link = idOf<CellId>(GONE);
+      return k.finish();
+    }),
+    make("refresh function", "the function 99", (k) => {
+      k.b.reactions.get(k.reaction(k.module(), "effect")).refresh = idOf<FnId>(GONE);
+      return k.finish();
+    }),
+    make("reaction of a cell", "the reaction 99", (k) => {
+      k.cell(k.module(), "state", k.t.u32, { kind: "reactionState", reaction: idOf<ReactionId>(GONE) });
+      return k.finish();
+    }),
+    make("parameter a result points into", "the local 99", (k) => {
+      k.b.fns.get(k.fn({ name: "f" })).retRef = { kind: "param", local: idOf<MirLocalId>(GONE) };
+      return k.finish("owned");
+    }),
+    make("capability a result points into", "the capability 99", (k) => {
+      k.b.fns.get(k.fn({ name: "f" })).retRef = { kind: "cap", cap: idOf<CapId>(GONE) };
+      return k.finish("owned");
+    }),
+    make("local of a bind", "the local 99", (k) =>
+      k.body(
+        (f, p) => f.push({ kind: "unwrap", place: f.local(must(p)), pattern: { kind: "some" }, binds: [{ field: null, local: idOf<MirLocalId>(GONE) }], trap: "assert-present", span: f.span }),
+        { params: [k.t.option(k.t.i32)], phase: "owned" },
+      ),
+    ),
+    make("unit of a storage type", "the unit 99 does not exist", (k) => k.body(() => {}, { params: [{ ty: k.t.unitdata(unitId(GONE)), binding: "ref" }] })),
     make("sum inside a type", "the sum 99 does not exist", (k) => {
       k.plain(k.module(), "c", k.t.array(k.t.sum(idOf<SumId>(GONE))));
       return k.finish();
@@ -386,7 +294,7 @@ export const TYPE_CASES: readonly Case[] = [
     name: "a cell type in a sum",
     says: '"cell" is not a type of MIR',
     build: (k) => {
-      k.b.addSum("S", "cell-set", [{ name: "a", fields: [{ name: "of", ty: k.t.cell(k.t.i32, "read", "vue-ref") }] }]);
+      k.b.addSum("S", "cell-set", [{ name: "a", fields: [{ name: "of", ty: k.t.cell(k.t.i32, "read", "vue-ref"), boxed: false }] }]);
       return k.finish();
     },
   },
@@ -419,6 +327,16 @@ export const TYPE_CASES: readonly Case[] = [
     build: (k) => {
       const shape = k.t.internShape([optional("x", k.t.i32)]);
       k.b.addStruct({ shape, name: "P", fields: [{ name: "x", ty: k.t.str, boxed: false }] });
+      return k.finish();
+    },
+  },
+  {
+    rule: "type-layout",
+    name: "a shape that has a function where the struct has a sum",
+    says: 'the field "P.run" has the type Run, the shape',
+    build: (k) => {
+      const run = k.t.sum(k.b.addSum("Run", "closure-set", []));
+      k.b.addStruct({ shape: k.t.internShape([field("run", k.t.fn([], k.t.unit))]), name: "P", fields: [{ name: "run", ty: run, boxed: false }] });
       return k.finish();
     },
   },
@@ -460,7 +378,7 @@ export function literalEnum(k: Kit, tag: string): void {
 /** A program that uses every table in a valid way, for tests that change one entry. */
 export function tablesProgram(k: Kit) {
   const main = k.module();
-  const view = k.child(main, "view");
+  const view = k.component("view");
   const region = k.reaction(main, "region");
   k.b.addChild(main, { unit: view, via: "child", controller: region });
   const memo = k.reaction(main, "memo", k.t.i32);

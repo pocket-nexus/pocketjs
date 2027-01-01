@@ -8,6 +8,7 @@ import {
   forEachStmtExpr,
   isPlaceExpr,
   placeRoot,
+  seqStmts,
   stmtKinds,
   walkExpr,
   walkFn,
@@ -15,8 +16,9 @@ import {
   walkStmt,
 } from "../../../microts/compiler/hir/visit.ts";
 import type { ExprId } from "../../../microts/compiler/support/ids.ts";
-import { literals } from "../types/helpers.ts";
-import { Kit, SPAN } from "./kit.ts";
+import { field, literals, object } from "../types/helpers.ts";
+import { classAttr, eventAttr, Kit, propAttr, refAttr, SPAN, styleAttr, styleProp, styleSpread } from "./kit.ts";
+import { directExprs, nestedExprs } from "./reflect.ts";
 import { allSamples, vueForms } from "./samples.ts";
 
 const samples = allSamples();
@@ -52,6 +54,44 @@ test("a program walk reaches every expression once", () => {
   }
 });
 
+const ids = (exprs: readonly HirExpr[]) => exprs.map((e) => e.id).sort((a, b) => a - b);
+
+test("the parts of a node are all the expressions it holds", () => {
+  for (const { name, program } of samples) {
+    for (const def of program.defs) {
+      if (def.kind !== "fn") continue;
+      const walked: HirExpr[] = [];
+      walkFn(def, {
+        enterExpr: (expr) => {
+          walked.push(expr);
+          const children: HirExpr[] = [];
+          forEachChildExpr(expr, (child) => children.push(child));
+          // The statements of a `seq` are parts of it, but not sub-expressions.
+          expect([name, expr.kind, ids([...children, ...directExprs(seqStmts(expr))])]).toEqual([name, expr.kind, ids(directExprs(expr))]);
+        },
+      });
+      expect([name, def.name, ids(walked)]).toEqual([name, def.name, ids(nestedExprs([def.body, def.vue]))]);
+    }
+  }
+});
+
+test("a thunk is walked as a definition and not at its lambda node", () => {
+  const k = new Kit("solid");
+  const m = k.module("m");
+  m.fn("f", { ret: k.t.view }, (f) => f.return(f.insert(() => k.str("deferred"))));
+  m.finish();
+  const program = k.b.finish({ kind: "headless", module: m.id });
+  const labels = (name: string) => {
+    const def = [...program.defs].find((d) => d.name === name);
+    if (def?.kind !== "fn") throw new Error(`no function ${name}`);
+    return collect((add) => walkFn(def, { enterExpr: (e) => add(label(e)) }));
+  };
+  expect(labels("f")).toEqual(["solid.insert", "lambda"]);
+  expect(labels("insert")).toEqual(["coerce", "deferred"]);
+  const all = collect((add) => walkProgram(program, { enterExpr: (e) => add(label(e)) }));
+  expect(all.filter((text) => text === "deferred")).toHaveLength(1);
+});
+
 test("sub-expressions come in evaluation order", () => {
   const k = new Kit("solid");
   const { t, b } = k;
@@ -60,18 +100,20 @@ test("sub-expressions come in evaluation order", () => {
   const span = SPAN;
   const binder = b.local({ name: "x", ty: t.str, mutable: false, owner: b.declareFn({ name: "f", module: k.module("m").id, span, role: "function", parent: null, async: false, exported: false }), origin: "binder", span });
   const attrs = [
-    { kind: "class", value: s("class"), span },
-    { kind: "style", entries: [{ prop: "opacity", value: s("style1"), span }, { prop: "gap", value: s("style2"), span }], span },
-    { kind: "prop", name: "src", value: s("prop"), span },
-    { kind: "event", event: "press", handler: s("event"), span },
-    { kind: "ref", target: s("ref"), span },
-  ] as const;
+    classAttr(s("class")),
+    styleAttr(styleProp("opacity", s("style1")), styleSpread(s("style2"))),
+    propAttr("src", s("prop")),
+    eventAttr("press", s("event")),
+    refAttr(s("ref")),
+  ];
+  const props = [{ kind: "prop", name: "p", value: s("prop"), bound: true, span }, { kind: "spread", value: s("bind"), span }] as const;
   const equals = { kind: "fn", fn: s("equals") } as const;
 
   const cases: [HirExpr, string][] = [
     [b.expr("cond", { cond: s("c"), then: s("t"), else: s("e") }, any, span), "c t e"],
     [b.expr("call", { callee: s("f"), args: [s("a"), s("b")] }, any, span), "f a b"],
     [b.expr("index", { object: s("o"), index: s("i") }, any, span), "o i"],
+    [b.expr("keyedField", { object: s("o"), key: s("k") }, any, span), "o k"],
     [b.expr("optChain", { base: s("base"), binder, body: s("body") }, any, span), "base body"],
     [b.assign(s("place"), "set", s("value"), span), "place value"],
     [k.text("text", s("a"), "text", s("b")), "a b"],
@@ -84,18 +126,38 @@ test("sub-expressions come in evaluation order", () => {
     [b.expr("solid.createEffect", { flavor: "computed", fn: s("fn"), init: s("init") }, any, span), "fn init"],
     [b.expr("solid.on", { deps: [s("a"), s("b")], single: false, fn: s("fn"), defer: false }, any, span), "a b fn"],
     [b.expr("solid.element", { element: "View", attrs, children: [s("child")] }, any, span), "class style1 style2 prop event ref child"],
-    [b.expr("solid.component", { callee: s("callee"), typeArgs: [], props: [{ kind: "prop", name: "p", value: s("a"), getter: true, span }, { kind: "spread", value: s("b"), span }] }, any, span), "callee a b"],
+    [b.expr("view.classList", { parts: [{ value: s("a"), when: s("when") }, { value: s("b"), when: null }] }, any, span), "a when b"],
+    [b.expr("solid.cond", { test: s("test"), then: s("then"), else: s("else") }, any, span), "test then else"],
+    [b.expr("solid.component", { callee: s("callee"), props: [{ kind: "prop", name: "p", value: s("a"), getter: true, span }, { kind: "spread", value: s("b"), span }] }, any, span), "callee a b"],
     [b.expr("solid.show", { when: s("when"), keyed: true, fallback: s("fallback"), children: s("children") }, any, span), "when children fallback"],
     [b.expr("solid.switch", { fallback: s("fallback"), matches: [{ when: s("w1"), keyed: false, children: s("c1"), span }, { when: s("w2"), keyed: false, children: s("c2"), span }] }, any, span), "w1 c1 w2 c2 fallback"],
     [b.expr("solid.for", { flavor: "keyed", each: s("each"), by: s("by"), fallback: s("fallback"), children: s("children") }, any, span), "each by children fallback"],
     [b.expr("solid.provider", { context: s("context"), value: s("value"), children: s("children") }, any, span), "context value children"],
     [b.expr("vue.computed", { get: s("get"), set: s("set") }, any, span), "get set"],
     [b.expr("vue.watch", { sources: [s("a"), s("b")], single: false, callback: s("cb"), immediate: false, once: false, deep: false, flush: "pre" }, any, span), "a b cb"],
-    [b.expr("vue.element", { element: "View", attrs, children: [s("child")], show: s("show") }, any, span), "class style1 style2 prop event ref child show"],
-    [b.expr("vue.if", { branches: [{ cond: s("c1"), children: [s("a"), s("b")], span }, { cond: null, children: [s("c")], span }] }, any, span), "c1 a b c"],
-    [b.expr("vue.for", { source: s("source"), sourceKind: "array", value: null, index: null, key: s("key"), children: [s("child")] }, any, span), "source key child"],
-    [b.expr("vue.component", { component: b.localInfo(binder).owner, typeArgs: [], props: [{ name: "p", value: s("prop"), span }], models: [{ name: "m", target: s("model"), span }], listeners: [{ event: "e", handler: s("listener"), span }], slots: [{ name: "s", content: s("slot"), span }] }, any, span), "prop model listener slot"],
-    [b.expr("vue.slotOutlet", { name: "s", props: [{ name: "p", value: s("prop"), span }], fallback: [s("fallback")] }, any, span), "prop fallback"],
+    [b.expr("vue.element", { element: "View", attrs, children: [s("child")], show: s("show"), key: s("key") }, any, span), "key class style1 style2 prop event ref child show"],
+    [b.expr("vue.if", { branches: [{ cond: s("c1"), body: s("a"), span }, { cond: null, body: s("b"), span }] }, any, span), "c1 a b"],
+    [b.expr("vue.for", { source: s("source"), sourceKind: "array", row: s("row"), key: s("key") }, any, span), "source key row"],
+    [
+      b.expr(
+        "vue.component",
+        {
+          component: b.localInfo(binder).owner,
+          typeArgs: [],
+          props,
+          attrs: [classAttr(s("class"))],
+          listeners: [{ event: "e", handler: s("listener"), span }],
+          slots: [{ name: "s", content: s("slot"), when: s("when"), span }],
+          key: s("key"),
+          show: s("show"),
+          ref: s("ref"),
+        },
+        any,
+        span,
+      ),
+      "key prop bind class listener ref when slot show",
+    ],
+    [b.expr("vue.slotOutlet", { name: "s", props, fallback: s("fallback") }, any, span), "prop bind fallback"],
   ];
   for (const [expr, order] of cases) expect([expr.kind, childLabels(expr)]).toEqual([expr.kind, order]);
 });
@@ -139,21 +201,22 @@ test("hooks run before and after the parts of a node, and false skips them", () 
   expect(events("seq")).toBe("<seq");
 });
 
-test("a component walk includes the macro expressions and no lambda body", () => {
+test("a component walk has the macro defaults first, the exposed values last and no lambda body", () => {
   const { program } = vueForms();
-  const field = [...program.defs].find((def) => def.kind === "fn" && def.name === "Field");
-  if (field?.kind !== "fn") throw new Error("the sample has no Field component");
-  const kinds = collect((add) => walkFn(field, { enterExpr: (e) => add(e.kind) }));
-  expect(kinds[0]).toBe("vue.model");
-  // `expose version = 2`.
-  expect(kinds.at(-1)).toBe("literal");
+  const kindsOf = (name: string) => {
+    const def = [...program.defs].find((d) => d.kind === "fn" && d.name === name);
+    if (def?.kind !== "fn") throw new Error(`the sample has no component ${name}`);
+    return collect((add) => walkFn(def, { enterExpr: (e) => add(e.kind) }));
+  };
+  const field = kindsOf("Field");
+  // The defaults of the prop `size` and of the model, then `defineModel()`; `expose version = 2`.
+  expect(field.slice(0, 3)).toEqual(["lambda", "lambda", "vue.model"]);
+  expect(field.at(-1)).toBe("literal");
 
-  const app = [...program.defs].find((def) => def.kind === "fn" && def.name === "App");
-  if (app?.kind !== "fn") throw new Error("the sample has no App component");
-  const appKinds = collect((add) => walkFn(app, { enterExpr: (e) => add(e.kind) }));
-  expect(appKinds).toContain("lambda");
+  const app = kindsOf("App");
+  expect(app).toContain("lambda");
   // `host.log` is called in watcher callbacks only.
-  expect(appKinds).not.toContain("intrinsic");
+  expect(app).not.toContain("intrinsic");
 });
 
 test("a place has a root, any other expression has none", () => {
@@ -163,13 +226,19 @@ test("a place has a root, any other expression has none", () => {
   const g = m.global("g", t.option(t.array(t.i32)), { mutable: true });
   const root = k.global(g);
   const array = b.narrow("some", "flow", root, t.array(t.i32));
-  const element = b.expr("index", { object: array, index: k.i32(0) }, t.i32, SPAN);
+  const element = b.indexTarget(array, k.i32(0), SPAN);
   expect<HirExpr | null>(placeRoot(element)).toBe(root);
   expect(isPlaceExpr(element)).toBe(true);
 
   const ref = b.expr("vue.ref", { init: k.i32(0), shallow: false }, t.cell(t.i32, "readwrite", "vue-ref"), SPAN);
-  const value = b.expr("vue.refValue", { ref }, t.i32, SPAN);
+  const value = b.refValue(ref, SPAN);
   expect<HirExpr | null>(placeRoot(value)).toBe(value);
+
+  const counts = object(t, [field("a", t.i32), field("b", t.i32)]);
+  const cell = m.global("state", t.cell(counts, "readwrite", "vue-reactive"));
+  const state = b.reactiveValue(k.global(cell), SPAN);
+  const count = b.keyedField(state, b.enumLit(t.internEnum(["a", "b"]), "b", SPAN), SPAN);
+  expect<HirExpr | null>(placeRoot(count)).toBe(state);
   expect(isPlaceExpr(ref)).toBe(false);
   const coerced = b.coerce("enum-to-str", b.enumLit(t.internEnum(["a"]), "a", SPAN), t.str);
   expect(isPlaceExpr(coerced)).toBe(false);

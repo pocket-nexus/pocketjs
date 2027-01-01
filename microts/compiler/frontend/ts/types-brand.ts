@@ -88,7 +88,9 @@ function baseOf(
   if (written !== undefined && rests.every((rest) => covers(written.type, rest, checker))) return written;
   const [only, second] = rests;
   const [part, more] = only ?? [];
-  return second === undefined && more === undefined && part !== undefined ? { type: part, node: undefined } : undefined;
+  if (second !== undefined || more !== undefined || part === undefined) return undefined;
+  // A comparison narrows a newtype over `boolean` to one of its two members.
+  return { type: hasFlag(part, ts.TypeFlags.BooleanLiteral) ? checker.getBooleanType() : part, node: undefined };
 }
 
 function writtenBase(type: ts.Type, marker: ts.Type, checker: ts.TypeChecker): Base | undefined {

@@ -2,7 +2,7 @@
 
 import { unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
-import { isInteger, isNumeric, type Ty } from "../types/ty.ts";
+import { isInteger, isNonData, isNumeric, isPlaceOnly, type Ty } from "../types/ty.ts";
 import type { AggregateField, MirBinaryOp, MirFn, MirStmt, MirUnaryOp, MirWait, Operand, Rvalue } from "./nodes.ts";
 import { operandType, unionMember } from "./place.ts";
 import type { MirRule, VerifyContext } from "./verify-report.ts";
@@ -51,6 +51,10 @@ export class RvalueTyping {
         return this.wait(value.wait);
       case "ref":
         return value.place.ty;
+      case "take":
+        return this.take(value.place.ty);
+      case "replace":
+        return this.replace(value.place.ty, operandType(value.value));
       default:
         return unreachable(value, "rvalue");
     }
@@ -63,6 +67,20 @@ export class RvalueTyping {
 
   private show(ty: TyId): string {
     return this.cx.show(ty);
+  }
+
+  private take(ty: TyId): TyId {
+    const { facts, types } = this.cx;
+    const kind = types.get(ty);
+    // The type facts answer for data only. A cell, a view and a task have no neutral value.
+    const hasDefault = facts === null || (!isNonData(kind) && !isPlaceOnly(kind) && facts.defaultable(ty));
+    if (!hasDefault) this.bad("take-default", `a take leaves the default of ${this.show(ty)}, which has none`);
+    return ty;
+  }
+
+  private replace(ty: TyId, given: TyId): TyId {
+    if (given !== ty) this.bad("value-type", `a value of the type ${this.show(given)} replaces one of the type ${this.show(ty)}`);
+    return ty;
   }
 
   private unary(op: MirUnaryOp, operand: TyId): TyId | null {
@@ -161,11 +179,8 @@ export class RvalueTyping {
     if (args.length < params.length || (rest === null && args.length > params.length)) {
       return this.bad("rt-args", `"${op}" takes ${rest === null ? "" : "at least "}${params.length} operands, not ${args.length}`);
     }
-    for (const [i, arg] of args.entries()) {
-      if ((params[i] ?? rest) === "mut" && arg.kind === "const") return this.bad("rt-args", `"${op}" writes its operand ${i}, which is a constant`);
-    }
     const rule = RT_RESULT_RULES[op];
-    const problem = rule?.({ types: this.cx.types, args: args.map(operandType), tyArgs, statics, ty, show: (id) => this.show(id) }) ?? null;
+    const problem = rule?.({ program: this.cx.program, types: this.cx.types, args: args.map(operandType), tyArgs, statics, ty, show: (id) => this.show(id) }) ?? null;
     return problem === null ? ty : this.bad("rt-type", `"${op}": ${problem}`);
   }
 
@@ -206,6 +221,10 @@ export class RvalueTyping {
         return null;
       case "flush":
         return types.unit;
+      // The handle and the result are types of the library that started the operation: not checked.
+      case "animation":
+      case "request":
+        return null;
       default:
         return unreachable(wait, "wait");
     }

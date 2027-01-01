@@ -8,13 +8,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import * as std from "../../../framework/src/std-microts.ts";
+import { canon } from "../../../microts/compiler/testing/canon.ts";
 import { APPROXIMATE } from "./generate.ts";
 import { doubleFromBits, floatFromBits, words } from "./inputs.ts";
-import { approximateRows, exactRows, integerOperandRows, parseInteger } from "./num-rows.ts";
+import { approximateRows, exactRows, integerOperandRows, numberFromText, parseInteger } from "./num-rows.ts";
 import { absent, bool, f32, f64, int, list, optional, str, Table } from "./row.ts";
 import type { Value } from "./row.ts";
-import { copyRectRows, lengthRows, rangeRows, searchRows } from "./seq-rows.ts";
-import { canon, caseRows, indexRow, patternRows, replaceRows, singleText, spaceRows } from "./text-rows.ts";
+import { copyRectRows, lengthRows, rangeRows, searchRows, spliceRow } from "./seq-rows.ts";
+import { caseRows, indexRow, patternRows, replaceRows, singleText, spaceRows } from "./text-rows.ts";
 
 /** Random choices. Each block of words is seeded with the last word of the block before. */
 class Random {
@@ -77,7 +78,7 @@ function pattern(random: Random, value: string): string {
 }
 
 function numberText(random: Random): string {
-  const part = (): string => random.pick(["", " ", "\u00a0", "+", "-", ".", "e", "E", "0x", "0X", "0", "00", "Infinity", "_", "x", "z", String(random.int(0, 9999)), String(random.word())]);
+  const part = (): string => random.pick(["", " ", "\u00a0", "+", "-", ".", "e", "E", "0x", "0X", "0o", "0b", "0", "00", "Infinity", "_", "x", "z", String(random.int(0, 9999)), String(random.word())]);
   return Array.from({ length: random.int(1, 6) }, part).join("");
 }
 
@@ -108,6 +109,13 @@ function numbers(random: Random, count: number, num: Table, format: Table, appro
     num.add("num.parseInt", str(value), int(radix), f64(parseInteger(value, radix)));
     const shortest = String(double(random));
     num.add("num.parseFloat", str(shortest), f64(parseFloat(shortest)));
+    num.add("num.fromString", str(value), f64(numberFromText(value)));
+    num.add("num.fromString", str(shortest), f64(Number(shortest)));
+    const base = random.pick([2, 8, 16, 36]), digits = (random.word() * random.word() >> BigInt(random.int(0, 127))).toString(base);
+    const literal = `${random.pick(["", " ", "+"])}${random.pick(["0x", "0X", "0o", "0b"])}${digits}`;
+    num.add("num.fromString", str(literal), f64(numberFromText(literal)));
+    const whole = BigInt.asIntN(64, random.word()) >> BigInt(random.int(0, 63));
+    format.add("text.fromIntRadix", int(whole), int(radix), str(whole.toString(radix)));
   }
 }
 
@@ -170,6 +178,9 @@ function arrays(random: Random, count: number): Table {
     const words = random.list(5, () => random.int(0, 3) === 0 ? undefined : text(random, 2));
     table.add("seq.join", list(words.map((word) => word === undefined ? absent : str(word))), str(separator), str(words.join(separator)));
     lengthRows(table, items, [a], [b]);
+    spliceRow(table, items, a, b, random.list(4, small));
+    const nested = random.list(4, () => random.list(4, small));
+    table.add("seq.flat", list(nested.map(ints)), ints(nested.flat()));
     rangeRows(table, items, other, a, b, random.int(-3, 9), random.pick([undefined, small()]));
     copyRectRows(table, random.list(20, small), random.list(20, small), {
       start: index(random), stride: stride(), sourceStart: index(random), sourceStride: stride(), width: random.int(0, 19) === 0 ? 2147483647 : random.int(-1, 6), height: random.int(-1, 5), skip: random.pick([undefined, small()]),
@@ -188,7 +199,7 @@ export function fuzz(seed: bigint, count: number): ReadonlyMap<string, string> {
     const value = text(random, 6), number = double(random), narrow = single(random);
     observed.add("canon", str(value), str(canon(value)));
     observed.add("canon", f64(number), str(canon(number)));
-    observed.add("canon", f32(narrow), str(singleText(narrow)));
+    observed.add("canon", f32(narrow), str(canon(narrow)));
   }
   return new Map([
     ["num.tsv", num.text()], ["format.tsv", format.text()], [APPROXIMATE, approximate.text()],

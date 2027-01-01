@@ -5,12 +5,13 @@ import { unreachable } from "../support/assert.ts";
 import { type AnyId, IdMap, IndexVec, type ShapeId, type SumId, type TyId, type UnionId } from "../support/ids.ts";
 import type { FieldDef, UnionVariant } from "../types/defs.ts";
 import type { TypeInterner } from "../types/interner.ts";
+import type { LiteralValue } from "../types/keys.ts";
 import type { Token } from "./lex.ts";
 import type { EnumLayout, NewtypeLayout, NominalTypes, StructField, SumDef, SumField, SumVariant, UnionLayout } from "./nodes.ts";
 import { type Cursor, ParseFailure } from "./parse-cursor.ts";
 import type { DeclIndex, DeclSite, DeclTable, EnumPos, NewtypePos, RefParser, StructPos, UnionPos } from "./parse-index.ts";
 import { NEWTYPE_UNITS, SUM_ORIGINS } from "./parse-words.ts";
-import type { NominalKind } from "./print-names.ts";
+import { type NominalKind, quote } from "./print-names.ts";
 
 /** Types whose name is the name of their field in the TypeInterner. */
 const BUILTIN_TYPES = [
@@ -123,6 +124,15 @@ export class TypeParser {
         cursor.punct(">");
         return types.unitref(unit);
       }
+      case "unitdata": {
+        cursor.next();
+        cursor.punct("<");
+        const unit = this.refs.ref(this.index.units);
+        cursor.punct(">");
+        return types.unitdata(unit);
+      }
+      case "instance":
+        return cursor.next(), types.instance();
       default:
         return this.shortName(at.text);
     }
@@ -224,11 +234,9 @@ export class TypeParser {
 
   private field(defs: FieldDef[]): StructField {
     const { cursor } = this;
-    // A field can have the name of a flag: its name is the word before the ":".
-    const flag = (word: string) => !cursor.isPunct(":", 1) && cursor.takeWord(word);
-    const boxed = flag("boxed");
-    const readonly = flag("readonly");
-    const optional = flag("optional");
+    const boxed = this.flag("boxed");
+    const readonly = this.flag("readonly");
+    const optional = this.flag("optional");
     const at = cursor.peek();
     const name = cursor.name("the name of a field");
     if (defs.some((def) => def.name === name)) cursor.fail(`the field "${name}" is declared twice`, at);
@@ -239,6 +247,11 @@ export class TypeParser {
     return { name, ty: optional ? this.types.option(ty) : ty, boxed };
   }
 
+  /** A field can have the name of a flag: its name is the word before the ":". */
+  private flag(word: string): boolean {
+    return !this.cursor.isPunct(":", 1) && this.cursor.takeWord(word);
+  }
+
   private enum(id: EnumPos, at: Token): EnumLayout {
     const { cursor } = this;
     const { name, rest, head } = this.index.enums.sites.get(id);
@@ -246,13 +259,12 @@ export class TypeParser {
     return this.enums.get(id, cycle, () =>
       cursor.at(rest, () => {
         cursor.punct("{");
-        const values: (string | number)[] = [];
+        const values: LiteralValue[] = [];
         const variantNames = cursor.list("}", () => {
           const variant = cursor.name("the name of a variant");
           cursor.punct("=");
           const valueAt = cursor.peek();
-          const value = valueAt.kind === "string" ? cursor.string("a string") : cursor.number("a string or a number");
-          if (typeof value === "number" && !Number.isFinite(value)) cursor.fail("the value of a variant is a finite number", valueAt);
+          const value = this.literal("the value of the variant");
           // Includes 0 and -0, which are one value.
           if (values.some((other) => other === value)) cursor.fail("the enum has this value already", valueAt);
           values.push(value);
@@ -260,6 +272,7 @@ export class TypeParser {
         });
         cursor.endOfLine();
         if (values.length === 0) cursor.fail("an enum has at least one variant", head);
+        if (values.length === 2 && values.every((value) => typeof value === "boolean")) cursor.fail("the enum of both booleans is the type bool", head);
         return { def: this.types.internEnum(values, name), name, variantNames };
       }),
     );
@@ -279,7 +292,7 @@ export class TypeParser {
           const variant = cursor.name("the name of a variant");
           cursor.punct("=");
           const tagAt = cursor.peek();
-          const tag = cursor.string("the tag of the member, a string");
+          const tag = this.literal("the tag of the member");
           if (variants.some((other) => other.tag === tag)) cursor.fail("the union has this tag already", tagAt);
           cursor.punct(":");
           const memberAt = cursor.peek();
@@ -297,14 +310,24 @@ export class TypeParser {
     );
   }
 
+  /** The `Literal` production: the value of an enum variant or the tag of a union member. */
+  private literal(what: string): LiteralValue {
+    const { cursor } = this;
+    const at = cursor.peek();
+    if (at.kind === "string") return cursor.next(), at.value;
+    if (cursor.isWord("true") || cursor.isWord("false")) return cursor.bool(what);
+    const value = cursor.number(`${what}: a string, a number or a truth value`);
+    return Number.isFinite(value) ? value : cursor.fail(`${what} is a finite number`, at);
+  }
+
   /** A member has its tag as the type of the discriminant field. Nothing to check before its fields are read. */
-  private checkMember(shape: ShapeId, discriminant: string, tag: string, at: Token): void {
+  private checkMember(shape: ShapeId, discriminant: string, tag: LiteralValue, at: Token): void {
     const { types } = this;
     if (!types.isShapeDefined(shape)) return;
     const field = types.fieldOf(shape, discriminant);
     const ty = field === undefined || field.optional ? undefined : types.get(field.ty);
     if (ty?.kind === "enum" && types.enumDef(ty.def).variants.includes(tag)) return;
-    this.cursor.fail(`the member with the tag "${tag}" has no field "${discriminant}" of an enum with that value`, at);
+    this.cursor.fail(`the member with the tag ${typeof tag === "string" ? quote(tag) : tag} has no field "${discriminant}" of an enum with that value`, at);
   }
 
   private newtype(id: NewtypePos, at: Token): NewtypeLayout {
@@ -338,9 +361,10 @@ export class TypeParser {
   }
 
   private sumField(): SumField {
+    const boxed = this.flag("boxed");
     const name = this.cursor.name("the name of a field");
     this.cursor.punct(":");
-    return { name, ty: this.type() };
+    return { name, ty: this.type(), boxed };
   }
 }
 

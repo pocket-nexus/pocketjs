@@ -7,13 +7,15 @@ import { type AnyId, type EnumId, IndexVec, type NewtypeId, type ShapeId, type T
 import { Interner } from "../support/intern.ts";
 import type { Span } from "../support/span.ts";
 import {
+  compareLiterals,
   compareText,
   enumWords,
+  type LiteralValue,
   newtypeWords,
   nominalShapeWords,
   type ShapeDecl,
   shapeWords,
-  sortVariants,
+  sortLiterals,
   type SymOf,
   unionWords,
   type Words,
@@ -46,19 +48,19 @@ export interface ShapeDef {
 export interface EnumDef {
   readonly id: EnumId;
   /** In the order of the first declaration, without duplicates. */
-  readonly variants: readonly (string | number)[];
+  readonly variants: readonly LiteralValue[];
   readonly names: readonly string[];
 }
 
 export interface UnionVariant {
-  readonly tag: string;
+  readonly tag: LiteralValue;
   readonly shape: ShapeId;
 }
 
 export interface UnionDef {
   readonly id: UnionId;
   readonly discriminant: string;
-  /** In the order of the first declaration. Tags are distinct. */
+  /** In the order of the first declaration (see `TypeInterner.internUnion`). Tags are distinct. */
   readonly variants: readonly UnionVariant[];
   readonly names: readonly string[];
 }
@@ -166,10 +168,12 @@ export class EnumTable {
 
   constructor(private readonly sym: SymOf) {}
 
-  intern(variants: readonly (string | number)[]): EnumId {
+  intern(variants: readonly LiteralValue[]): EnumId {
     assert(variants.length > 0, "an enum needs a variant");
-    for (const v of variants) assert(typeof v === "string" || Number.isFinite(v), `invalid enum variant ${v}`);
-    return this.table.intern(enumWords(sortVariants(variants), this.sym), (id) => ({
+    variants.forEach(assertLiteral);
+    const sorted = sortLiterals(variants);
+    assert(sorted.length !== 2 || !sorted.every((v) => typeof v === "boolean"), "the set of both booleans is the type bool");
+    return this.table.intern(enumWords(sorted, this.sym), (id) => ({
       id,
       variants: [...new Set(variants)],
       names: [],
@@ -185,23 +189,39 @@ export class EnumTable {
   }
 }
 
+interface UnionEntry extends UnionDef {
+  variants: readonly UnionVariant[];
+  readonly names: string[];
+  /** The source position whose order `variants` has. Infinite when no declaration gave it. */
+  declaredAt: number;
+}
+
 export class UnionTable {
-  private readonly table = new DefTable<UnionId, UnionDef & { readonly names: string[] }>();
+  private readonly table = new DefTable<UnionId, UnionEntry>();
 
   constructor(private readonly sym: SymOf) {}
 
-  intern(discriminant: string, declared: readonly UnionVariant[]): UnionId {
+  intern(discriminant: string, declared: readonly UnionVariant[], declaredAt: number): UnionId {
     // Two declarations of one structure are one member.
     const variants = declared.filter((v, i) => declared.findIndex((w) => w.tag === v.tag && w.shape === v.shape) === i);
     assert(variants.length > 1, "a union needs two variants: a single one is its object type");
-    const sorted = [...variants].sort((a, b) => compareText(a.tag, b.tag));
+    for (const { tag } of variants) assertLiteral(tag);
+    const sorted = [...variants].sort((a, b) => compareLiterals(a.tag, b.tag));
     assertDistinct(sorted.map((v) => v.tag), `tag of a union over "${discriminant}"`);
-    return this.table.intern(unionWords(discriminant, sorted, this.sym), (id) => ({
+    const ordered = variants.map(({ tag, shape }) => ({ tag, shape }));
+    const id = this.table.intern(unionWords(discriminant, sorted, this.sym), (id) => ({
       id,
       discriminant,
-      variants: variants.map(({ tag, shape }) => ({ tag, shape })),
+      variants: ordered,
       names: [],
+      declaredAt,
     }));
+    const entry = this.table.get(id);
+    if (declaredAt < entry.declaredAt) {
+      entry.variants = ordered;
+      entry.declaredAt = declaredAt;
+    }
+    return id;
   }
 
   get(id: UnionId): UnionDef {
@@ -246,8 +266,12 @@ function sortFields(fields: readonly FieldDef[]): readonly FieldDef[] {
   return sorted;
 }
 
-function assertDistinct(sorted: readonly string[], what: string): void {
-  sorted.forEach((text, i) => assert(i === 0 || text !== sorted[i - 1], `duplicate ${what}: "${text}"`));
+function assertDistinct(sorted: readonly LiteralValue[], what: string): void {
+  sorted.forEach((value, i) => assert(i === 0 || value !== sorted[i - 1], `duplicate ${what}: "${value}"`));
+}
+
+function assertLiteral(value: LiteralValue): void {
+  assert(typeof value !== "number" || Number.isFinite(value), `${value} is not the value of a literal type`);
 }
 
 function addName(names: string[], name: string): void {

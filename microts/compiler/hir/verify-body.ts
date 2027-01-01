@@ -5,10 +5,11 @@ import { unreachable } from "../support/assert.ts";
 import type { DefId, ExprId, LocalId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { HirExpr, HirFnDef, HirForStmt, HirGlobalInitStmt, HirLocalOrigin, HirReturnStmt, HirStmt, HirSwitchStmt } from "./nodes.ts";
-import { verifyOp } from "./verify-ops.ts";
+import { isCoreExpr } from "./nodes.ts";
+import type { VueSfcInfo } from "./ops-vue.ts";
 import type { FnScope, VerifyContext } from "./verify-context.ts";
 import { verifyCoreExpr } from "./verify-expr.ts";
-import { isCoreExpr } from "./nodes.ts";
+import { verifyOp } from "./verify-ops.ts";
 import type { HirIssueSubject } from "./verify-rules.ts";
 import { verifySwitch } from "./verify-switch.ts";
 import { forEachChildExpr, forEachChildStmt, forEachSfcExpr, forEachStmtExpr, seqStmts } from "./visit.ts";
@@ -52,8 +53,18 @@ class BodyVerifier {
 
   fn(fn: HirFnDef): void {
     for (const { local, span } of fn.params) this.declare(local, ["param", "binder"], { kind: "def", def: fn.id }, span);
-    if (fn.vue !== null) forEachSfcExpr(fn.vue, (expr) => this.expr(expr));
+    if (fn.vue !== null) this.macros(fn.vue);
     for (const stmt of fn.body.stmts) this.stmt(stmt);
+  }
+
+  private macros(info: VueSfcInfo): void {
+    const { cx } = this;
+    forEachSfcExpr(info, (expr) => this.expr(expr));
+    for (const { name, ty, default: value } of [...info.props, ...info.models]) {
+      if (value === null || !this.sound(value)) continue;
+      const given = cx.deferred(value, `the default of ${name}`);
+      if (given !== null && cx.isSound(ty)) cx.expr(value, "sfc-default", given === ty, `the default of ${name} has the type ${cx.tyText(ty)}`, given);
+    }
   }
 
   // Statements
@@ -174,7 +185,7 @@ class BodyVerifier {
 
   // Expressions
 
-  /** `written`: the expression is the target of an assignment or of a two-way binding. */
+  /** `written`: the expression is the target of an assignment. */
   private expr(expr: HirExpr, written = false): void {
     const { cx, state, scope } = this;
     const fresh = expr.id < cx.program.exprCount && !state.exprIds.has(expr.id);
@@ -186,12 +197,12 @@ class BodyVerifier {
 
     if (expr.kind === "local" && !state.referenced.has(expr.local) && cx.localAt(expr.local) !== null) state.referenced.set(expr.local, expr);
     if (expr.kind === "await") cx.expr(expr, "await-async", scope.fn.async, "an await is in an async function");
-    for (const id of bindersOf(expr)) this.declare(id, ["binder", "temp"], { kind: "expr", expr }, expr.span);
+    if (expr.kind === "optChain") this.declare(expr.binder, ["binder", "temp"], { kind: "expr", expr }, expr.span);
 
     for (const stmt of seqStmts(expr)) this.stmt(stmt);
     let sound = usable;
     forEachChildExpr(expr, (child) => {
-      this.expr(child, isWritten(expr, child));
+      this.expr(child, expr.kind === "assign" && expr.place === child);
       sound &&= this.sound(child);
     });
     if (!isCoreExpr(expr)) verifyOp(cx, scope, expr, sound);
@@ -201,23 +212,6 @@ class BodyVerifier {
   private sound(expr: HirExpr): boolean {
     return this.cx.isSound(expr.ty);
   }
-}
-
-/** The locals an expression declares. */
-function bindersOf(expr: HirExpr): readonly LocalId[] {
-  switch (expr.kind) {
-    case "optChain":
-      return [expr.binder];
-    case "vue.for":
-      return [expr.value, expr.index].filter((id) => id !== null);
-    default:
-      return [];
-  }
-}
-
-function isWritten(parent: HirExpr, child: HirExpr): boolean {
-  if (parent.kind === "assign") return parent.place === child;
-  return parent.kind === "vue.component" && parent.models.some((model) => model.target === child);
 }
 
 function frameOf(stmt: HirStmt): ControlFrame | null {

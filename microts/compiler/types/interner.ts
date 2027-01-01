@@ -16,7 +16,7 @@ import {
   UnionTable,
   type UnionVariant,
 } from "./defs.ts";
-import { assertCount, type ShapeDecl, tyWords } from "./keys.ts";
+import { assertCount, type LiteralValue, normaliseLiteral, type ShapeDecl, tyWords } from "./keys.ts";
 import { Substitution } from "./substitute.ts";
 import type { CellAccess, CellFlavor, FloatBits, IntBits, Ty } from "./ty.ts";
 
@@ -105,6 +105,10 @@ export class TypeInterner {
         return this.sum(ty.def);
       case "unitref":
         return this.unitref(ty.unit);
+      case "instance":
+        return this.instance();
+      case "unitdata":
+        return this.unitdata(ty.unit);
       default:
         return unreachable(ty, "type");
     }
@@ -182,6 +186,14 @@ export class TypeInterner {
     return this.cons({ kind: "unitref", unit });
   }
 
+  instance(): TyId {
+    return this.cons({ kind: "instance" });
+  }
+
+  unitdata(unit: UnitId): TyId {
+    return this.cons({ kind: "unitdata", unit });
+  }
+
   /** Accepts a reserved shape that is not defined yet. */
   object(shape: ShapeId): TyId {
     return this.cons({ kind: "object", shape });
@@ -229,9 +241,8 @@ export class TypeInterner {
   }
 
   /** `variants` are given in declaration order; the order is not part of the identity. */
-  internEnum(variants: readonly (string | number)[], name?: string): EnumId {
-    // -0 and 0 are one literal type.
-    const id = this.enums.intern(variants.map((v) => (v === 0 ? 0 : v)));
+  internEnum(variants: readonly LiteralValue[], name?: string): EnumId {
+    const id = this.enums.intern(variants.map(normaliseLiteral));
     if (name !== undefined) this.enums.addName(id, name);
     return id;
   }
@@ -240,14 +251,21 @@ export class TypeInterner {
     this.enums.addName(id, name);
   }
 
-  /** `variants` are given in declaration order; the order is not part of the identity. */
-  internUnion(discriminant: string, variants: readonly UnionVariant[], name?: string): UnionId {
+  /**
+   * `members` are given in declaration order; the order is not part of the identity.
+   * `declaredAt` is the position of the declaration in an order of the whole program: the
+   * union has the variant order of its earliest declaration, whichever is interned first.
+   * Without a position the order counts only until a declaration with one is interned.
+   * A position must therefore not be given once something refers to variants by index.
+   */
+  internUnion(discriminant: string, members: readonly UnionVariant[], name?: string, declaredAt = Infinity): UnionId {
+    const variants = members.map(({ tag, shape }) => ({ tag: normaliseLiteral(tag), shape }));
     for (const { tag, shape } of variants) {
       // A reserved member has no fields to check yet.
       if (!this.shapes.isDefined(shape) || this.isTagged(shape, discriminant, tag)) continue;
       bug(`the member "${tag}" of a union has no field "${discriminant}" with that literal`);
     }
-    const id = this.unions.intern(discriminant, variants);
+    const id = this.unions.intern(discriminant, variants, declaredAt);
     if (name !== undefined) this.unions.addName(id, name);
     return id;
   }
@@ -342,6 +360,8 @@ export class TypeInterner {
       case "param":
       case "sum":
       case "unitref":
+      case "instance":
+      case "unitdata":
         return [];
       case "newtype":
         return [this.newtype(ty.def).base];
@@ -428,7 +448,7 @@ export class TypeInterner {
     return ty.kind === "object" ? (this.shapeDecl(ty.shape)?.args ?? []) : [];
   }
 
-  private isTagged(shape: ShapeId, discriminant: string, tag: string): boolean {
+  private isTagged(shape: ShapeId, discriminant: string, tag: LiteralValue): boolean {
     const field = this.fieldOf(shape, discriminant);
     if (field === undefined || field.optional) return false;
     const ty = this.get(field.ty);

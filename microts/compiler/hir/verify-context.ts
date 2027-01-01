@@ -116,8 +116,7 @@ export class VerifyContext {
       default:
         return unreachable(defect, "type defect");
     }
-    if (!this.types.containsParam(id)) return true;
-    for (const param of this.types.paramsOf(id)) {
+    for (const param of this.q.params(id)) {
       const def = this.defAt(param);
       if (def?.kind === "typeParam" && scope.has(def.owner)) continue;
       this.report("type-param-scope", subject, span, `the type ${this.tyText(id)} uses a type parameter that is not in scope`);
@@ -150,17 +149,41 @@ export class VerifyContext {
     }
   }
 
+  // Deferred positions
+
+  /** The result type of a `lambda` of a thunk definition; null for any other expression. */
+  private thunkResult(expr: HirExpr): TyId | null {
+    return expr.kind === "lambda" && this.fnAt(expr.def)?.role === "thunk" ? this.q.getterValue(expr.ty) : null;
+  }
+
+  /**
+   * The type of the value a deferred position gives each time it is evaluated. Reports a
+   * `value` that is no thunk, and gives null for it.
+   */
+  deferred(value: HirExpr, what: string): TyId | null {
+    const result = this.thunkResult(value);
+    this.expr(value, "deferred", result !== null, `${what} is evaluated apart from its parent, so it is a thunk`);
+    return result;
+  }
+
+  /**
+   * The same for a position whose node says when it is evaluated. A value that is evaluated
+   * in place is no thunk, and its type is that of the position.
+   */
+  valueOf(value: HirExpr, deferred: boolean, what: string): TyId | null {
+    if (deferred) return this.deferred(value, what);
+    const inPlace = this.thunkResult(value) === null;
+    this.expr(value, "deferred", inPlace, `${what} is evaluated once in place, so it is no thunk`);
+    return inPlace ? value.ty : null;
+  }
+
   // Signatures
 
   /** The types of the parameters and the result of a function, with its type parameters replaced. */
   signature(def: HirDef, typeArgs: readonly TyId[]): { readonly params: readonly TyId[]; readonly ret: TyId; readonly async: boolean } | null {
     switch (def.kind) {
       case "fn": {
-        const mapping = new Map<DefId, TyId>();
-        def.typeParams.forEach((param, i) => {
-          const arg = typeArgs[i];
-          if (arg !== undefined) mapping.set(param, arg);
-        });
+        const mapping = bindTypeParams(def, typeArgs);
         const types = [...def.params.map((p) => this.localAt(p.local)?.ty ?? this.types.error), def.ret];
         if (!types.every((ty) => this.isSound(ty))) return null;
         const replaced = types.map((ty) => this.types.substitute(ty, mapping));
@@ -176,4 +199,14 @@ export class VerifyContext {
         return unreachable(def, "HIR definition");
     }
   }
+}
+
+/** The replacement of each type parameter of a function that has an argument. */
+export function bindTypeParams(fn: HirFnDef, typeArgs: readonly TyId[]): ReadonlyMap<DefId, TyId> {
+  const mapping = new Map<DefId, TyId>();
+  fn.typeParams.forEach((param, i) => {
+    const arg = typeArgs[i];
+    if (arg !== undefined) mapping.set(param, arg);
+  });
+  return mapping;
 }

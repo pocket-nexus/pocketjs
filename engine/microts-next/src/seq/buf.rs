@@ -31,6 +31,13 @@ pub trait SeqBuf: Sealed {
     fn take(&mut self, index: usize) -> Self::Item;
     /// Removes `count` elements from `start`; the range is inside the array.
     fn take_range(&mut self, start: usize, count: usize) -> Vec<Self::Item>;
+    /// [`take_range`](Self::take_range), with `items` in the place of the range.
+    fn replace_range(
+        &mut self,
+        start: usize,
+        count: usize,
+        items: Vec<Self::Item>,
+    ) -> Vec<Self::Item>;
     /// Drops the elements from `length` on.
     fn keep_first(&mut self, length: usize);
 }
@@ -58,6 +65,9 @@ impl<T> SeqBuf for Vec<T> {
     }
     fn take_range(&mut self, start: usize, count: usize) -> Vec<T> {
         self.drain(start..start + count).collect()
+    }
+    fn replace_range(&mut self, start: usize, count: usize, items: Vec<T>) -> Vec<T> {
+        self.splice(start..start + count, items).collect()
     }
     #[inline]
     fn keep_first(&mut self, length: usize) {
@@ -97,6 +107,23 @@ impl<T, const N: usize> SeqBuf for heapless::Vec<T, N> {
     }
     fn take_range(&mut self, start: usize, count: usize) -> Vec<T> {
         (0..count).map(|_| self.remove(start)).collect()
+    }
+    fn replace_range(&mut self, start: usize, count: usize, items: Vec<T>) -> Vec<T> {
+        let after = self.len() - start - count;
+        if start + items.len() + after > N {
+            capacity_exceeded(N);
+        }
+        let mut pop = |count: usize| -> Vec<T> { (0..count).filter_map(|_| self.pop()).collect() };
+        // Both parts are in reverse order.
+        let tail = pop(after);
+        let mut removed = pop(count);
+        removed.reverse();
+        for item in items.into_iter().chain(tail.into_iter().rev()) {
+            if self.push(item).is_err() {
+                break;
+            }
+        }
+        removed
     }
     #[inline]
     fn keep_first(&mut self, length: usize) {

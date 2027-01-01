@@ -1,6 +1,7 @@
 // Rows of the group text, the conversions to text, and the canonical text.
 
 import * as std from "../../../framework/src/std-microts.ts";
+import { canon } from "../../../microts/compiler/testing/canon.ts";
 import { DOUBLES, FLOATS, INDICES, RANDOM_DOUBLES, RANDOM_FLOATS, RANGE_INDICES, SPACES, TEXTS } from "./inputs.ts";
 import { absent, bool, f32, f64, int, list, optional, str, Table } from "./row.ts";
 import type { Value } from "./row.ts";
@@ -13,6 +14,7 @@ export function indexRow(table: Table, text: string, a: number, b: number): void
   table.add("text.length", s, int(text.length));
   table.add("text.codePointCount", s, int(std.len(text)));
   table.add("text.codePoints", s, list(std.codePoints(text).map(int)));
+  table.add("text.chars", s, list([...text].map(str)));
   table.add("text.at", s, int(a), optional(text.at(a), str));
   table.add("text.charAt", s, int(a), str(text.charAt(a)));
   table.add("text.charCodeAt", s, int(a), int(Number.isNaN(code) ? 0 : code));
@@ -55,6 +57,7 @@ function indexRows(table: Table): void {
     table.add("text.length", s, int(text.length));
     table.add("text.codePointCount", s, int(std.len(text)));
     table.add("text.codePoints", s, list(std.codePoints(text).map(int)));
+    table.add("text.chars", s, list([...text].map(str)));
     for (const i of INDICES) {
       const code = text.charCodeAt(i);
       table.add("text.at", s, int(i), optional(text.at(i), str));
@@ -163,6 +166,8 @@ export function formatTable(): Table {
   for (const value of INTEGERS) table.add("text.format", int(value), str(String(value)));
   for (const value of [...DOUBLES, ...RANDOM_DOUBLES]) table.add("text.format", f64(value), str(String(value)));
   for (const value of [...FLOATS, ...RANDOM_FLOATS]) table.add("text.format", f32(value), str(singleText(value)));
+  for (const value of INTEGERS) for (const radix of [2, 3, 8, 10, 11, 16, 32, 35, 36]) table.add("text.fromIntRadix", int(value), int(radix), str(value.toString(radix)));
+  for (let digit = 0; digit < 36; digit++) table.add("text.fromIntRadix", int(digit), int(36), str(digit.toString(36)));
   for (const { value, js } of AGGREGATES) table.add("text.format", value, str(`${js}`));
   for (const value of [...DOUBLES, ...RANDOM_DOUBLES.slice(0, 48)]) for (const digits of [0, 1, 2, 3, 7, 20, 100])
     table.add("text.toFixed", f64(value), int(digits), str(value.toFixed(digits)));
@@ -170,20 +175,12 @@ export function formatTable(): Table {
   return table;
 }
 
-/** Spec §16.4 over the values of this table; the reading of the open points is in engine/microts-next/src/canon.rs. */
-export function canon(value: unknown): string {
-  if (typeof value === "string") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canon).join(",")}]`;
-  if (typeof value === "object" && value !== null)
-    return `{${Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => `${k}:${canon(v)}`).join(",")}}`;
-  return String(value);
-}
-
+/** The canonical text of the guest side, so the rows compare the two implementations of the format. */
 export function canonTable(): Table {
   const table = new Table();
-  for (const value of INTEGERS) table.add("canon", int(value), str(canon(value)));
+  for (const value of INTEGERS) table.add("canon", int(value), str(String(value)));
   for (const value of DOUBLES) table.add("canon", f64(value), str(canon(value)));
-  for (const value of FLOATS) table.add("canon", f32(value), str(singleText(value)));
+  for (const value of FLOATS) table.add("canon", f32(value), str(canon(value)));
   const controls = String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i));
   for (const text of [...TEXTS, controls, "\"\\/", "\u007f\u0080\u2028\u2029"]) table.add("canon", str(text), str(canon(text)));
   for (const { value, js } of AGGREGATES) table.add("canon", value, str(canon(js)));
@@ -193,6 +190,10 @@ export function canonTable(): Table {
     { kind: "circle", radius: 1.5, center: { y: -0, x: NaN } },
     { "\uffff": 1, "\u{1f600}": 2, "a-b": 3, a10: 4, a9: 5, A: 6 },
     {},
+    // Without quotes these two would have one text.
+    { "a:1,b": 2 },
+    { a: 1, b: 2 },
+    { "": 1, "2x": 2, $: 3, _1: 4, "\n\u0001": 5, "a b": 6, "é": 7, "\"": 8, x$9_Z: 9 },
   ];
   for (const [index, object] of objects.entries()) table.add("canon.object", int(index), str(canon(object)));
   return table;

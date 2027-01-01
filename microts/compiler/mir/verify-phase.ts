@@ -1,7 +1,7 @@
 // What may appear in which phase.
 
 import { unreachable } from "../support/assert.ts";
-import type { MirBlock, MirEntry, MirFn, MirStmt, Operand, PlaceBase, Rvalue } from "./nodes.ts";
+import type { MirBlock, MirEntry, MirFn, MirStmt, Operand, PlaceBase, Projection, Rvalue } from "./nodes.ts";
 import { type MirPhase, phaseAtLeast } from "./nodes.ts";
 import type { VerifyContext } from "./verify-report.ts";
 import { forEachOperand, forEachPlace, forEachStmt, rvalueOf } from "./walk.ts";
@@ -27,11 +27,6 @@ export function checkTablePhase(cx: VerifyContext): void {
 export function checkFnPhase(cx: VerifyContext, fn: MirFn): void {
   const { phase } = cx.program;
   if (fn.async && phaseAtLeast(phase, "tasks-lowered")) cx.report("phase-async", `an async function in the phase ${phase}`, fn);
-  if (phase !== "owned") {
-    for (const [id, { binding }] of fn.locals.entries()) {
-      if (binding !== "value") cx.report("phase-binding", `the local _${id} has the binding "${binding}" in the phase ${phase}`, fn);
-    }
-  }
   if (fn.body !== null) checkBody(cx, fn, fn.body);
 }
 
@@ -41,9 +36,15 @@ function checkBody(cx: VerifyContext, fn: MirFn, body: MirBlock): void {
     forEachOperand(stmt, (operand) => {
       if (!operandAllowed(operand, phase)) cx.report("phase-operand", `an operand "${operand.kind}" in the phase ${phase}`, fn, stmt);
     });
-    forEachPlace(stmt, ({ base }) => {
+    forEachPlace(stmt, fn, ({ base, proj }) => {
       if (!baseAllowed(base, phase)) cx.report("phase-place", `a place with the base "${base.kind}" in the phase ${phase}`, fn, stmt);
+      const downcast = phase === "owned" ? proj.find(isDowncast) : undefined;
+      if (downcast !== undefined) cx.report("phase-downcast", `a place with the projection "${downcast.kind}" in the phase ${phase}`, fn, stmt);
     });
+    if (phase !== "owned") {
+      if (stmt.kind === "unwrap") cx.report("phase-unwrap", `an unwrap in the phase ${phase}`, fn, stmt);
+      if (stmt.kind === "match" && stmt.arms.some((arm) => arm.binds.length > 0)) cx.report("phase-bind", `an arm of a match binds locals in the phase ${phase}`, fn, stmt);
+    }
     const value = rvalueOf(stmt);
     if (value === null) return;
     if (!rvalueAllowed(value, phase)) cx.report("phase-rvalue", `"${value.kind}" in the phase ${phase}`, fn, stmt);
@@ -86,11 +87,29 @@ function baseAllowed(base: PlaceBase, phase: MirPhase): boolean {
   }
 }
 
+/** A projection that is valid for one case of the value before it. */
+function isDowncast(step: Projection): boolean {
+  switch (step.kind) {
+    case "variant":
+    case "variantField":
+    case "some":
+      return true;
+    case "field":
+    case "tupleField":
+    case "index":
+    case "inner":
+    case "unit":
+    case "cell":
+      return false;
+    default:
+      return unreachable(step, "projection");
+  }
+}
+
 function rvalueAllowed(value: Rvalue, phase: MirPhase): boolean {
   switch (value.kind) {
     case "await":
       return !phaseAtLeast(phase, "tasks-lowered");
-    case "ref":
     case "clone":
       return phase === "owned";
     case "use":
@@ -101,6 +120,9 @@ function rvalueAllowed(value: Rvalue, phase: MirPhase): boolean {
     case "array":
     case "call":
     case "rt":
+    case "ref":
+    case "take":
+    case "replace":
       return true;
     default:
       return unreachable(value, "rvalue");

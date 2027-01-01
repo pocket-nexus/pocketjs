@@ -21,6 +21,9 @@ test("prints TypeScript notation", () => {
     [t.noderef, "NodeRef"],
     [ab, '"a" | "b"'],
     [literals(t, 1, 2), "1 | 2"],
+    [literals(t, true), "true"],
+    [literals(t, "true", true, "1", 1, -0.5), '"true" | true | "1" | 1 | -0.5'],
+    [t.unionOf(t.internUnion("kind", [variant(t, true, field("v", t.i32)), variant(t, 0)])), "{ kind: true; v: i32 } | { kind: 0 }"],
     [literals(t, 'say "hi"\n'), '"say \\"hi\\"\\n"'],
     [t.array(t.str), "string[]"],
     [t.array(t.array(t.str)), "string[][]"],
@@ -49,12 +52,14 @@ test("prints TypeScript notation", () => {
   expect(printTy(t, t.array(t.param(def(3))), { paramName: () => "Item" })).toBe("Item[]");
 });
 
-test("sums and unit references print an id or a supplied name", () => {
+test("the kinds of MIR print an id or a supplied name", () => {
   const t = new TypeInterner();
   const ty = t.fn([t.array(t.sum(sumId(2))), t.option(t.unitref(unitId(5)))], t.unit);
   expect(printTy(t, ty)).toBe("(a: sum#2[], b: unit#5 | undefined) => void");
   const names = { sumName: (id: number) => `Closure${id}`, unitName: (id: number) => `Row${id}Ref` };
   expect(printTy(t, ty, names)).toBe("(a: Closure2[], b: Row5Ref | undefined) => void");
+  expect([t.instance(), t.unitdata(unitId(5))].map((id) => printTy(t, id))).toEqual(["instance", "unitdata<unit#5>"]);
+  expect(printTy(t, t.unitdata(unitId(5)), { unitName: () => "Row" })).toBe("unitdata<Row>");
 });
 
 test("prints reactive references in the words of their framework", () => {
@@ -66,8 +71,8 @@ test("prints reactive references in the words of their framework", () => {
   expect([cell("read", "solid-memo"), cell("readwrite", "vue-ref"), cell("readwrite", "vue-shallow-ref")]).toEqual([
     "Accessor<i32>", "Ref<i32>", "ShallowRef<i32>",
   ]);
-  expect([cell("read", "vue-computed"), cell("readwrite", "vue-computed"), cell("read", "context")]).toEqual([
-    "ComputedRef<i32>", "WritableComputedRef<i32>", "Context<i32>",
+  expect([cell("read", "vue-computed"), cell("readwrite", "vue-computed"), cell("read", "context"), cell("readwrite", "vue-reactive")]).toEqual([
+    "ComputedRef<i32>", "WritableComputedRef<i32>", "Context<i32>", "Reactive<i32>",
   ]);
 });
 

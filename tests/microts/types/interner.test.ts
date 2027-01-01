@@ -4,8 +4,8 @@ import { type FileId, idOf, type TyId } from "../../../microts/compiler/support/
 import { Interner, StringInterner } from "../../../microts/compiler/support/intern.ts";
 import { Span } from "../../../microts/compiler/support/span.ts";
 import { TypeInterner } from "../../../microts/compiler/types/interner.ts";
-import { type Words, tyWords, wordOps } from "../../../microts/compiler/types/keys.ts";
-import { expectKind, isInteger, isKind, isNonData, isNumeric, type Ty } from "../../../microts/compiler/types/ty.ts";
+import { compareLiterals, sortLiterals, type Words, tyWords, wordOps } from "../../../microts/compiler/types/keys.ts";
+import { expectKind, isInteger, isKind, isMirOnlyKind, isNonData, isNumeric, isPlaceOnly, type Ty } from "../../../microts/compiler/types/ty.ts";
 import { decl, def, field, literals, object, optional, recursive, sumId, unitId, variant } from "./helpers.ts";
 
 const shapeOf = (t: TypeInterner, id: TyId) => expectKind(t.get(id), "object").shape;
@@ -50,14 +50,22 @@ test("equal structure gives one id, different structure gives different ids", ()
     t.sum(sumId(1)),
     t.unitref(unitId(0)),
     t.unitref(unitId(1)),
+    t.instance(),
+    t.unitdata(unitId(0)),
+    t.unitdata(unitId(1)),
     literals(t, "a"),
     literals(t, "1"),
     literals(t, 1),
+    literals(t, true),
+    literals(t, "true"),
+    literals(t, false),
+    literals(t, 0),
     t.newtypeOf(t.internNewtype("Px", t.f32, "px")),
     t.newtypeOf(t.internNewtype("Px", t.f32)),
     t.newtypeOf(t.internNewtype("Px", t.i32)),
     object(t, [field("x", t.i32)]),
     t.unionOf(t.internUnion("kind", [variant(t, "a"), variant(t, "b")])),
+    ...[1, "1", true, "true"].map((tag) => t.unionOf(t.internUnion("kind", [variant(t, tag), variant(t, "b")]))),
   ];
   const first = make();
   expect(new Set(first).size).toBe(first.length);
@@ -138,6 +146,9 @@ test("invalid constructions are compiler bugs", () => {
     () => t.fixed(t.i32, 1.5),
     () => t.internEnum([]),
     () => t.internEnum([Number.NaN]),
+    () => t.internEnum([true, false]),
+    () => t.internUnion("kind", [variant(t, true), variant(t, 1), variant(t, true, field("x", t.i32))]),
+    () => t.internUnion("kind", [variant(t, 1), { ...variant(t, "2"), tag: 2 }]),
     () => t.internShape([field("a", t.i32), field("a", t.str)]),
     () => t.internUnion("kind", [variant(t, "a")]),
     () => t.internUnion("kind", [variant(t, "a"), { tag: "b", shape: id }]),
@@ -215,6 +226,19 @@ test("literal order is not part of an enum, the first order is kept", () => {
   expect(t.internEnum([9, 10, "left", "right"])).toBe(e);
   expect(t.enumDef(e).variants).toEqual(["right", 10, "left", 9]);
   expect(t.internEnum([0])).toBe(t.internEnum([-0]));
+  const mixed = t.internEnum(["true", 1, true, "1", false]);
+  expect(t.internEnum([false, "1", "true", true, 1])).toBe(mixed);
+  expect(t.enumDef(mixed).variants).toEqual(["true", 1, true, "1", false]);
+});
+
+test("literal values have one total order", () => {
+  const sorted = [false, true, -1, 0, 2, 10, "", "-1", "10", "2", "B", "a", "false"];
+  for (let shift = 0; shift < sorted.length; shift++) {
+    const rotated = [...sorted.slice(shift), ...sorted.slice(0, shift)];
+    expect(sortLiterals([...rotated, ...sorted])).toEqual(sorted);
+    expect(sortLiterals(rotated.reverse())).toEqual(sorted);
+  }
+  for (const a of sorted) for (const b of sorted) expect(Math.sign(compareLiterals(a, b))).toBe(Math.sign(sorted.indexOf(a) - sorted.indexOf(b)));
 });
 
 test("variant order is not part of a union", () => {
@@ -226,6 +250,31 @@ test("variant order is not part of a union", () => {
   expect(t.internUnion("kind", [a, b, a])).toBe(u);
   expect(t.unionDef(u).variants.map((v) => v.tag)).toEqual(["b", "a"]);
   expect(t.internUnion("kind", [variant(t, "a"), b])).not.toBe(u);
+  const ok = variant(t, true, field("value", t.i32));
+  const failed = variant(t, false);
+  const result = t.internUnion("kind", [ok, failed]);
+  expect(t.internUnion("kind", [failed, ok])).toBe(result);
+  expect(t.unionDef(result).variants.map((v) => v.tag)).toEqual([true, false]);
+  expect(t.internUnion("kind", [variant(t, 0), failed])).toBe(t.internUnion("kind", [failed, { ...variant(t, 0), tag: -0 }]));
+});
+
+test("a union has the variant order of its earliest declaration", () => {
+  const places: readonly (readonly [readonly string[], number | undefined])[] = [
+    [["c", "b", "a"], undefined],
+    [["b", "a", "c"], 20],
+    [["a", "b", "c"], 10],
+    [["a", "c", "b"], 30],
+  ];
+  for (let shift = 0; shift < places.length; shift++) {
+    const t = new TypeInterner();
+    const ids = [...places.slice(shift), ...places.slice(0, shift)].map(([tags, at]) =>
+      t.internUnion("kind", tags.map((tag) => variant(t, tag)), undefined, at),
+    );
+    const [id] = ids;
+    if (id === undefined) throw new Error("no union");
+    expect(new Set(ids).size).toBe(1);
+    expect(t.unionDef(id).variants.map((v) => v.tag)).toEqual(["a", "b", "c"]);
+  }
 });
 
 test("newtypes are keyed by name, base and unit", () => {
@@ -424,10 +473,11 @@ test("a generic recursive union is instantiated through its reserved member", ()
   expect(instance).toBe(build(t.i32));
 });
 
-test("sums and unit references are leaves that a substitution leaves alone", () => {
+test("the kinds of MIR are leaves that a substitution leaves alone", () => {
   const t = new TypeInterner();
   const mapping = new Map([[def(0), t.i32]]);
-  for (const leaf of [t.sum(sumId(0)), t.unitref(unitId(0))]) {
+  for (const leaf of [t.sum(sumId(0)), t.unitref(unitId(0)), t.instance(), t.unitdata(unitId(0))]) {
+    expect(isMirOnlyKind(t.get(leaf).kind)).toBe(true);
     expect(t.children(leaf)).toEqual([]);
     expect(t.containsParam(leaf)).toBe(false);
     expect(t.substitute(leaf, mapping)).toBe(leaf);
@@ -444,4 +494,6 @@ test("type guards", () => {
   expect([t.i32, t.usize, t.f32, t.bool].map((id) => isNumeric(t.get(id)))).toEqual([true, true, true, false]);
   expect([t.view, t.noderef, t.task(t.unit)].map((id) => isNonData(t.get(id)))).toEqual([true, false, true]);
   expect(isKind(t.get(t.str), "str")).toBe(true);
+  expect([t.unitdata(unitId(0)), t.unitref(unitId(0)), t.instance()].map((id) => isPlaceOnly(t.get(id)))).toEqual([true, false, false]);
+  expect([t.i32, t.view, t.noderef, t.error].map((id) => isMirOnlyKind(t.get(id).kind))).toEqual([false, false, false, false]);
 });

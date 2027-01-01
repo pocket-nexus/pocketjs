@@ -2,6 +2,7 @@ import { unreachable } from "../support/assert.ts";
 import type { DefId, ShapeId, SumId, TyId, UnitId } from "../support/ids.ts";
 import type { FieldDef } from "./defs.ts";
 import type { TypeInterner } from "./interner.ts";
+import type { LiteralValue } from "./keys.ts";
 import type { TyOf } from "./ty.ts";
 
 export interface PrintTyOptions {
@@ -16,7 +17,7 @@ export interface PrintTyOptions {
   readonly paramName?: (def: DefId) => string;
   /** The name of a generated sum type. Default `sum#<id>`. */
   readonly sumName?: (def: SumId) => string;
-  /** The text for a reference to an instance of a unit. Default `unit#<id>`. */
+  /** The text for a reference to an instance of a unit, and the name inside `unitdata<…>`. Default `unit#<id>`. */
   readonly unitName?: (unit: UnitId) => string;
 }
 
@@ -79,7 +80,7 @@ class TyPrinter {
         return primary("NodeRef");
       case "enum": {
         const { variants, names } = t.enumDef(ty.def);
-        return named(names, expand) ?? union(clip(variants.map(literal), variants.length));
+        return named(names, expand) ?? union(clip(variants.map(literalText), variants.length));
       }
       case "union": {
         const { variants, names } = t.unionDef(ty.def);
@@ -116,10 +117,18 @@ class TyPrinter {
       case "sum":
         return primary(this.options.sumName?.(ty.def) ?? `sum#${ty.def}`);
       case "unitref":
-        return primary(this.options.unitName?.(ty.unit) ?? `unit#${ty.unit}`);
+        return primary(this.unit(ty.unit));
+      case "instance":
+        return primary("instance");
+      case "unitdata":
+        return primary(`unitdata<${this.unit(ty.unit)}>`);
       default:
         return unreachable(ty, "type");
     }
+  }
+
+  private unit(unit: UnitId): string {
+    return this.options.unitName?.(unit) ?? `unit#${unit}`;
   }
 
   private operand(id: TyId, position: "primary" | "union"): string {
@@ -161,7 +170,7 @@ class TyPrinter {
   }
 
   private field({ name, ty, optional, readonly }: FieldDef): string {
-    const key = IDENTIFIER.test(name) ? name : literal(name);
+    const key = IDENTIFIER.test(name) ? name : literalText(name);
     return `${readonly ? "readonly " : ""}${key}${optional ? "?" : ""}: ${this.print(ty).text}`;
   }
 
@@ -190,7 +199,8 @@ function named(names: readonly string[], expand: boolean): Printed | undefined {
   return expand || name === undefined ? undefined : primary(name);
 }
 
-function literal(value: string | number): string {
+/** The source text of a literal type: a string is quoted, a number or boolean is not. */
+export function literalText(value: LiteralValue): string {
   // JSON and TypeScript agree on string literal syntax.
   return typeof value === "string" ? JSON.stringify(value) : String(value);
 }
@@ -217,6 +227,8 @@ function cellName(ty: TyOf<"cell">): string {
       return "ShallowRef";
     case "vue-computed":
       return ty.access === "read" ? "ComputedRef" : "WritableComputedRef";
+    case "vue-reactive":
+      return "Reactive";
     case "context":
       return "Context";
     default:

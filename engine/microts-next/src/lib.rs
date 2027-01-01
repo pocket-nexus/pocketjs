@@ -27,9 +27,10 @@
 //!
 //! # Panics
 //!
-//! No function panics on a value of its parameter types, with two exceptions: a result
-//! larger than the heap, and a write past the capacity of a `heapless` buffer in a
-//! development build ([`seq::capacity_exceeded`]).
+//! No function panics on a value of its parameter types, with three exceptions: a result
+//! larger than the heap, a radix outside 2..=36 in [`text::from_int_radix`], and a write
+//! past the capacity of a `heapless` buffer in a development build
+//! ([`seq::capacity_exceeded`]).
 //!
 //! # Targets without native 32-bit atomics
 //!

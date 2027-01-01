@@ -21,6 +21,7 @@ fn strings_equal_javascript() {
             "text.length" => text::length(&s).value(),
             "text.codePointCount" => text::code_point_count(&s).value(),
             "text.codePoints" => text::code_points(&s).value(),
+            "text.chars" => text::chars(&s).value(),
             "text.at" => text::at(&s, int(1)).value(),
             "text.charAt" => text::char_at(&s, int(1)).value(),
             "text.charCodeAt" => text::char_code_at(&s, int(1)).value(),
@@ -58,8 +59,25 @@ fn formatting_equals_javascript() {
             Some(value) => text::to_fixed(value, row.arg(1)).value(),
             None => text::to_fixed(row.arg::<f64>(0), row.arg(1)).value(),
         },
+        "text.fromIntRadix" => from_int_radix(row).value(),
         op => panic!("unknown operation {op}"),
     });
+}
+
+/// Writes argument 0 at every integer type that holds it; the texts are equal.
+fn from_int_radix(row: &Row) -> String {
+    let mut texts: Vec<String> = Vec::new();
+    macro_rules! at {
+        ($($ty:ty)*) => { $(
+            if let Some(value) = row.try_arg::<$ty>(0) {
+                texts.push(text::from_int_radix(value, row.arg(1)));
+            }
+        )* };
+    }
+    at!(i8 i16 i32 i64 u8 u16 u32 u64 usize);
+    let first = texts.first().expect("a type holds the value").clone();
+    assert!(texts.iter().all(|text| *text == first), "{texts:?}");
+    first
 }
 
 /// Formats argument 0 at every Rust type that holds it; the texts are equal.
@@ -144,6 +162,17 @@ fn an_absent_element_of_a_tuple_or_an_array_is_empty() {
 fn a_single_precision_value_prints_its_own_shortest_text() {
     assert_eq!(text::format((&0.1f32,)), "0.1");
     assert_eq!(text::format((&f64::from(0.1f32),)), "0.10000000149011612");
+}
+
+/// JavaScript: `(10).toString(37)` throws a RangeError.
+#[test]
+fn a_radix_outside_the_range_panics() {
+    for radix in [i32::MIN, -2, 0, 1, 37, i32::MAX] {
+        assert!(
+            std::panic::catch_unwind(|| text::from_int_radix(10i32, radix)).is_err(),
+            "{radix}"
+        );
+    }
 }
 
 #[test]

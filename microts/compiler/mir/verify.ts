@@ -8,17 +8,21 @@
  * past an entry with a wrong id or a dangling id, and a function whose places are
  * ill-typed has no typing.
  *
- * Not checked: the ownership rules of the phase "owned" (a moved place is not read
- * again, no overlapping borrow is live at a write, an argument has the mode of its
- * parameter, a reference binding starts with a `ref`), and the constants of statics.
+ * Of the phase "owned" these checks cover the structure: operand modes exist, no place
+ * contains a downcast, every reference has a declaration. Not checked: the ownership
+ * discipline (a moved place is not read again, no overlapping borrow is live at a write,
+ * the argument for a parameter that is not `mut` has the mode of the parameter), and the
+ * constants of statics.
  */
 
 import { CompilerBug } from "../support/assert.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { MirFn, MirProgram } from "./nodes.ts";
 import { printFn } from "./print.ts";
+import { checkBindings, checkRetRef } from "./verify-binding.ts";
 import { checkCapabilities } from "./verify-caps.ts";
 import { checkFlow } from "./verify-flow.ts";
+import { checkHandles } from "./verify-handles.ts";
 import { checkFnPhase, checkTablePhase } from "./verify-phase.ts";
 import { checkIds, checkReferences } from "./verify-refs.ts";
 import { type MirIssue, printDamaged, VerifyContext, type VerifyOptions } from "./verify-report.ts";
@@ -26,6 +30,7 @@ import { checkDeclarations, checkLabels } from "./verify-scope.ts";
 import { checkTables } from "./verify-tables.ts";
 import { checkTypes } from "./verify-types.ts";
 import { checkPlaces, checkStatements } from "./verify-typing.ts";
+import { forEachStmt } from "./walk.ts";
 
 export { capModeCovers, requiredCaps } from "./verify-caps.ts";
 export { definiteInit, type InitFacts, type LocalUse } from "./verify-init.ts";
@@ -46,8 +51,9 @@ export function verifyMir(program: MirProgram, types: TypeInterner, options: Ver
   const typed = !cx.has("type-layout");
   for (const fn of program.fns) {
     checkFnPhase(cx, fn);
+    checkRetRef(cx, fn);
     if (typed) checkBody(cx, fn);
-    if (options.capabilities !== false) checkCapabilities(cx, fn);
+    if (cx.capabilities) checkCapabilities(cx, fn);
   }
   return cx.issues;
 }
@@ -61,6 +67,8 @@ function checkBody(cx: VerifyContext, fn: MirFn): void {
   });
   if (!cx.passes(() => checkPlaces(cx, fn, body))) return;
   checkStatements(cx, fn, body);
+  checkBindings(cx, fn, body);
+  forEachStmt(body, (stmt) => checkHandles(cx, fn, stmt));
   if (structured) checkFlow(cx, fn, body);
 }
 

@@ -6,17 +6,22 @@ export function case_exact_values(): f32[] {
   return [a, b, a + b, a * b, a / 2, -b];
 }
 
-// @differs: single precision prints with its own shortest digits; native value 0.1
 export function case_inexact_value(): f32 {
   const x: f64 = 0.1;
   return f32(x);
 }
 
-// @differs: the sum is rounded to single precision; native value 0.3
+// @differs: the sum is rounded to single precision; native value 0.30000001192092896
 export function case_inexact_sum(): f32 {
   const a: f32 = 0.1;
   const b: f32 = 0.2;
   return a + b;
+}
+
+export function case_inexact_sum_converted(): f32 {
+  const a: f32 = 0.1;
+  const b: f32 = 0.2;
+  return f32(f32(a) + f32(b));
 }
 
 // @differs: 2^24 + 1 is not a single precision value; native value 16777216
@@ -62,4 +67,10 @@ export function case_accumulate(): f32 {
 export function case_text(): string {
   const x: f32 = 12.5;
   return `${x} ${x * 2}`;
+}
+
+// @differs: text has the shortest digits of single precision; native value "0.1"
+export function case_inexact_text(): string {
+  const x: f64 = 0.1;
+  return `${f32(x)}`;
 }

@@ -9,7 +9,7 @@ const f = typesFixture(`
   declare const date: Date; declare const re: RegExp;
   declare const open: Record<string, i32>; declare const index: { [key: string]: i32 };
   declare const mixed: string | i32; declare const objects: { a: i32 } | { b: i32 }; declare const partly: "a" | i32[];
-  declare const flagged: { ok: true; n: i32 } | { ok: false };
+  declare const flagged: { ok: true; n: i32 } | { ok: true; s: string } | { ok: false }; declare const wideTag: { ok: boolean; n: i32 } | { ok: false };
   interface L1 { kind: "same"; a: i32 } interface L2 { kind: "same"; b: i32 } interface L3 { kind: "other" }
   declare const clash: L1 | L2 | L3;
   declare const crossed: string & { length2: i32 }; declare const required: string & { readonly __newtype: "Name" };
@@ -23,7 +23,7 @@ const f = typesFixture(`
   declare const symbolKey: unique symbol; declare const keyed: { [symbolKey]: i32 };
   declare const keyedRecord: Record<typeof symbolKey | "a", i32>; enum NotFinite { A = 1, B = 0 / 0 } declare const notFinite: NotFinite;
   declare const cancellable: Promise<i32> & { cancel: () => void }; declare const capOfCap: Cap<Cap<string, 8>, 4>;
-  enum Num { A, B } declare const byNumber: { k: Num.A; n: i32 } | { k: Num.B };
+  enum Num { A, B } enum Other { A, B } declare const byNumber: { k: Num.A; n: i32 } | { k: Other.A };
 
   interface Bad { fine: i32; wrong: any } declare const bad1: Bad; declare const bad2: Bad; declare const badList: { inner: Bad[] };
   interface Box<T> { value: T } declare const boxAny: Box<any>; declare const boxDate: Box<Date>;
@@ -53,13 +53,14 @@ test.each([
   ["notFinite", "MT1044 | NotFinite"],
   ["cancellable", "MT1034 | Promise<i32> & { cancel: () => void }"],
   ["capOfCap", "MT1038 | Cap<Cap<string, 8>, 4>"],
-  ["byNumber", "MT1032 | { k: Num.A; n: i32 } | { k: Num.B }"],
+  ["byNumber", "MT1036 | { k: Num.A; n: i32 } | { k: Other.A } | k: Num.A; | k: Other.A"],
   ["open", "MT1030 | Record<string, i32>"],
   ["index", "MT1030 | { [key: string]: i32 } | [key: string]: i32"],
   ["mixed", "MT1032 | string | i32"],
   ["objects", "MT1032 | { a: i32 } | { b: i32 }"],
   ["partly", `MT1032 | "a" | i32[]`],
-  ["flagged", "MT1032 | { ok: true; n: i32 } | { ok: false }"],
+  ["flagged", "MT1036 | { ok: true; n: i32 } | { ok: true; s: string } | { ok: false } | ok: true; | ok: true;"],
+  ["wideTag", "MT1032 | { ok: boolean; n: i32 } | { ok: false }"],
   ["clash", `MT1036 | L1 | L2 | L3 | kind: "same"; | kind: "same";`],
   ["crossed", "MT1034 | string & { length2: i32 }"],
   ["required", `MT1034 | string & { readonly __newtype: "Name" }`],

@@ -7,6 +7,7 @@ import type { TyId } from "../../support/ids.ts";
 import type { TsProgram } from "../../syntax/program.ts";
 import type { WellKnownSymbols } from "../../syntax/wellknown.ts";
 import type { TypeInterner } from "../../types/interner.ts";
+import type { LiteralValue } from "../../types/keys.ts";
 import type { CellAccess, CellFlavor } from "../../types/ty.ts";
 
 export interface TypeEnv {
@@ -37,15 +38,15 @@ export type TypeForm =
   | { readonly kind: "array"; readonly elem: ts.Type }
   | { readonly kind: "tuple"; readonly elems: readonly ts.Type[] }
   | { readonly kind: "option"; readonly inner: ts.Type }
-  /** String and number literal types. */
-  | { readonly kind: "enum"; readonly members: readonly ts.Type[]; readonly name: string | null }
+  /** Literal types. The values are in no particular order. */
+  | { readonly kind: "enum"; readonly values: readonly LiteralValue[]; readonly name: string | null }
   | { readonly kind: "newtype"; readonly name: string; readonly base: ts.Type; readonly baseNode: ts.Node | null }
   | { readonly kind: "cap"; readonly inner: ts.Type | "string"; readonly capacity: number }
   | FnForm
   | { readonly kind: "cell"; readonly inner: ts.Type; readonly access: CellAccess; readonly flavor: CellFlavor }
   | { readonly kind: "task"; readonly result: ts.Type }
   | ObjectForm
-  | { readonly kind: "union"; readonly members: readonly ts.Type[]; readonly name: string | null }
+  | { readonly kind: "union"; readonly type: ts.UnionType; readonly name: string | null }
   | { readonly kind: "problem"; readonly problem: Problem };
 
 export interface FnForm {
@@ -87,7 +88,7 @@ export interface FieldForm {
    * for it.
    */
   readonly owner: ts.Node | null;
-  /** The annotation, when it denotes `type`. It keeps the order in which a union was written. */
+  /** The annotation, when it denotes `type`. It can name an alias that the type does not know. */
   readonly annotation: ts.TypeNode | undefined;
 }
 

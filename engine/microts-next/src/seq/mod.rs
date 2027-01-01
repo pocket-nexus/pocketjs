@@ -10,7 +10,7 @@
 //!
 //! An operation on a full `heapless::Vec<T, N>` has the result of the guest: the first `N`
 //! elements of the array JavaScript would hold, after [`capacity_exceeded`]. `push` drops
-//! the new element; `unshift` and `insert` drop the last one.
+//! the new element; `unshift` and `insert` drop the last one; `splice` drops from the end.
 
 mod buf;
 mod window;
@@ -91,6 +91,11 @@ pub fn concat<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
     out
 }
 
+/// `xs.flat()` of an array of arrays: the elements of the inner arrays in order.
+pub fn flat<T: Clone>(items: &[Vec<T>]) -> Vec<T> {
+    items.concat()
+}
+
 /// `xs.join(separator)`: an absent element is empty.
 pub fn join<T: JsDisplay>(items: &[T], separator: &str) -> String {
     let mut out = String::new();
@@ -134,12 +139,32 @@ pub fn remove_at<B: SeqBuf>(target: &mut B, index: i32) -> Option<B::Item> {
     Some(target.take(index))
 }
 
+/// The range `(start, count)` the first two arguments of `xs.splice` denote in an array of
+/// `len` elements. A negative start counts from the end; the count is clipped to the
+/// elements after the start.
+fn splice_range(len: usize, start: i32, delete_count: i32) -> (usize, usize) {
+    let start = from_end(start, len);
+    (start, non_negative(delete_count).min(len - start))
+}
+
 /// `xs.splice(start, deleteCount)`: removes a range and returns it. A negative start
-/// counts from the end; the count is clipped to the elements after the start.
+/// counts from the end; the count is clipped to the elements after the start, and [`END`]
+/// removes all of them.
 pub fn remove_range<B: SeqBuf>(target: &mut B, start: i32, delete_count: i32) -> Vec<B::Item> {
-    let start = from_end(start, target.size());
-    let count = non_negative(delete_count).min(target.size() - start);
+    let (start, count) = splice_range(target.size(), start, delete_count);
     target.take_range(start, count)
+}
+
+/// `xs.splice(start, deleteCount, ...items)`: [`remove_range`] with `items` inserted in the
+/// place of the range. The result is the removed elements.
+pub fn splice<B: SeqBuf>(
+    target: &mut B,
+    start: i32,
+    delete_count: i32,
+    items: Vec<B::Item>,
+) -> Vec<B::Item> {
+    let (start, count) = splice_range(target.size(), start, delete_count);
+    target.replace_range(start, count, items)
 }
 
 /// Removes every element and keeps the storage.

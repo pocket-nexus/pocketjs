@@ -38,6 +38,10 @@ const decls = (text: string) => `${HEADER}\n${text}\n${MAIN}\n`;
 /** A unit `u` with the signal `c`, and a declaration. */
 const state = (text: string) =>
   decls(`cap %u unit u\nunit u {\n  kind module\n  storage singleton\n  cap %u\n  cells c\n  setup @f\n  dispose @f\n}\ncell c: i32 unit u kind plain\n${text}`);
+/** The same with the lines of `f`. */
+const stateBody = (text: string) => state("").replace("{\n}", `{\n  ${text}\n}`);
+/** A reaction of the unit `u` with a line after its body. */
+const reaction = (line: string) => state(`reaction r {\n  unit u\n  role memo\n  body @f\n  ${line}\n  dynamicDeps true\n  info solid firstRun=immediate explicitDeps=false defer=false\n}`);
 const body = (text: string) => `${HEADER}\nentry init=@f\nfn @f(_0: i32, _1: bool) -> unit role=entry {\n  ${text}\n}\n`;
 
 describe("the error of", () => {
@@ -79,7 +83,7 @@ describe("the error of", () => {
     ["an enum value used twice", decls("enum E { A = 0, B = ¦-0 }"), "has this value already"],
     ["a union with one member", decls('enum T { a = "a" }\nstruct A { kind: T }\n¦union U by kind { A = "a": A }'), "at least two members"],
     ["a union member without the tag", decls('enum T { a = "a" }\nstruct A { kind: T }\nunion U by kind { A = "a": A, B = "b": ¦A }'), 'the tag "b"'],
-    ["an unknown sum origin", decls("sum S ¦closure {}"), "expected the origin of a sum (closure-set, cell-set, task-state)"],
+    ["an unknown sum origin", decls("sum S ¦closure {}"), "expected the origin of a sum (closure-set, cell-set, task-state, input-event)"],
     // State
     ["unit lines in another order", decls("cap %u unit u\nunit u {\n  ¦storage arena\n}"), 'expected "kind", found "storage"'],
     ["an unknown cell kind", state("cell d: i32 unit u kind ¦atom"), "expected the kind of a cell"],
@@ -105,8 +109,50 @@ describe("the error of", () => {
     ["an unknown variant", decls('enum E { A = "a" }').replace("{\n}", "{\n  return E::¦B\n}"), 'the enum "E" has no variant "B"'],
     ["an undeclared local", body("return read ¦_7"), "the function declares no local _7"],
     ["a constant place", body("return read ¦5"), "expected a place"],
-    ["a field of an integer", body("return read ¦_0.x"), '"field" does not apply to a value of kind "int"'],
-    ["a cell without an instance", state("").replace("{\n}", "{\n  return read cell(c¦)\n}"), 'expected "@", found ")"'],
+    ["a field of an integer", body("return read ¦_0.x"), '"field" does not apply to a place of kind "int"'],
+    ["a cell without an instance", stateBody("return read cell(c¦)"), 'expected "@", found ")"'],
+    // Nominal types: tags and boxes
+    ["an enum value that is a word", decls("enum E { A = ¦yes }"), "expected the value of the variant: a string, a number or a truth value"],
+    ["an enum value without a finite value", decls("enum E { A = ¦1e999 }"), "the value of the variant is a finite number"],
+    ["an enum of both booleans", decls("¦enum E { A = true, B = false }"), "the enum of both booleans is the type bool"],
+    ["a boolean tag that its member does not have", decls("enum T { t = true }\nstruct A { ok: T }\nunion U by ok { A = true: A, B = false: ¦A }"), "the tag false"],
+    ["a number tag used twice", decls("enum T { t = 1 }\nstruct A { k: T }\nunion U by k { A = 1: A, B = ¦1: A }"), "the union has this tag already"],
+    ["a flag of a struct field in a sum", decls("sum S closure-set { a { readonly ¦x: i32 } }"), 'expected ":", found "x"'],
+    ["the storage of an unknown unit", body("let _2: unitdata<¦v>"), 'unknown unit "v"'],
+    // Units, cells and reactions
+    ["a unit with a parent", decls("cap %u unit u\nunit u {\n  kind row\n  ¦parent u via row\n}"), 'expected "storage", found "parent"'],
+    ["a link that is no cell", decls("cap %u unit u\nunit u {\n  kind row\n  lexical u\n  link ¦x\n}"), 'unknown cell "x"'],
+    ["an unknown row storage", state("cell d: i32 unit u kind rowItem(¦shared)"), "expected the storage of a row item (lent, owned)"],
+    ["a reaction state without its reaction", state("cell d: i32 unit u kind reactionState¦"), 'expected "(", found the end of the line'],
+    ["a dependency without an instance", reaction("reads c¦.x"), 'expected "@", found "."'],
+    ["an unknown instance of a dependency", reaction("reads c@¦parent"), "expected where the instance of the cell is (self, up, singleton, dynamic)"],
+    ["an ancestor without its distance", reaction("reads c@up¦"), 'expected "(", found the end of the line'],
+    ["a position in a dependency", reaction("reads c@self[¦0]"), 'expected "*" or "length", found "0"'],
+    ["a refresh that is no function", reaction("refresh ¦f"), 'expected "@", found "f"'],
+    // Reference results
+    ["a reference result of another kind", body("").replace("role=entry", "role=entry retref=¦static(s)"), "expected where the returned reference points (param, cap)"],
+    ["a reference result into an undeclared local", body("").replace("role=entry", "role=entry retref=param(¦_2)"), "the function declares no local _2"],
+    ["a reference result after the capabilities", body("").replace("role=entry", "role=entry caps=[] ¦retref=param(_0)"), 'expected the end of the line, found "retref"'],
+    // Places
+    ["an unknown access of a cell", stateBody("return read cell(c @ singleton<u>, ¦peek)"), "expected how the cell is accessed (tracked, untracked, raw)"],
+    ["an instance that is not an atom", stateBody("return read ¦cell(c @ move _0)").replace("fn @f()", "fn @f(_0: unitref<u>)"), "a unit instance inside a place is a constant or an unprojected local"],
+    ["an index that is not an atom", body("let _2: [i32]\n  return read ¦_2[read _2[0i32]]"), "an index inside a place is a constant or an unprojected local"],
+    ["a field of a variant without its name", decls("sum S cell-set { a { x: i32 } }\nfn @g(_0: S) -> i32 role=function {\n  return read _0 as a::¦\n}"), "expected the name of a field, found the end of the line"],
+    ["an unknown field of a variant", decls("sum S cell-set { a { x: i32 } }\nfn @g(_0: S) -> i32 role=function {\n  return read ¦_0 as a::y\n}"), 'the variant "S::a" has no field "y"'],
+    // Statements and rvalues
+    ["a replace without the new value", body("eval replace _0¦"), 'expected "with", found the end of the line'],
+    ["a take of a constant", body("eval take ¦1i32"), 'expected a place, found "1"'],
+    ["an unwrap without its trap", body("unwrap some (_2: i32) = _0¦"), 'expected "else", found the end of the line'],
+    ["an unwrap with a block", body("unwrap some (_2: i32) = _0 else ¦{\n  }"), 'expected "trap", found "{"'],
+    ["a bind without a local", body("match _0 {\n    some (¦x) => {\n    }\n  }"), "expected a local such as _0"],
+    ["a bind with a field and no local", body("match _0 {\n    variant a (by = ¦by) => {\n    }\n  }"), "expected a local such as _0"],
+    ["a word after the scrutinee", body("match _0 ¦total {\n  }"), 'expected "{", found "total"'],
+    ["a sort with one element", body("sortBy _0 (_2: &i32¦) -> _3: i32 {\n  }"), 'expected ",", found ")"'],
+    ["a sort without a result", body("sortBy _0 (_2: &i32, _3: &i32) ¦{\n  }\n  let _4: i32"), 'expected "->", found "{"'],
+    ["a sort of a constant", body("sortBy ¦5 (_2: &i32, _3: &i32) -> _4: i32 {\n  }"), 'expected a place, found "5"'],
+    ["a loop over a place without a mode", body("for 'l0 _2: i32 in each ¦_0 {\n  }"), 'unknown type "_0"'],
+    ["a message that is no operand", body("trap throw ¦oops"), 'unknown type "oops"'],
+    ["an unknown wait", body("eval await ¦timer(read _0)"), "expected what to wait for (frames, after,"],
   ];
   test.each(cases.map((entry) => [...entry] as const))("%s", (_name, marked, message) => expectErrors(marked, message));
 });

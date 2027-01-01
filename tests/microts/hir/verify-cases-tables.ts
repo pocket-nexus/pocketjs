@@ -1,8 +1,8 @@
 // Verifier cases for the tables of a program and for declared types.
 
-import { type DefId, idOf, type LocalId, type ModuleId, type SumId } from "../../../microts/compiler/support/ids.ts";
-import { object } from "../types/helpers.ts";
-import { type FnSpec, Kit, type Sample, SPAN } from "./kit.ts";
+import { type DefId, idOf, type LocalId, type ModuleId, type SumId, type TyId } from "../../../microts/compiler/support/ids.ts";
+import { field, object } from "../types/helpers.ts";
+import { type FnKit, type FnSpec, Kit, type Sample, SPAN } from "./kit.ts";
 import { defNamed, exprCase, inFn, moduleNamed, outside, patch, patchFn, patchLocal, patchModule, type RuleCase } from "./verify-kit.ts";
 
 const def = (n: number): DefId => idOf<DefId>(n);
@@ -134,11 +134,31 @@ export const tableCases: readonly RuleCase[] = [
 
   { rule: "fn-params", when: "a parameter has the origin of a variable", valid: functions, broken: () => patchLocal(functions(), "x", () => ({ origin: "let" })) },
 
-  { rule: "thunk-form", when: "a thunk has no value", valid: functions, broken: () => inFn((f, k) => void f.const("lazy", f.lambda("lazy", { role: "thunk", ret: k.t.unit }, () => {}))) },
+  { rule: "thunk-form", when: "a thunk has no value", valid: functions, broken: thunk({}, () => {}) },
+  { rule: "thunk-form", when: "a thunk returns without a value", valid: functions, broken: thunk({}, (f) => f.return()) },
+  { rule: "thunk-form", when: "a thunk takes a parameter", valid: functions, broken: thunk({ params: [["x", "unit"]] }, (f, k) => f.return(k.b.unitLit(SPAN))) },
+  { rule: "thunk-form", when: "a thunk is async", valid: functions, broken: thunk({ async: true }, (f, k) => f.return(k.b.unitLit(SPAN))) },
+  {
+    rule: "thunk-form",
+    when: "a thunk has a statement before the return",
+    valid: functions,
+    broken: thunk({}, (f, k) => {
+      f.const("x", k.i32(1));
+      f.return(k.b.unitLit(SPAN));
+    }),
+  },
 
   { rule: "local-table", when: "the owner of a local is a module-level binding", valid: nothing, broken: () => ownedByGlobal() },
 
   { rule: "type-mir-only", when: "a local has a sum type", valid: functions, broken: () => inFn((f, k) => void f.add(k.b.let(f.local("x", k.t.array(k.t.sum(idOf<SumId>(0))), "let"), null, SPAN))) },
+  { rule: "type-mir-only", when: "a result refers to an instance of a unit", valid: nothing, broken: () => patchFn(nothing(), "subject", (_, { types }) => ({ ret: types.option(types.instance()) })) },
+  {
+    rule: "type-mir-only",
+    when: "a type argument of an intrinsic has a sum type",
+    valid: () => inFn((_, k) => k.b.expr("intrinsic", { op: "host.now", typeArgs: [k.t.i32], args: [] }, k.t.f64, SPAN)),
+    broken: () => inFn((_, k) => k.b.expr("intrinsic", { op: "host.now", typeArgs: [k.t.sum(idOf<SumId>(0))], args: [] }, k.t.f64, SPAN)),
+  },
+  { rule: "type-mir-only", when: "a prop of a slot has a sum type", valid: () => slot((k) => k.t.i32), broken: () => slot((k) => k.t.sum(idOf<SumId>(0))) },
   { rule: "type-error", when: "a result has the error type", valid: nothing, broken: () => patchFn(nothing(), "subject", (_, { types }) => ({ ret: types.array(types.error) })) },
   {
     rule: "type-undefined",
@@ -152,6 +172,23 @@ export const tableCases: readonly RuleCase[] = [
   },
   { rule: "type-param-scope", when: "another function uses the type parameter", valid: generic, broken: () => foreignTypeParam() },
 ];
+
+/** A thunk without a result, whose definition is given field by field. A parameter of the type "unit" stands for any. */
+function thunk(spec: { readonly params?: readonly (readonly [name: string, ty: "unit"])[]; readonly async?: boolean }, body: (f: FnKit, k: Kit) => void): () => Sample {
+  return () =>
+    inFn((f, k) => {
+      const params = (spec.params ?? []).map(([name]) => [name, k.t.unit] as const);
+      f.const("lazy", f.lambda("lazy", { role: "thunk", params, async: spec.async ?? false }, (g) => body(g, k)));
+    });
+}
+
+/** A component with a slot whose props have one property of the given type. */
+function slot(ty: (k: Kit) => TyId): Sample {
+  return component((k) => {
+    const props = k.t.internShape([field("value", ty(k))]);
+    return { params: [["props", object(k.t, [])]], ret: k.t.view, vue: { props: [], emits: [], models: [], slots: [{ name: "row", props, span: SPAN }], expose: [] } };
+  });
+}
 
 function ownedByGlobal(): Sample {
   const k = new Kit("solid");

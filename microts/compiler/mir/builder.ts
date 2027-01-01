@@ -1,5 +1,5 @@
 import type { Dialect } from "../hir/nodes.ts";
-import { assert, bug } from "../support/assert.ts";
+import { assert, bug, unreachable } from "../support/assert.ts";
 import { IdMap, IndexVec } from "../support/ids.ts";
 import type {
   CapId,
@@ -21,6 +21,7 @@ import { NO_SPAN, type Span } from "../support/span.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import { FnBuilder } from "./fn-builder.ts";
 import type {
+  Binding,
   CapDef,
   CapKind,
   CellDef,
@@ -39,6 +40,7 @@ import type {
   NewtypeLayout,
   NominalTypes,
   ReactionDef,
+  RetRef,
   StructDef,
   SumDef,
   SumOrigin,
@@ -48,8 +50,19 @@ import type {
   UnitDef,
 } from "./nodes.ts";
 
-export { base, op, proj, rv } from "./construct.ts";
-export { type ArmSpec, FnBuilder, type ForEachSpec, type ForRangeSpec, type LocalOptions } from "./fn-builder.ts";
+export { base, dep, op, proj, rv, via } from "./construct.ts";
+export {
+  type ArmSpec,
+  type BindSpec,
+  type BoundLocals,
+  FnBuilder,
+  type ForEachSpec,
+  type ForRangeSpec,
+  type LocalOptions,
+  type MatchOptions,
+  type PayloadPattern,
+  type SortBySpec,
+} from "./fn-builder.ts";
 
 interface Origin {
   readonly def: DefId | null;
@@ -62,25 +75,34 @@ export interface ParamSpec {
   readonly name: string;
   readonly ty: TyId;
   readonly mutable?: boolean;
+  /** The passing mode. Default: "value". */
+  readonly binding?: Binding;
   readonly span?: Span;
 }
+
+/** `RetRef` before the parameters have ids: a parameter is given by its position. */
+export type RetRefSpec = { readonly kind: "param"; readonly index: number } | Extract<RetRef, { readonly kind: "cap" }>;
 
 export interface FnSpec {
   readonly name: string;
   readonly role: MirFnRole;
   readonly params?: readonly ParamSpec[];
   readonly ret: TyId;
+  /** Default: null, the function returns a value. */
+  readonly retRef?: RetRefSpec | null;
   readonly async?: boolean;
   readonly origin?: Origin;
 }
 
-export interface UnitSpec extends Pick<UnitDef, "name" | "kind" | "parent" | "storage"> {
+export interface UnitSpec extends Pick<UnitDef, "name" | "kind" | "lexical" | "storage"> {
   /** The name of the unit's capability. Default: the name of the unit. */
   readonly capName?: string;
   readonly origin?: Origin;
 }
 
 export interface ReactionSpec extends Pick<ReactionDef, "name" | "unit" | "role" | "body" | "info"> {
+  /** Default: null. */
+  readonly refresh?: FnId | null;
   readonly mayRead?: readonly DepKey[];
   readonly mayWrite?: readonly DepKey[];
   /** Default true: a run may read a part of `mayRead`. */
@@ -91,7 +113,8 @@ export interface ReactionSpec extends Pick<ReactionDef, "name" | "unit" | "role"
 type WithSpan<T extends { readonly span: Span }> = Omit<T, "id" | "span"> & { readonly span?: Span };
 
 /** A unit whose functions are not created yet: their signatures mention the unit. */
-interface UnitDraft extends Omit<UnitDef, "setup" | "dispose"> {
+interface UnitDraft extends Omit<UnitDef, "link" | "setup" | "dispose"> {
+  link: CellId | null;
   setup: FnId | null;
   dispose: FnId | null;
 }
@@ -194,13 +217,17 @@ export class MirBuilder {
     return this.caps.pushWith((id) => ({ id, name, kind }));
   }
 
-  /** Creates the unit and its capability. `defineUnit` adds the functions. */
-  declareUnit({ name, kind, parent, storage, capName = name, origin = NO_ORIGIN }: UnitSpec): UnitId {
-    return this.units.pushWith((unit) => ({
+  /**
+   * Creates the unit, its capability and, when the lexical unit can have several
+   * instances, the `link` cell as its first cell. `defineUnit` adds the functions.
+   */
+  declareUnit({ name, kind, lexical, storage, capName = name, origin = NO_ORIGIN }: UnitSpec): UnitId {
+    const id = this.units.pushWith((unit) => ({
       id: unit,
       name,
       kind,
-      parent,
+      lexical,
+      link: null,
       storage,
       cap: this.addCap(capName, { kind: "unit", unit }),
       origin,
@@ -211,6 +238,17 @@ export class MirBuilder {
       setup: null,
       dispose: null,
     }));
+    if (lexical !== null && this.units.get(lexical).storage.kind !== "singleton") {
+      const ty = this.interner.unitref(lexical);
+      this.units.get(id).link = this.addCell({ name: "link", unit: id, ty, kind: { kind: "link" }, span: origin.span });
+    }
+    return id;
+  }
+
+  /** The link cell of a unit that has one. */
+  linkOf(unit: UnitId): CellId {
+    const { link, name } = this.units.get(unit);
+    return link ?? bug(`the unit "${name}" has no link cell`);
   }
 
   defineUnit(id: UnitId, fns: { readonly setup: FnId; readonly dispose: FnId }): void {
@@ -231,13 +269,14 @@ export class MirBuilder {
     return id;
   }
 
-  addReaction({ name, unit, role, body, info, mayRead = [], mayWrite = [], dynamicDeps = true, span = NO_SPAN }: ReactionSpec): ReactionId {
+  addReaction({ name, unit, role, body, info, refresh = null, mayRead = [], mayWrite = [], dynamicDeps = true, span = NO_SPAN }: ReactionSpec): ReactionId {
     const id = this.reactions.pushWith((id) => ({
       id,
       name,
       unit,
       role,
       body,
+      refresh,
       mayRead: [...mayRead],
       mayWrite: [...mayWrite],
       dynamicDeps,
@@ -276,12 +315,25 @@ export class MirBuilder {
   // Functions
 
   /** Creates a function with its parameters as its first locals. A call may refer to it from here on. */
-  declareFn({ name, role, params = [], ret, async = false, origin = NO_ORIGIN }: FnSpec): FnId {
+  declareFn({ name, role, params = [], ret, retRef = null, async = false, origin = NO_ORIGIN }: FnSpec): FnId {
     const locals = new IndexVec<MirLocalId, MirLocal>();
-    const paramIds = params.map(({ name, ty, mutable = false, span = origin.span }) =>
-      locals.push({ name, ty, mutable, binding: "value", span }),
+    const paramIds = params.map(({ name, ty, mutable = false, binding = "value", span = origin.span }) =>
+      locals.push({ name, ty, mutable, binding, span }),
     );
-    return this.fns.pushWith((id) => ({ id, name, role, origin, async, caps: [], params: paramIds, ret, locals, labelCount: 0, body: null }));
+    return this.fns.pushWith((id) => ({
+      id,
+      name,
+      role,
+      origin,
+      async,
+      caps: [],
+      params: paramIds,
+      ret,
+      retRef: retRef && resolveRetRef(retRef, paramIds, name),
+      locals,
+      labelCount: 0,
+      body: null,
+    }));
   }
 
   declareExternFn(extern: ExternModule, spec: Omit<FnSpec, "role">): FnId {
@@ -333,4 +385,15 @@ export class MirBuilder {
 function finishUnit({ setup, dispose, ...unit }: UnitDraft): UnitDef {
   if (setup === null || dispose === null) return bug(`the unit "${unit.name}" has no setup or dispose function`);
   return { ...unit, setup, dispose };
+}
+
+function resolveRetRef(spec: RetRefSpec, params: readonly MirLocalId[], fn: string): RetRef {
+  switch (spec.kind) {
+    case "param":
+      return { kind: "param", local: params[spec.index] ?? bug(`the function "${fn}" has no parameter ${spec.index}`) };
+    case "cap":
+      return spec;
+    default:
+      return unreachable(spec, "reference result");
+  }
 }

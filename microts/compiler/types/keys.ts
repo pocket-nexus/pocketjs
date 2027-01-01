@@ -33,6 +33,7 @@ export function tyWords(ty: Ty, sym: SymOf): Words {
     case "str":
     case "view":
     case "noderef":
+    case "instance":
       return [kind];
     case "int":
       return [kind, ty.bits, Number(ty.signed)];
@@ -45,6 +46,7 @@ export function tyWords(ty: Ty, sym: SymOf): Words {
     case "sum":
       return [kind, ty.def];
     case "unitref":
+    case "unitdata":
       return [kind, ty.unit];
     case "object":
       return [kind, ty.shape];
@@ -102,30 +104,60 @@ export function nominalShapeWords({ name, span, args }: ShapeDecl, sym: SymOf): 
   return [NOMINAL, sym(name), span.file, span.start, span.end, ...args];
 }
 
+/** The value of a literal type: a variant of an enum or the tag of a union member. */
+export type LiteralValue = boolean | number | string;
+
+/** Keeps `1`, `"1"`, `true` and `"true"` apart. Always two words. */
+function literalWords(value: LiteralValue, sym: SymOf): Words {
+  switch (typeof value) {
+    case "string":
+      return [0, sym(value)];
+    case "number":
+      return [1, value];
+    case "boolean":
+      return [2, Number(value)];
+    default:
+      return unreachable(value, "literal value");
+  }
+}
+
 /** `variants` must be sorted. */
-export function enumWords(variants: readonly (string | number)[], sym: SymOf): Words {
-  return variants.flatMap((v) => (typeof v === "string" ? [0, sym(v)] : [1, v]));
+export function enumWords(variants: readonly LiteralValue[], sym: SymOf): Words {
+  return variants.flatMap((v) => literalWords(v, sym));
 }
 
 /** `variants` must be sorted by tag. */
 export function unionWords(
   discriminant: string,
-  variants: readonly { readonly tag: string; readonly shape: ShapeId }[],
+  variants: readonly { readonly tag: LiteralValue; readonly shape: ShapeId }[],
   sym: SymOf,
 ): Words {
-  return [sym(discriminant), ...variants.flatMap((v) => [sym(v.tag), v.shape])];
+  return [sym(discriminant), ...variants.flatMap((v) => [...literalWords(v.tag, sym), v.shape])];
 }
 
 export function newtypeWords(name: string, base: TyId, unit: string | undefined, sym: SymOf): Words {
   return unit === undefined ? [sym(name), base] : [sym(name), base, sym(unit)];
 }
 
-/** Sorted, without duplicates: numbers first by value, then strings by code unit. */
-export function sortVariants(variants: readonly (string | number)[]): (string | number)[] {
-  return [...new Set(variants)].sort((a, b) => {
-    if (typeof a === "number") return typeof b === "number" ? a - b : -1;
-    return typeof b === "number" ? 1 : compareText(a, b);
-  });
+/** Total: false, true, numbers ascending, strings by code unit. */
+export function compareLiterals(a: LiteralValue, b: LiteralValue): number {
+  if (typeof a === "string" && typeof b === "string") return compareText(a, b);
+  if (typeof a === typeof b) return Number(a) - Number(b);
+  return literalRank(a) - literalRank(b);
+}
+
+function literalRank(value: LiteralValue): number {
+  return typeof value === "boolean" ? 0 : typeof value === "number" ? 1 : 2;
+}
+
+/** In the order of `compareLiterals`, without duplicates. */
+export function sortLiterals(values: readonly LiteralValue[]): LiteralValue[] {
+  return [...new Set(values)].sort(compareLiterals);
+}
+
+/** -0 and 0 are one literal type. */
+export function normaliseLiteral(value: LiteralValue): LiteralValue {
+  return value === 0 ? 0 : value;
 }
 
 export function assertCount(n: number, what: string): void {

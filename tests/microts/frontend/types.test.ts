@@ -30,7 +30,7 @@ const f = typesFixture(`
   declare const mode: Mode; declare const modes: Modes; declare const maybeMode: Mode | undefined;
   declare const inline: "z" | "y"; declare const level: Level; declare const dir: Dir; declare const up: Dir.Up;
   enum Single { One = 3 } declare const single: Single;
-  declare const scale: 1 | 2 | 4; declare const auto: "auto" | 0; declare const only: "x";
+  declare const scale: 1 | 2 | 4; declare const auto: "auto" | 0; declare const only: "x"; type Toggle = "auto" | boolean; declare const toggle: Toggle;
   interface Point { x: i32; y: i32 } declare const keys: keyof Point;
 
   declare const list: i32[]; declare const frozen: readonly string[]; declare const nested: Array<i32[]>;
@@ -46,7 +46,7 @@ const f = typesFixture(`
 describe("scalar types", () => {
   test.each([
     ["flag", "boolean"],
-    ["yes", "boolean"],
+    ["yes", "true"],
     ["text", "string"],
     ["nothing", "undefined"],
     ["absent", "undefined"],
@@ -130,6 +130,9 @@ describe("literal types", () => {
     expect(variants("scale")).toEqual([[1, 2, 4], []]);
     expect(variants("auto")).toEqual([["auto", 0], []]);
     expect(variants("only")).toEqual([["x"], []]);
+    expect(variants("yes")).toEqual([[true], []]);
+    expect(variants("toggle")).toEqual([["auto", false, true], ["Toggle"]]);
+    expect(f.show("toggle", { expand: true })).toBe('"auto" | false | true');
     expect(f.diagnostics()).toEqual([]);
   });
 });

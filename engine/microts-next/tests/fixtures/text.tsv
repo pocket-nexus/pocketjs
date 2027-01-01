@@ -1,6 +1,7 @@
 text.length	s	i0
 text.codePointCount	s	i0
 text.codePoints	s	[]
+text.chars	s	[]
 text.at	s	i-2147483648	u
 text.charAt	s	i-2147483648	s
 text.charCodeAt	s	i-2147483648	i0
@@ -264,6 +265,7 @@ text.substring	s	i2147483647	i2147483647	s
 text.length	sa	i1
 text.codePointCount	sa	i1
 text.codePoints	sa	[i97]
+text.chars	sa	[sa]
 text.at	sa	i-2147483648	u
 text.charAt	sa	i-2147483648	s
 text.charCodeAt	sa	i-2147483648	i0
@@ -527,6 +529,7 @@ text.substring	sa	i2147483647	i2147483647	s
 text.length	sabcabc	i6
 text.codePointCount	sabcabc	i6
 text.codePoints	sabcabc	[i97|i98|i99|i97|i98|i99]
+text.chars	sabcabc	[sa|sb|sc|sa|sb|sc]
 text.at	sabcabc	i-2147483648	u
 text.charAt	sabcabc	i-2147483648	s
 text.charCodeAt	sabcabc	i-2147483648	i0
@@ -790,6 +793,7 @@ text.substring	sabcabc	i2147483647	i2147483647	s
 text.length	sHello,\u{20}World	i12
 text.codePointCount	sHello,\u{20}World	i12
 text.codePoints	sHello,\u{20}World	[i72|i101|i108|i108|i111|i44|i32|i87|i111|i114|i108|i100]
+text.chars	sHello,\u{20}World	[sH|se|sl|sl|so|s,|s\u{20}|sW|so|sr|sl|sd]
 text.at	sHello,\u{20}World	i-2147483648	u
 text.charAt	sHello,\u{20}World	i-2147483648	s
 text.charCodeAt	sHello,\u{20}World	i-2147483648	i0
@@ -1053,6 +1057,7 @@ text.substring	sHello,\u{20}World	i2147483647	i2147483647	s
 text.length	sh\u{e9}llo\u{20}\u{df}	i7
 text.codePointCount	sh\u{e9}llo\u{20}\u{df}	i7
 text.codePoints	sh\u{e9}llo\u{20}\u{df}	[i104|i233|i108|i108|i111|i32|i223]
+text.chars	sh\u{e9}llo\u{20}\u{df}	[sh|s\u{e9}|sl|sl|so|s\u{20}|s\u{df}]
 text.at	sh\u{e9}llo\u{20}\u{df}	i-2147483648	u
 text.charAt	sh\u{e9}llo\u{20}\u{df}	i-2147483648	s
 text.charCodeAt	sh\u{e9}llo\u{20}\u{df}	i-2147483648	i0
@@ -1316,6 +1321,7 @@ text.substring	sh\u{e9}llo\u{20}\u{df}	i2147483647	i2147483647	s
 text.length	se\u{301}a\u{301}	i4
 text.codePointCount	se\u{301}a\u{301}	i4
 text.codePoints	se\u{301}a\u{301}	[i101|i769|i97|i769]
+text.chars	se\u{301}a\u{301}	[se|s\u{301}|sa|s\u{301}]
 text.at	se\u{301}a\u{301}	i-2147483648	u
 text.charAt	se\u{301}a\u{301}	i-2147483648	s
 text.charCodeAt	se\u{301}a\u{301}	i-2147483648	i0
@@ -1579,6 +1585,7 @@ text.substring	se\u{301}a\u{301}	i2147483647	i2147483647	s
 text.length	s\u{1f600}	i2
 text.codePointCount	s\u{1f600}	i1
 text.codePoints	s\u{1f600}	[i128512]
+text.chars	s\u{1f600}	[s\u{1f600}]
 text.at	s\u{1f600}	i-2147483648	u
 text.charAt	s\u{1f600}	i-2147483648	s
 text.charCodeAt	s\u{1f600}	i-2147483648	i0
@@ -1842,6 +1849,7 @@ text.substring	s\u{1f600}	i2147483647	i2147483647	s
 text.length	sa\u{1f600}b\u{1f600}	i6
 text.codePointCount	sa\u{1f600}b\u{1f600}	i4
 text.codePoints	sa\u{1f600}b\u{1f600}	[i97|i128512|i98|i128512]
+text.chars	sa\u{1f600}b\u{1f600}	[sa|s\u{1f600}|sb|s\u{1f600}]
 text.at	sa\u{1f600}b\u{1f600}	i-2147483648	u
 text.charAt	sa\u{1f600}b\u{1f600}	i-2147483648	s
 text.charCodeAt	sa\u{1f600}b\u{1f600}	i-2147483648	i0
@@ -2105,6 +2113,7 @@ text.substring	sa\u{1f600}b\u{1f600}	i2147483647	i2147483647	s
 text.length	s\u{1f600}\u{1f601}\u{1f600}	i6
 text.codePointCount	s\u{1f600}\u{1f601}\u{1f600}	i3
 text.codePoints	s\u{1f600}\u{1f601}\u{1f600}	[i128512|i128513|i128512]
+text.chars	s\u{1f600}\u{1f601}\u{1f600}	[s\u{1f600}|s\u{1f601}|s\u{1f600}]
 text.at	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	u
 text.charAt	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	s
 text.charCodeAt	s\u{1f600}\u{1f601}\u{1f600}	i-2147483648	i0
@@ -2368,6 +2377,7 @@ text.substring	s\u{1f600}\u{1f601}\u{1f600}	i2147483647	i2147483647	s
 text.length	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i8
 text.codePointCount	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i5
 text.codePoints	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	[i128104|i8205|i128105|i8205|i128103]
+text.chars	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	[s\u{1f468}|s\u{200d}|s\u{1f469}|s\u{200d}|s\u{1f467}]
 text.at	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	u
 text.charAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	s
 text.charCodeAt	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i-2147483648	i0
@@ -2631,6 +2641,7 @@ text.substring	s\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}	i2147483647	i2147483
 text.length	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i4
 text.codePointCount	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i4
 text.codePoints	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	[i26085|i26412|i35486|i26085]
+text.chars	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	[s\u{65e5}|s\u{672c}|s\u{8a9e}|s\u{65e5}]
 text.at	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	u
 text.charAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	s
 text.charCodeAt	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i-2147483648	i0
@@ -2894,6 +2905,7 @@ text.substring	s\u{65e5}\u{672c}\u{8a9e}\u{65e5}	i2147483647	i2147483647	s
 text.length	s\u{fffd}x\u{ffff}\u{e000}	i4
 text.codePointCount	s\u{fffd}x\u{ffff}\u{e000}	i4
 text.codePoints	s\u{fffd}x\u{ffff}\u{e000}	[i65533|i120|i65535|i57344]
+text.chars	s\u{fffd}x\u{ffff}\u{e000}	[s\u{fffd}|sx|s\u{ffff}|s\u{e000}]
 text.at	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	u
 text.charAt	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	s
 text.charCodeAt	s\u{fffd}x\u{ffff}\u{e000}	i-2147483648	i0
@@ -3157,6 +3169,7 @@ text.substring	s\u{fffd}x\u{ffff}\u{e000}	i2147483647	i2147483647	s
 text.length	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i8
 text.codePointCount	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i8
 text.codePoints	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	[i32|i32|i9|i112|i97|i100|i10|i32]
+text.chars	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	[s\u{20}|s\u{20}|s\u{9}|sp|sa|sd|s\u{a}|s\u{20}]
 text.at	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	u
 text.charAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	s
 text.charCodeAt	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i-2147483648	i0
@@ -3420,6 +3433,7 @@ text.substring	s\u{20}\u{20}\u{9}pad\u{a}\u{20}	i2147483647	i2147483647	s
 text.length	s$&x$	i4
 text.codePointCount	s$&x$	i4
 text.codePoints	s$&x$	[i36|i38|i120|i36]
+text.chars	s$&x$	[s$|s&|sx|s$]
 text.at	s$&x$	i-2147483648	u
 text.charAt	s$&x$	i-2147483648	s
 text.charCodeAt	s$&x$	i-2147483648	i0

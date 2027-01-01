@@ -3,6 +3,7 @@
 import { unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import type { UnionDef } from "../types/defs.ts";
+import type { LiteralValue } from "../types/keys.ts";
 import { isInteger } from "../types/ty.ts";
 import { intrinsicInfo } from "./intrinsics.ts";
 import type {
@@ -57,7 +58,7 @@ export function verifyCoreExpr(cx: VerifyContext, scope: FnScope, expr: HirCoreE
     case "call":
       return verifyCall(cx, expr);
     case "intrinsic":
-      return verifyIntrinsic(cx, expr);
+      return verifyIntrinsic(cx, scope, expr);
     case "field":
       return verifyField(cx, expr);
     case "keyedField":
@@ -134,7 +135,8 @@ function verifyCall(cx: VerifyContext, expr: HirCallExpr): void {
   cx.expr(expr, "call-type", fits, `the call yields ${fn.async ? "a task of " : ""}${cx.tyText(fn.ret)}`, expr.ty);
 }
 
-function verifyIntrinsic(cx: VerifyContext, expr: HirIntrinsicExpr): void {
+function verifyIntrinsic(cx: VerifyContext, scope: FnScope, expr: HirIntrinsicExpr): void {
+  for (const arg of expr.typeArgs) if (!cx.usable(arg, scope.enclosing, { kind: "expr", expr }, expr.span)) return;
   const { op, args } = expr;
   const { arity, mutates, callbacks } = intrinsicInfo(op);
   const [min, max] = arity;
@@ -181,15 +183,15 @@ function isUnionField(cx: VerifyContext, union: UnionDef, name: string, ty: TyId
   if (absent !== q.is(ty, "option")) return false;
   if (parts.every((part) => part === target)) return true;
 
-  const all = q.enumDef(target);
+  const all = q.literals(target);
   if (all !== null) {
-    const found = new Set<string | number | boolean>();
+    const found = new Set<LiteralValue>();
     for (const part of parts) {
-      const def = q.enumDef(part);
-      if (def === null) return false;
-      for (const variant of def.variants) found.add(variant);
+      const literals = q.literals(part);
+      if (literals === null) return false;
+      for (const literal of literals) found.add(literal);
     }
-    return found.size === all.variants.length && all.variants.every((v) => found.has(v));
+    return found.size === all.length && all.every((literal) => found.has(literal));
   }
   return parts.every((part) => part === target || coercionIsLegal(cx.types, "variant-to-union", part, target) || coercionIsLegal(cx.types, "union-widen", part, target));
 }
@@ -199,6 +201,7 @@ function verifyKeyedField(cx: VerifyContext, expr: HirKeyedFieldExpr): void {
   if (fields === null) return cx.expr(expr, "keyed-field", false, "the operand is an object", expr.object.ty);
   const keys = cx.q.enumDef(expr.key.ty);
   if (keys === null) return cx.expr(expr, "keyed-field", false, "the key is an enum", expr.key.ty);
+  cx.expr(expr, "keyed-field", fields.length === keys.variants.length, `the object has ${keys.variants.length} properties, one per value of ${cx.tyText(expr.key.ty)}`, expr.object.ty);
   for (const variant of keys.variants) {
     const field = fields.find((f) => f.name === String(variant));
     cx.expr(expr, "keyed-field", field !== undefined && cx.q.isValueOf(expr.ty, field), `the object has a property ${variant} of the type of the node`, expr.ty);
@@ -219,8 +222,8 @@ function verifyIndex(cx: VerifyContext, expr: HirIndexExpr, written: boolean): v
   if (elem === null) return cx.expr(expr, "index", false, "the operand is an array", object.ty);
   cx.expr(expr, "index", cx.q.isInteger(index.ty), "the index is an integer", index.ty);
   if (written) return cx.expr(expr, "index", ty === elem, `the target of an assignment has the element type ${cx.tyText(elem)}`, ty);
-  const inside = ty === elem && isInsideFixed(cx, expr);
-  cx.expr(expr, "index", inside || cx.q.isOptionOf(ty, elem), `a read yields ${cx.tyText(elem)} or an absent value`, ty);
+  if (isInsideFixed(cx, expr)) return cx.expr(expr, "index", ty === elem, `a read at a constant position inside the array yields ${cx.tyText(elem)}`, ty);
+  cx.expr(expr, "index", cx.q.isOptionOf(ty, elem), `a read yields ${cx.tyText(elem)} or an absent value`, ty);
 }
 
 /** A constant index inside a fixed array: the read cannot miss. */

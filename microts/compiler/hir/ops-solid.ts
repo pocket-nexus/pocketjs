@@ -4,13 +4,24 @@
  *
  * Types used by these nodes:
  * - a signal or memo getter, and Solid's `Accessor<T>`, is `fn() → T`;
- * - a signal setter is `cell(T, write, solid-signal)`; calling one is `solid.setSignal`;
+ * - a signal setter is `cell(T, write, solid-signal)`; calling one is `solid.setSignal`,
+ *   and a setter passed where a function is expected is wrapped in a lambda by the frontend;
  * - a context object is `cell(T, read, context)`;
  * - JSX has the type `view`.
+ *
+ * Evaluation times follow Solid's JSX compiler (dom-expressions). An expression it
+ * wraps in a getter, an effect or a memo is a "thunk" lambda here; an expression it
+ * evaluates in place is a plain expression. Its rule for "dynamic": the expression
+ * contains a call or a property access outside a nested function, and is not marked
+ * with a leading `@once` comment. A function expression, an identifier and a literal
+ * are not dynamic. JSX elements in a component prop are dynamic.
+ *
+ * A value read from a signal or a memo is shared with the cell: the program may read it
+ * and keep it, and a write to a path below it is a diagnostic. The way to change it is
+ * the setter.
  */
 
 import type { Span } from "../support/span.ts";
-import type { TyId } from "../support/ids.ts";
 import type { HirExpr, HirExprBase } from "./nodes.ts";
 import type { HostAttr, HostElement } from "./ops-view.ts";
 
@@ -33,6 +44,7 @@ export type SolidExpr =
   | SolidElementExpr
   | SolidTextExpr
   | SolidInsertExpr
+  | SolidCondExpr
   | SolidFragmentExpr
   | SolidComponentExpr
   | SolidShowExpr
@@ -145,7 +157,11 @@ export interface SolidChildrenExpr extends HirExprBase {
   readonly fn: HirExpr;
 }
 
-/** `mergeProps(a, b, …)`: a props object that reads each property from the last source that has it. */
+/**
+ * `mergeProps(a, b, …)`: a props object. A read of a property evaluates it in the
+ * sources from last to first and yields the first value that is not `undefined`.
+ * A source is a props object or an object literal; a function source is a diagnostic.
+ */
 export interface SolidMergePropsExpr extends HirExprBase {
   readonly kind: "solid.mergeProps";
   readonly sources: readonly HirExpr[];
@@ -168,7 +184,10 @@ export interface SolidCreateSelectorExpr extends HirExprBase {
 // Views
 // ------------------------------------------------------------------------------------
 
-/** `<View …>…</View>` and the other host elements. Children have the type `view`. */
+/**
+ * `<View …>…</View>` and the other host elements. Children have the type `view` and
+ * are evaluated in order where the element is created.
+ */
 export interface SolidElementExpr extends HirExprBase {
   readonly kind: "solid.element";
   readonly element: HostElement;
@@ -183,13 +202,33 @@ export interface SolidTextExpr extends HirExprBase {
 }
 
 /**
- * A `{value}` child. `value` is a view, a string, a number, an option or array of
- * those, or a function returning one, which the insertion calls. The insertion
- * re-evaluates `value` when a reactive value it read changes.
+ * A `{value}` child. When `bound` is false, `value` has the type `view` and is
+ * evaluated once. When true (the expression is dynamic, or it is an accessor, which
+ * the insertion calls), `value` is a thunk `fn() → view`: the insertion evaluates it
+ * and replaces what it showed when a reactive value the thunk read has changed.
+ *
+ * The frontend converts the written expression to `view` with a `to-view` coercion
+ * inside the thunk.
  */
 export interface SolidInsertExpr extends HirExprBase {
   readonly kind: "solid.insert";
   readonly value: HirExpr;
+  readonly bound: boolean;
+}
+
+/**
+ * `test ? then : else` and `test && then` with a dynamic test and a branch of type
+ * `view`, in a bound position. Solid memoises the test: a branch is created when the
+ * truth of the test changes, not at each change of a value the test read.
+ * `test` is a thunk `fn() → bool`; `then` and `else` are thunks `fn() → view`.
+ * Type: `view`.
+ */
+export interface SolidCondExpr extends HirExprBase {
+  readonly kind: "solid.cond";
+  readonly test: HirExpr;
+  readonly then: HirExpr;
+  /** Null for `test && then`: nothing is shown while the test is false. */
+  readonly else: HirExpr | null;
 }
 
 export interface SolidFragmentExpr extends HirExprBase {
@@ -199,37 +238,48 @@ export interface SolidFragmentExpr extends HirExprBase {
 
 export type SolidPropInit =
   /**
-   * `name={value}`. `getter` is Solid's compile rule: a value containing a call or a
-   * property access is passed as a getter, which the child evaluates at each read;
-   * any other value is evaluated once at the call.
+   * `name={value}`. When `getter` is false, `value` has the prop's type and is
+   * evaluated once at the call. When true (the expression is dynamic), `value` is a
+   * thunk returning the prop's type, and the child evaluates it at each read of the prop.
    */
   | { readonly kind: "prop"; readonly name: string; readonly value: HirExpr; readonly getter: boolean; readonly span: Span }
-  /** `{...value}`. */
+  /** `{...value}`: every property of a props object or an object, read through at each read in the child. */
   | { readonly kind: "spread"; readonly value: HirExpr; readonly span: Span };
 
 /**
- * `<Callee …>…</Callee>` for a user component. JSX children are the prop `children`.
- * The component function runs once, untracked. Type: `view`.
+ * `<Callee …>…</Callee>` for a user component. `callee` is a function value: a `fnRef`
+ * with its type arguments, a `lambda`, or a value that holds a component. JSX children
+ * are the prop `children`, a getter. The component function runs once, untracked.
+ * Type: `view`.
  */
 export interface SolidComponentExpr extends HirExprBase {
   readonly kind: "solid.component";
   readonly callee: HirExpr;
-  readonly typeArgs: readonly TyId[];
   readonly props: readonly SolidPropInit[];
 }
 
 /**
- * `<Show when fallback keyed>`. `children` is a view, or a function of the narrowed
- * `when` value: of an accessor of it, or of the value itself when `keyed`.
+ * `<Show when fallback keyed>`.
+ *
+ * `when` is a thunk `fn() → W`. The content is shown while the value is truthy as
+ * JavaScript defines it for `W`: a present option, a non-zero number, a non-empty
+ * string, `true`; an object, array or function is truthy.
+ *
+ * `children` is a thunk `fn() → view`, or a lambda of one parameter that receives the
+ * value with its falsy cases removed: as an accessor `fn() → N`, or as the value `N`
+ * when `keyed`. With `keyed` the content is created again whenever the value changes;
+ * without it, only when its truth changes.
  */
 export interface SolidShowExpr extends HirExprBase {
   readonly kind: "solid.show";
   readonly when: HirExpr;
   readonly keyed: boolean;
+  /** A thunk `fn() → view`. */
   readonly fallback: HirExpr | null;
   readonly children: HirExpr;
 }
 
+/** One `<Match when keyed>`: the fields are those of `solid.show`. */
 export interface SolidMatch {
   readonly when: HirExpr;
   readonly keyed: boolean;
@@ -237,19 +287,22 @@ export interface SolidMatch {
   readonly span: Span;
 }
 
-/** `<Switch fallback>` with its `<Match>` children, in source order. */
+/** `<Switch fallback>` with its `<Match>` children, in source order: the first truthy one is shown. */
 export interface SolidSwitchExpr extends HirExprBase {
   readonly kind: "solid.switch";
+  /** A thunk `fn() → view`. */
   readonly fallback: HirExpr | null;
   readonly matches: readonly SolidMatch[];
 }
 
 /**
- * A list.
+ * A list. `each` is a thunk `fn() → array(T)` or `fn() → option(array(T))`, where an
+ * absent list is an empty one. `children` is a lambda called once per row.
  * - "keyed": the framework's `<For each by>`. A row lives as long as its key is in the
  *   list; `children` is `fn(item: fn() → T, index: fn() → i32) → view`.
- * - "for": Solid's `<For each>`. A row lives as long as its item is in the list;
- *   `children` is `fn(item: T, index: fn() → i32) → view`.
+ * - "for": Solid's `<For each>`. A row lives as long as its item is in the list, where
+ *   two items are the same by `===`: by value for a scalar or a string, by identity
+ *   for an object. `children` is `fn(item: T, index: fn() → i32) → view`.
  * - "index": Solid's `<Index each>`. A row lives as long as its position is in the
  *   list; `children` is `fn(item: fn() → T, index: i32) → view`.
  */
@@ -257,13 +310,17 @@ export interface SolidForExpr extends HirExprBase {
   readonly kind: "solid.for";
   readonly flavor: "keyed" | "for" | "index";
   readonly each: HirExpr;
-  /** The key function; present exactly for "keyed". */
+  /** The key function `fn(item: T) → K`; present exactly for "keyed". */
   readonly by: HirExpr | null;
+  /** A thunk `fn() → view`, shown while the list is empty. */
   readonly fallback: HirExpr | null;
   readonly children: HirExpr;
 }
 
-/** `<Context.Provider value>`. */
+/**
+ * `<Context.Provider value>`. `value` is evaluated once, where the provider is
+ * created; `children` is a thunk `fn() → view`.
+ */
 export interface SolidProviderExpr extends HirExprBase {
   readonly kind: "solid.provider";
   readonly context: HirExpr;

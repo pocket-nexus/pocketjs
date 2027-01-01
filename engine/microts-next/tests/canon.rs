@@ -70,6 +70,19 @@ impl Canon for Nested {
     }
 }
 
+#[test]
+fn a_key_that_is_not_an_identifier_is_quoted() {
+    assert_eq!(object_text(4), r#"{"a:1,b":2}"#);
+    assert_eq!(object_text(5), "{a:1,b:2}");
+}
+
+#[test]
+fn a_single_precision_value_has_the_text_of_its_double() {
+    assert_eq!(to_string(&0.1f32), "0.10000000149011612");
+    assert_eq!(to_string(&0.1f32), to_string(&f64::from(0.1f32)));
+    assert_eq!(text::format((&0.1f32,)), "0.1");
+}
+
 fn object_text(index: i32) -> String {
     let mut out = String::new();
     let mut object = ObjectWriter::new();
@@ -99,6 +112,18 @@ fn object_text(index: i32) -> String {
             .field("a9", &5)
             .field("A", &6),
         3 => &mut object,
+        4 => object.field("a:1,b", &2),
+        5 => object.field("a", &1).field("b", &2),
+        6 => object
+            .field("", &1)
+            .field("2x", &2)
+            .field("$", &3)
+            .field("_1", &4)
+            .field("\n\u{1}", &5)
+            .field("a b", &6)
+            .field("\u{e9}", &7)
+            .field("\"", &8)
+            .field("x$9_Z", &9),
         _ => panic!("unknown object {index}"),
     }
     .finish(&mut out);
@@ -141,9 +166,19 @@ microts::js_enum!(Level, Side);
 fn literals_tuples_and_containers() {
     assert_eq!(
         to_string(&(Level::High, Side::Left, 1i32, 0.1f32)),
-        r#"[2,"left",1,0.1]"#
+        r#"[2,"left",1,0.10000000149011612]"#
     );
     assert_eq!(to_string(&[Some(Box::new(1i32)), None]), "[1,undefined]");
+    let nested = Nested {
+        z: false,
+        y: Some(1),
+    };
+    assert_eq!(
+        to_string(&(Some(&nested), None::<&i32>)),
+        "[{y:1,z:false},undefined]"
+    );
+    assert_eq!(to_string(&[Some(&"a"), None]), r#"["a",undefined]"#);
+    assert_eq!(to_string(&Box::<[&i32]>::from([&1, &2])), "[1,2]");
     assert_eq!(to_string(&seq::cap_from::<i32, 4>(vec![1, 2])), "[1,2]");
     assert_eq!(to_string(&text::cap_from::<4>("a\"")), r#""a\"""#);
     assert_eq!(to_string(&heapless::Vec::<&str, 2>::new()), "[]");

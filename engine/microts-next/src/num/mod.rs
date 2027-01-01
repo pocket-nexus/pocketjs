@@ -7,7 +7,7 @@
 
 mod parse;
 
-pub use parse::{parse_float, parse_int};
+pub use parse::{from_string, parse_float, parse_int};
 
 use crate::sealed::Sealed;
 
@@ -26,6 +26,8 @@ pub trait Number: Sealed + Copy {
 pub trait Int: Number {
     fn divide(self, divisor: Self) -> Self;
     fn remainder(self, divisor: Self) -> Self;
+    /// The magnitude, and true for a negative value.
+    fn magnitude(self) -> (u64, bool);
 }
 
 /// `f32` and `f64`.
@@ -64,6 +66,14 @@ macro_rules! integer {
             #[inline]
             fn remainder(self, divisor: Self) -> Self {
                 if divisor == 0 { 0 } else { self.wrapping_rem(divisor) }
+            }
+            #[inline]
+            fn magnitude(self) -> (u64, bool) {
+                #[allow(unused_comparisons, reason = "the macro covers unsigned types")]
+                let negative = self < 0;
+                // The negation is modular: the magnitude of the minimum fits `u64`.
+                let bits = self as u64;
+                (if negative { bits.wrapping_neg() } else { bits }, negative)
             }
         }
     )* };

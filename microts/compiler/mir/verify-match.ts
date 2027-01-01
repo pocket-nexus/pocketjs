@@ -1,14 +1,16 @@
-// The patterns of a `match`: what they fit, and whether they cover every value.
+// The patterns of a `match` and an `unwrap`: what they fit, the parts they bind, and
+// whether those of a match cover every value.
 
 import { unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
-import type { MatchArm, MatchPattern, MirConst, MirFn, MirStmt, NominalTypes } from "./nodes.ts";
-import { constsEqual } from "./place.ts";
+import type { MatchArm, MatchBind, MatchPattern, MirConst, MirFn, MirStmt, NominalTypes } from "./nodes.ts";
+import { constsEqual, unionMember } from "./place.ts";
 import { constProblem } from "./verify-const.ts";
 import type { VerifyContext } from "./verify-report.ts";
 
 type MatchStmt = Extract<MirStmt, { readonly kind: "match" }>;
+type UnwrapStmt = Extract<MirStmt, { readonly kind: "unwrap" }>;
 
 /** Gives the variants of a nominal type. */
 export interface VariantTables {
@@ -46,10 +48,50 @@ export function checkMatch(cx: VerifyContext, fn: MirFn, stmt: MatchStmt): void 
   const { arms, scrutinee } = stmt;
   arms.forEach((arm, i) => {
     if (arm.pattern.kind === "default" && i !== arms.length - 1) cx.report("match-default", "an arm follows the default arm", fn, stmt);
-    const problem = patternProblem(cx, arm.pattern, scrutinee.ty);
-    if (problem !== null) cx.report("match-pattern", problem, fn, stmt);
+    checkPattern(cx, fn, stmt, scrutinee.ty, arm.pattern, arm.binds);
   });
   checkDistinct(cx, fn, stmt, arms);
+  if (stmt.exhaustive && !coversEveryValue(stmt, { types: cx.types, nominal: cx.program.types })) {
+    cx.report("match-exhaustive", `the arms of an exhaustive match do not cover every value of ${cx.show(scrutinee.ty)}`, fn, stmt);
+  }
+}
+
+export function checkUnwrap(cx: VerifyContext, fn: MirFn, stmt: UnwrapStmt): void {
+  const { pattern, place, binds } = stmt;
+  if (pattern.kind === "some" || pattern.kind === "variant") checkPattern(cx, fn, stmt, place.ty, pattern, binds);
+  else cx.report("unwrap-pattern", `an unwrap with the pattern "${pattern.kind}", which has no payload`, fn, stmt);
+}
+
+function checkPattern(cx: VerifyContext, fn: MirFn, stmt: MirStmt, scrutinee: TyId, pattern: MatchPattern, binds: readonly MatchBind[]): void {
+  const problem = patternProblem(cx, pattern, scrutinee);
+  if (problem !== null) return cx.report("match-pattern", problem, fn, stmt);
+  for (const { field, local } of binds) {
+    const part = boundPart(cx, scrutinee, pattern, field);
+    const { ty } = fn.locals.get(local);
+    if (part === undefined) cx.report("match-bind", `the local _${local} binds ${field === null ? "a payload" : `the field "${field}"`}, which the pattern does not have`, fn, stmt);
+    else if (part !== ty) cx.report("match-bind", `the local _${local} has the type ${cx.show(ty)}, the part it binds ${cx.show(part)}`, fn, stmt);
+  }
+}
+
+/** The type of the part a bind names, for a pattern that fits the scrutinee; undefined when the pattern has no such part. */
+function boundPart({ types, program }: VerifyContext, scrutinee: TyId, pattern: MatchPattern, field: string | null): TyId | undefined {
+  const ty = types.get(scrutinee);
+  switch (pattern.kind) {
+    case "some":
+      return field === null && ty.kind === "option" ? ty.inner : undefined;
+    case "variant": {
+      if (ty.kind === "union") return field === null ? unionMember(types, program.types, ty.def, pattern.name) : undefined;
+      if (ty.kind !== "sum") return undefined;
+      const variant = program.types.sums.get(ty.def).variants.find(({ name }) => name === pattern.name);
+      return variant?.fields.find(({ name }) => name === field)?.ty;
+    }
+    case "none":
+    case "const":
+    case "default":
+      return undefined;
+    default:
+      return unreachable(pattern, "pattern");
+  }
 }
 
 function patternProblem(cx: VerifyContext, pattern: MatchPattern, scrutinee: TyId): string | null {
