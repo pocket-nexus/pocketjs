@@ -57,6 +57,10 @@ unsigned long pocket_qjs_program_action_sequence(PocketQjsProgram *);
 const char *pocket_qjs_program_error(PocketQjsProgram *);
 /* Opaque top-left BGRA bytes, borrowed until the next call. */
 const uint8_t *pocket_qjs_program_render(PocketQjsProgram *);
+/* The pixels changed since the last present: their count, and their bounds as x0, y0, x1, y1.
+ * Read them after the tick and before the render, which starts a new damage record. */
+uint64_t pocket_qjs_program_damage_pixels(PocketQjsProgram *);
+int pocket_qjs_program_damage_bounds(PocketQjsProgram *, int32_t bounds_xyxy[4]);
 /* GL calls require the program's context to be current. */
 int pocket_qjs_program_gl_initialize(PocketQjsProgram *);
 uint32_t pocket_qjs_program_native_flags(PocketQjsProgram *);

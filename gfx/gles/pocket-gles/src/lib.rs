@@ -7,7 +7,7 @@ use core::{
     cell::Cell,
     ffi::c_void,
     mem::size_of,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::Ordering,
 };
 use pocket_drivers::{
     DamageRect, DeviceTarget, FrameInput, PixelFormat, Rect, RenderError, RenderResources,
@@ -124,6 +124,35 @@ pub struct Submission {
     id: u64,
 }
 pub type Trace = extern "C" fn(u32, u32, u32);
+#[cfg(target_has_atomic = "32")]
+use core::sync::atomic::AtomicU32;
+/// ARMv5TE has no atomic instructions, so rustc provides no AtomicU32 there.
+/// The targets without them run one thread, and a cell is the counter.
+#[cfg(not(target_has_atomic = "32"))]
+struct AtomicU32(core::cell::Cell<u32>);
+#[cfg(not(target_has_atomic = "32"))]
+unsafe impl Sync for AtomicU32 {}
+#[cfg(not(target_has_atomic = "32"))]
+impl AtomicU32 {
+    const fn new(value: u32) -> Self {
+        Self(core::cell::Cell::new(value))
+    }
+    fn fetch_update<F: FnMut(u32) -> Option<u32>>(
+        &self,
+        _set: Ordering,
+        _fetch: Ordering,
+        mut f: F,
+    ) -> Result<u32, u32> {
+        let current = self.0.get();
+        match f(current) {
+            Some(next) => {
+                self.0.set(next);
+                Ok(current)
+            }
+            None => Err(current),
+        }
+    }
+}
 static NEXT_OWNER: AtomicU32 = AtomicU32::new(1);
 
 #[repr(C)]

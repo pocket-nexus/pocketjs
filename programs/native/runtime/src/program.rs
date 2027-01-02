@@ -803,7 +803,7 @@ read_value!(pocket_native_program_damage_pixels, u64, 0, |p| p
     .borrow()
     .pixels);
 /// # Safety
-/// Program is live; xywh writes four int32 values when nonnull.
+/// Program is live; bounds_xyxy writes four int32 values (x0, y0, x1, y1) when nonnull.
 #[no_mangle]
 pub unsafe extern "C" fn pocket_native_program_damage_bounds(
     program: *const PocketNativeProgram,

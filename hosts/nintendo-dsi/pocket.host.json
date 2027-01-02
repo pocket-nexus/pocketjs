@@ -1,0 +1,32 @@
+{
+  "format": "pocket-host/2",
+  "id": "nintendo-dsi",
+  "platform": "dsi",
+  "form": "takeover",
+  "cadences": [60],
+  "display": {
+    "logicalViewports": [[256, 192]],
+    "presentations": ["native"],
+    "rasterDensity": 1,
+    "animation": "repaint",
+    "auxiliary": {
+      "logicalViewports": [[256, 192]],
+      "presentations": ["native"],
+      "rasterDensity": 1
+    }
+  },
+  "panel": {
+    "primary": [256, 192],
+    "auxiliary": [256, 192]
+  },
+  "capabilities": [
+    "display.auxiliary",
+    "input.buttons",
+    "input.touch.auxiliary",
+    "text.glyphs.baked"
+  ],
+  "input": {
+    "touchContacts": 1,
+    "coordinateBits": 9
+  }
+}

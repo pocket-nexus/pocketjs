@@ -40,3 +40,10 @@ programs/ios-simulator/shell/package-lock.json
 
 # wrangler dev and deploy keep their local state here
 .wrangler/
+
+# Nintendo DSi program build output (tools/build/programs/dsi.ts writes the ROM
+# beside its objects under .pocket-build; a manual make writes build/)
+programs/dsi/build/
+programs/dsi/*.nds
+programs/dsi/*.elf
+programs/dsi/*.map

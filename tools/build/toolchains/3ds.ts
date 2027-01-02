@@ -155,25 +155,40 @@ export function ensureQuickJsSources(
   return quickJsCheckout(root).source;
 }
 
+/** How one devkitARM program compiles QuickJS: the label its messages carry, the
+ *  architecture it names, and the flags of every unit. */
+export interface QuickJsTarget {
+  readonly label: string;
+  readonly architecture: string;
+  readonly compileFlags: readonly string[];
+}
+
+export const THREE_DS_QUICKJS_TARGET: QuickJsTarget = {
+  label: "PocketJS 3ds",
+  architecture: "armv6k-nintendo-3ds",
+  compileFlags: QUICKJS_COMPILE_FLAGS,
+};
+
 /**
- * Compile QuickJS for the 3DS in the container and cache the archive. The
- * stamp covers the sources, the flag set and the container image, so a new
- * devkitARM release or an edited flag rebuilds and nothing else does.
+ * Compile QuickJS in the container and cache the archive. The stamp covers the
+ * sources, the flag set and the container image, so a new devkitARM release or
+ * an edited flag rebuilds and nothing else does.
  */
 export async function ensureQuickJs(
   cacheDirectory: string,
   imageId: string,
   mounts: readonly Mount[],
+  target: QuickJsTarget = THREE_DS_QUICKJS_TARGET,
 ): Promise<void> {
   const sources = ensureQuickJsSources();
   const files = [...QUICKJS_SOURCES, ...QUICKJS_HEADERS];
   const digest = createHash("sha256");
   digest.update(imageId);
-  digest.update(QUICKJS_COMPILE_FLAGS.join(" "));
+  digest.update(target.compileFlags.join(" "));
   for (const name of files) {
     const path = join(sources, name);
     if (!existsSync(path)) {
-      throw new Error(`PocketJS 3ds: QuickJS source ${name} is missing from ${sources}`);
+      throw new Error(`${target.label}: QuickJS source ${name} is missing from ${sources}`);
     }
     digest.update(name);
     digest.update(readFileSync(path));
@@ -186,7 +201,7 @@ export async function ensureQuickJs(
     existsSync(stampPath) &&
     readFileSync(stampPath, "utf8").trim() === stamp
   ) {
-    console.log(`PocketJS 3ds: QuickJS cached (${archive})`);
+    console.log(`${target.label}: QuickJS cached (${archive})`);
     return;
   }
 
@@ -197,13 +212,13 @@ export async function ensureQuickJs(
     "rm -f *.o libquickjs.a",
     `for src in ${QUICKJS_SOURCES.join(" ")}; do`,
     '  echo "cc $src"',
-    `  arm-none-eabi-gcc ${QUICKJS_COMPILE_FLAGS.join(" ")} -c "$src" -o "\${src%.c}.o"`,
+    `  arm-none-eabi-gcc ${target.compileFlags.join(" ")} -c "$src" -o "\${src%.c}.o"`,
     "done",
     // D: deterministic archive (zeroed mtime/uid/gid), so the cache stamp and
     // the archive agree run to run.
     `arm-none-eabi-ar rcsD libquickjs.a ${objects.join(" ")}`,
   ].join("\n");
-  console.log("PocketJS 3ds: compiling QuickJS for armv6k-nintendo-3ds …");
+  console.log(`${target.label}: compiling QuickJS for ${target.architecture} …`);
   await runContainer(
     script,
     mounts,
@@ -213,7 +228,7 @@ export async function ensureQuickJs(
     imageId,
   );
   if (!existsSync(archive)) {
-    throw new Error(`PocketJS 3ds: QuickJS compile did not produce ${archive}`);
+    throw new Error(`${target.label}: QuickJS compile did not produce ${archive}`);
   }
   writeFileSync(stampPath, `${stamp}\n`);
 }
