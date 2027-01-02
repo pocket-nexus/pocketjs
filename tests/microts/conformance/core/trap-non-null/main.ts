@@ -53,3 +53,16 @@ export function case_returned(): string | undefined {
   const first: string = names[0]!;
   return first;
 }
+
+interface Size {
+  width: i32;
+  height: i32;
+}
+
+// A remainder has the sign of its left operand, so the position is negative and names no element.
+// @differs: the guest spreads undefined, which has no property; native trap
+export function case_spread_of_absent_element(): Size {
+  const sizes: Size[] = [{ width: 1, height: 2 }];
+  const position: i32 = -4;
+  return { ...sizes[position % 3]!, width: 5 };
+}

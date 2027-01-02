@@ -6,7 +6,7 @@ import {
 import {
   arg, arm, array, assign, binary, block, bound, breakLoop, call, closure, continueLoop, discard, field, fieldPat,
   fnTraitPath, forLoop, generics, ifElse, init, itemStmt, letCond, letMut, letStmt, lit, loop, macroBraces, macroCall,
-  match, matches, method, param, pat, path, pathOf, qualifiedPath, range, repeat, ret, select, stmt, structLit, tuple,
+  match, matches, method, param, pat, path, pathOf, qualifiedPath, range, ref, repeat, ret, select, stmt, structLit, tuple,
   turbofish, ty, unit, unsafeBlock, vec, vecRepeat, whereType, whileLoop,
 } from "../../../microts/compiler/backend/rust/build.ts";
 import type { Expr, Item, Pattern, Type } from "../../../microts/compiler/backend/rust/ast.ts";
@@ -100,13 +100,13 @@ table<Expr>("expressions", printExpr, [
   [macroCall("format_args", lit.str("{}"), a), 'format_args!("{}", a)'],
   [macroBraces("m", a), "m! { a }"],
   [macroCall("size", { kind: "type", ty: T }), "size!(T)"],
-  [matches(a, pat.or(pat.path("X"), pat.path("Y")), b), "matches!(a, X | Y if b)"],
+  [matches(a, pat.or([pat.path("X"), pat.path("Y")]), b), "matches!(a, X | Y if b)"],
   [structLit("S", []), "S {}"],
   [structLit(pathOf("S", [T]), [init("a"), init("b", c)], path("d")), "S::<T> { a, b: c, ..d }"],
   [unit, "()"],
   [tuple(a), "(a,)"],
   [tuple(a, b), "(a, b)"],
-  [array(a, b), "[a, b]"],
+  [array([a, b]), "[a, b]"],
   [repeat(a, b), "[a; b]"],
   [select(a, b, c), "if a { b } else { c }"],
   [loop(block([stmt(breakLoop())])), "loop {\n    break;\n}"],
@@ -116,7 +116,7 @@ table<Expr>("expressions", printExpr, [
   [unsafeBlock(block([], a)), "unsafe {\n    a\n}"],
   [closure([], a), "|| a"],
   [
-    closure([{ pat: pat.bind("x"), ty: T }, pat.or(pat.bind("y"), pat.bind("y"))], block([], a), { move: true, ret: T }),
+    closure([{ pat: pat.bind("x"), ty: T }, pat.or([pat.bind("y"), pat.bind("y")])], block([], a), { move: true, ret: T }),
     "move |x: T, (y | y)| -> T {\n    a\n}",
   ],
   [ret(), "return"],
@@ -126,7 +126,7 @@ test("if, else if, match arms and nested blocks", () => {
   const chain = ifElse(a, block([stmt(call("f"))]), ifElse(letCond(pat.path("None"), b), empty, block([], c)));
   expect(printExpr(chain)).toBe("if a {\n    f();\n} else if let None = b {} else {\n    c\n}");
   const arms = match(a, [
-    arm(pat.or(pat.constant(lit.int(-1)), pat.rangeInclusive(lit.int(1), lit.int(5))), b),
+    arm(pat.or([pat.constant(lit.int(-1)), pat.rangeInclusive(lit.int(1), lit.int(5))]), b),
     arm(pat.bind("n"), block([stmt(ret(c))]), binary(a, ">", b)),
     arm(pat.wildcard, loop(empty)),
   ]);
@@ -140,7 +140,7 @@ table<Pattern>("patterns", printPattern, [
   [pat.bindMut("x"), "mut x"],
   [pat.bindRef("x"), "ref x"],
   [pat.bindRefMut("x"), "ref mut x"],
-  [pat.bind("x", pat.or(pat.constant(lit.int(1)), pat.constant(lit.int(2)))), "x @ (1 | 2)"],
+  [pat.bind("x", pat.or([pat.constant(lit.int(1)), pat.constant(lit.int(2))])), "x @ (1 | 2)"],
   [pat.constant(lit.str("a")), '"a"'],
   [pat.range(lit.int(1), null), "1.."],
   [pat.path("E::A"), "E::A"],
@@ -149,7 +149,7 @@ table<Pattern>("patterns", printPattern, [
   [pat.struct("S", [], true), "S { .. }"],
   [pat.tuple(pat.bind("x")), "(x,)"],
   [pat.tuple(pat.rest), "(..)"],
-  [pat.tuple(pat.or(pat.path("X"), pat.path("Y")), pat.wildcard), "(X | Y, _)"],
+  [pat.tuple(pat.or([pat.path("X"), pat.path("Y")]), pat.wildcard), "(X | Y, _)"],
   [pat.slice(pat.bind("x"), pat.range(lit.int(1), null)), "[x, (1..)]"],
   [pat.slice(pat.bind("x", pat.range(lit.int(1), null)), pat.wildcard), "[x @ (1..), _]"],
   [pat.slice(pat.bind("x", pat.rest)), "[x @ ..]"],
@@ -157,13 +157,13 @@ table<Pattern>("patterns", printPattern, [
   [pat.refMut(pat.bind("x")), "&mut x"],
   [pat.ref(pat.bindMut("x")), "&(mut x)"],
   [pat.ref(pat.rangeInclusive(lit.int(1), lit.int(5))), "&(1..=5)"],
-  [pat.ref(pat.or(pat.path("X"), pat.path("Y"))), "&(X | Y)"],
+  [pat.ref(pat.or([pat.path("X"), pat.path("Y")])), "&(X | Y)"],
 ]);
 
 test("statements", () => {
   expect(printStmt(letStmt("x"))).toBe("let x;");
   expect(printStmt(letMut("x", a, ty.u8))).toBe("let mut x: u8 = a;");
-  expect(printStmt(letStmt(pat.or(pat.bind("x"), pat.bind("x")), a))).toBe("let (x | x) = a;");
+  expect(printStmt(letStmt(pat.or([pat.bind("x"), pat.bind("x")]), a))).toBe("let (x | x) = a;");
   expect(printStmt(stmt(assign(a, b, "+=")))).toBe("a += b;");
   expect(printStmt(discard(select(a, b, c)))).toBe("if a { b } else { c };");
   expect(printStmt(itemStmt(constItem("K", ty.u8, lit.int(1))))).toBe("const K: u8 = 1;");
@@ -181,14 +181,14 @@ table<Item>("items", printItem, [
   [struct("U", data.unit), "struct U;"],
   [struct("P", data.tuple(ty.u8, tupleField(ty.u8, { vis: "pub" })), { attrs: [derive("Clone", "Copy")] }), "#[derive(Clone, Copy)]\nstruct P(u8, pub u8);"],
   [
-    struct("S", data.named(fieldDef("a", ty.u8, { vis: "pub" }), fieldDef("b", T, { attrs: [attr("cfg", meta.value("feature", { kind: "str", value: "trace" }))] })), {
+    struct("S", data.named([fieldDef("a", ty.u8, { vis: "pub" }), fieldDef("b", T, { attrs: [attr("cfg", meta.value("feature", { kind: "str", value: "trace" }))] })]), {
       vis: "pub",
       generics: generics([param.type("T")]),
     }),
     'pub struct S<T> {\n    pub a: u8,\n    #[cfg(feature = "trace")]\n    b: T,\n}',
   ],
   [
-    enumItem("E", [variant("A", data.unit, { discriminant: lit.int(1) }), variant("B", data.tuple(ty.u8)), variant("C", data.named(fieldDef("x", ty.u8)))], {
+    enumItem("E", [variant("A", data.unit, { discriminant: lit.int(1) }), variant("B", data.tuple(ty.u8)), variant("C", data.named([fieldDef("x", ty.u8)]))], {
       attrs: [attr("repr", "u8")],
     }),
     "#[repr(u8)]\nenum E {\n    A = 1,\n    B(u8),\n    C { x: u8 },\n}",
@@ -221,7 +221,7 @@ table<Item>("items", printItem, [
     "pub(super) const fn f<'a, 'b: 'a, T: 'a, const N: usize>((x, mut y): (T, T)) {}",
   ],
   [constItem("_", ty.unit, unit), "const _: () = ();"],
-  [staticItem("TABLE", ty.ref(ty.slice(ty.u8)), { kind: "ref", mutable: false, expr: array(lit.int(1)) }, { vis: "pub" }), "pub static TABLE: &[u8] = &[1];"],
+  [staticItem("TABLE", ty.ref(ty.slice(ty.u8)), ref(array([lit.int(1)])), { vis: "pub" }), "pub static TABLE: &[u8] = &[1];"],
   [typeAlias("A", ty.path("Vec", T), { generics: generics([param.type("T", [], ty.u8)]) }), "type A<T = u8> = Vec<T>;"],
   [macroItem(macroCall("m", a)), "m!(a);"],
   [macroItem(macroBraces("m", a)), "m! { a }"],
@@ -243,7 +243,7 @@ test("visibility is rejected where Rust has none", () => {
     trait("Tr", [method]),
     impl(T, [], { vis: "pub" }),
     macroItem(macroCall("m"), { vis: "pub" }),
-    enumItem("E", [variant("A", data.named(fieldDef("x", ty.u8, { vis: "pub" })))]),
+    enumItem("E", [variant("A", data.named([fieldDef("x", ty.u8, { vis: "pub" })]))]),
     enumItem("E", [variant("A", data.tuple(tupleField(ty.u8, { vis: "pub" })))]),
   ]) {
     expect(() => printItem(item)).toThrow("no visibility");
@@ -316,8 +316,15 @@ describe("breaking at 100 columns", () => {
       "Settings {\n    first: argument_with_a_long_name_1,\n    second: argument_with_a_long_name_2,\n    ..g(argument_with_a_long_name_3, a)\n}",
     );
   });
+  test("the length of a list is not limited by the arguments a call can have", () => {
+    const length = 200_000;
+    const items = Array.from({ length }, (_, i) => constItem(`N${i}`, ty.u8, lit.int(1)));
+    expect(printFile({ attrs: [], items }).split("\n").length).toBe(length + 1);
+    expect(printExpr(array(Array.from({ length }, () => path("x")))).split("\n").length).toBe(length + 2);
+  });
+
   test("tables of literals fill their lines", () => {
-    const text = printExpr(array(...Array.from({ length: 300 }, (_, i) => lit.int(i % 2 === 0 ? i : -i))));
+    const text = printExpr(array(Array.from({ length: 300 }, (_, i) => lit.int(i % 2 === 0 ? i : -i))));
     const lines = text.split("\n");
     expect(Math.max(...lines.map((line) => line.length))).toBeLessThanOrEqual(100);
     expect(lines.length).toBeLessThan(25);

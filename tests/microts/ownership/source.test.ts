@@ -10,6 +10,8 @@ import { judge, type Verdict } from "../../../microts/compiler/testing/fuzz/orac
 import { cargoPath } from "../../../microts/compiler/testing/native.ts";
 import { randomArgumentsSource } from "./source-arguments.ts";
 import { STD } from "./source-choices.ts";
+import { randomObjectSource } from "./source-objects.ts";
+import { randomSlotSource } from "./source-slots.ts";
 import { randomTakenSource } from "./source-taken.ts";
 
 const OPTIONAL = `type S = { k: "c"; r: i32 } | { k: "g"; parts: i32[]; name?: string };
@@ -90,6 +92,77 @@ function g(x: P[]): void { x[0] = x[0]!; }
 function f(x: P[]): P { g(x); return x[x.length - 1]!; }
 export function case_0(): string { return \`\${f([{ n: 1 }, { n: 2 }]).n}\`; }`,
   ],
+  [
+    "a test that held before and does not end its path says nothing about the next one",
+    `const names: string[] = ["a", "b"];
+function f(c: boolean): string {
+  let n = "";
+  if (c) n += "1";
+  const s = names[0]!;
+  if (c) n += names[0]!;
+  names[0] = "z";
+  return s + n;
+}
+export function case_0(): string[] { return [f(true), f(false), ...names]; }`,
+  ],
+  [
+    "a slot is read, the position or the array changes, and the slot at the new position gets a value",
+    `const names: string[] = ["a", "b"];
+const at = { head: 0 as i32 };
+function next(): void { at.head = (at.head + 1) % 2; }
+function shift(): void { names.shift(); names.push("n"); }
+function byLocal(i: i32): string { const s = names[i]!; i = 1 - i; names[i] = ""; return s; }
+function byCall(): string { const s = names[at.head]!; next(); names[at.head] = ""; return s; }
+function byArray(): string { const s = names[1]!; shift(); names[1] = "q"; return s; }
+function inLoop(): string { let all = ""; for (let k: i32 = 0; k < 2; k++) { const s = names[at.head]!; if (k === 1) names[at.head] = "w"; next(); all += s; } return all; }
+export function case_0(): string[] { return [byLocal(0), ...names, byCall(), ...names, byArray(), ...names, inLoop(), ...names]; }`,
+  ],
+  [
+    "a loop over an array keeps parts of its elements, and comes to them again or reads them by another name",
+    `interface Row { title: string; n: i32 }
+let rows: Row[] = [{ title: "a", n: 1 }, { title: "b", n: 2 }];
+function twice(out: Row[]): void { for (let k: i32 = 0; k < 2; k++) for (const row of rows) { row.n += 1; out.push({ title: row.title, n: k }); } rows = []; }
+function first(out: Row[]): void { for (const row of rows) { row.n += 1; out.push({ title: row.title, n: rows[0]!.title.length }, { title: rows[0]!.title, n: 9 }); } rows = []; }
+function pairs(out: Row[]): void { for (const row of rows) { for (const other of rows) row.n += other.title.length; out.push({ title: row.title, n: row.n }); } rows = []; }
+function last(out: Row[]): void { for (const row of rows) { row.n += 1; out.push({ title: row.title, n: row.n }); } out.push(rows[1]!); rows = []; }
+export function case_0(): Row[] {
+  const out: Row[] = [];
+  const again = (): Row[] => [{ title: "a", n: 1 }, { title: "bc", n: 2 }];
+  twice(out);
+  rows = again();
+  first(out);
+  rows = again();
+  pairs(out);
+  rows = again();
+  last(out);
+  return out;
+}`,
+  ],
+  [
+    "a recursion that names the place of one parameter and passes another place for the next one",
+    `interface P { n: i32 }
+interface W { xs: P[]; g: P[][] }
+const gw: { w: W } = { w: { xs: [{ n: 5 }], g: [[{ n: 31 }], [{ n: 33 }]] } };
+function q(): P { return gw.w.g[1]![0]!; }
+function f(x0: W, x1: P[], k: i32): void {
+  if (k > 0) f(x0, gw.w.g[0]!, k - 1);
+  x0.xs.push({ n: 1 });
+  q().n += 1;
+}
+export function case_0(): i32[] { f(gw.w, [], 1); return [gw.w.g[1]![0]!.n, gw.w.xs.length]; }`,
+  ],
+  [
+    "recursions that exchange and replace the places of their parameters",
+    `interface P { n: i32 }
+interface T { n: i32; kids: T[]; extra: i32[] }
+const gw: { a: P[]; b: P[]; c: P[]; n: i32 } = { a: [{ n: 1 }], b: [{ n: 2 }], c: [{ n: 3 }], n: 0 };
+const tree: { t: T; n: i32 } = { t: { n: 1, kids: [{ n: 2, kids: [{ n: 3, kids: [], extra: [7] }], extra: [8] }], extra: [9] }, n: 0 };
+function f(x: P[], y: P[], k: i32): void { gw.n += 1; if (k > 0) { f(y, gw.c, k - 1); f(gw.b, x, k - 1); } }
+function g(x: P[], y: P[], k: i32): void { gw.n += x.length; if (k > 0) h(y, gw.c, k - 1); }
+function h(x: P[], y: P[], k: i32): void { gw.n += y.length; if (k > 0) g(gw.b, x, k - 1); }
+function deeper(a: T, b: i32[], k: i32): void { tree.n += a.n + b.length; if (k > 0 && a.kids.length > 0) deeper(a.kids[0]!, a.extra, k - 1); tree.n += a.n * 10; b.push(k); }
+export function case_0(): i32[] { f(gw.a, gw.b, 3); g(gw.a, gw.b, 3); deeper(tree.t, [], 4); return [gw.n, tree.n]; }`,
+  ],
 ];
 
 /** What is wrong with the verdict. Null for a program that is right or is not one of the language. */
@@ -111,6 +184,8 @@ test("programs of defects", () => {
 
 describe.each([
   { name: "a part of a value is taken, and another is kept", generate: randomTakenSource, accepted: 0.75 },
+  { name: "a slot is read and gets another value", generate: randomSlotSource, accepted: 0.9 },
+  { name: "an object is built from parts of another one", generate: randomObjectSource, accepted: 0.95 },
   { name: "several places of one object are arguments", generate: randomArgumentsSource, accepted: 0.55 },
 ])("random programs: $name", ({ generate, accepted }) => {
   const COUNT = 200;

@@ -1,6 +1,7 @@
 // Names for the nominal types and sums of the output. Every name is a function of the
 // source: of the names it declares, or of the location a type was first seen at.
 
+import { unreachable } from "../support/assert.ts";
 import { compareText } from "../types/keys.ts";
 import type { LiteralValue } from "../types/keys.ts";
 
@@ -54,6 +55,8 @@ export function literalName(value: LiteralValue): string {
       return Object.is(value, -0) || value < 0 ? `neg${Math.abs(value)}` : `n${value}`;
     case "boolean":
       return String(value);
+    default:
+      return unreachable(value, "literal");
   }
 }
 

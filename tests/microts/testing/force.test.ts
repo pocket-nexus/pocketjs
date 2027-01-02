@@ -231,7 +231,7 @@ describe("the fuzzer", () => {
 
   test("the verdict on a program that was compiled again", () => {
     expect(withForced(equal, { kind: "equal", trapped: false }, NUMBERS)).toBe(equal);
-    expect(withForced(equal, { kind: "excluded", reason: "slow" }, NUMBERS)).toBe(equal);
+    expect(withForced(equal, { kind: "excluded", reason: "no end" }, NUMBERS)).toBe(equal);
     expect(causeOf(withForced(equal, different, NUMBERS))).toBe("different at owned --force numbers.f64");
     const rejected = withForced(equal, { kind: "rejected", code: "MT7030", message: "`a1` is written", rendered: "main.ts:1:1" }, STATE);
     expect(rejected).toMatchObject({ kind: "defect", class: "rejected", force: "state.scope" });

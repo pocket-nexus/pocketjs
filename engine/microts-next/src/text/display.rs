@@ -1,6 +1,6 @@
 //! Conversion of values to text as `String(value)` and template literals do it.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 
 use super::{cap_push, number};
 use crate::sealed::Sealed;
@@ -140,18 +140,6 @@ impl<T: JsDisplay> JsDisplay for Option<T> {
     }
     fn reserve_hint(&self) -> usize {
         self.as_ref().map_or("undefined".len(), T::reserve_hint)
-    }
-}
-
-impl<T: JsDisplay> JsDisplay for Box<T> {
-    fn fmt_js(&self, out: &mut String) {
-        (**self).fmt_js(out);
-    }
-    fn fmt_element(&self, out: &mut String) {
-        (**self).fmt_element(out);
-    }
-    fn reserve_hint(&self) -> usize {
-        (**self).reserve_hint()
     }
 }
 

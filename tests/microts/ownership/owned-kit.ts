@@ -6,6 +6,7 @@ import { MAIN as M } from "./state.ts";
 
 const HEADER = `mir phase=owned dialect=solid
 struct Item { name: str, n: i32 }
+recursive struct Link { name: str, boxed next: Link?null }
 sum Job task-state { Run { item: Item }, Done { last: Item } }
 cap %main unit main
 unit main {
@@ -26,6 +27,7 @@ fn @main.setup() -> unitref<main> role=unit-setup {
 }
 fn @main.dispose(_0: unitref<main>) -> unit role=unit-dispose {}
 fn @use(_0: Item) -> unit role=function {}
+fn @drop(_0: Link) -> unit role=function {}
 fn @look(_0: &Item) -> unit role=function {}
 fn @change(_0: &mut Item) -> unit role=function {}
 fn @both(_0: &mut Item, _1: &Item) -> unit role=function {}

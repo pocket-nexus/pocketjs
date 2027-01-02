@@ -75,6 +75,7 @@ function membersOf(of: BuiltinInstance): Members {
     case "Boolean":
       return { methods: BOOLEAN_METHODS, alternatives: NOTHING };
     default:
+      // A call of a method that is not in the table is reported.
       return { methods: NOTHING, alternatives: NOTHING };
   }
 }
@@ -98,6 +99,7 @@ function staticOf(of: BuiltinObject): ReadonlyMap<string, Handler> {
     case "performance":
       return CLOCK;
     default:
+      // A call of a function that is not in the table is reported.
       return NOTHING;
   }
 }
@@ -129,13 +131,13 @@ const CLOCK: ReadonlyMap<string, Handler> = new Map<string, Handler>([["now", no
 export function builtinCall(cx: FnContext, node: ts.CallExpression, callee: ts.Expression, receiver: HirExpr | null, expected: TyId | null): HirExpr | null {
   const builtin = builtinOf(cx, callee);
   if (builtin === undefined) return null;
-  const object = isNamedAccess(callee) ? { node: callee.expression, value: receiver } : null;
+  // `Boolean` declares `valueOf` alone, and the checker finds the other methods of a boolean in `Object`.
+  const isShared = builtin.kind === "member" && builtin.of === "Object";
+  const object = isNamedAccess(callee) ? { node: callee.expression, value: receiver ?? (isShared ? synth(cx, callee.expression) : null) } : null;
   const call = new LibraryCall(cx, node, node.arguments, expected, object);
   const [first] = node.arguments;
   if (builtin.kind === "member") {
-    // `Boolean` declares `valueOf` alone, and the checker finds the other methods of a boolean in `Object`.
-    const isBoolean = builtin.of === "Object" && (cx.checker.getBaseTypeOfLiteralType(cx.tsType(call.objectNode)).flags & ts.TypeFlags.BooleanLike) !== 0;
-    const { methods, alternatives } = membersOf(isBoolean ? "Boolean" : builtin.of);
+    const { methods, alternatives } = membersOf(isShared && isBoolean(cx, call.object().ty) ? "Boolean" : builtin.of);
     const handler = methods.get(builtin.name);
     if (handler !== undefined) return handler(call);
     // The type of a `Map` has been reported where the value was made.
@@ -151,6 +153,13 @@ export function builtinCall(cx: FnContext, node: ts.CallExpression, callee: ts.E
   if (handler !== undefined) return handler(call);
   if (conversion !== null && builtin.kind === "object") return emptyConversion(call, builtin.name);
   return call.reject(`the call of \`${name}\``, ALTERNATIVES.get(name));
+}
+
+function isBoolean(cx: FnContext, ty: TyId): boolean {
+  const { types } = cx;
+  const found = types.get(ty);
+  if (found.kind === "newtype") return isBoolean(cx, types.newtype(found.def).base);
+  return found.kind === "bool" || (found.kind === "enum" && types.enumDef(found.def).variants.every((variant) => typeof variant === "boolean"));
 }
 
 /** The argument of a conversion. A function of floats takes a constant as a float. */

@@ -57,7 +57,7 @@ export class ProgramContext {
   ) {
     this.checker = program.checker;
     this.claims = new PredicateClaims(program.checker);
-    this.settled = new SettledTypes(program.checker);
+    this.settled = new SettledTypes(program);
     this.known = session.table(WELL_KNOWN);
     this.types = session.table(TYPES);
     this.lowering = new TypeLowering(session, program, this.known, this.types, (declaration) => inferFieldType(this, declaration));

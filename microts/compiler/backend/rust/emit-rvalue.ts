@@ -3,17 +3,20 @@
 import { unreachable } from "../../support/assert.ts";
 import type { FnId, MirLocalId, TyId } from "../../support/ids.ts";
 import type { AggregateField, AggregateKind, Operand, Place, Rvalue } from "../../mir/nodes.ts";
+import { samePlace } from "../../mir/dataflow-places.ts";
 import { operandType, placesOverlap } from "../../mir/place.ts";
 import { rtOpInfo, rtParamMode } from "../../mir/rtops.ts";
 import type { Expr } from "./ast.ts";
-import { array, call, init, letStmt, macroBrackets, method, path, ref, structLit } from "./build.ts";
-import { boundType, nominalName, sumField, variantPath } from "./emit-types.ts";
+import { array, call, init, letStmt, macroBrackets, path, ref, structLit } from "./build.ts";
+import { boundType, nominalName, sumField, variantPath, wrapped } from "./emit-types.ts";
 import { tupleValue } from "./emit-const.ts";
 import { binaryExpr, castExpr, unaryExpr } from "./emit-operator.ts";
-import { type Operands, samePlace } from "./emit-place.ts";
+import type { Operands } from "./emit-place.ts";
 import type { FnScope } from "./emit-scope.ts";
+import { method } from "./rust-methods.ts";
 import { forEachCall } from "./rust-walk.ts";
 import { RUNTIME, RUNTIME_ABI, type RtSite } from "./runtime-abi.ts";
+import { copiedText } from "./text-forms.ts";
 
 type Of<K extends Rvalue["kind"]> = Extract<Rvalue, { readonly kind: K }>;
 
@@ -48,14 +51,15 @@ export class Rvalues {
     private readonly operands: Operands,
   ) {}
 
-  expr(value: Rvalue): Expr {
-    const expr = this.written(value);
+  /** `dropped`: nothing takes the value. */
+  expr(value: Rvalue, dropped = false): Expr {
+    const expr = this.written(value, dropped);
     // The operands are places and constants, so each call below is a part of the operation.
     if (isPlain(value)) forEachCall(expr, (call) => void this.scope.facts.plain.add(call));
     return expr;
   }
 
-  private written(value: Rvalue): Expr {
+  private written(value: Rvalue, dropped: boolean): Expr {
     const { scope, operands } = this;
     const { cx } = scope;
     switch (value.kind) {
@@ -71,11 +75,11 @@ export class Rvalues {
         return this.aggregate(value.ty, value.how, value.fields);
       case "array":
         cx.prelude.add(value.items.length === 0 ? "Vec" : "vec");
-        return value.items.length === 0 ? call("Vec::new") : macroBrackets("vec", ...value.items.map((item) => operands.value(item, "free")));
+        return value.items.length === 0 ? call("Vec::new") : macroBrackets("vec", value.items.map((item) => operands.value(item, "free")));
       case "call":
         return this.call(value.fn, value.args);
       case "rt":
-        return this.rt(value);
+        return this.rt(value, dropped);
       case "ref":
         return value.mutable ? operands.borrowMut(value.place) : operands.borrow(value.place);
       case "take":
@@ -110,7 +114,7 @@ export class Rvalues {
       case "struct": {
         if (kind.kind !== "object") return scope.fail("a struct of another type");
         const parts = structs.get(kind.shape).fields;
-        return structLit(nominalName(cx, ty), this.named(fields, parts, (name) => cx.names.field(kind.shape, name)));
+        return structLit(nominalName(cx, ty), this.named(ty, fields, parts, (name) => cx.names.field(kind.shape, name)));
       }
       case "union":
         return call(variantPath(cx, ty, how.variant), only());
@@ -118,14 +122,14 @@ export class Rvalues {
         if (kind.kind !== "sum") return scope.fail("a variant of another type");
         const target = variantPath(cx, ty, how.variant);
         const parts = sums.get(kind.def).variants.find(({ name }) => name === how.variant)?.fields ?? [];
-        return parts.length === 0 ? path(target) : structLit(target, this.named(fields, parts, (name) => sumField(cx, ty, how.variant, name)));
+        return parts.length === 0 ? path(target) : structLit(target, this.named(ty, fields, parts, (name) => sumField(cx, ty, how.variant, name)));
       }
       case "tuple":
         return tupleValue(cx, ty, values());
       case "fixed":
-        return array(...values());
+        return array(values());
       case "some":
-        return call("Some", cx.boxedOption(ty) ? this.box(only()) : only());
+        return call("Some", cx.boxedOption(ty) ? call(RUNTIME.newLink, only()) : only());
       case "newtype":
         return call(nominalName(cx, ty), only());
       default:
@@ -133,21 +137,15 @@ export class Rvalues {
     }
   }
 
-  private named(fields: readonly AggregateField[], parts: readonly { readonly name: string; readonly ty: TyId; readonly boxed: boolean }[], rustName: (name: string) => string) {
+  private named(owner: TyId, fields: readonly AggregateField[], parts: readonly { readonly name: string; readonly ty: TyId; readonly boxed: boolean }[], rustName: (name: string) => string) {
     return fields.map(({ name, value }) => {
       const part = parts.find((other) => other.name === name);
       if (name === null || part === undefined) return this.scope.fail(`an aggregate with the unknown field "${name}"`);
-      const given = this.operands.value(value);
-      return init(rustName(name), this.scope.cx.boxedField(part) ? this.box(given) : given);
+      return init(rustName(name), wrapped(this.scope.cx.links.storage(owner, part), this.operands.value(value)));
     });
   }
 
-  private box(value: Expr): Expr {
-    this.scope.cx.prelude.add("Box");
-    return call("Box::new", value);
-  }
-
-  /** A copy the ownership pass asked for. A string and an array are copied from what is lent: `&str` and `&[T]`. */
+  /** A copy the ownership pass asked for. A text and an array are copied from what is lent: a `Str` and a slice. */
   private clone(operand: Operand): Expr {
     const { scope, operands } = this;
     const { cx } = scope;
@@ -155,10 +153,7 @@ export class Rvalues {
     if (operand.kind === "const" || operand.kind === "read") return scope.fail("a clone of an operand that names no place");
     cx.needs.need("clone", ty);
     const { kind } = cx.types.get(ty);
-    if (kind === "str") {
-      cx.prelude.add("String");
-      return call("String::from", operands.borrow(operand.place));
-    }
+    if (kind === "str") return copiedText(operands.borrow(operand.place));
     return method(operands.receiver(operand.place), kind === "array" ? "to_vec" : "clone");
   }
 
@@ -214,21 +209,21 @@ export class Rvalues {
 
   // ---------------------------------------------------------------- runtime operations
 
-  private rt({ op, args, ty }: Of<"rt">): Expr {
+  private rt({ op, args, ty }: Of<"rt">, dropped: boolean): Expr {
     const { scope, operands } = this;
     const { cx } = scope;
     const emission = RUNTIME_ABI[op];
     if (emission.kind === "later") return scope.fail(`the operation "${op}" belongs to the wave "${emission.wave}", which the Rust emitter does not have yet`);
     const written = args.flatMap((arg, i) => (rtParamMode(op, i) === "mut" && arg.kind === "borrowMut" ? [arg.place] : []));
     const operand = (i: number) => args[i] ?? scope.fail(`"${op}" has no operand ${i}`);
-    const pass = (i: number): Expr => {
+    const pass = (i: number, lent = (given: Operand) => operands.lentText(given)): Expr => {
       const mode = rtParamMode(op, i);
       switch (mode) {
         case "copy":
         case "own":
           return this.apart(operand(i), written) ?? operands.value(operand(i), "free");
         case "ref":
-          return this.apartLent(operand(i), written) ?? operands.lent(operand(i));
+          return this.apartLent(operand(i), written) ?? lent(operand(i));
         case "mut":
           return operands.lentMut(operand(i));
         case null:
@@ -241,7 +236,9 @@ export class Rvalues {
       types: cx.types,
       args,
       ty,
-      arg: pass,
+      dropped,
+      arg: (i) => pass(i),
+      given: (i) => pass(i, (operand) => operands.given(operand)),
       value: (i, form) => operands.value(operand(i), form),
       receiver: (i) => {
         const given = operand(i);
@@ -266,10 +263,11 @@ export class Rvalues {
       },
       boxedOption: (id) => cx.boxedOption(id),
       need: (trait, id) => cx.needs.need(trait, id),
-      box: () => void cx.prelude.add("Box"),
-      string: () => void cx.prelude.add("String"),
     };
-    return emission.emit(site);
+    const expr = emission.emit(site);
+    const [target] = args;
+    if (target?.kind === "borrowMut" && cx.types.get(target.place.ty).kind === "array") scope.facts.onVec.add(expr);
+    return expr;
   }
 
   private lentOption(operand: Operand): Expr {

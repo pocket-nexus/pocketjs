@@ -99,8 +99,8 @@
  *                [ "retref=" ( "param" "(" Local ")" | "cap" "(" CapRef ")" ) ]
  *                [ "caps=[" CapRef Word { "," CapRef Word } "]" ] [ "labels=" Int ] [ "def=" Int ]
  *                [ "{" NL { "local" LocalDecl NL } { Stmt NL } "}" ]      no braces: a null body
- *   LocalDecl  = [ "mut" ] Local [ ":" Name ] ":" [ "&" | "&mut" ] Type
- *                "mut" is `mutable`, "&" the binding "ref", "&mut" the binding "mut"
+ *   LocalDecl  = [ "mut" ] Local [ ":" Name ] ":" [ ( "&" | "&mut" ) [ "?" ] ] Type
+ *                "mut" is `mutable`, "&" the binding "ref", "&mut" the binding "mut", "?" `optional`
  *   "local" lists the locals that no parameter and no statement declares. Statements
  *   declare locals in `let`, `for`, `unwrap`, `sortBy` and the arms of `match`.
  *
@@ -115,23 +115,26 @@
  *              | "sortBy" Place "(" LocalDecl "," LocalDecl ")" "->" LocalDecl Block      a, b, result
  *              | "block" [ Label ] Block | "break" Label | "continue" Label
  *              | "return" [ Operand ] | "trap" Word [ Operand ]      reason, message
+ *              | "note" [ "shared" ] Note "=" Place
  *   Block      = "{" NL { Stmt NL } "}"
  *   Pattern    = "variant" Name | "some" | "none" | "const" Bare { "," Bare } | "default"
  *   Binds      = "(" Bind { "," Bind } ")"      left out when there are none
  *   Bind       = [ Name "=" ] LocalDecl          the field of a sum variant comes first
  *
  * Rvalues
- *   Rvalue     = Operand | Unary Operand | Binary Operand "," Operand
+ *   Rvalue     = Operand [ Makes ] | Unary Operand | Binary Operand "," Operand
  *              | "cast" "<" Type ">" "(" Operand ")"
- *              | "make" ( "struct" | "tuple" | "fixed" | "some" | "newtype" ) Type Items
- *              | "make" ( "union" | "sum" ) Type "::" Name Items
+ *              | "make" ( "struct" | "tuple" | "fixed" | "some" | "newtype" ) Type Items [ Makes ]
+ *              | "make" ( "union" | "sum" ) Type "::" Name Items [ Makes ]
  *              | "array" "<" Type ">" "[" [ Operands ] "]"
  *              | "call" FnRef "(" [ Operands ] ")"
  *              | "rt" RtOp [ "<" Type { "," Type } ">" ] [ "[" RtStatic { "," RtStatic } "]" ]
- *                "(" [ Operands ] ")" ":" Type
+ *                "(" [ Operands ] ")" ":" Type [ Makes ]
  *              | "await" Wait | "ref" [ "mut" ] Place | "take" Place
  *              | "replace" Place "with" Operand | "clone" "[" Word "]" "(" Operand ")"
  *   Unary, Binary, RtOp = the names of MirUnaryOp, MirBinaryOp and RT_OPS
+ *   Makes      = "makes" ( "array" | "deep" | ( "same" | "content" ) Note )
+ *   Note       = "@" Int
  *   Operands   = Operand { "," Operand }
  *   Items      = "{" [ [ Name "=" ] Operand { "," [ Name "=" ] Operand } ] "}"
  *   RtStatic   = ( "cell" | "reaction" | "unit" | "task" | "handler" | "static" ) Ref
@@ -144,8 +147,9 @@
  * Operands and places
  *   Operand    = ( "read" | "copy" | "move" ) Place | "&" Place | "&" "mut" Place | Const
  *   Place      = Base { "." Name | "." Int | "[" Operand "]" | "as" Name | "as" Name "::" Name
- *              | "?" | ".inner()" | ".unit" "(" Operand ")" | ".cell" "(" Ref ")" }
+ *              | "?" | ".inner()" | ".unit" "(" Operand ")" | ".cell" "(" Ref ")" | Note }
  *                field, tupleField, index, variant, variantField, some, inner, unit, cell.
+ *                One Note at most, which stands behind the projections that lead to its object.
  *                The operand of an index, a unit and a cell base is a Const or a read or
  *                copy of a Local
  *   Base       = Local | "cell" "(" Ref "@" Operand [ "," ( "untracked" | "raw" ) ] ")"

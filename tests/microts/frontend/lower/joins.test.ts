@@ -118,3 +118,14 @@ test("a predicate that answers with an absent value says no", () => {
      // CHECK: return isSome x#{{[0-9]+}}.tags`,
   );
 });
+
+test("an empty array takes the type of the elements beside it", () => {
+  const lowered = lowerSource(`export function f(): void { const a = [[1], []]; const b = [[], [2.5]]; const c = [{ xs: [] }, { xs: [1] }]; }`);
+  accepted(lowered);
+  expectHir(
+    lowered.def("f"),
+    `// CHECK: const a#{{[0-9]+}}: i32[][] = {{\\[\\[}}1], []]
+     // CHECK-NEXT: const b#{{[0-9]+}}: f64[][] = {{\\[\\[}}], [2.5]]
+     // CHECK-NEXT: const c#{{[0-9]+}}: { xs: i32[] }[] = [{ xs: [] }, { xs: [1] }]`,
+  );
+});

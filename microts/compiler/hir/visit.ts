@@ -479,6 +479,11 @@ export function placeRoot(expr: HirExpr): HirPlaceRoot | null {
       case "narrow":
         at = at.value;
         break;
+      case "coerce":
+        // The storage of a newtype is that of its base.
+        if (at.how !== "newtype-unwrap") return null;
+        at = at.value;
+        break;
       default:
         // The place grammar is closed: an expression of any other kind is not a place.
         return null;

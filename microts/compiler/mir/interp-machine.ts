@@ -16,15 +16,17 @@
 //   state sum and an ordinary function that resumes it.
 
 import { bug, unreachable } from "../support/assert.ts";
-import type { CellId, MirLocalId, StaticId, UnitId } from "../support/ids.ts";
+import type { CellId, MirLocalId, NoteId, StaticId, UnitId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
+import { Identity } from "./interp-identity.ts";
+import type { Named } from "./interp-js.ts";
 import { describeLocation, type Location, readAt, Slot, slotLocation, type Step, UnitInstance, writeAt } from "./interp-memory.ts";
 import { type Loan, Ownership, type Site } from "./interp-ownership.ts";
 import { DEFAULT_STEP_LIMIT, StepBudget } from "./interp-steps.ts";
 import { MirTrap, trap } from "./interp-trap.ts";
 import { SINGLETON_SLOT, ValueTypes } from "./interp-types.ts";
 import { expectIndex, expectValue, seq, type Value } from "./interp-value.ts";
-import type { CellAccessMode, MirFn, MirProgram, MirStmt, Operand, Place, PlaceBase, Projection } from "./nodes.ts";
+import type { CellAccessMode, MirFn, MirProgram, MirStmt, NotedObject, Operand, Place, PlaceBase, Projection } from "./nodes.ts";
 import { printStmt } from "./print.ts";
 
 /** What a program reaches outside itself. */
@@ -43,6 +45,13 @@ export interface InterpOptions {
   readonly depthLimit?: number;
   /** The bytes of a file named by a static, with the path of the static. Needed when the program has one. */
   readonly readBytes?: (path: string) => Uint8Array;
+  /**
+   * Compares what the program reads with what JavaScript has there, in the phase "built": see
+   * interp-identity.ts. A difference is a StaleReadError. The program has to be lowered with
+   * notes: without them an object that MIR has no name for is not compared, and a copy that
+   * is a new object in the source is taken for the old one. Default: off.
+   */
+  readonly checkIdentity?: boolean;
 }
 
 const DEFAULT_DEPTH_LIMIT = 1000;
@@ -61,10 +70,15 @@ export class Frame {
    * before the declaration runs. A declaration in a loop makes new storage in each turn.
    */
   readonly locals: (Location | undefined)[] = [];
+  /** The activation that called this one. Null for a call from outside. */
+  caller: Frame | null = null;
   /** The references of the open scopes, innermost last. */
   readonly loans: HeldLoans[] = [];
-  /** What each reference local that was declared without a value will hold once it is bound. */
-  readonly unbound = new Map<MirLocalId, HeldLoans>();
+  /** What each reference local that was declared without a value holds, from its last binding. Null while there is none, as in most frames. */
+  bound: Map<MirLocalId, HeldLoans> | null = null;
+
+  /** The objects of the notes, in a run that checks identity. Null while there is none. */
+  notes: Map<NoteId, Named> | null = null;
 
   constructor(readonly fn: MirFn) {}
 }
@@ -73,12 +87,18 @@ export class Machine {
   readonly types: ValueTypes;
   /** Null before the phase "owned". */
   readonly ownership: Ownership | null;
+  /** Null unless the run checks identity. */
+  readonly identity: Identity | null;
   private readonly instances = new Map<UnitId, UnitInstance[]>();
   private readonly statics = new Map<StaticId, Location>();
+  /** The objects of the shared notes. */
+  private readonly notes = new Map<NoteId, Named>();
   readonly steps: StepBudget;
   private readonly depthLimit: number;
   private depth = 0;
   private site: Site | null = null;
+  /** The innermost activation, in a run that checks identity. */
+  private running: Frame | null = null;
 
   constructor(
     readonly program: MirProgram,
@@ -88,12 +108,27 @@ export class Machine {
   ) {
     this.types = new ValueTypes(program, interner);
     this.ownership = program.phase === "owned" ? new Ownership(() => this.site, (site) => this.showSite(site)) : null;
+    this.identity = options.checkIdentity === true ? this.checkIdentity() : null;
     this.steps = new StepBudget(options.stepLimit ?? DEFAULT_STEP_LIMIT);
     this.depthLimit = options.depthLimit ?? DEFAULT_DEPTH_LIMIT;
     for (const unit of program.units) {
       const singleton = unit.storage.kind === "singleton" ? [this.newInstance(unit.id)] : [];
       this.instances.set(unit.id, singleton);
     }
+  }
+
+  private checkIdentity(): Identity {
+    // From the next phases on, constants can be statics that several objects share.
+    if (this.program.phase !== "built") return bug(`identity is checked in the phase built, not in "${this.program.phase}"`);
+    return new Identity({ here: () => this.site, slots: () => this.slots(), show: (site) => this.showSite(site) });
+  }
+
+  /** The storage of the running functions, the innermost first, and of the units. */
+  private *slots(): Iterable<Slot> {
+    for (let frame = this.running; frame !== null; frame = frame.caller) {
+      for (const at of frame.locals) if (at !== undefined && at.root instanceof Slot) yield at.root;
+    }
+    for (const instances of this.instances.values()) for (const { cells } of instances) yield* cells.values();
   }
 
   // Progress
@@ -103,6 +138,7 @@ export class Machine {
     this.steps.reset();
     this.depth = 0;
     this.site = null;
+    this.running = null;
     for (const instances of this.instances.values()) {
       for (const { loans, cells } of instances) {
         loans.length = 0;
@@ -117,8 +153,13 @@ export class Machine {
   }
 
   begin(fn: MirFn, stmt: MirStmt): void {
-    this.site = { fn, stmt };
+    this.returnTo(fn, stmt);
     this.tick();
+  }
+
+  /** The statement runs on after the body it has. */
+  returnTo(fn: MirFn, stmt: MirStmt): void {
+    this.site = { fn, stmt };
   }
 
   /** Enters a call and returns the calling statement, which `leave` makes the running one again. */
@@ -133,6 +174,17 @@ export class Machine {
   leave(caller: Site | null): void {
     this.depth -= 1;
     this.site = caller;
+  }
+
+  /** Says which activation runs, for the messages of the identity check. */
+  enterFrame(frame: Frame): void {
+    if (this.identity === null) return;
+    frame.caller = this.running;
+    this.running = frame;
+  }
+
+  leaveFrame(frame: Frame): void {
+    if (this.identity !== null) this.running = frame.caller;
   }
 
   locateTrap(caught: MirTrap): void {
@@ -178,18 +230,39 @@ export class Machine {
   }
 
   load(at: Location): Value {
+    if (this.identity !== null) return this.identity.read(at);
     this.ownership?.read(at);
+    return readAt(at);
+  }
+
+  /** The value of a location whose variant or presence is tested. */
+  inspect(at: Location): Value {
+    if (this.identity !== null) return this.identity.inspect(at);
+    this.ownership?.inspect(at);
     return readAt(at);
   }
 
   store(at: Location, value: Value): void {
     this.assertWritable(at);
+    if (this.identity !== null) return this.identity.write(at, value, this.pass);
     this.ownership?.write(at);
     this.write(at, value);
   }
 
+  /** Takes the value out of a place and leaves the default of its type there. */
+  take(at: Location, empty: Value): Value {
+    if (this.identity === null) return this.exchange(at, empty);
+    this.assertWritable(at);
+    return this.identity.take(at, empty, this.pass);
+  }
+
   /** Stores `value` and returns what was there. */
   exchange(at: Location, value: Value): Value {
+    if (this.identity !== null) {
+      const held = this.load(at);
+      this.store(at, value);
+      return held;
+    }
     this.assertWritable(at);
     this.ownership?.exchange(at);
     const old = readAt(at);
@@ -198,8 +271,11 @@ export class Machine {
   }
 
   private write(at: Location, value: Value): void {
-    writeAt(at, value, (elements) => this.steps.pass(elements));
+    writeAt(at, value, this.pass);
   }
+
+  /** Counts the elements of an array that a write copies. */
+  readonly pass = (elements: number): void => this.steps.pass(elements);
 
   assertWritable(at: Location): void {
     if (!at.writable) bug(`${describeLocation(at)} is written through a shared reference`);
@@ -224,7 +300,7 @@ export class Machine {
   declareRef(frame: Frame, local: MirLocalId, at: Location): void {
     const { binding } = frame.fn.locals.get(local);
     if (binding === "value") bug(`the value local ${localName(frame.fn, local)} receives a reference`);
-    frame.locals[local] = this.reference(frame, at, binding === "mut");
+    frame.locals[local] = this.reference(frame, this.identity?.named(at, false) ?? at, binding === "mut");
   }
 
   /** Declares a reference local that a later statement binds. Until then a use of it finds nothing. */
@@ -232,16 +308,22 @@ export class Machine {
     const held: HeldLoans = [];
     frame.locals[local] = undefined;
     frame.loans.push(held);
-    frame.unbound.set(local, held);
+    frame.bound ??= new Map();
+    frame.bound.set(local, held);
   }
 
-  /** Gives a reference local that was declared without a value the location it names. The reference lasts as long as the scope of the declaration. */
+  /**
+   * Gives a reference local that was declared without a value the location it names. The
+   * reference lasts until the next binding of the local, or as long as the scope of the
+   * declaration. The location can be reached through what the local named before.
+   */
   bindRef(frame: Frame, local: MirLocalId, at: Location): void {
-    const held = frame.unbound.get(local) ?? bug(`${localName(frame.fn, local)} is bound twice, or was declared with a value`);
-    frame.unbound.delete(local);
+    const held = frame.bound?.get(local) ?? bug(`${localName(frame.fn, local)} is bound to a place, and was declared with one`);
     const named = this.lentLocation(at, false);
+    const before = held.splice(0);
     frame.locals[local] = named;
     for (let loan = named.via; loan !== null; loan = loan.parent) hold(held, loan);
+    for (const loan of before) this.ownership?.release(loan);
   }
 
   /** The location as it is seen through a new reference. */
@@ -275,8 +357,30 @@ export class Machine {
   // Places
 
   /** Evaluates the operands of a place. Whether the place exists is tested by the access to it. */
-  locate(frame: Frame, { base, proj }: Place): Location {
-    return proj.length === 0 ? this.locateBase(frame, base) : this.project(frame, base, proj);
+  locate(frame: Frame, { base, proj, of }: Place): Location {
+    const at = proj.length === 0 ? this.locateBase(frame, base) : this.project(frame, base, proj);
+    return of === undefined || this.identity === null ? at : this.noted(frame, at, of, proj.length);
+  }
+
+  /** The location as it is seen from the object of a note, which is above the last of the `length` steps of its place. */
+  private noted(frame: Frame, at: Location, { note, depth }: NotedObject, length: number): Location {
+    const held = this.noteOf(frame, note);
+    // A constant of a module is used before its declaration ran: JavaScript has no object there.
+    return held === null ? at : { ...at, named: { held: held.held, depth: at.path.length - (length - depth) } };
+  }
+
+  /** What a note has; null for a shared one whose statement has not run. */
+  noteOf(frame: Frame, note: NoteId): Named | null {
+    return frame.notes?.get(note) ?? this.notes.get(note) ?? null;
+  }
+
+  /** Runs a statement "note". */
+  note(frame: Frame, { id, shared, place }: Extract<MirStmt, { readonly kind: "note" }>): void {
+    if (this.identity === null) return;
+    const { named } = this.identity.named(this.locate(frame, place), false);
+    if (named === undefined) return bug("a name without an object");
+    if (shared) this.notes.set(id, named);
+    else (frame.notes ??= new Map()).set(id, named);
   }
 
   private locateBase(frame: Frame, base: PlaceBase): Location {
@@ -344,7 +448,8 @@ export class Machine {
     const known = this.statics.get(id);
     if (known !== undefined) return known;
     const { name, ty, value } = this.program.statics.get(id);
-    const at = slotLocation(new Slot("static", `the static "${name}"`, value.kind === "const" ? this.types.tree(value.value, ty) : this.bytes(value.path)));
+    const held = value.kind === "const" ? this.types.tree(value.value, ty) : this.bytes(value.path);
+    const at = slotLocation(new Slot("static", `the static "${name}"`, this.identity?.adopted(held) ?? held));
     this.statics.set(id, at);
     return at;
   }
@@ -363,7 +468,7 @@ export class Machine {
         return this.types.constant(operand.value, operand.ty);
       case "read":
         if (this.ownership !== null) return bug('an operand "read" in the phase owned');
-        return this.load(this.locate(frame, operand.place));
+        return this.readValue(this.locate(frame, operand.place));
       case "copy": {
         const { place } = operand;
         if (!this.types.copyable(place.ty)) this.discipline().violation("a value that is not bitwise copyable is copied");
@@ -377,6 +482,12 @@ export class Machine {
       default:
         return unreachable(operand, "operand");
     }
+  }
+
+  private readValue(at: Location): Value {
+    const value = this.load(at);
+    // JavaScript makes a new object where the source names a constant.
+    return this.identity !== null && at.root instanceof Slot && at.root.kind === "static" ? this.identity.fresh(value) : value;
   }
 
   move(frame: Frame, { base, proj }: Place): Value {

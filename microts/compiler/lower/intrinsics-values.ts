@@ -9,9 +9,10 @@ import type { FnCx } from "./context.ts";
 import { lowerEffect, lowerOperands } from "./expr.ts";
 import { argAt, compute, direct, lowerArgs, rtValue } from "./intrinsics-args.ts";
 import type { IntrinsicLowering } from "./intrinsics.ts";
+import { making } from "./notes.ts";
 
 /** A value of its own: the temporary has the value the place has now. */
-const copy: IntrinsicLowering = (cx, expr) => compute(cx, lowerArgs(cx, expr, () => true), cx.ty(expr), ([value]) => rv.use(value ?? bug("a copy of nothing")));
+const copy: IntrinsicLowering = (cx, expr) => compute(cx, lowerArgs(cx, expr, () => true), cx.ty(expr), ([value]) => making(cx, rv.use(value ?? bug("a copy of nothing")), "deep"));
 
 /** The capacity is a part of the type. The argument is evaluated for what else it does. */
 const capacity: IntrinsicLowering = (cx, expr) => {

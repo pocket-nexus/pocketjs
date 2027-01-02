@@ -6,7 +6,8 @@ import type { Span } from "../support/span.ts";
 import { type Condition, mergeConditions, sameCondition } from "./alias-conditions.ts";
 import type { Origin } from "./alias-ops.ts";
 import { UNKNOWN } from "./alias-index.ts";
-import { hashPath, mapIndices, mergePaths, type Path, PathPairs, type PathSpace, relate, samePath, sameSkeleton, standsFor, type Tail, upTo, withStep } from "./alias-paths.ts";
+import type { PathSpace } from "./alias-path-space.ts";
+import { hashPath, mapIndices, mergePaths, type Path, PathPairs, relate, samePath, sameSkeleton, standsFor, type Tail, upTo, withStep } from "./alias-paths.ts";
 
 /** Where and how the second name of an object was made. */
 export interface Cause {
@@ -60,6 +61,12 @@ export function hashPair(a: Path, b: Path): number {
  * is which elements, and which objects below the second one, are the same.
  */
 export const MANY = 256;
+
+/**
+ * The same limit inside a block, where the pairs are those of one list of operations and no
+ * round of a loop adds to them. An assignment can double their number: see `MOST_STEPS`.
+ */
+export const MANY_IN_BLOCK = 2048;
 
 /** The same list when nothing has to be given up. */
 export function limited(pairs: readonly Dup[], paths: PathSpace): readonly Dup[] {

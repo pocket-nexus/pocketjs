@@ -2,6 +2,7 @@
 // against the expected functions, the exact list of its copies, and what it does before and
 // after. native.test.ts compiles the same programs.
 
+import { builtCases } from "./cases-built.ts";
 import { callCases } from "./cases-calls.ts";
 import { partCases } from "./cases-parts.ts";
 import { pathCases } from "./cases-paths.ts";
@@ -19,4 +20,4 @@ export interface OwnershipCase {
   readonly clones: readonly string[];
 }
 
-export const CASES: readonly OwnershipCase[] = [...valueCases, ...callCases, ...sharedCases, ...referenceCases, ...partCases, ...pathCases];
+export const CASES: readonly OwnershipCase[] = [...valueCases, ...callCases, ...sharedCases, ...referenceCases, ...partCases, ...pathCases, ...builtCases];

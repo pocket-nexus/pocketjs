@@ -56,7 +56,7 @@ export function verifyAssign(cx: VerifyContext, expr: HirAssignExpr): void {
 
 /** Checks that `place` can be written and returns whether it is a place at all. */
 function verifyTarget(cx: VerifyContext, expr: HirAssignExpr, place: HirExpr): boolean {
-  const isPlace = isPlaceExpr(place);
+  const isPlace = isPlaceExpr(place) && !isBase(place);
   cx.expr(expr, "assign-place", isPlace, `the target is a place, not a "${place.kind}"`);
   const law = isPlace ? readOnly(cx, place, "value") : null;
   if (law !== null) cx.expr(expr, "assign-mutable", false, law);
@@ -92,6 +92,11 @@ export function readOnly(cx: VerifyContext, place: HirExpr, write: "value" | "co
     default:
       return unreachable(root, "place root");
   }
+}
+
+/** The place holds a value of a newtype and is seen at the type of its base, which a new value does not have. */
+function isBase(place: HirExpr): boolean {
+  return place.kind === "narrow" ? isBase(place.value) : place.kind === "coerce";
 }
 
 /** The place is the binding itself, seen at its declared or at a narrowed type. */

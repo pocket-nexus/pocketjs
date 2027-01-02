@@ -186,6 +186,13 @@ class StmtParser {
       case "trap":
         cursor.next();
         return { kind: "trap", reason: cursor.choice(TRAP_REASONS, "the reason of a trap"), message: this.optionalOperand(), span: span() };
+      case "note": {
+        cursor.next();
+        const shared = cursor.takeWord("shared");
+        const id = expr.note();
+        cursor.punct("=");
+        return { kind: "note", id, shared, place: expr.place(), span: span() };
+      }
       case "cell":
       case "cap":
       case "static":

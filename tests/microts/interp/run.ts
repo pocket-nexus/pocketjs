@@ -32,7 +32,7 @@ export class RecordingHost implements InterpHost {
   }
 }
 
-/** A program with a way to call its functions on canonical text. */
+/** A program with a way to call its functions on canonical text. At "built", each read is compared with what JavaScript has there. */
 export class Run {
   readonly host: RecordingHost;
   readonly interp: Interpreter;
@@ -43,7 +43,7 @@ export class Run {
     { host = new RecordingHost(), ...options }: InterpOptions & { readonly host?: RecordingHost } = {},
   ) {
     this.host = host;
-    this.interp = new Interpreter(program, types, host, options);
+    this.interp = new Interpreter(program, types, host, { checkIdentity: program.phase === "built", ...options });
   }
 
   /** Calls the function `name`; arguments and result are canonical text. */
@@ -57,6 +57,9 @@ export class Run {
     return this.interp.text({ value: this.interp.call(fn.id, values), ty: fn.ret });
   }
 }
+
+/** For a program that shows how MIR copies a value where JavaScript shares the object. The alias analysis rejects the source of such a program. */
+export const COPIES_SHOW = { checkIdentity: false } as const satisfies InterpOptions;
 
 /** A run of a program the verifier accepts. */
 export function runValid(program: MirProgram, types: TypeInterner, options: ConstructorParameters<typeof Run>[2] = {}): Run {

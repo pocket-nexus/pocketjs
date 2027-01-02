@@ -1,12 +1,14 @@
 /**
  * The task lowering, for programs without tasks: it checks that there is none and
- * advances the phase. The lowering of async functions replaces `rejectTasks`.
+ * advances the phase. The lowering of async functions replaces `rejectTasks`. As the first
+ * pass it also drops the notes, which exist at "built" alone.
  *
  * This file also holds what every pass shares: the change of phase.
  */
 
 import { bug } from "../support/assert.ts";
 import { type MirFn, type MirPhase, type MirProgram, phaseAtLeast } from "../mir/nodes.ts";
+import { dropNotes } from "../mir/notes.ts";
 import { rtOpInfo } from "../mir/rtops.ts";
 import { forEachRvalue, usedRtOps } from "../mir/visit.ts";
 import type { PassContext } from "./pass-context.ts";
@@ -17,6 +19,7 @@ export function lowerTasks(program: MirProgram, _context: PassContext): void {
   expectPhase(program, "built", PASS);
   for (const { name } of program.tasks) unsupported(PASS, `the task "${name}"`);
   for (const fn of program.fns) rejectTasks(fn);
+  dropNotes(program);
   advancePhase(program, "tasks-lowered", PASS);
 }
 

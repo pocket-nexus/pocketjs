@@ -18,6 +18,7 @@ import { placeOfValue } from "./coerce-parts.ts";
 import type { FnCx } from "./context.ts";
 import { isChangedBy, lowerExpr, lowerInto } from "./expr.ts";
 import { displayable } from "./expr-text.ts";
+import { holdAcross, holdOwner } from "./notes.ts";
 import { lengthOf, lowerObject, lowerPlace, positionOf } from "./place.ts";
 import { hasValue, ifPresent, not } from "./place-option.ts";
 import { projectTarget, readTarget, withTarget } from "./targets.ts";
@@ -27,20 +28,22 @@ export type Assigned = () => Arg;
 
 export function lowerAssign(cx: FnCx, expr: HirAssignExpr): Assigned {
   const { place, op: operator, value } = expr;
+  /** The target belongs to the object that is there before the value is evaluated. */
+  const located = (): PlaceRef => holdOwner(cx, lowerPlace(cx, place), [value]);
   switch (operator) {
     case "set":
-      return place.kind === "index" && cx.shared.types.get(cx.ty(place.object)).kind !== "fixed" ? setElement(cx, place, value) : set(cx, lowerPlace(cx, place), value);
+      return place.kind === "index" && cx.shared.types.get(cx.ty(place.object)).kind !== "fixed" ? setElement(cx, place, value) : set(cx, located(), value);
     case "and":
     case "or": {
-      const to = present(lowerPlace(cx, place));
+      const to = present(located());
       const old = readTarget(cx, to);
       cx.f.if_(operator === "and" ? old : not(cx, old), () => store(cx, to, value));
       return () => to;
     }
     case "coalesce":
-      return fill(cx, lowerPlace(cx, place), value);
+      return fill(cx, located(), value);
     case "concat":
-      return append(cx, present(lowerPlace(cx, place)), value);
+      return append(cx, present(located()), value);
     case "add":
     case "sub":
     case "mul":
@@ -52,7 +55,7 @@ export function lowerAssign(cx: FnCx, expr: HirAssignExpr): Assigned {
     case "shl":
     case "shr":
     case "ushr":
-      return update(cx, present(lowerPlace(cx, place)), operator, value);
+      return update(cx, present(located()), operator, value);
     default:
       return unreachable(operator, "assignment operator");
   }
@@ -172,7 +175,7 @@ function fill(cx: FnCx, to: PlaceRef, value: HirExpr): Assigned {
 function setElement(cx: FnCx, place: HirIndexExpr, value: HirExpr): Assigned {
   const { f } = cx;
   const { types } = cx.shared;
-  const array = lowerObject(cx, place.object);
+  const array = holdAcross(cx, lowerObject(cx, place.object), [place.index, value]);
   const index = cx.atom(lowerExpr(cx, place.index), "index");
   const given = lowerExpr(cx, value);
   const { facts } = cx.shared.tys;

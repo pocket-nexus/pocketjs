@@ -5,6 +5,7 @@ import type {
   AggregateField,
   AggregateKind,
   ConstTree,
+  Makes,
   MatchBind,
   MatchPattern,
   MirBlock,
@@ -21,7 +22,7 @@ import type {
 import { BINARY_OPS, CELL_ACCESS, CLONE_REASONS, TRAP_REASONS, UNARY_OPS } from "../../../microts/compiler/mir/parse-words.ts";
 import { makePlace } from "../../../microts/compiler/mir/place.ts";
 import { isRtOp, RT_OPS } from "../../../microts/compiler/mir/rtops.ts";
-import { type AnyId, idOf, type IndexVec, type MirLocalId, type TyId } from "../../../microts/compiler/support/ids.ts";
+import { type AnyId, idOf, type IndexVec, type MirLocalId, type NoteId, type TyId } from "../../../microts/compiler/support/ids.ts";
 import { type FileId, Span } from "../../../microts/compiler/support/span.ts";
 import { isInteger } from "../../../microts/compiler/types/ty.ts";
 import { random } from "../support/random.ts";
@@ -160,6 +161,7 @@ export class RandomBody extends RandomConst {
       () => ({ kind: "continue", label: f.newLabel(), span }),
       () => ({ kind: "return", value: c.once(2) ? null : this.operand(0), span }),
       () => ({ kind: "trap", reason: c.key(TRAP_REASONS), message: c.once(2) ? null : this.operand(0), span }),
+      () => ({ kind: "note", id: this.note(), shared: c.once(2), place: this.place(0), span }),
       () => ({ kind: "unwrap", place: this.place(0), pattern: this.pattern(), binds: this.binds(), trap: c.key(TRAP_REASONS), span }),
     ];
     const structured: (() => MirStmt)[] = [
@@ -195,20 +197,31 @@ export class RandomBody extends RandomConst {
     const one = () => this.operand(0);
     const some = () => c.list(3, one);
     return c.pick<() => Rvalue>([
-      () => rv.use(one()),
+      () => this.made(rv.use(one())),
       () => rv.unary(c.key(UNARY_OPS), one()),
       () => rv.binary(c.key(BINARY_OPS), one(), one()),
       () => rv.cast(one(), this.ty()),
-      () => ({ kind: "aggregate", ty: this.ty(), how: this.aggregateKind(), fields: c.list(3, () => this.aggregateField()) }),
+      () => this.made({ kind: "aggregate", ty: this.ty(), how: this.aggregateKind(), fields: c.list(3, () => this.aggregateField()) }),
       () => rv.array(this.ty(), some()),
       () => rv.call(c.id(b.fns), some()),
-      () => rv.rt(c.pick(Object.keys(RT_OPS).filter(isRtOp)), some(), this.ty(), { tyArgs: c.list(2, () => this.ty()), statics: c.list(2, () => this.rtStatic()) }),
+      () => this.made(rv.rt(c.pick(Object.keys(RT_OPS).filter(isRtOp)), some(), this.ty(), { tyArgs: c.list(2, () => this.ty()), statics: c.list(2, () => this.rtStatic()) })),
       () => rv.await(this.wait(0)),
       () => rv.ref(this.place(0), c.once(2)),
       () => rv.take(this.place(0)),
       () => rv.replace(this.place(0), one()),
       () => rv.clone(one(), c.key(CLONE_REASONS)),
     ])();
+  }
+
+  private note(): NoteId {
+    return idOf<NoteId>(this.c.below(5));
+  }
+
+  /** The value with what JavaScript makes there, one time in four. */
+  private made(value: Rvalue): Rvalue {
+    const { c } = this;
+    if (!c.once(4) || (value.kind !== "use" && value.kind !== "aggregate" && value.kind !== "rt")) return value;
+    return { ...value, makes: c.pick<Makes>([{ kind: "array" }, { kind: "deep" }, { kind: "same", note: this.note() }, { kind: "content", note: this.note() }]) };
   }
 
   private aggregateKind(): AggregateKind {
@@ -284,7 +297,7 @@ export class RandomBody extends RandomConst {
       if (next === null) break;
       place = makePlace(env, start, [...place.proj, ...next]);
     }
-    return place;
+    return c.once(4) ? { ...place, of: { note: this.note(), depth: c.below(place.proj.length + 1) } } : place;
   }
 
   /** Projections from a value of a type to a part of it; null for a type without parts. */

@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { emitCaseUnit } from "../../../microts/compiler/backend/rust/emit-case.ts";
+import { emitModule } from "../../../microts/compiler/backend/rust/emit.ts";
 import { fileCheck, formatFailures } from "../../../microts/compiler/testing/filecheck.ts";
 import { emitted, expectRust, functions, withState } from "./kit.ts";
 import { programOf } from "./observe.ts";
@@ -25,7 +26,7 @@ fn @copy(_0:log: &Log) -> Job role=function {
 // CHECK-NEXT:     pub y: f32,
 // CHECK:      #[derive(Clone)]
 // CHECK-NEXT: pub struct Job {
-// CHECK-NEXT:     pub name: String,
+// CHECK-NEXT:     pub name: microts::Text,
 // CHECK-NEXT:     pub at: Point,
 // CHECK-NOT:  derive
 // CHECK:      pub struct Log {
@@ -50,7 +51,7 @@ fn @same(_0:a: &Outer, _1:b: &Outer, _2:c: Other) -> bool role=function {
 `);
   });
 
-  test("a recursive field is boxed", () => {
+  test("a field that holds its own type is a link", () => {
     expectRust(`${PROGRAM}recursive struct Node#0 { value: i32, boxed optional next: Node? }
 sum Expr closure-set { leaf, neg { boxed of: Expr } }
 ${INIT}
@@ -60,12 +61,100 @@ fn @push(_0:next: Node?, _1:e: Expr) -> Expr role=function {
   let _4: Expr = make sum Expr::neg { of = move _1 }
   return move _4
 }
-// CHECK:     use microts::Box;
-// CHECK:     pub next: Option<Box<Node>>,
-// CHECK:     Neg { of: Box<Expr> },
-// CHECK:     fn push(next: Option<Box<Node>>, e: Expr) -> Expr {
-// CHECK-NEXT:  Some(Box::new(Node { value: 1, next }));
-// CHECK-NEXT:  Expr::Neg { of: Box::new(e) }
+// CHECK:     pub next: Option<microts::Link<Node, NodeLinks>>,
+// CHECK:     Neg { of: microts::Link<Expr, ExprLinks> },
+// CHECK:     fn push(next: Option<microts::Link<Node, NodeLinks>>, e: Expr) -> Expr {
+// CHECK-NEXT:  Some(
+// CHECK-NEXT:    microts::Link::new(Node { value: 1, next }),
+// CHECK-NEXT:  );
+// CHECK-NEXT:  Expr::Neg { of: microts::Link::new(e) }
+`);
+  });
+
+  test("a link that nothing types but the variable keeps the variable", () => {
+    expectRust(`${PROGRAM}recursive struct Node#0 { value: i32, boxed optional next: Node? }
+${INIT}
+fn @asked() -> bool role=function {
+  let _0: Node = make struct Node { value = 1i32, next = none:Node? }
+  let _1: Node? = make some Node? { move _0 }
+  match _1 {
+    some => {
+      return true
+    }
+    default => {
+    }
+  }
+  return false
+}
+// CHECK:      fn asked() -> bool {
+// CHECK:          let t_2: Option<microts::Link<Node, NodeLinks>> = Some(
+// CHECK:          if t_2.is_some() {
+`);
+  });
+
+  test("a field with an array of its own type is a nest, and a type without a cycle has neither", () => {
+    expectRust(`${PROGRAM}recursive struct Node#0 { text: str, children: [Node] }
+struct Shelf { nodes: [Node], names: [str] }
+${INIT}
+fn @use(_0:shelf: &Shelf) -> unit role=function {}
+// CHECK:      pub children: microts::Nest<Vec<Node>, NodeLinks>,
+// CHECK:      pub nodes: Vec<Node>,
+// CHECK-NEXT: pub names: Vec<microts::Text>,
+// CHECK:      pub struct NodeLinks {
+// CHECK-NEXT:     list: Option<Vec<Node>>,
+// CHECK-NOT:  ShelfLinks
+`);
+  });
+
+  test("the values of two types that hold each other in turn have a list for each type", () => {
+    expectRust(`${PROGRAM}recursive struct Row#0 { boxed optional first: Cell? }
+recursive struct Cell#1 { boxed optional right: Cell?, boxed optional inside: Row? }
+${INIT}
+fn @use(_0:row: &Row) -> unit role=function {}
+// CHECK:      pub first: Option<microts::Link<Cell, CellLinks>>,
+// CHECK:      list_1: Option<Option<microts::Link<Cell, CellLinks>>>,
+// CHECK-NEXT: list_2: Option<Option<microts::Link<Row, CellLinks>>>,
+// CHECK-NEXT: }
+`);
+  });
+
+  test("a value without a place of its own type keeps the list in the values of the other type", () => {
+    expectRust(`${PROGRAM}recursive struct Folder#0 { shelves: [Shelf] }
+recursive struct Shelf#1 { folders: [Folder] }
+${INIT}
+fn @use(_0:folder: &Folder) -> unit role=function {}
+// CHECK:      impl microts::link::Place<ShelfLinks> for Vec<Shelf> {
+// CHECK:      fn own(&mut self) -> Option<&mut Self> {
+// CHECK-NEXT:     None
+// CHECK:      fn next(&mut self) -> Option<&mut Self> {
+// CHECK:      microts::link::through::<Vec<Folder>, Vec<Shelf>, ShelfLinks>(
+// CHECK:      fn rest(&mut self, lists: &mut ShelfLinks) {
+// CHECK-NEXT:     self.open(lists);
+// CHECK:      impl microts::link::Leads<Vec<Shelf>, ShelfLinks> for Vec<Folder> {
+`);
+  });
+
+  test("the release checks the stack where three types hold each other and no ring", () => {
+    expectRust(`${PROGRAM}recursive struct Red#0 { greens: [Green], blues: [Blue] }
+recursive struct Green#1 { reds: [Red]? }
+recursive struct Blue#2 { reds: [Red]?, greens: [Green]? }
+${INIT}
+fn @use(_0:red: &Red) -> unit role=function {}
+// CHECK:      pub struct
+// CHECK:      fn rest(
+// CHECK-NEXT:     microts::link::nested(self, lists);
+`);
+  });
+
+  test("the release of three types in a ring checks nothing", () => {
+    expectRust(`${PROGRAM}recursive struct Red#0 { greens: [Green] }
+recursive struct Green#1 { blues: [Blue] }
+recursive struct Blue#2 { reds: [Red] }
+${INIT}
+fn @use(_0:red: &Red) -> unit role=function {}
+// CHECK:      fn rest(
+// CHECK-NEXT:     self.open(lists);
+// CHECK-NOT:  link::nested
 `);
   });
 
@@ -81,7 +170,7 @@ fn @text(_0:level: Level, _1:code: Code) -> str role=function {
 // CHECK-NEXT:     Low,
 // CHECK-NEXT:     High,
 // CHECK:      impl microts::val::JsEnum for Level {
-// CHECK:      Self::High => "very high",
+// CHECK:      Self::High => microts::lit("very high"),
 // CHECK:      microts::js_enum!(Level);
 // CHECK:      A = 3,
 // CHECK-NEXT: B = -4,
@@ -128,6 +217,31 @@ fn @match(_0:fn: String, _1:self: App) -> i32 role=function {
 });
 
 describe("statics and state", () => {
+  test("a capability gives way to a function with its name, and so does a parameter to what its function calls", () => {
+    const text = emitted(withState(`
+fn @main() -> i32 role=function caps=[%main shared] {
+  return copy cap(%main).unit(singleton<main>).cell(count)
+}
+fn @host(_0:host: i32) -> i32 role=function caps=[%main shared] {
+  let _1:main: i32 = call @main()
+  let _2: i32 = add copy _0, copy _1
+  return copy _2
+}`, "export fn host = @host"));
+    expect(text).toContain("fn main(main_2: &MainState) -> i32");
+    expect(text).toContain("fn host_2(main_2: &MainState, host: i32) -> i32");
+    expect(text).toContain("main(main_2)");
+    expect(text).toContain("host_2(&self.main_2, host)");
+  });
+
+  test("an exported function can have a parameter with its name", () => {
+    const text = emitted(functions(`
+export fn size = @size
+fn @size(_0:size: i32) -> i32 role=function {
+  return copy _0
+}`));
+    expect(text).toContain("pub fn size(&mut self, size_2: i32) -> i32 {\n        size(size_2)\n    }");
+  });
+
   test("a static array and a static string are references, every other static is a value", () => {
     expectRust(`${PROGRAM}struct Range { low: i32, high: i32 }
 static TABLE: [i32] = const [1, 2]
@@ -140,11 +254,25 @@ fn @read(_0:i: i32) -> i32 role=function {
   return copy _1
 }
 // CHECK:      static TABLE: &[i32] = &[1, 2];
-// CHECK-NEXT: static NAME: &str = "x";
+// CHECK-NEXT: static NAME: microts::Str<'static> = microts::lit("x");
 // CHECK-NEXT: static RANGE: Range = Range { low: 3, high: 4 };
-// CHECK:      static BYTES: &[u8] = include_bytes!("/assets/data.bin");
+// CHECK:      static BYTES: &[u8] = include_bytes!("assets/0-data.bin");
 // CHECK:      TABLE[i as usize].wrapping_add(RANGE.high)
 `, { assetRoot: "/assets" });
+  });
+
+  test("the output does not depend on where the application is, and names the files it includes", () => {
+    const { program, types } = programOf(functions(`
+fn @byte(_0:i: i32) -> u8 role=function {
+  return copy static(FIRST)[copy _0]
+}`).replace("entry init", 'static FIRST: [u8] = bytes "a/data.bin"\nstatic SECOND: [u8] = bytes "../b/data.bin"\nentry init'));
+    const [here, there] = ["/one", "/two/three"].map((assetRoot) => emitModule(program, types, { assetRoot }));
+    expect(here?.text).toBe(there?.text);
+    expect(here?.text).toContain('include_bytes!("assets/1-data.bin")');
+    expect(there?.files).toEqual([
+      { source: "/two/three/a/data.bin", target: "assets/0-data.bin" },
+      { source: "/two/three/../b/data.bin", target: "assets/1-data.bin" },
+    ]);
   });
 
   test("the application owns the host and the units; an exported function is a method", () => {
@@ -159,8 +287,8 @@ fn @first() -> str role=function retref=cap(%main) caps=[%main shared] {
 }
 // CHECK:      struct MainState {
 // CHECK-NEXT:     count: i32,
-// CHECK-NEXT:     items: Vec<String>,
-// CHECK-NEXT:     title: Option<String>,
+// CHECK-NEXT:     items: Vec<microts::Text>,
+// CHECK-NEXT:     title: Option<microts::Text>,
 // CHECK:      pub struct App<H: microts::Host> {
 // CHECK-NEXT:     pub host: H,
 // CHECK-NEXT:     main: MainState,
@@ -168,15 +296,15 @@ fn @first() -> str role=function retref=cap(%main) caps=[%main shared] {
 // CHECK:          pub fn new(host: H) -> Self {
 // CHECK-NEXT:         let mut app = Self {
 // CHECK:              init(&mut app.main);
-// CHECK:          pub fn add(&mut self, name: String) -> i32 {
+// CHECK:          pub fn add(&mut self, name: microts::Text) -> i32 {
 // CHECK-NEXT:         add(&mut self.main, &mut self.host, name)
-// CHECK:          pub fn first(&mut self) -> &str {
+// CHECK:          pub fn first(&mut self) -> microts::Str<'_> {
 // CHECK-NEXT:         first(&self.main)
-// CHECK:      fn add(main: &mut MainState, host: &mut impl microts::Host, name: String) -> i32 {
-// CHECK-NEXT:     host.log(&microts::text::format(("add ", &name)));
+// CHECK:      fn add(main: &mut MainState, host: &mut impl microts::Host, name: microts::Text) -> i32 {
+// CHECK-NEXT:     host.log(microts::utf8(microts::lend(&microts::text::format((microts::lit("add "), &name)))));
 // CHECK-NEXT:     main.items.push(name);
 // CHECK-NEXT:     main.count
-// CHECK:      fn first<'a>(main: &'a MainState) -> &'a str {
+// CHECK:      fn first<'a>(main: &'a MainState) -> microts::Str<'a> {
 // CHECK-NEXT:     &main.items[0]
 `, "export fn add = @add\nexport fn first = @first"));
   });
@@ -204,7 +332,13 @@ describe("functions", () => {
 fn @pick(_0:xs: &[str], _1:out: &mut str, _2:own: [i32], _3:text: &str, _4:n: i32) -> str role=function retref=param(_0) {
   return &_0[copy _4]
 }
-// CHECK:      fn pick<'a>(xs: &'a [String], out: &mut String, own: Vec<i32>, text: &str, n: i32) -> &'a str {
+// CHECK:      fn pick<'a>(
+// CHECK-NEXT:     xs: &'a [microts::Text],
+// CHECK-NEXT:     out: &mut microts::Text,
+// CHECK-NEXT:     own: Vec<i32>,
+// CHECK-NEXT:     text: microts::Str<'_>,
+// CHECK-NEXT:     n: i32,
+// CHECK-NEXT: ) -> microts::Str<'a> {
 // CHECK-NEXT:   &xs[n as usize]
 `));
   });
@@ -276,6 +410,7 @@ fn @case_b() -> never role=function {
     expect({ ...unit, rustModule: "" }).toEqual({
       name: "sample",
       rustModule: "",
+      files: [],
       setup: "App::new(*host)",
       entries: [
         { fn: "case_a", call: "state.case_a()" },

@@ -17,6 +17,7 @@ import { expectKind } from "../types/ty.ts";
 import { literalsOf, mapElements, mapLiteral, placeOfValue } from "./coerce-parts.ts";
 import { convert } from "./coerce-convert.ts";
 import type { FnCx } from "./context.ts";
+import { asSameObject } from "./notes.ts";
 import { ifPresent } from "./place-option.ts";
 import { variantNames, variantOfMember } from "./place.ts";
 import { type PlaceRef, target } from "./binding.ts";
@@ -49,6 +50,10 @@ export function testVariants(cx: FnCx, union: Place, names: readonly string[], p
 
 /** The value in the smaller type `to`. */
 export function narrowValue(cx: FnCx, how: HirNarrowKind, value: Operand, to: TyId, proof: HirNarrowProof): Operand {
+  return asSameObject(cx, value, to, () => narrowed(cx, how, value, to, proof));
+}
+
+function narrowed(cx: FnCx, how: HirNarrowKind, value: Operand, to: TyId, proof: HirNarrowProof): Operand {
   const { f } = cx;
   const { types } = cx.shared;
   const outside = outsideOf(proof);

@@ -17,6 +17,7 @@ import { constraintOf, readElement } from "./members.ts";
 import { constantAs, constantOfLiteral, literalsAs, toNumber } from "./numeric.ts";
 import { readerOf } from "./reread.ts";
 import { roundedTo } from "./rounding.ts";
+import { enumOf, literalsOf } from "./types-literal.ts";
 
 /**
  * The value as a value of `expected`. Reports at `at` and returns an error when no
@@ -65,8 +66,23 @@ export function coerceTo(cx: FnContext, value: HirExpr, expected: TyId, at: ts.N
   }
   const narrowing = how === null ? findNarrowing(types, value.ty, expected) : null;
   if (narrowing !== null) return hir.narrow(narrowing, cx.claims.proofAt(at), value, expected);
+  const shared = sharedLiterals(cx, value.ty, expected);
+  if (shared !== null) return coerceTo(cx, hir.narrow("subenum", cx.claims.proofAt(at), value, shared), expected, at);
+  if (from.kind === "newtype" && converts(cx, types.newtype(from.def).base, expected)) return coerceTo(cx, hir.coerce("newtype-unwrap", value, types.newtype(from.def).base), expected, at);
   if (to.kind === "bool") return truthiness(cx, value, at);
   return elementwise(cx, value, expected, at) ?? reject(cx, value, expected, at);
+}
+
+/**
+ * The literals two sets have in common: `"x"` of `"x" | "y"` and `"x" | "no"`. The checker takes a value
+ * of the first set where the second is expected only after control flow has ruled out the others.
+ * Null when a type is no set of literals, and when the sets have no common value.
+ */
+function sharedLiterals(cx: FnContext, from: TyId, to: TyId): TyId | null {
+  const { types } = cx;
+  const target = literalsOf(types, to);
+  const shared = target === null ? [] : (literalsOf(types, from) ?? []).filter((value) => target.includes(value));
+  return shared.length === 0 ? null : enumOf(types, shared);
 }
 
 /** A list of literal numbers as an array of a number type: `RATES as readonly number[]`. Each element converts on its own. */
@@ -134,6 +150,11 @@ export function retype(cx: FnContext, value: HirExpr, expected: TyId): HirExpr |
   if (value.kind === "object" && to.kind === "object") return retypeObject(cx, value, to.shape, expected);
   if (value.kind === "array" && to.kind === "array") return retypeArray(cx, value, to.elem, expected);
   if (value.kind !== "literal") return null;
+  // `"left"` of `("left" | "right") & { __newtype?: "Side" }`. A number takes the type in one step.
+  if (to.kind === "newtype" && types.get(types.newtype(to.def).base).kind === "enum") {
+    const inner = retype(cx, value, types.newtype(to.def).base);
+    return inner === null ? null : hir.coerce("newtype-wrap", inner, expected);
+  }
   const number = constantOfLiteral(cx, value);
   if (number !== null) {
     if (to.kind === "enum" && types.enumDef(to.def).variants.includes(number.value)) return hir.enumLit(to.def, number.value, value.span);

@@ -33,10 +33,12 @@
 //! [`Canon`] writes `undefined`. Where a type of the source admits `null`, the generated
 //! code names a [`Writer`] and writes the value through [`by`].
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::convert::Infallible;
 use core::marker::PhantomData;
 
+use crate::link::{Holds, Link, Nest};
+use crate::stack;
 use crate::text::{JsDisplay, compare};
 use crate::val::JsEnum;
 
@@ -79,7 +81,7 @@ pub struct Null<W>(PhantomData<W>);
 pub struct Undefined<W>(PhantomData<W>);
 /// The elements of an array.
 pub struct List<W>(PhantomData<W>);
-/// The value in a box.
+/// The value in a [`Link`] or a [`Nest`].
 pub struct Boxed<W>(PhantomData<W>);
 
 /// A value with the writer of its type.
@@ -136,12 +138,22 @@ impl<T, W: Writer<T>> Writer<Option<T>> for Undefined<W> {
         value.is_none()
     }
 }
-impl<T, W: Writer<T>> Writer<Box<T>> for Boxed<W> {
-    fn write(value: &Box<T>, out: &mut String) {
-        W::write(value, out);
+impl<T, L: Holds<T>, W: Writer<T>> Writer<Link<T, L>> for Boxed<W> {
+    fn write(value: &Link<T, L>, out: &mut String) {
+        stack::check();
+        W::write(&**value, out);
     }
-    fn is_undefined(value: &Box<T>) -> bool {
-        W::is_undefined(value)
+    fn is_undefined(value: &Link<T, L>) -> bool {
+        W::is_undefined(&**value)
+    }
+}
+impl<T, L: Holds<T>, W: Writer<T>> Writer<Nest<T, L>> for Boxed<W> {
+    fn write(value: &Nest<T, L>, out: &mut String) {
+        stack::check();
+        W::write(&**value, out);
+    }
+    fn is_undefined(value: &Nest<T, L>) -> bool {
+        W::is_undefined(&**value)
     }
 }
 impl<T, W: Writer<T>> Writer<[T]> for List<W> {
@@ -303,7 +315,7 @@ impl<T: Canon> Canon for Option<T> {
         self.is_none()
     }
 }
-/// A reference and a box are the value they hold.
+/// A reference is the value it points to.
 impl<T: Canon + ?Sized> Canon for &T {
     fn canon(&self, out: &mut String) {
         (**self).canon(out);
@@ -312,8 +324,19 @@ impl<T: Canon + ?Sized> Canon for &T {
         (**self).is_undefined()
     }
 }
-impl<T: Canon + ?Sized> Canon for Box<T> {
+/// The value of a field that holds its own type: as deep as the value is nested.
+impl<T: Canon, L: Holds<T>> Canon for Link<T, L> {
     fn canon(&self, out: &mut String) {
+        stack::check();
+        (**self).canon(out);
+    }
+    fn is_undefined(&self) -> bool {
+        (**self).is_undefined()
+    }
+}
+impl<T: Canon, L: Holds<T>> Canon for Nest<T, L> {
+    fn canon(&self, out: &mut String) {
+        stack::check();
         (**self).canon(out);
     }
     fn is_undefined(&self) -> bool {

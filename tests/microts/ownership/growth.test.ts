@@ -119,6 +119,30 @@ ${repeat(n, (i) => `function g${i}(p: P, s: string): string {
 }
 `)}export function f(): i32 { const p: P = { x: 0, names: [] }; return g0(p, "q").length + p.x; }`,
   ],
+  [
+    "objects that are built for a call",
+    (n) => `interface P { x: i32; name: string }
+interface N { name: string }
+const s: { ps: P[]; n: i32 } = { ps: [{ x: 1, name: "a" }], n: 0 };
+function size(of: N): i32 { return of.name.length; }
+export function f(): i32 {
+${repeat(n, (i) => `  s.n += size({ name: s.ps[0]!.name }) + ${i};
+`)}  return s.n;
+}`,
+  ],
+  [
+    "objects for parameters that can be absent",
+    (n) => `interface P { x: i32; name: string }
+const s: { ps: P[]; n: i32 } = { ps: [{ x: 1, name: "a" }], n: 0 };
+function size(of: P | null): i32 { return of === null ? 0 : of.name.length; }
+function mark(to?: P): void { if (to !== undefined) to.x += 1; }
+export function f(): i32 {
+${repeat(n, (i) => `  for (const p of s.ps) s.n += size(p) + ${i};
+  mark();
+  mark(s.ps[0]!);
+`)}  return s.n + size(null);
+}`,
+  ],
 ];
 
 function stepsFor(text: string): number {
@@ -126,7 +150,7 @@ function stepsFor(text: string): number {
   const { products, session } = compile({ entry, host: memorySourceHost({ [entry]: IMPORT + text }, { base }), options: { verify: false, stopAfter: "simplify" } });
   const { mir, types } = products;
   if (mir === undefined || types === undefined) throw new Error(session.diagnostics.all().map(({ code, message }) => `${code} ${message}`).join("\n"));
-  return assignOwnership(mir, { types }).steps;
+  return assignOwnership(mir, { types, optionalReferences: true }).steps;
 }
 
 test.each(SHAPES.map(([name, text]) => [name, text] as const))("the steps are in proportion to the number of %s", (_, text) => {

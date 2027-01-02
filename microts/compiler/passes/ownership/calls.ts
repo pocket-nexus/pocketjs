@@ -230,6 +230,8 @@ function separateShared(separation: Separation, stmt: MirStmt, a: Lent, b: Lent)
   const { cx, flow } = separation;
   if (passParts(separation, stmt, a, b, (x, y) => separation.areApart(stmt, x, y) && canLend(separation, x, y))) return true;
   const value = [a, b].find(({ exclusive, index }) => !exclusive && denotesValue(cx, stmt, index));
+  // A function for these places costs more than the copy of one string.
+  if (value !== undefined && cx.allocations.of(value.place.ty) > 1 && passAround(separation, stmt, a, b, value)) return true;
   if (value !== undefined) copyBefore(separation, stmt, value);
   else if (!checkPositions(separation, stmt, a, b) && !passAround(separation, stmt, a, b) && !passOutside(separation, stmt, a, b)) return cx.fail("two operands of a call are references to one place, and one is written", flow.body.fn, stmt);
   return true;
@@ -276,9 +278,11 @@ function canLeave(cx: OwnershipContext, { exclusive, place: { ty } }: Part): boo
 /**
  * The callee receives what is around both places and names them itself. What it does is
  * right whether they are one place or two. Returns false when nothing around them can be
- * lent, or the callee would need a specialisation for each level of a recursion.
+ * lent, or the callee would need a specialisation for each level of a recursion. The callee
+ * sees the value of `kept` as it was when the call began. It is asked for only when it needs
+ * no copy for that: it writes nothing it reads through this parameter.
  */
-function passAround(separation: Separation, stmt: MirStmt, a: Lent, b: Lent): boolean {
+function passAround(separation: Separation, stmt: MirStmt, a: Lent, b: Lent, kept: Lent | null = null): boolean {
   const { cx, flow: { aliases, body }, specialiser } = separation;
   const { fn } = body;
   const value = rvalueOf(stmt);
@@ -297,10 +301,12 @@ function passAround(separation: Separation, stmt: MirStmt, a: Lent, b: Lent): bo
   if (x.base.kind === "cap" && !around.some(({ kind }) => kind === "cell")) return false;
   const whole = cx.retype(fn, { ...x, proj: around });
   const named = [{ param: a.index, place: x }, { param: b.index, place: y }].map(({ param, place }): Named => ({ param, place: { base: { kind: "local", local: AROUND }, proj: place.proj.slice(shared), ty: place.ty } }));
-  const callee = specialiser.request({ callee: value.fn, named, around: whole.ty, from: fn.id });
+  const request = { callee: value.fn, named, around: whole.ty, from: fn.id };
+  if (kept !== null && !specialiser.lendsValue(request, kept.index)) return false;
+  const callee = specialiser.request(request);
   if (callee === null) return false;
-  const kept = value.args.filter((_, i) => i !== a.index && i !== b.index);
-  setCall(stmt, rv.call(callee, [...kept, op.read(whole), ...selecting(body, ...named.map(({ place }) => place))]));
+  const others = value.args.filter((_, i) => i !== a.index && i !== b.index);
+  setCall(stmt, rv.call(callee, [...others, op.read(whole), ...selecting(body, ...named.map(({ place }) => place))]));
   return true;
 }
 
@@ -331,7 +337,7 @@ function passParts({ flow, projector }: Separation, stmt: MirStmt, a: Lent, b: L
   if (first === undefined || second === undefined) return false;
   if (first.some((x) => second.some((y) => (x.exclusive || y.exclusive) && !isApart(x, y)))) return false;
   const outer = used.filter(({ parts }) => parts !== null).toSorted((x, y) => x.arg.storage.place.proj.length - y.arg.storage.place.proj.length)[0];
-  const projected = outer === undefined ? null : projector.request(value.fn, outer.arg.index);
+  const projected = outer === undefined ? null : projector.request(value.fn, outer.arg.index, flow.body.fn.id);
   if (outer === undefined || projected === null) return false;
   stmt.value = rv.call(projected.fn, withParts(value.args, projected.split));
   return true;

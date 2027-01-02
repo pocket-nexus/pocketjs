@@ -24,6 +24,7 @@ import { checkCellWrites } from "./verify-cells.ts";
 import { checkFlow } from "./verify-flow.ts";
 import { checkHandles } from "./verify-handles.ts";
 import { checkIterated } from "./verify-loops.ts";
+import { checkNotes } from "./verify-notes.ts";
 import { checkFnPhase, checkTablePhase } from "./verify-phase.ts";
 import { checkIds, checkReferences } from "./verify-refs.ts";
 import { type MirIssue, printDamaged, VerifyContext, type VerifyOptions } from "./verify-report.ts";
@@ -62,6 +63,7 @@ function checkProgram(cx: VerifyContext): void {
   if (cx.has("dangling-id")) return;
   checkTables(cx);
   checkTablePhase(cx);
+  checkNotes(cx);
   const typed = !cx.has("type-layout");
   for (const fn of cx.program.fns) {
     checkFnPhase(cx, fn);

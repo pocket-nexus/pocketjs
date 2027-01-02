@@ -1,8 +1,8 @@
 // The Cargo project that runs the generated Rust of a suite: one module per case and a
 // `main` that runs the case named by its first argument.
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { assert } from "../support/assert.ts";
 
 /**
@@ -23,6 +23,8 @@ export interface NativeCaseUnit {
    * of rustc in it is an error unless the module allows the lint.
    */
   readonly rustModule: string;
+  /** Files the module includes: an absolute path, and the path relative to the directory of the module. */
+  readonly files?: readonly { readonly source: string; readonly target: string }[];
   /** Runs the module initialisers and evaluates to the module state. Default: `()`. */
   readonly setup?: string;
   /** In call order. */
@@ -43,8 +45,19 @@ export interface NativeProbe {
   readonly read: string;
 }
 
+/** The stack a case may use, counted from the start of its thread. A recursion that needs more stops. */
+export const CASE_STACK_BYTES = 64 * 1024;
+/**
+ * What is left of the stack where a recursion stops: for the calls below the last check in
+ * an unoptimised build, and for the unwinding.
+ */
+const STACK_ROOM_BYTES = 64 * 1024;
+
 /** The most a case may print. The parent process keeps the output in memory. */
 export const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+/** The second argument of the executable that has it write the allocations of each function to the error output. */
+export const COUNT_ALLOCATIONS = "--allocations";
 
 export interface ProjectOptions {
   /** Cargo package name. */
@@ -61,16 +74,21 @@ export interface ProjectOptions {
 export function writeProject(units: readonly NativeCaseUnit[], options: ProjectOptions): void {
   const source = join(options.directory, "src");
   mkdirSync(source, { recursive: true });
-  const files = new Map<string, string>([
+  const files = new Map<string, string | Uint8Array>([
     ["main.rs", mainFile(units)],
     ["harness.rs", HARNESS],
   ]);
+  const modules = new Set<string>();
   for (const unit of units) {
-    const file = moduleFile(unit.name);
-    assert(!files.has(file), `two cases of the suite map to the Rust module ${file}`);
+    const name = `${moduleName(unit.name)}.rs`;
+    assert(!modules.has(name), `two cases of the suite map to the Rust module ${name}`);
+    modules.add(name);
+    const file = moduleFile(unit);
     files.set(file, caseFile(unit));
+    for (const { source: from, target } of unit.files ?? []) files.set(join(dirname(file), target), readFileSync(from));
   }
-  for (const file of readdirSync(source)) if (!files.has(file)) rmSync(join(source, file), { recursive: true });
+  const entries = new Set(Array.from(files.keys(), (file) => file.split("/")[0]));
+  for (const file of readdirSync(source)) if (!entries.has(file)) rmSync(join(source, file), { recursive: true });
   for (const [file, text] of files) writeIfChanged(join(source, file), text);
   writeIfChanged(join(options.directory, "Cargo.toml"), manifest(options));
   const lock = join(options.directory, "Cargo.lock");
@@ -78,9 +96,9 @@ export function writeProject(units: readonly NativeCaseUnit[], options: ProjectO
   if (seed !== undefined && readIfPresent(lock) === undefined) writeFileSync(lock, seed);
 }
 
-/** The file of a case's module, relative to `src/`. */
-export function moduleFile(caseName: string): string {
-  return `${moduleName(caseName)}.rs`;
+/** The file of a case's module, relative to `src/`. One that includes files has a directory for them. */
+export function moduleFile({ name, files = [] }: Pick<NativeCaseUnit, "name" | "files">): string {
+  return files.length === 0 ? `${moduleName(name)}.rs` : `${moduleName(name)}/mod.rs`;
 }
 
 /** The prefix keeps a case name that is a Rust keyword valid. */
@@ -119,8 +137,15 @@ fn main() {
     // A panic is reported as an observation.
     std::panic::set_hook(Box::new(|_| {}));
     let name = std::env::args().nth(1).unwrap_or_default();
+    // A panic of the thread itself, such as one in the release of the state, ends the process.
+    if harness::on_stated_stack(move || run(&name)).is_err() {
+        std::process::exit(101);
+    }
+}
+
+fn run(name: &str) {
     let mut reporter = harness::Reporter::new();
-    match name.as_str() {
+    match name {
 ${arms}        _ => {
             eprintln!("unknown case {name:?}");
             std::process::exit(2);
@@ -131,13 +156,18 @@ ${arms}        _ => {
 }
 
 function caseFile({ rustModule, setup = "()", entries, probes = [] }: NativeCaseUnit): string {
-  // `&(…)` borrows a place; a block would move out of it.
+  // `&(…)` borrows a place; a block would move out of it. What the value borrows lives to the end of the `match`.
   const calls = entries.map(({ fn, call }) => {
     const name = rustString(fn);
     const reads = probes.map((probe) => `        reporter.probe(${name}, ${rustString(probe.name)}, &(${probe.read}));\n`);
     return `    if reporter.call(${name}, |host| {
         let state = &mut state;
-        microts::canon::to_string(&(${call}))
+        match &(${call}) {
+            value => {
+                crate::harness::returned(${name});
+                microts::canon::to_string(value)
+            }
+        }
     }) {
         let state = &state;
 ${reads.join("")}    }
@@ -158,6 +188,7 @@ ${calls.join("")}}
 const HARNESS = `//! Runs the functions of a case and prints one observation per line.
 
 use microts::canon::{Canon, to_string};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -167,6 +198,36 @@ static PRINTED: AtomicUsize = AtomicUsize::new(0);
 /// The function that is running, which a log line names.
 static RUNNING: Mutex<&'static str> = Mutex::new("init");
 static RANDOM: AtomicU32 = AtomicU32::new(1);
+
+/// The allocations since the start of the function that is running. An allocation that grows counts as one.
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct Counting;
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.realloc(at, layout, size) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+
+/// Called with the result of a function: prints its allocations where the command line asks for them.
+pub fn returned(name: &str) {
+    let count = ALLOCATIONS.load(Ordering::Relaxed);
+    if std::env::args().nth(2).as_deref() == Some("${COUNT_ALLOCATIONS}") {
+        eprintln!("{name} {count}");
+    }
+}
 
 fn running() -> &'static str {
     *RUNNING.lock().unwrap_or_else(|error| error.into_inner())
@@ -182,6 +243,18 @@ fn line(name: &str, line: &str) {
     // A closed pipe means the parent process is gone; there is nobody to report to.
     let _ = writeln!(stdout, "{line}");
     let _ = stdout.flush();
+}
+
+/// Runs a case on a thread whose stack has a stated size, with the floor of that stack.
+pub fn on_stated_stack(run: impl FnOnce() + Send + 'static) -> std::thread::Result<()> {
+    std::thread::Builder::new()
+        .stack_size(${CASE_STACK_BYTES + STACK_ROOM_BYTES})
+        .spawn(|| {
+            microts::stack::set_floor(microts::stack::here() - ${CASE_STACK_BYTES});
+            run();
+        })
+        .expect("a thread for the case")
+        .join()
 }
 
 /// The host commands of generated code. Every copy reports for the function that is running.
@@ -242,9 +315,11 @@ impl Reporter {
 
     fn guarded<R>(&mut self, name: &'static str, run: impl FnOnce(&mut Host) -> R) -> Option<R> {
         *RUNNING.lock().unwrap_or_else(|error| error.into_inner()) = name;
+        ALLOCATIONS.store(0, Ordering::Relaxed);
         match catch_unwind(AssertUnwindSafe(|| run(&mut self.host))) {
             Ok(value) => Some(value),
             Err(payload) => {
+                microts::trap::caught();
                 let message = payload
                     .downcast_ref::<String>()
                     .map(String::as_str)
@@ -281,6 +356,9 @@ function readIfPresent(path: string): string | undefined {
   }
 }
 
-function writeIfChanged(path: string, text: string): void {
-  if (readIfPresent(path) !== text) writeFileSync(path, text);
+function writeIfChanged(path: string, content: string | Uint8Array): void {
+  const isSame = typeof content === "string" ? readIfPresent(path) === content : existsSync(path) && readFileSync(path).equals(content);
+  if (isSame) return;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
 }

@@ -120,3 +120,13 @@ test("a quoted name is the property, and a quoted position the element", () => {
      // CHECK: C.add@[[ADD]]([[C]], arr.length([[XS]]) + 2)`,
   );
 });
+
+test("a number with a sign is the name of a property", () => {
+  const lowered = lowerSource(`export function f(): void { const o = { [-1]: 2, [+2]: 3 }; const a = o[-1]; }`);
+  accepted(lowered);
+  expectHir(
+    lowered.def("f"),
+    `// CHECK: const o#[[O:[0-9]+]]: { "-1": i32; "2": i32 } = { "-1": 2, "2": 3 }
+     // CHECK-NEXT: const a#{{[0-9]+}}: i32 = o#[[O]]["-1"]`,
+  );
+});

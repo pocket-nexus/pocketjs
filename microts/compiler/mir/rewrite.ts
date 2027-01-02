@@ -54,6 +54,7 @@ export function mapRvalues(stmt: MirStmt, fn: (value: Rvalue) => Rvalue): void {
     case "continue":
     case "return":
     case "trap":
+    case "note":
       return;
     default:
       return unreachable(stmt, "statement");
@@ -133,6 +134,9 @@ function mapStmt(stmt: MirStmt, m: Mapper): void {
       return;
     case "trap":
       if (stmt.message !== null) stmt.message = mapOperand(stmt.message, m);
+      return;
+    case "note":
+      stmt.place = mapPlace(stmt.place, "read", m);
       return;
     case "loop":
     case "block":
@@ -219,8 +223,8 @@ function mapAtom(operand: Operand, m: Mapper): Operand {
   return mapped;
 }
 
-function mapInsidePlace({ base, proj, ty }: Place, m: Mapper): Place {
-  return { base: mapBase(base, m), proj: proj.map((step) => mapStep(step, m)), ty };
+function mapInsidePlace(place: Place, m: Mapper): Place {
+  return { ...place, base: mapBase(place.base, m), proj: place.proj.map((step) => mapStep(step, m)) };
 }
 
 function mapBase(base: PlaceBase, m: Mapper): PlaceBase {

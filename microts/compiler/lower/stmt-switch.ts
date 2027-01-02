@@ -17,22 +17,20 @@ import type { ArmSpec } from "../mir/fn-builder.ts";
 import type { MirConst, Operand, Place } from "../mir/nodes.ts";
 import { constsEqual } from "../mir/place.ts";
 import { bug } from "../support/assert.ts";
-import type { LabelId, LocalId } from "../support/ids.ts";
+import type { LabelId } from "../support/ids.ts";
 import { operandValue, plainPlace, type PlaceRef } from "./binding.ts";
 import { literalsOf, placeOfValue } from "./coerce-parts.ts";
 import type { FnCx } from "./context.ts";
-import { lowerExpr, lowerInto } from "./expr.ts";
-import { equalsLabel, insideNewtypes, isDiscriminant, literalOf, memberTagged } from "./expr-operators.ts";
+import { lowerExpr } from "./expr.ts";
+import { equalsLabel, isDiscriminant, literalOf, memberTagged } from "./expr-operators.ts";
 import { lowerReadObject, variantNames } from "./place.ts";
 import { lowerScope, lowerStmt } from "./stmt.ts";
-import { readTarget, refOf } from "./targets.ts";
-import { unsupported } from "./unsupported.ts";
+import { insideNewtypes, readTarget, refOf } from "./targets.ts";
 
 /** `names` are the labels in front of the statement. */
 export function lowerSwitch(cx: FnCx, stmt: HirSwitchStmt, names: readonly string[]): void {
   const { f } = cx;
   const select = selection(cx, stmt);
-  declareShared(cx, stmt.clauses);
   const body = (end: LabelId | null): void =>
     // A `switch` without a jump to its end has no use for the label.
     cx.withJump({ names, break: end ?? f.newLabel(), continue: null, unlabelled: true }, () => {
@@ -62,13 +60,9 @@ function statementsOf({ body }: HirSwitchClause): readonly HirStmt[] {
 
 function lowerClause(cx: FnCx, clauses: readonly HirSwitchClause[], index: number): void {
   const clause = clauses[index] ?? bug("a switch without the clause");
-  const shared = sharedLocals(clauses);
   const stmts = statementsOf(clause);
-  lowerScope(cx, stmts.filter((stmt) => stmt.kind !== "let" || !shared.has(stmt.local)), () => {
-    for (const stmt of stmts) {
-      if (stmt.kind === "let" && shared.has(stmt.local)) initShared(cx, stmt.local, stmt.init);
-      else lowerStmt(cx, stmt);
-    }
+  lowerScope(cx, stmts, () => {
+    for (const stmt of stmts) lowerStmt(cx, stmt);
   });
 }
 
@@ -107,42 +101,6 @@ function leaves(clause: HirSwitchClause, names: readonly string[]): boolean {
     },
   });
   return found;
-}
-
-// ------------------------------------------------------------------------------------
-// Variables that several clauses use
-// ------------------------------------------------------------------------------------
-
-/** The clauses are one scope of the source: a clause can use a variable an earlier one declares. */
-function sharedLocals(clauses: readonly HirSwitchClause[]): ReadonlySet<LocalId> {
-  const declared = new Map<LocalId, number>();
-  clauses.forEach(({ body }, i) => {
-    for (const stmt of body.stmts) if (stmt.kind === "let") declared.set(stmt.local, i);
-  });
-  const shared = new Set<LocalId>();
-  clauses.forEach(({ body }, i) =>
-    walkBlock(body, {
-      enterExpr: (expr) => {
-        if (expr.kind === "local" && (declared.get(expr.local) ?? i) !== i) shared.add(expr.local);
-      },
-    }),
-  );
-  return shared;
-}
-
-function declareShared(cx: FnCx, clauses: readonly HirSwitchClause[]): void {
-  const { alias, closures } = cx.shared;
-  for (const local of sharedLocals(clauses)) {
-    if (closures.staticLocal(local) !== null || closures.isPromoted(local)) continue;
-    if (alias.local(local).kind === "alias") return unsupported("a name of an object that is declared in one clause of a switch and used in another");
-    cx.declare(local, null);
-  }
-}
-
-function initShared(cx: FnCx, local: LocalId, init: HirExpr | null): void {
-  const binding = cx.lookup(local);
-  if (init === null || binding.kind !== "target") return;
-  lowerInto(cx, init, binding.base);
 }
 
 // ------------------------------------------------------------------------------------

@@ -22,6 +22,13 @@ interface Entry {
   readonly value: Index;
 }
 
+/**
+ * The number of slots whose number is known at one point. Each operation compares its slot with
+ * all of them, and an object can have thousands of fields. The slot whose number has been known
+ * for the longest time is left out, and its next read gives a position of its own.
+ */
+const MOST_SLOTS = 64;
+
 export class SlotNumbers {
   constructor(private entries: readonly Entry[] = []) {}
 
@@ -35,7 +42,7 @@ export class SlotNumbers {
 
   set(path: Path, value: Index): void {
     const others = this.entries.filter((entry) => !isSameSlot(entry.path, path));
-    this.entries = value.length === 0 || !isExactPath(path) ? others : [...others, { path, value }];
+    this.entries = value.length === 0 || !isExactPath(path) ? others : [...others.slice(1 - MOST_SLOTS), { path, value }];
   }
 
   /** The slot gets another value, and so does every slot below it. */

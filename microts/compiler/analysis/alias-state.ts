@@ -6,7 +6,6 @@
 // for everything below them, and "may" is enough: a pair that does not hold in some
 // execution costs precision and nothing else.
 
-import { bug } from "../support/assert.ts";
 import type { LocalId } from "../support/ids.ts";
 import type { PlaceStep } from "./alias-facts.ts";
 import { changedCondition, type Condition, conditionOf, containsWhen, isRemoved, mapCondition, mergeConditions, sameCondition } from "./alias-conditions.ts";
@@ -14,9 +13,11 @@ import type { Change } from "./alias-edits.ts";
 import { afterAssignment, bounded, hull, type Index, isExact, ORIGIN, sameTerms, term, UNKNOWN, widened, withTerm } from "./alias-index.ts";
 import { appendedPath, changedPath } from "./alias-moves.ts";
 import type { Bound } from "./alias-ops.ts";
-import { contains, isExactPath, isSameSlot, mapIndices, mergePaths, type Path, type PathSpace, relate, type Root, samePath, sameSkeleton, type Tail, upTo } from "./alias-paths.ts";
+import type { PathSpace } from "./alias-path-space.ts";
+import { contains, isExactPath, isSameSlot, mapIndices, type Path, relate, type Root, samePath, sameSkeleton, type Tail } from "./alias-paths.ts";
 import { type Cause, type Dup, hashPair, INDEXED, innerOf, isImplied, isSamePair, limited, MANY, PairIndex, PairsByShape, type Share, shortest, store, type StoredDup, widenedPair } from "./alias-pairs.ts";
 import { SlotNumbers } from "./alias-slot-numbers.ts";
+import { joinAlias, missingIn, samePaths, sameTables, withoutRepeats } from "./alias-state-parts.ts";
 
 /** A name that holds no value: the place it stands for. */
 export interface Alias {
@@ -52,6 +53,8 @@ export type Found = "before" | "after";
 interface Rewrite {
   /** The operation adds, removes or moves elements. */
   readonly isMove: boolean;
+  /** The one root whose paths it changes; null when it changes the positions in any. */
+  readonly root: Root | null;
   /** Null for a slot that is gone. */
   path(path: Path, when: Condition | null): Path | null;
   condition(when: Condition): Condition | null;
@@ -68,6 +71,8 @@ export class State {
   private pairs: StoredDup[] = [];
   /** Of the list `pairs` was when it was made; out of date when it is another list now. */
   private index: PairIndex | null = null;
+  /** Every root of a pair, and some that were one. Most operations concern a root that is not among them. */
+  private roots = new Set<Root>();
   aliases = new Map<LocalId, Alias>();
   /** What is known of integer variables, relative to constants and to each other. */
   ints = new Map<LocalId, Index>();
@@ -89,6 +94,7 @@ export class State {
   clone(): State {
     const out = new State(this.paths);
     out.pairs = [...this.pairs];
+    out.roots = new Set(this.roots);
     out.aliases = new Map(this.aliases);
     out.ints = new Map(this.ints);
     out.lengths = new Map(this.lengths);
@@ -107,10 +113,13 @@ export class State {
   }
 
   set dups(dups: readonly Dup[]) {
-    this.pairs = dups.map((dup) => store(dup));
+    this.pairs = [];
+    this.roots = new Set();
+    this.index = null;
+    for (const dup of dups) this.append(store(dup));
   }
 
-  filterDups(keep: (dup: Dup) => boolean): void {
+  private filterDups(keep: (dup: Dup) => boolean): void {
     // A list that stays as it is keeps its index.
     if (!this.pairs.every(keep)) this.pairs = this.pairs.filter(keep);
   }
@@ -118,7 +127,8 @@ export class State {
   /** The other names of what is at and below the path. */
   shares(path: Path): Share[] {
     const out: Share[] = [];
-    for (const dup of this.dups) {
+    if (!this.roots.has(path.root)) return out;
+    for (const dup of this.pairs) {
       this.addShare(out, path, dup.a, dup.b, dup);
       this.addShare(out, path, dup.b, dup.a, dup);
     }
@@ -156,17 +166,23 @@ export class State {
   addDup(a: Path, b: Path, cause: Cause, when: Condition | null = null): void {
     if (isSameSlot(a, b) || !this.paths.exists(a) || !this.paths.exists(b) || (a.root.kind === "old" && b.root.kind === "old")) return;
     if (when !== null && a.steps.length === b.steps.length && !b.deep && containsWhen(a, b, when)) return;
-    const hash = hashPair(a, b);
+    this.insert(store({ a, b, cause, when }));
+  }
+
+  /** A pair of another state stays the same object: two states have most of their pairs in common, and these are compared first. */
+  private insert(pair: StoredDup): void {
+    const { a, b, hash, when } = pair;
     const at = this.positionOf(a, b, hash);
     const own = this.pairs[at];
-    if (own === undefined) {
-      this.append({ a, b, cause, when, hash, isLimited: false });
-    } else if (own.when !== null && !sameCondition(own.when, when)) this.pairs[at] = { ...own, when: mergeConditions(own.when, when, false) };
+    if (own === undefined) this.append(pair);
+    else if (own.when !== null && !sameCondition(own.when, when)) this.pairs[at] = { ...own, when: mergeConditions(own.when, when, false) };
   }
 
   private append(pair: StoredDup): void {
     if (this.index?.pairs === this.pairs) this.index.add(pair.hash, this.pairs.length);
     this.pairs.push(pair);
+    this.roots.add(pair.a.root);
+    this.roots.add(pair.b.root);
   }
 
   /** -1: there is no such pair. */
@@ -180,14 +196,25 @@ export class State {
 
   // Changes of storage
 
-  private rewrite({ isMove, path: map, condition }: Rewrite): void {
-    const pairs = this.pairs.flatMap((dup) => {
+  private rewrite({ isMove, root, path: map, condition }: Rewrite): void {
+    const pairs: StoredDup[] = [];
+    let isChanged = false;
+    for (const dup of this.pairs) {
+      // A limited pair has no positions.
+      if (dup.when === null && (root === null ? dup.isLimited : dup.a.root !== root && dup.b.root !== root)) {
+        pairs.push(dup);
+        continue;
+      }
       const a = map(dup.a, dup.when);
       const b = a === null ? null : map(dup.b, dup.when);
       const when = dup.when === null ? null : condition(dup.when);
-      return a === null || b === null || isSameSlot(a, b) ? [] : a === dup.a && b === dup.b && when === dup.when ? [dup] : [store({ ...dup, a, b, when })];
-    });
-    if (pairs.length !== this.pairs.length || pairs.some((dup, i) => dup !== this.pairs[i])) this.pairs = pairs;
+      const isSame = a === dup.a && b === dup.b && when === dup.when;
+      isChanged ||= !isSame;
+      if (isSame) pairs.push(dup);
+      else if (a !== null && b !== null && !isSameSlot(a, b)) pairs.push(store({ ...dup, a, b, when }));
+    }
+    // A list that stays as it is keeps its index.
+    if (isChanged) this.pairs = pairs;
     for (const [local, alias] of this.aliases) {
       // An alias of an element that is gone stays: a use of it is what refutes the alias.
       const path = map(alias.path, null) ?? alias.path;
@@ -227,7 +254,8 @@ export class State {
   replace(slot: Path, outer: boolean): void {
     this.forgetNumbers(slot);
     if (!isExactPath(slot)) return;
-    this.filterDups(({ a, b, when }) => !contains(slot, a) && !contains(slot, b) && (when === null || (!containsWhen(slot, a, when) && !containsWhen(slot, b, when))));
+    const { root } = slot;
+    if (this.roots.has(root)) this.filterDups(({ a, b, when }) => (a.root !== root && b.root !== root) || (!contains(slot, a) && !contains(slot, b) && (when === null || (!containsWhen(slot, a, when) && !containsWhen(slot, b, when)))));
     if (!outer || this.isReplaced(slot)) return;
     this.replaced = [...this.replaced.filter((path) => !contains(slot, path)).slice(1 - MOST_REPLACED), slot];
   }
@@ -242,6 +270,11 @@ export class State {
     return this.replaced.some((slot) => contains(slot, path));
   }
 
+  /** Forgets the pairs of a temporary whose value is used in another way. */
+  forget(temporary: Root): void {
+    this.filterDups(({ a, b }) => a.root !== temporary && b.root !== temporary);
+  }
+
   /** Forgets every pair, alias and number whose names are not used any more. */
   prune(isUsed: (root: Root) => boolean, isLive: (local: LocalId) => boolean): void {
     for (const local of this.aliases.keys()) if (!isLive(local)) this.aliases.delete(local);
@@ -250,19 +283,23 @@ export class State {
     for (const local of this.elements.keys()) if (!isLive(local)) this.elements.delete(local);
     const named = new Set([...this.aliases.values()].map(({ path }) => path.root));
     this.numbers.prune((root) => isUsed(root) || named.has(root));
-    if (this.pairs.length === 0) return;
-    this.filterDups(({ a, b }) => (isUsed(a.root) || named.has(a.root)) && (isUsed(b.root) || named.has(b.root)));
+    const unused = new Set([...this.roots].filter((root) => !isUsed(root) && !named.has(root)));
+    if (unused.size === 0) return;
+    this.filterDups(({ a, b }) => !unused.has(a.root) && !unused.has(b.root));
+    for (const root of unused) this.roots.delete(root);
   }
 
   /** The value of a temporary moves into a slot: the temporary is not used again. */
   rename(temporary: Root, slot: Path): void {
     const path = (from: Path): Path => (from.root === temporary ? this.paths.extend(slot, from) : from);
-    this.rewrite({ isMove: false, path, condition: (when) => ({ ...when, array: path(when.array) }) });
+    if (this.roots.has(temporary)) this.roots.add(slot.root);
+    this.rewrite({ isMove: false, root: temporary, path, condition: (when) => ({ ...when, array: path(when.array) }) });
   }
 
   change(array: Path, change: Change): void {
     this.rewrite({
       isMove: true,
+      root: array.root,
       path: (path, when) => (when !== null && isRemoved(path, array, change, when) ? null : changedPath(path, array, change)),
       condition: (when) => changedCondition(when, array, change),
     });
@@ -299,6 +336,7 @@ export class State {
     const path = (at: Path): Path => mapIndices(at, index);
     this.rewrite({
       isMove: false,
+      root: null,
       path,
       condition: (when) => {
         const next = mapCondition(when, index);
@@ -357,10 +395,9 @@ export class State {
 
   /** Adds what holds in `other`. At a loop head `widen` bounds the positions. */
   join(other: State, widen: boolean): void {
-    // Two states that come from one have most of their pairs in common.
-    const known = new Set<Dup>(this.pairs);
-    const groups = widen ? new PairsByShape(this.pairs) : null;
-    for (const dup of other.dups) if (!known.has(dup)) this.joinDup(dup, groups);
+    const added = missingIn(this.pairs, other.pairs);
+    const groups = widen && added.length > 0 ? new PairsByShape(this.pairs) : null;
+    for (const dup of added) this.joinDup(dup, groups);
     this.limitPairs();
     for (const [local, alias] of other.aliases) {
       const own = this.aliases.get(local);
@@ -380,11 +417,11 @@ export class State {
     for (const array of other.moved) if (!this.moved.some((path) => samePath(path, array))) this.moved.push(array);
   }
 
-  /** Gives up what tells pairs apart when there are many. */
-  limitPairs(): void {
-    if (this.pairs.length <= MANY) return;
+  /** Gives up what tells pairs apart when there are many, of which more than `most` have it. */
+  limitPairs(most = 0): void {
+    if (this.pairs.length <= Math.max(MANY, most)) return;
     const added = this.pairs.filter(({ isLimited }) => !isLimited);
-    if (added.length === 0) return;
+    if (added.length <= most) return;
     // Where the list was beyond the limit before, only what has been added since is replaced.
     if (added.length < this.pairs.length) {
       this.pairs = this.pairs.filter(({ isLimited }) => isLimited);
@@ -399,7 +436,7 @@ export class State {
   }
 
   /** `groups` are the pairs of this state; where there are some, positions that move become intervals. */
-  private joinDup(dup: Dup, groups: PairsByShape | null): void {
+  private joinDup(dup: StoredDup, groups: PairsByShape | null): void {
     if (groups?.someAbove(dup, (i) => isImplied(this.pairs[i], dup)) === true) return;
     for (const at of groups?.same(dup) ?? []) {
       const own = this.pairs[at];
@@ -411,7 +448,7 @@ export class State {
       return;
     }
     const count = this.pairs.length;
-    this.addDup(dup.a, dup.b, dup.cause, dup.when);
+    this.insert(dup);
     if (this.pairs.length > count) groups?.add(dup, count);
   }
 
@@ -423,6 +460,50 @@ export class State {
         const dup = other.pairs[i];
         return dup === own || (dup?.hash === hash && samePath(a, dup.a) && samePath(b, dup.b) && sameCondition(when, dup.when));
       }) &&
+      this.sameFacts(other)
+    );
+  }
+
+  // Parts of a long list of pairs
+
+  /** The state has so many pairs that it pays to run an operation with the new ones alone. */
+  get isLong(): boolean {
+    return this.pairs.length > MANY;
+  }
+
+  /** The pairs that `before` does not have; null when the state is not that one with more pairs. */
+  addedTo(before: State): readonly StoredDup[] | null {
+    const added = this.pairsWithout(before);
+    return this.pairs.length - added.length === before.pairs.length && this.sameFacts(before) ? added : null;
+  }
+
+  /** Whether the state says everything that the other one says. */
+  covers(other: State): boolean {
+    return this.sameFacts(other) && other.pairsWithout(this).length === 0;
+  }
+
+  private pairsWithout(other: State): readonly StoredDup[] {
+    return missingIn(other.pairs, this.pairs).filter((own) => {
+      const dup = other.pairs[other.positionOf(own.a, own.b, own.hash)];
+      return dup === undefined || !sameCondition(own.when, dup.when);
+    });
+  }
+
+  /** The same state with these pairs alone. */
+  withPairs(pairs: readonly StoredDup[]): State {
+    const out = this.clone();
+    out.pairs = [...pairs];
+    return out;
+  }
+
+  addPairs(other: State): void {
+    for (const dup of missingIn(this.pairs, other.pairs)) this.insert(dup);
+    this.limitPairs();
+  }
+
+  /** The states know the same apart from the pairs. */
+  private sameFacts(other: State): boolean {
+    return (
       sameTables(this.aliases, other.aliases, (a, b) => samePath(a.path, b.path)) &&
       sameTables(this.ints, other.ints, sameTerms) &&
       sameTables(this.elements, other.elements, sameTerms) &&
@@ -432,37 +513,4 @@ export class State {
       samePaths(this.moved, other.moved)
     );
   }
-}
-
-/** The slots that say something: those that are one slot in every execution and are in no other one of the list. */
-function withoutRepeats(paths: readonly Path[]): Path[] {
-  const out: Path[] = [];
-  for (const path of paths) if (isExactPath(path) && !out.some((slot) => contains(slot, path))) out.push(path);
-  return out;
-}
-
-function samePaths(a: readonly Path[], b: readonly Path[]): boolean {
-  return a.length === b.length && a.every((path) => b.some((other) => samePath(path, other)));
-}
-
-function sameTables<V>(a: ReadonlyMap<LocalId, V>, b: ReadonlyMap<LocalId, V>, same: (a: V, b: V) => boolean): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, value] of a) {
-    const other = b.get(key);
-    if (other === undefined || !same(value, other)) return false;
-  }
-  return true;
-}
-
-/** One initialisation gives a local the same steps every time; only the positions differ. */
-function joinAlias(a: Alias, b: Alias, widen: boolean): Alias {
-  const path = mergePaths(a.path, b.path, widen) ?? commonPart(a.path, b.path);
-  return { ...a, path };
-}
-
-function commonPart(a: Path, b: Path): Path {
-  if (a.root !== b.root) return bug("a binding alias names places with two roots");
-  let length = 0;
-  while (length < a.steps.length && length < b.steps.length && mergePaths(upTo(a, length + 1), upTo(b, length + 1), false) !== null) length++;
-  return { ...upTo(a, length), deep: true };
 }

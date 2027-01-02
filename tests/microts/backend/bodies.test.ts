@@ -71,11 +71,11 @@ fn @values(_0:xs: &mut [str], _1:text: &str) -> [str] role=function {
   eval rt seq.push(&mut _0, move _3) : unit
   return move _5
 }
-// CHECK:      let taken: String = microts::val::take(&mut xs[0]);
-// CHECK-NEXT: let old: String = core::mem::replace(&mut xs[1], taken);
-// CHECK-NEXT: let copied: String = String::from(text);
-// CHECK-NEXT: let all: Vec<String> = xs.to_vec();
-// CHECK-NEXT: let first: &str = &xs[0];
+// CHECK:      let taken: microts::Text = microts::val::take(&mut xs[0]);
+// CHECK-NEXT: let old: microts::Text = core::mem::replace(&mut xs[1], taken);
+// CHECK-NEXT: let copied: microts::Text = microts::Text::from(text);
+// CHECK-NEXT: let all: Vec<microts::Text> = xs.to_vec();
+// CHECK-NEXT: let first: microts::Str<'_> = microts::lend(&xs[0]);
 // CHECK-NEXT: xs.push(old);
 // CHECK-NEXT: all
 `));
@@ -95,12 +95,12 @@ fn @chosen(_0:flag: bool, _1:xs: &[str], _2:ys: &mut [str]) -> i32 role=function
   let _5: i32 = rt text.length(&_4) : i32
   return copy _5
 }
-// CHECK:      let made: String;
-// CHECK-NEXT: let text: &str = if flag {
-// CHECK-NEXT: &xs[0]
+// CHECK:      let made: microts::Text;
+// CHECK-NEXT: let text: microts::Str<'_> = if flag {
+// CHECK-NEXT: microts::lend(&xs[0])
 // CHECK-NEXT: } else {
 // CHECK-NEXT: made = microts::
-// CHECK-NEXT: &made
+// CHECK-NEXT: microts::lend(&made)
 // CHECK-NEXT: };
 // CHECK-NEXT: microts::text::
 `));
@@ -117,8 +117,8 @@ fn @call() -> i32 role=function {
   let _1: i32 = call @length("lent", "owned")
   return copy _1
 }
-// CHECK:      let parts: Vec<String> = vec![String::from("a"), String::new()];
-// CHECK-NEXT: length("lent", String::from("owned"))
+// CHECK:      let parts: Vec<microts::Text> = vec![microts::Text::from("a"), microts::Text::new()];
+// CHECK-NEXT: length(microts::lit("lent"), microts::Text::from("owned"))
 `));
   });
 
@@ -133,9 +133,9 @@ fn @text(_0:a: &str, _1:n: i32) -> str role=function caps=[%host exclusive] {
   return move _3
 }
 // CHECK:      host.log("plain");
-// CHECK-NEXT: host.log(a);
-// CHECK-NEXT: let copy: String = String::from(a);
-// CHECK-NEXT: let mut out: String = microts::text::format(("n=1:", &n));
+// CHECK-NEXT: host.log(microts::utf8(a));
+// CHECK-NEXT: let copy: microts::Text = microts::Text::from(a);
+// CHECK-NEXT: let mut out: microts::Text = microts::text::format((microts::lit("n=1:"), &n));
 // CHECK-NEXT: microts::text::append(&mut out, (a,));
 `));
   });
@@ -272,7 +272,7 @@ fn @commands(_0:list: &[str], _1:first: &str) -> unit role=function labels=1 {
     }
   }
 }
-// CHECK: match command.as_str() {
+// CHECK: match microts::lend(command) {
 // CHECK: match first {
 `));
   });
@@ -335,7 +335,9 @@ fn @fail(_0:n: i32) -> i32 role=function {
   trap throw &_2
 }
 // CHECK: microts::trap::throw("zero");
-// CHECK: microts::trap::throw(&microts::text::format(("bad ", &n)));
+// CHECK:      microts::trap::throw(
+// CHECK-NEXT:     microts::utf8(microts::lend(&microts::text::format((microts::lit("bad "), &n)))),
+// CHECK-NEXT: );
 `));
   });
 });
@@ -384,10 +386,10 @@ fn @own(_0:step: Step) -> str role=dispatch {
 // CHECK-NEXT:         Step::Stop => 0,
 // CHECK:      fn write(step: &mut Step) {
 // CHECK-NEXT:     if let Step::Add { label, .. } = &mut *step {
-// CHECK-NEXT:         *label = String::new();
+// CHECK-NEXT:         *label = microts::Text::new();
 // CHECK-NEXT:     }
 // CHECK-NEXT: }
-// CHECK:      fn own(step: Step) -> String {
+// CHECK:      fn own(step: Step) -> microts::Text {
 // CHECK-NEXT:     if let Step::Add { label, .. } = step {
 // CHECK-NEXT:         return label;
 `).replace("entry init", `${SUM}entry init`));
@@ -432,8 +434,8 @@ fn @classify(_0:n: i32, _1:s: &str, _2:b: bool, _3:t: str) -> i32 role=function 
 // CHECK-NEXT:     -1 | 7 => {
 // CHECK:          _ => {}
 // CHECK:      match s {
-// CHECK-NEXT:     "a" => {
-// CHECK:      match t.as_str() {
+// CHECK-NEXT:     tested if tested == microts::lit("a") => {
+// CHECK:      match microts::lend(&t) {
 // CHECK:      match b {
 // CHECK-NEXT:     true => 3,
 // CHECK-NEXT:     false => 4,
@@ -577,10 +579,10 @@ fn @beside(_0:outer: &mut Outer) -> str role=function {
   return move _3
 }
 // CHECK: fn both
-// CHECK: microts::text::format((&r.x, " ", &r.y))
+// CHECK: microts::text::format((&r.x, microts::lit(" "), &r.y))
 // CHECK: fn beside
 // CHECK: let t: i32 = r.x;
-// CHECK-NEXT: microts::text::format((&t, " ", &outer.rec.y))
+// CHECK-NEXT: microts::text::format((&t, microts::lit(" "), &outer.rec.y))
 `).replace("entry init", "struct Rec { x: i32, y: i32 }\nstruct Outer { rec: Rec }\nentry init"));
   });
 
@@ -636,9 +638,9 @@ fn @tags(_0:given: [str]?) -> [str] role=function {
   return move _1
 }
 // CHECK: fn entry
-// CHECK-NEXT: let t_3: i32 = noted(host, "b");
+// CHECK-NEXT: let t_3: i32 = noted(host, microts::lit("b"));
 // CHECK-NEXT: main.count = 2;
-// CHECK-NEXT: Entry { note: Some(microts::text::format(("a", &n))), size: t_3, tags: None }
+// CHECK-NEXT: Entry { note: Some(microts::text::format((microts::lit("a"), &n))), size: t_3, tags: None }
 // CHECK: fn tags
 // CHECK-NEXT: given.unwrap_or_default()
 `, "struct Entry { note: str?, size: i32, tags: [str]? }"));
@@ -671,6 +673,28 @@ fn @doubled(_0:vec: i32) -> i32 role=function {
 `));
     expect(output).toContain("vec.wrapping_add(vec)");
     expect(output).not.toContain("use microts");
+  });
+
+  // With a walk over the statement for each temporary this takes minutes.
+  test("many temporaries move into one statement", () => {
+    const count = 10_000;
+    const each = (write: (i: number) => string, separator = "\n") => Array.from({ length: count }, (_, i) => write(i)).join(separator);
+    const text = emitted(functions(`
+fn @next(_0:n: i32) -> i32 role=function {
+  return copy _0
+}
+fn @table() -> [i32] role=function {
+${each((i) => `  let _${i}: i32 = call @next(${i}i32)`)}
+  let _${count}: [i32] = array<i32>[${each((i) => `copy _${i}`, ", ")}]
+  return move _${count}
+}
+fn @joined() -> str role=function {
+${each((i) => `  let _${i}: i32 = call @next(${i}i32)`)}
+  let _${count}: str = rt text.format(${each((i) => `&_${i}`, ", ")}) : str
+  return move _${count}
+}`));
+    expect(text.split("\n").filter((line) => line.startsWith("    let ")).slice(0, 3)).toEqual([]);
+    expect(text.match(/next\(\d+\)/g)?.length).toBe(2 * count);
   });
 
   test("calls keep their order", () => {
@@ -770,6 +794,73 @@ fn @count(mut _0:n: i32) -> i32 role=function {
 // CHECK:      let before: i32 = n;
 // CHECK-NEXT: n = n.wrapping_add(n.wrapping_mul(n));
 // CHECK-NEXT: n.wrapping_sub(before.wrapping_mul(before))
+`));
+  });
+});
+
+describe("a reference that is bound again", () => {
+  test("a local and a parameter are variables of the function", () => {
+    expectRust(functions(`struct Sale { price: i32 }
+fn @best(_0:first: &Sale, _1:second: &Sale) -> i32 role=function {
+  let _2:best: &Sale
+  _2 = ref _0
+  let _3: bool = gt copy _1.price, copy _2.price
+  if copy _3 {
+    _2 = ref _1
+  }
+  let _4: bool = lt copy _0.price, 0i32
+  if copy _4 {
+    _0 = ref _1
+  }
+  let _5: i32 = add copy _0.price, copy _2.price
+  return copy _5
+}
+// CHECK:      fn best(first: &Sale, second: &Sale) -> i32 {
+// CHECK-NEXT:     let mut first = first;
+// CHECK-NEXT:     let mut best: &Sale = first;
+// CHECK:          best = second;
+// CHECK:          first = second;
+`));
+  });
+});
+
+describe("a value nobody takes", () => {
+  test("has its type where the operands do not name the capacity or the element", () => {
+    expectRust(functions(`
+fn @unused(_0:text: &str, _1:bytes: [u8], _2:out: &mut [i32], _3:n: i32) -> unit role=function {
+  eval rt text.toCap(&_0) : cap<str, 16>
+  eval rt seq.toCap(move _1) : cap<[u8], 4>
+  eval rt seq.filled(copy _3, none:i32?) : [i32?]
+  eval rt seq.push(&mut _2, 1i32) : unit
+}
+// CHECK: let _: microts::Cap<16> = microts::text::cap_from(text);
+// CHECK-NEXT: let _: microts::heapless::Vec<u8, 4> = microts::seq::cap_from(bytes);
+// CHECK-NEXT: let _: Vec<Option<i32>> = microts::seq::filled(n, &None);
+// CHECK-NEXT: out.push(1);
+`));
+  });
+});
+
+describe("the limit of the stack", () => {
+  test("is checked first in each function that can recurse, and in no other", () => {
+    expectRust(functions(`fn @down(_0:n: i32) -> i32 role=function {
+  let _1: bool = lt copy _0, 1i32
+  if copy _1 {
+    return 0i32
+  }
+  let _2: i32 = sub copy _0, 1i32
+  let _3: i32 = call @down(copy _2)
+  return copy _3
+}
+fn @start(_0:n: i32) -> i32 role=function {
+  let _1: i32 = call @down(copy _0)
+  return copy _1
+}
+// CHECK:      fn down(n: i32) -> i32 {
+// CHECK-NEXT:     microts::stack::check();
+// CHECK-NEXT:     if n < 1 {
+// CHECK:      fn start(n: i32) -> i32 {
+// CHECK-NEXT:     down(n)
 `));
   });
 });

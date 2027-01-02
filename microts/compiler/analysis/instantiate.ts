@@ -17,6 +17,9 @@
  * Every endless walk reaches that: the program has finitely many definitions, so some
  * definition recurs on an endless path. Depth-first order reaches it before the number of
  * instances can grow with the branching of the recursion.
+ *
+ * Without a recursion the number of instances is finite and can double with every level of
+ * calls. The walk ends where one definition has more than `instance-limit.ts` allows.
  */
 
 import { assert, bug, unreachable } from "../support/assert.ts";
@@ -29,10 +32,15 @@ import { type Words, wordOps } from "../types/keys.ts";
 import { printTy } from "../types/print.ts";
 import type { HirDef, HirEntry, HirExpr, HirFnDef, HirLocal, HirModule, HirProgram } from "../hir/nodes.ts";
 import { TypeQuery } from "../hir/verify-types.ts";
+import { InstanceCounts, limitProblem } from "./instance-limit.ts";
 import { enclosing, type Instance, InstanceCloner, type InstanceHost } from "./instantiate-body.ts";
 import type { FormProblem } from "./instantiate-forms.ts";
 
-/** How often one definition may be instantiated inside its own instances. */
+/**
+ * How often one definition may be instantiated inside its own instances. A function that calls
+ * itself with a larger type argument has no last instance, and is reported when it reaches the
+ * bound (MT7040). A chain of different functions does not count.
+ */
 export const MAX_NESTING = 64;
 
 /** Where a definition of the monomorphic program comes from. */
@@ -74,6 +82,9 @@ class Monomorphiser implements InstanceHost {
   private reached: Instance[] = [];
   /** Definitions whose instances do not end. None is instantiated again. */
   private readonly endless = new Set<DefId>();
+  private readonly counts = new InstanceCounts();
+  /** A definition has the most instances it may have, and another one was asked for. No instance is made after that. */
+  private isFull = false;
   private readonly reported = new Set<ExprId>();
 
   constructor(
@@ -188,6 +199,7 @@ class Monomorphiser implements InstanceHost {
     source.typeParams.forEach((param, i) => mapping.set(param, typeArgs[i] ?? bug("the lists have one length")));
     // A function outside every generic one has one instance, and its path needs no check.
     if (mapping.size > 0 && reached !== null && !this.isBounded(source, reached)) return null;
+    if (reached !== null && !this.hasRoom(source, reached)) return null;
 
     const id = this.define(key, { def: source.id, typeArgs });
     this.reached.push({ id, source, typeArgs, parent, mapping, reached, locals: new Map() });
@@ -211,6 +223,18 @@ class Monomorphiser implements InstanceHost {
       notes: [`the type arguments are ${first.map((at) => this.argsText(at)).join(", then ")}, and so on`],
       help: "pass the type parameters on unchanged where the function calls itself",
     });
+    return false;
+  }
+
+  private hasRoom(source: HirFnDef, { from, span }: NonNullable<Instance["reached"]>): boolean {
+    if (this.isFull) return false;
+    if (this.counts.add(source.id)) return true;
+    this.isFull = true;
+    const chain: string[] = [];
+    for (let at: Instance | undefined = from; at !== undefined; at = at.reached?.from) chain.unshift(at.source.name);
+    const help = "every list of type arguments makes an instance of its own: call the function with fewer different ones";
+    const { code, message, extra } = limitProblem(source.name, span, chain, help);
+    this.diagnostics.error(code, span, message, extra);
     return false;
   }
 

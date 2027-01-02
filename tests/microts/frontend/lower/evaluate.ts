@@ -216,6 +216,8 @@ class Evaluator {
     switch (expr.kind) {
       case "literal":
         if (expr.value.kind === "null") return null;
+        // The literal of an f32 has the digits of the source.
+        if (expr.value.kind === "float") return stored(expr.value.value, types.get(expr.ty));
         return expr.value.kind === "unit" || expr.value.kind === "none" ? undefined : expr.value.kind === "int" ? Number(expr.value.value) : expr.value.value;
       case "enumLit":
         return types.enumDef(expr.def).variants[expr.variant];

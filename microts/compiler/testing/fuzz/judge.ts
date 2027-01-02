@@ -5,13 +5,13 @@ import { fileURLToPath } from "node:url";
 import type { ForceName, ForceSet } from "../../driver/force.ts";
 import { bug } from "../../support/assert.ts";
 import type { Job } from "./job.ts";
-import { type Activity, isCompared, NO_END, type Stage, type Verdict, withForced } from "./oracle.ts";
+import { type Activity, isSound, type Stage, type Verdict, withForced } from "./oracle.ts";
 import type { Seeded } from "./seeded.ts";
 
 export type Request =
   | { readonly kind: "load"; readonly jobs: readonly Job[]; readonly stage: Stage; readonly seeded: Seeded | null }
-  /** `force`: the forms the compiler is forced to. */
-  | { readonly kind: "judge"; readonly index: number; readonly force: readonly ForceName[] };
+  /** `force`: the forms the compiler is forced to. `isEndless`: the run on the guest did not come to its end and is not asked for again. */
+  | { readonly kind: "judge"; readonly index: number; readonly force: readonly ForceName[]; readonly isEndless: boolean };
 /** One line of the child. It writes "entered" before each activity, so the last one is what it does when it gives no answer. */
 export type Response =
   | { readonly kind: "loaded" }
@@ -63,31 +63,33 @@ export class Judge implements Disposable {
     if (this.batches++ >= MOST_BATCHES) this.stop();
     // The child has the jobs from `first` on. After a job without an answer a new child gets the rest.
     let first: number | null = null;
-    const ask = async (index: number, force: readonly ForceName[]): Promise<Ending> => {
+    const ask = async (index: number, force: readonly ForceName[], isEndless: boolean): Promise<Ending> => {
       if (first === null) {
         const loaded = await this.request({ kind: "load", jobs: jobs.slice(index), stage, seeded: this.options.seeded ?? null }, LOAD_TIMEOUT_MS);
         if (loaded.kind !== "answer") throw new Error(`the judging process did not load its programs: ${loaded.detail}`);
         first = index;
       }
-      const ending = await this.request({ kind: "judge", index: index - first, force }, timeoutMs);
-      if (ending.kind !== "answer") first = null;
-      return ending;
+      const ending = await this.request({ kind: "judge", index: index - first, force, isEndless }, timeoutMs);
+      if (ending.kind === "answer") return ending;
+      first = null;
+      // A run on the guest that takes too long, or that ends the process for its memory. The
+      // compiler is asked without it.
+      return ending.during === "guest" ? ask(index, force, true) : ending;
     };
     const answer = async (index: number, force: readonly ForceName[]): Promise<Verdict> => {
-      let ending = await ask(index, force);
+      let ending = await ask(index, force, false);
       // A process can end or stall for a cause of its own, such as its memory
       // or an error of the engine, so a program without an answer gets a second process.
-      if (isConfirmed && ending.kind !== "answer" && ending.during !== "guest") ending = await ask(index, force);
+      if (isConfirmed && ending.kind !== "answer") ending = await ask(index, force, false);
       if (ending.kind === "answer") return ending.response.kind === "judged" ? ending.response.verdict : bug("the judging process answers another request");
       const { kind, during, detail } = ending;
-      // A run on the guest that takes too long, or that ends the process for its memory.
-      if (during === "guest") return NO_END;
-      return { kind: "defect", class: kind === "expired" ? "hang" : "crash", stage: during ?? "built", detail };
+      const at = during === null || during === "guest" ? "built" : during;
+      return { kind: "defect", class: kind === "expired" ? "hang" : "crash", stage: at, detail };
     };
     for (const index of jobs.keys()) {
       let verdict = await answer(index, []);
       for (const force of sets) {
-        if (!isCompared(verdict)) break;
+        if (!isSound(verdict)) break;
         verdict = withForced(verdict, await answer(index, [...force]), force);
       }
       yield verdict;

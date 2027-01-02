@@ -13,6 +13,7 @@ import type { LocalId } from "../support/ids.ts";
 import { operandValue, type PlaceRef, type Target, target, type TargetStep } from "./binding.ts";
 import type { FnCx } from "./context.ts";
 import { lowerEffect, lowerExpr, lowerInto } from "./expr.ts";
+import { holdAcross } from "./notes.ts";
 import { lowerPlace, lowerReadPlace, placeFor, type PlaceUse } from "./place.ts";
 import { ifPresent } from "./place-option.ts";
 import { canWrite } from "./place-writes.ts";
@@ -40,7 +41,7 @@ export function lowerChainPlace(cx: FnCx, expr: HirOptChainExpr, use: PlaceUse):
   if (!cx.shared.tys.isAggregate(ty)) return refOf(cx, operandValue(lowerExpr(cx, expr)));
   // Where the rest admits `undefined`, its absent value is the absent value of the chain.
   const lifts = cx.ty(expr.body) !== ty;
-  const base = optionalOf(cx, baseOf(cx, expr, use));
+  const base = holdAcross(cx, optionalOf(cx, baseOf(cx, expr, use)), [expr.body]);
   cx.bind(expr.binder, base.payload);
   if (knownPresence(base) === true) {
     const named = placeFor(cx, expr.body, use);
@@ -134,6 +135,6 @@ function withOperands(at: Target, map: (operand: Operand) => Operand): Target {
  */
 function bindBinder(cx: FnCx, binder: LocalId, payload: Target, rest: HirExpr): void {
   const isName = cx.shared.alias.local(binder).kind === "alias" || !canWrite(cx, { exprs: [rest], own: binder }, payload);
-  if (isName) return cx.bind(binder, payload);
+  if (isName) return cx.bind(binder, holdAcross(cx, payload, [rest]));
   cx.declare(binder, rv.use(readTarget(cx, payload)));
 }

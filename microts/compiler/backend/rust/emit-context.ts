@@ -3,19 +3,21 @@
 // implementations are written for what is on record alone.
 
 import { bug } from "../../support/assert.ts";
+import { recursiveFns } from "../../mir/call-cycles.ts";
 import type { MirFn, MirProgram, MirStmt } from "../../mir/nodes.ts";
 import { printStmt } from "../../mir/print.ts";
-import type { TyId } from "../../support/ids.ts";
+import type { FnId, TyId } from "../../support/ids.ts";
 import { OWNED_REPR, TypeFacts } from "../../types/facts.ts";
 import type { TypeInterner } from "../../types/interner.ts";
 import { isPlaceOnly } from "../../types/ty.ts";
 import type { Block } from "./ast.ts";
 import { ProgramNames } from "./emit-names.ts";
 import { TraitNeeds } from "./emit-traits.ts";
+import { type LinkGroup, LinkGroups } from "./link-groups.ts";
 import { forEachRoot } from "./rust-walk.ts";
 
 /** Names generated code imports from the runtime crate. */
-export const PRELUDE = ["Box", "String", "Vec", "vec"] as const;
+export const PRELUDE = ["Vec", "vec"] as const;
 export type Prelude = (typeof PRELUDE)[number];
 
 export class EmitContext {
@@ -25,9 +27,15 @@ export class EmitContext {
   readonly prelude = new Set<Prelude>();
   /** The structs, enums, unions, newtypes and sums the output names. Grows while types are written. */
   readonly nominal = new Set<TyId>();
+  /** The types that hold themselves. */
+  readonly links: LinkGroups;
+  /** The groups of them that the output names. Grows while types are written. */
+  readonly linked = new Set<LinkGroup>();
+  /** The functions that check the stack when they start. */
+  readonly recursive: ReadonlySet<FnId>;
   /**
-   * The option types whose values hold a box: those of the boxed fields. Every value of
-   * such a type has the box, so that a reference to a field and one to a local have one type.
+   * The option types whose values are behind a link: those of the boxed fields. Every value
+   * of such a type is, so that a reference to a field and one to a local have one type.
    */
   private readonly boxed = new Set<TyId>();
 
@@ -40,19 +48,16 @@ export class EmitContext {
       fields: (id) => sums.get(id).variants.flatMap((variant) => variant.fields.map((field) => field.ty)),
     });
     this.names = new ProgramNames(program);
+    this.recursive = recursiveFns(program);
     this.needs = new TraitNeeds(program, types, this.facts);
     const fields = [...[...structs.values()].flatMap((def) => def.fields), ...[...sums].flatMap((def) => def.variants.flatMap((variant) => variant.fields))];
     for (const { ty, boxed } of fields) if (boxed && types.get(ty).kind === "option") this.boxed.add(ty);
+    this.links = new LinkGroups(this);
   }
 
-  /** The option type holds its value behind a box. */
+  /** The option type holds its value behind a link. */
   boxedOption(ty: TyId): boolean {
     return this.boxed.has(ty);
-  }
-
-  /** A field of this kind is `Box<T>`. The box of an optional field is inside the option. */
-  boxedField({ ty, boxed }: { readonly ty: TyId; readonly boxed: boolean }): boolean {
-    return boxed && !this.boxedOption(ty);
   }
 
   /** The value can be copied bit by bit in the output. */

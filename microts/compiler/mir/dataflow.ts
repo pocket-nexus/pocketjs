@@ -41,6 +41,8 @@ export interface BackwardProblem<S> extends Lattice<S> {
   enter?(stmt: MirStmt, block: MirBlock, state: S): void;
   /** Turns the state at the start of the next turn of a loop into the state at the end of a turn. */
   turn?(loop: MirStmt, state: S): void;
+  /** False: no execution starts the block. Its statements have states, and its start adds nothing to the one before it. Default: true. */
+  starts?(block: MirBlock): boolean;
 }
 
 export interface BackwardResult<S> {
@@ -96,6 +98,7 @@ class Backward<S> implements BackwardResult<S> {
   block(block: MirBlock, out: S): S {
     let state = out;
     for (const stmt of block.stmts.toReversed()) state = this.stmt(stmt, state);
+    if (this.problem.starts?.(block) === false) state = this.problem.bottom();
     this.entries.set(block, state);
     return state;
   }
@@ -132,6 +135,7 @@ class Backward<S> implements BackwardResult<S> {
       case "forEach":
       case "sortBy":
       case "block":
+      case "note":
         return null;
       default:
         return unreachable(stmt, "statement");
@@ -153,6 +157,7 @@ class Backward<S> implements BackwardResult<S> {
       case "continue":
       case "return":
       case "trap":
+      case "note":
         return out;
       case "if": {
         const state = problem.copy(this.block(stmt.then, out));
@@ -253,6 +258,7 @@ class Forward<S> {
       case "assign":
       case "eval":
       case "unwrap":
+      case "note":
         return state;
       case "return":
       case "trap":

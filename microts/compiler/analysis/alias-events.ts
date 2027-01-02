@@ -7,7 +7,8 @@ import type { LocalId } from "../support/ids.ts";
 import { afterAssignment, type Index } from "./alias-index.ts";
 import type { Change } from "./alias-edits.ts";
 import type { Body } from "./alias-ops.ts";
-import { contains, isExactPath, mapIndices, mergePaths, type Path, type PathSpace, relate, type Root, samePath } from "./alias-paths.ts";
+import type { PathSpace } from "./alias-path-space.ts";
+import { contains, isExactPath, mapIndices, mergePaths, type Path, relate, type Root, standsFor } from "./alias-paths.ts";
 import { changedPath } from "./alias-moves.ts";
 
 export type Event =
@@ -59,7 +60,12 @@ interface Search<T> {
   readonly exits: readonly T[];
 }
 
-/** From this number of different positions at one block on, the search joins them. */
+/**
+ * From this number of different positions at one block on, the search joins them: each
+ * alternative of a branch can move the slot by another number of elements, and the blocks
+ * after many branches in a row would be followed once per combination. What is lost is which
+ * positions between the joined ones the slot does not have.
+ */
 const MANY_STATES = 8;
 
 export class EventLog {
@@ -140,7 +146,7 @@ export class EventLog {
           return unreachable(event, "event");
       }
     };
-    return this.search(from, without, path, pass, (at) => this.atExit(at.root), samePath, (a, b) => mergePaths(a, b, true));
+    return this.search(from, without, path, pass, (at) => this.atExit(at.root), standsFor, (a, b) => mergePaths(a, b, true));
   }
 
   /** Whether the place a binding alias names at the position is used through it later. */
@@ -150,12 +156,13 @@ export class EventLog {
   }
 
   /**
-   * Follows a slot along every path. `merge` gives one slot for two that differ in
+   * Follows a slot along every path. `covers`: the first slot stands for the second one, which
+   * is not followed then: all that it can find is found from the first one. `merge` gives one slot for two that differ in
    * positions only. It stands for both, so following it instead can find a read that is
    * none and misses no read. At the head of a loop its bounds go to infinity when they
    * move, so the search ends whatever the loop does to the positions.
    */
-  private search<T extends Path | true>(from: Position, without: Position | null, start: T, pass: (at: T, event: Event) => T | Future, atExit: (at: T) => Future, same: (a: T, b: T) => boolean, merge: (a: T, b: T) => T | null): Search<T> {
+  private search<T extends Path | true>(from: Position, without: Position | null, start: T, pass: (at: T, event: Event) => T | Future, atExit: (at: T) => Future, covers: (a: T, b: T) => boolean, merge: (a: T, b: T) => T | null): Search<T> {
     const seen = new Map<number, T[]>();
     const pending: { readonly position: Position; readonly at: T }[] = [{ position: from, at: start }];
     const exits: T[] = [];
@@ -174,7 +181,7 @@ export class EventLog {
       if (at === "read") return { future: "read", exits: [] };
       if (typeof at === "string") continue;
       for (const successor of this.body.blocks[block]?.successors ?? []) {
-        const state = this.arrive(seen, successor, at, same, merge);
+        const state = this.arrive(seen, successor, at, covers, merge);
         if (state !== null) pending.push({ position: { block: successor, event: 0 }, at: state });
       }
     }
@@ -182,14 +189,13 @@ export class EventLog {
   }
 
   /** What to follow from the start of a block; null when it has been followed already. */
-  private arrive<T>(seen: Map<number, T[]>, block: number, state: T, same: (a: T, b: T) => boolean, merge: (a: T, b: T) => T | null): T | null {
+  private arrive<T>(seen: Map<number, T[]>, block: number, state: T, covers: (a: T, b: T) => boolean, merge: (a: T, b: T) => T | null): T | null {
     const before = seen.get(block) ?? [];
-    if (before.some((other) => same(other, state))) return null;
+    if (before.some((other) => covers(other, state))) return null;
     const isJoined = this.body.blocks[block]?.loopHead === true || before.length >= MANY_STATES;
     for (const [i, other] of isJoined ? before.entries() : []) {
       const joined = merge(other, state);
       if (joined === null) continue;
-      if (same(joined, other)) return null;
       before[i] = joined;
       return joined;
     }

@@ -6,7 +6,8 @@
 // and their number would grow with the third power of the number of types that contain each
 // other.
 
-import { mergePaths, type Path, type PathSpace, sameSkeleton, standsFor, withStep } from "./alias-paths.ts";
+import type { PathSpace } from "./alias-path-space.ts";
+import { mergePaths, type Path, sameSkeleton, standsFor, withStep } from "./alias-paths.ts";
 
 /**
  * From this number of entries on, the paths of a list pass two objects of types that contain

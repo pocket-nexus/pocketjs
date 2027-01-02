@@ -7,11 +7,12 @@ import { operandType } from "../../mir/place.ts";
 import type { LiteralValue } from "../../types/keys.ts";
 import { expectKind, isInteger, type Ty, type TyOf } from "../../types/ty.ts";
 import type { BinaryOp, Expr } from "./ast.ts";
-import { array, binary, cast, index, lit, method, neg, not, ty as rust } from "./build.ts";
+import { array, binary, cast, index, lit, neg, not, ty as rust } from "./build.ts";
 import { enumIntegers } from "./emit-nominal.ts";
 import type { Operands } from "./emit-place.ts";
 import type { FnScope } from "./emit-scope.ts";
 import { castTo, scalarType } from "./runtime-abi.ts";
+import { method, type RustMethod } from "./rust-methods.ts";
 
 type Of<K extends Rvalue["kind"]> = Extract<Rvalue, { readonly kind: K }>;
 type Integer = TyOf<"int" | "usize">;
@@ -83,8 +84,8 @@ const MIRRORED: Partial<Record<BinaryOp, BinaryOp>> = { "==": "==", "!=": "!=", 
 const ORDER = { lt: "<", le: "<=", gt: ">", ge: ">=" } as const;
 
 function integerExpr(scope: FnScope, operands: Operands, op: MirBinaryOp, left: Operand, right: Operand, ty: Integer): Expr {
-  const wrapping = (name: string) => inWidth(ty, method(operands.value(left, "receiver"), name, operands.value(right)));
-  const shifted = (name: string) => {
+  const wrapping = (name: RustMethod) => inWidth(ty, method(operands.value(left, "receiver"), name, operands.value(right)));
+  const shifted = (name: RustMethod) => {
     const value = operands.value(left, "receiver");
     const count = shiftCount(operands, right, ty);
     return ty.kind === "usize" ? cast(method(cast(value, rust.u32), name, count), rust.usize) : method(value, name, count);
@@ -167,7 +168,7 @@ function enumOrder(scope: FnScope, operands: Operands, op: BinaryOp, left: Opera
   const ascending = ranks.every((rank, i) => rank === i);
   const rank = (operand: Operand) => {
     const position = discriminant(operand, rust.usize);
-    return ascending ? position : index(array(...ranks.map((value) => lit.int(value))), position);
+    return ascending ? position : index(array(ranks.map((value) => lit.int(value))), position);
   };
   return binary(rank(left), op, rank(right));
 }

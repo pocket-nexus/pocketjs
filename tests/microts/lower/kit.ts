@@ -67,7 +67,7 @@ export function analyse(files: string | Readonly<Record<string, string>>, option
 /** Lowers a source to verified MIR, runs the module initialisers and gives access to both. */
 export function compileCase(files: string | Readonly<Record<string, string>>, options: LowerSourceOptions = {}): LoweredCase {
   const input = analyse(files, options);
-  return start(lowerToMir(input), input.types);
+  return start(lowerToMir(input), lowerToMir({ ...input, notes: true }), input.types);
 }
 
 /**
@@ -77,18 +77,22 @@ export function compileCase(files: string | Readonly<Record<string, string>>, op
 export function compileWith(source: string, options: LowerSourceOptions, write: (by: HandWritten) => void): LoweredCase {
   const input = analyse(source, options);
   const names = sourceNames(input.mono);
-  const shared = prepare(input);
-  write({
-    shared,
-    names,
-    fn: (name, params, result, body) => {
-      const spec = { name, role: "function" as const, params: params.map((param) => ({ binding: "value" as const, ...param })), ret: result.ty };
-      const fn = shared.b.addFn(spec, (f, ...locals) => body(new FnCx(shared, f, result), ...locals.map((local) => f.local(local))));
-      shared.b.addExport({ kind: "fn", name, fn });
-      return fn;
-    },
-  });
-  return start(complete(shared), shared.types);
+  const written = (notes: boolean): MirProgram => {
+    const shared = prepare({ ...input, notes });
+    write({
+      shared,
+      names,
+      fn: (name, params, result, body) => {
+        const spec = { name, role: "function" as const, params: params.map((param) => ({ binding: "value" as const, ...param })), ret: result.ty };
+        const fn = shared.b.addFn(spec, (f, ...locals) => body(new FnCx(shared, f, result), ...locals.map((local) => f.local(local))));
+        shared.b.addExport({ kind: "fn", name, fn });
+        return fn;
+      },
+    });
+    return complete(shared);
+  };
+  const noted = written(true);
+  return start(written(false), noted, input.types);
 }
 
 export interface HandWritten {
@@ -98,8 +102,9 @@ export interface HandWritten {
   fn(name: string, params: readonly ParamSpec[], result: ResultAbi, body: (cx: FnCx, ...params: Place[]) => void): FnId;
 }
 
-function start(program: MirProgram, types: TypeInterner): LoweredCase {
-  const run = new Run(program, types, { host: new RecordingHost() });
+/** `noted`: the program lowered with notes, which is the one that runs, so that each read is compared with JavaScript. */
+function start(program: MirProgram, noted: MirProgram, types: TypeInterner): LoweredCase {
+  const run = new Run(noted, types, { host: new RecordingHost() });
   run.interp.init();
   return {
     program,
@@ -107,9 +112,9 @@ function start(program: MirProgram, types: TypeInterner): LoweredCase {
     text: printProgram(program, types),
     host: run.host,
     call(name, ...args) {
-      const target = program.exports.find((item) => item.kind === "fn" && item.name === name);
+      const target = noted.exports.find((item) => item.kind === "fn" && item.name === name);
       if (target?.kind !== "fn") throw new Error(`the program exports no function "${name}"`);
-      const fn = program.fns.get(target.fn);
+      const fn = noted.fns.get(target.fn);
       const values = args.map((text, i) => {
         const param = fn.params[i];
         if (param === undefined) throw new Error(`"${name}" has no parameter ${i}`);

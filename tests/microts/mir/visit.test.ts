@@ -20,7 +20,7 @@ import {
   rewriteBlock,
   usedRtOps,
 } from "../../../microts/compiler/mir/visit.ts";
-import type { CellId, FnId, MirLocalId, StaticId } from "../../../microts/compiler/support/ids.ts";
+import { type CellId, type FnId, idOf, type MirLocalId, type NoteId, type StaticId } from "../../../microts/compiler/support/ids.ts";
 import { TypeInterner } from "../../../microts/compiler/types/interner.ts";
 import { asyncSample, closureSetSample, pushSample, SAMPLES } from "./samples.ts";
 
@@ -214,6 +214,7 @@ describe("reading", () => {
       ["sortBy", 1, (next) => ({ kind: "sortBy", target: at(next()), a: i, b: i, result: i, body, span })],
       ["trap", 1, (next) => ({ kind: "trap", reason: "throw", message: next(), span })],
       ["return", 1, (next) => ({ kind: "return", value: next(), span })],
+      ["note", 1, (next) => ({ kind: "note", id: idOf<NoteId>(0), shared: false, place: at(next()), span })],
     ];
     const constants = (stmt: MirStmt) => {
       const seen: number[] = [];

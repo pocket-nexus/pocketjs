@@ -20,6 +20,7 @@ import type { TyId } from "../support/ids.ts";
 import { expectKind } from "../types/ty.ts";
 import type { FnCx } from "./context.ts";
 import { elementAt, literalsOf, mapElements, mapLiteral, placeOfValue } from "./coerce-parts.ts";
+import { asSameObject } from "./notes.ts";
 import { unsupported } from "./unsupported.ts";
 
 /** The value in another type. The types have a conversion, or are equal. */
@@ -32,6 +33,10 @@ export function convert(cx: FnCx, value: Operand, to: TyId): Operand {
 
 /** One conversion, with those of the parts below it. */
 export function convertBy(cx: FnCx, how: HirCoerceKind, value: Operand, to: TyId): Operand {
+  return asSameObject(cx, value, to, () => converted(cx, how, value, to));
+}
+
+function converted(cx: FnCx, how: HirCoerceKind, value: Operand, to: TyId): Operand {
   const { types } = cx.shared;
   const { f } = cx;
   switch (how) {
@@ -50,10 +55,13 @@ export function convertBy(cx: FnCx, how: HirCoerceKind, value: Operand, to: TyId
       const known = value.kind === "const" && value.value.kind === "enum" ? literalsOf(cx, value.ty)[value.value.variant] : undefined;
       return known === undefined ? cx.temp(to, rv.rt("text.enumName", [value], to)) : f.str(String(known));
     }
-    case "newtype-wrap":
-      return cx.temp(to, rv.newtype(to, convert(cx, value, types.newtype(expectKind(types.get(to), "newtype").def).base)));
+    case "newtype-wrap": {
+      // A newtype over a type with functions has the form of its base.
+      const wrapped = types.get(to);
+      return wrapped.kind === "newtype" ? cx.temp(to, rv.newtype(to, convert(cx, value, types.newtype(wrapped.def).base))) : convert(cx, value, to);
+    }
     case "newtype-unwrap":
-      return unwrap(cx, value);
+      return types.get(operandType(value)).kind === "newtype" ? unwrap(cx, value) : value;
     case "fixed-to-array": {
       const { elem } = expectKind(types.get(to), "array");
       return cx.temp(to, rv.array(elem, elements(cx, value).map((item) => convert(cx, item, elem))));

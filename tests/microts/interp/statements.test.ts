@@ -6,13 +6,13 @@ import type { FnBuilder } from "../../../microts/compiler/mir/fn-builder.ts";
 import { field, literals, variant } from "../types/helpers.ts";
 import { Kit } from "../mir/verify-kit.ts";
 import type { MirLocalId, TyId } from "../../../microts/compiler/support/ids.ts";
-import { bugOf, expectTrap, type Run, Run as Unchecked, runValid, trapOf } from "./run.ts";
+import { bugOf, COPIES_SHOW, expectTrap, type Run, Run as Unchecked, runValid, trapOf } from "./run.ts";
 
 /** A run of a program with one function `f`. */
-function body(params: (k: Kit) => readonly TyId[], ret: (k: Kit) => TyId, fill: (k: Kit, f: FnBuilder, ...params: MirLocalId[]) => void): Run {
+function body(params: (k: Kit) => readonly TyId[], ret: (k: Kit) => TyId, fill: (k: Kit, f: FnBuilder, ...params: MirLocalId[]) => void, options?: Parameters<typeof runValid>[2]): Run {
   const k = new Kit();
   const program = k.body((f, ...locals) => fill(k, f, ...locals), { params: params(k), ret: ret(k) });
-  return runValid(program, k.t);
+  return runValid(program, k.t, options);
 }
 
 const i32 = (k: Kit): TyId => k.t.i32;
@@ -53,7 +53,7 @@ describe("let and assign", () => {
       f.assign(f.local(a, proj.index(f.i32(1))), rv.use(f.i32(9)));
       const both = f.let(k.t.fixed(ints(k), 2), rv.fixed(k.t.fixed(ints(k), 2), [f.read(before), f.read(a)]));
       f.ret(f.read(both));
-    });
+    }, COPIES_SHOW);
     expect(run.call("f", "[1,2,3]")).toBe("[[1,2,3],[1,9,3]]");
   });
 

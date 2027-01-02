@@ -5,14 +5,13 @@ import type { TyId } from "../../support/ids.ts";
 import type { Binding, MirFn } from "../../mir/nodes.ts";
 import type { Ty, TyKind } from "../../types/ty.ts";
 import { expectKind } from "../../types/ty.ts";
-import type { Type } from "./ast.ts";
-import { arg, lit, ty as rust } from "./build.ts";
+import type { Expr, Type } from "./ast.ts";
+import { arg, call, lit, ty as rust } from "./build.ts";
 import type { EmitContext } from "./emit-context.ts";
 import { known } from "./emit-names.ts";
-import { RUNTIME } from "./runtime-abi.ts";
-
-/** The traits of `core` and those of the runtime crate are implemented for tuples up to this length. */
-const MAX_TUPLE = 12;
+import type { FieldStorage, LinkGroup } from "./link-groups.ts";
+import { MAX_TUPLE, RUNTIME } from "./runtime-abi.ts";
+import { cappedType, lentType, ownedType } from "./text-forms.ts";
 
 /** A tuple that is longer than Rust's traits allow is declared as a struct without field names. */
 export function isWideTuple(ty: Ty): boolean {
@@ -37,8 +36,7 @@ export function valueType(cx: EmitContext, id: TyId): Type {
     case "float":
       return ty.bits === 32 ? rust.f32 : rust.f64;
     case "str":
-      cx.prelude.add("String");
-      return rust.path("String");
+      return ownedType;
     case "array":
       cx.prelude.add("Vec");
       return rust.path("Vec", valueType(cx, ty.elem));
@@ -49,12 +47,11 @@ export function valueType(cx: EmitContext, id: TyId): Type {
       return ty.elems.length === 0 ? rust.unit : rust.tuple(...ty.elems.map((elem) => valueType(cx, elem)));
     case "option": {
       const inner = valueType(cx, ty.inner);
-      return rust.option(cx.boxedOption(id) ? boxOf(cx, inner) : inner);
+      return rust.option(cx.boxedOption(id) ? rust.path(RUNTIME.link, inner, rust.path(linksName(cx, cx.links.ofOption(id)))) : inner);
     }
     case "cap": {
-      const capacity = arg.constant(lit.int(ty.capacity));
       const elem = cx.types.elementType(ty.inner);
-      return elem === undefined ? rust.path(RUNTIME.capString, capacity) : rust.path(RUNTIME.capVec, valueType(cx, elem), capacity);
+      return elem === undefined ? cappedType(lit.int(ty.capacity)) : rust.path(RUNTIME.capVec, valueType(cx, elem), arg.constant(lit.int(ty.capacity)));
     }
     case "object":
     case "enum":
@@ -80,12 +77,11 @@ export function valueType(cx: EmitContext, id: TyId): Type {
   }
 }
 
-/** What a reference to a value of the type points to: `str` and `[T]` for strings and arrays. */
-function lentType(cx: EmitContext, id: TyId): Type {
+/** A reference to a value of the type for reading. That to an array is a slice. */
+function readType(cx: EmitContext, id: TyId, lifetime: string | null): Type {
   const ty = cx.types.get(id);
-  if (ty.kind === "str") return rust.str;
-  if (ty.kind === "array") return rust.slice(valueType(cx, ty.elem));
-  return storedType(cx, id);
+  if (ty.kind === "str") return lentType(lifetime);
+  return rust.ref(ty.kind === "array" ? rust.slice(valueType(cx, ty.elem)) : storedType(cx, id), lifetime);
 }
 
 /** The type of a place: that of a value, or the storage of a unit instance. */
@@ -100,7 +96,7 @@ export function boundType(cx: EmitContext, id: TyId, binding: Binding, lifetime:
     case "value":
       return valueType(cx, id);
     case "ref":
-      return rust.ref(lentType(cx, id), lifetime);
+      return readType(cx, id, lifetime);
     case "mut":
       return rust.refMut(storedType(cx, id), lifetime);
     default:
@@ -133,8 +129,31 @@ export function nominalName(cx: EmitContext, id: TyId): string {
       return cx.names.sum(ty.def).type;
     case "tuple":
       return cx.names.tuple(id, ty.elems.length);
-    default:
+    case "error":
+    case "never":
+    case "unit":
+    case "null":
+    case "bool":
+    case "int":
+    case "usize":
+    case "float":
+    case "str":
+    case "array":
+    case "fixed":
+    case "option":
+    case "cap":
+    case "fn":
+    case "cell":
+    case "view":
+    case "noderef":
+    case "task":
+    case "param":
+    case "unitref":
+    case "instance":
+    case "unitdata":
       return bug(`a type of the kind "${ty.kind}" has no declaration`, { pass: "emit-rust" });
+    default:
+      return unreachable(ty, "type");
   }
 }
 
@@ -156,9 +175,24 @@ export function sumField(cx: EmitContext, id: TyId, variant: string, field: stri
   return known(known(names.fields.get(variant), "variant", variant).get(field), "field", field);
 }
 
-export function boxOf(cx: EmitContext, inner: Type): Type {
-  cx.prelude.add("Box");
-  return rust.path("Box", inner);
+/** The type of a field of a struct, or of a variant of a sum. `owner` is the struct or the sum. */
+export function fieldType(cx: EmitContext, owner: TyId, field: { readonly ty: TyId; readonly boxed: boolean }): Type {
+  const stored = valueType(cx, field.ty);
+  const storage = cx.links.storage(owner, field);
+  if (storage.kind === "plain") return stored;
+  return rust.path(storage.kind === "link" ? RUNTIME.link : RUNTIME.nest, stored, rust.path(linksName(cx, storage.group)));
+}
+
+/** A value as the field stores it. */
+export function wrapped({ kind }: FieldStorage, value: Expr): Expr {
+  return kind === "plain" ? value : call(kind === "link" ? RUNTIME.newLink : RUNTIME.newNest, value);
+}
+
+/** The struct with the lists of a group of types that hold each other. The output then declares it. */
+export function linksName(cx: EmitContext, group: LinkGroup): string {
+  cx.linked.add(group);
+  const [owner = bug("a group without an owner")] = group.owners;
+  return cx.names.links(group, nominalName(cx, owner));
 }
 
 /** Kinds that are left in a program when a pass of another wave did not run, and those that wave gives a form. */

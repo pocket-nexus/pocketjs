@@ -4,36 +4,28 @@ import { bug, unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import type { LiteralValue } from "../types/keys.ts";
 import { isNumeric } from "../types/ty.ts";
-import { type Calls, type Result, valueResult } from "./interp-call.ts";
+import { type Result, valueResult } from "./interp-call.ts";
 import { type Frame, laterWave, type Machine } from "./interp-machine.ts";
 import { applyBinary, applyUnary, convertNumber } from "./interp-num.ts";
 import type { Location } from "./interp-memory.ts";
 import { rtImpl } from "./interp-rt/index.ts";
-import type { RtUse } from "./interp-rt/op.ts";
+import type { RtUse, Update } from "./interp-rt/op.ts";
+import { sameObject } from "./interp-identity-copy.ts";
+import { checkOperands, fillingOf } from "./interp-identity-rt.ts";
 import { countPure, countUpdate, sizeOf } from "./interp-steps.ts";
 import { expectNumeric, expectValue, seq, some, type Value } from "./interp-value.ts";
-import type { MirBinaryOp, Operand, Rvalue } from "./nodes.ts";
+import type { Makes, MirBinaryOp, Operand, Rvalue } from "./nodes.ts";
 import { operandType } from "./place.ts";
 import { type RtOp, rtParamMode } from "./rtops.ts";
 
 type Of<K extends Rvalue["kind"]> = Extract<Rvalue, { readonly kind: K }>;
 
 export class Rvalues {
-  constructor(
-    private readonly machine: Machine,
-    private readonly calls: Calls,
-  ) {}
+  constructor(private readonly machine: Machine) {}
 
-  /** The value an rvalue yields; an rvalue that yields a reference declares a reference local and has none. */
-  value(frame: Frame, rvalue: Rvalue): Value {
-    const result = this.evaluate(frame, rvalue);
-    return result.kind === "value" ? result.value : bug(`the rvalue "${rvalue.kind}" yields a reference where a value is stored`);
-  }
-
-  evaluate(frame: Frame, rvalue: Rvalue): Result {
+  /** A call is not evaluated here: interp-body.ts runs the callee. */
+  evaluate(frame: Frame, rvalue: Exclude<Rvalue, Of<"call">>): Result {
     switch (rvalue.kind) {
-      case "call":
-        return this.calls.call(frame, rvalue.fn, rvalue.args);
       case "ref":
         return { kind: "reference", at: this.machine.locate(frame, rvalue.place) };
       case "use":
@@ -57,7 +49,7 @@ export class Rvalues {
     const { machine } = this;
     switch (rvalue.kind) {
       case "use":
-        return machine.value(frame, rvalue.value);
+        return this.making(frame, machine.value(frame, rvalue.value), rvalue.makes);
       case "unary":
         return applyUnary(rvalue.op, machine.value(frame, rvalue.value), machine.types.get(operandType(rvalue.value)));
       case "binary": {
@@ -67,11 +59,13 @@ export class Rvalues {
       }
       case "cast":
         return this.cast(machine.value(frame, rvalue.value), operandType(rvalue.value), rvalue.to);
-      case "aggregate":
-        return this.aggregate(frame, rvalue);
+      case "aggregate": {
+        const value = this.aggregate(frame, rvalue);
+        return this.making(frame, machine.identity?.made(value) ?? value, rvalue.makes);
+      }
       case "array":
         machine.steps.spend(rvalue.items.length);
-        return seq(rvalue.items.map((item) => machine.value(frame, item)));
+        return this.array(rvalue.items.map((item) => machine.value(frame, item)));
       case "rt":
         return this.rt(frame, rvalue);
       case "await":
@@ -79,7 +73,7 @@ export class Rvalues {
       case "take": {
         const empty = machine.types.defaultOf(rvalue.place.ty);
         machine.steps.spend(sizeOf(empty));
-        return machine.exchange(machine.locate(frame, rvalue.place), empty);
+        return machine.take(machine.locate(frame, rvalue.place), empty);
       }
       case "replace": {
         const at = machine.locate(frame, rvalue.place);
@@ -92,6 +86,29 @@ export class Rvalues {
       default:
         return unreachable(rvalue, "rvalue");
     }
+  }
+
+  /** The value with the object that JavaScript has for it. */
+  private making(frame: Frame, value: Value, makes: Makes | undefined): Value {
+    const { identity } = this.machine;
+    if (identity === null || makes === undefined) return value;
+    switch (makes.kind) {
+      case "array":
+        return identity.newArray(value);
+      case "deep":
+        return identity.fresh(value);
+      case "same":
+      case "content": {
+        const noted = this.machine.noteOf(frame, makes.note) ?? bug(`the note @${makes.note} has no object`);
+        return makes.kind === "same" ? sameObject(value, noted.held) : identity.refilled(value, noted.held);
+      }
+      default:
+        return unreachable(makes, "what an rvalue makes");
+    }
+  }
+
+  private array(items: readonly Value[]): Value {
+    return this.machine.identity?.made(seq(items)) ?? seq(items);
   }
 
   /** Two variants of an enum compare as the literals they stand for, as in JavaScript. */
@@ -143,7 +160,7 @@ export class Rvalues {
     }
   }
 
-  private rt(frame: Frame, { op, args, ty }: Of<"rt">): Value {
+  private rt(frame: Frame, { op, args, ty, makes }: Of<"rt">): Value {
     const { machine } = this;
     const impl = rtImpl(op);
     if (impl.kind === "later") return laterWave(`the operation "${op}"`, impl.wave);
@@ -151,41 +168,63 @@ export class Rvalues {
     let target: Location | null = null;
     const references: Location[] = [];
     const values: Value[] = [];
+    const positions: number[] = [];
     for (const [i, arg] of args.entries()) {
-      switch (rtParamMode(op, i)) {
+      const mode = rtParamMode(op, i);
+      switch (mode) {
         case "mut":
           target = machine.referent(frame, arg, true);
           references.push(target);
           break;
         case "ref":
+          positions.push(i);
           values.push(this.lend(frame, arg, references));
           break;
         case "copy":
         case "own":
+          positions.push(i);
           values.push(machine.value(frame, arg));
           break;
         case null:
           return bug(`"${op}" takes no operand ${i}`);
+        default:
+          return unreachable(mode, "mode of an operand");
       }
     }
     for (const at of references) machine.ownership?.use(at.via, at);
+    if (machine.identity !== null) checkOperands(machine.identity, op, values.map((value, i) => ({ index: positions[i] ?? i, value })));
     const use: RtUse = { types: machine.types, host: machine.host, args: args.map(operandType), ty };
-    const result = this.perform(op, impl, target, values, use);
+    const result = this.perform(op, impl, target, values, use, makes?.kind === "deep");
     machine.closeScope(frame, height);
-    return result;
+    return makes?.kind === "deep" ? result : this.making(frame, result, makes);
   }
 
-  private perform(op: RtOp, impl: Exclude<ReturnType<typeof rtImpl>, { readonly kind: "later" }>, target: Location | null, values: readonly Value[], use: RtUse): Value {
+  /** `isFilled`: the operation stores a copy of its value at each position. */
+  private perform(op: RtOp, impl: Exclude<ReturnType<typeof rtImpl>, { readonly kind: "later" }>, target: Location | null, values: readonly Value[], use: RtUse, isFilled: boolean): Value {
     const { machine } = this;
+    const { identity } = machine;
+    const filling = identity !== null && isFilled ? fillingOf(op, values) : null;
+    const operands = filling?.operands ?? values;
     switch (impl.kind) {
-      case "pure":
-        return countPure(op, values, machine.steps, () => impl.run(values, use));
+      case "pure": {
+        const made = countPure(op, operands, machine.steps, () => impl.run(operands, use));
+        const result = filling?.copies.apart(made) ?? made;
+        // A default has no object in JavaScript, and its parts have none either.
+        return identity === null ? result : op === "val.default" ? identity.adopted(result) : identity.made(result);
+      }
       case "update": {
         if (target === null) return bug("an operation that changes its first operand has none");
         const before = machine.load(target);
-        const { value, result } = countUpdate(op, before, values, machine.steps, () => impl.run(before, values, use));
-        machine.store(target, value);
-        return result;
+        // The text of a variable is a value: an operation on it is an assignment.
+        if (identity !== null && typeof before === "object") identity.opened(before, target);
+        const change = (own: Value): Update => {
+          const made = impl.run(own, operands, use);
+          return filling === null ? made : { ...made, value: filling.copies.apart(made.value) };
+        };
+        const after = countUpdate(op, before, operands, machine.steps, () => change(before));
+        if (identity !== null && typeof before === "object") return identity.update(target, before, after, change, machine.pass);
+        machine.store(target, after.value);
+        return after.result;
       }
       default:
         return unreachable(impl, "runtime operation");

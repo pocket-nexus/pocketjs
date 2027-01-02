@@ -12,7 +12,7 @@ import { indexLocals, samePlace } from "../../mir/dataflow-places.ts";
 import type { MirBlock, MirStmt, Place } from "../../mir/nodes.ts";
 import { placesOverlap } from "../../mir/place.ts";
 import { PlaceTree } from "../../mir/place-tree.ts";
-import { forEachDeclaredLocal, forEachNestedBlock, forEachPlace, forEachStmt } from "../../mir/visit.ts";
+import { forEachDeclaredLocal, forEachNestedBlock, forEachPlace, forEachStmt, lateBindingOf } from "../../mir/visit.ts";
 import { accessesOf, calleeOf } from "./access.ts";
 import { Aliases, type Storage } from "./alias.ts";
 import { type Body, localPlace, mayTrap, type OwnershipContext, rootLocal } from "./context.ts";
@@ -29,7 +29,7 @@ type Assign = Extract<MirStmt, { readonly kind: "assign" }>;
 function exchangeIn(cx: OwnershipContext, body: Body, block: MirBlock, aliases: Aliases, effects: CallEffects): void {
   const { fn } = body;
   const stored = new PlaceTree<MirStmt>();
-  for (const stmt of block.stmts) if (stmt.kind === "assign") stored.add(stmt.place, stmt);
+  for (const stmt of block.stmts) if (stmt.kind === "assign" && lateBindingOf(stmt) === null) stored.add(stmt.place, stmt);
   for (const stmt of [...block.stmts]) {
     forEachNestedBlock(stmt, (nested) => exchangeIn(cx, body, nested, aliases, effects));
     if (stmt.kind !== "let" || stmt.value?.kind !== "use" || stmt.value.value.kind === "const") continue;
@@ -54,7 +54,7 @@ function exchangeIn(cx: OwnershipContext, body: Body, block: MirBlock, aliases: 
 function storeAfter(cx: OwnershipContext, body: Body, block: MirBlock, from: number, read: Let, place: Place, aliases: Aliases, effects: CallEffects): Assign | null {
   const source = aliases.resolve(place);
   for (const stmt of block.stmts.slice(from + 1)) {
-    const isStore = stmt.kind === "assign" && samePlace(stmt.place, place);
+    const isStore = stmt.kind === "assign" && lateBindingOf(stmt) === null && samePlace(stmt.place, place);
     let waits = true;
     forEachStmt({ stmts: [stmt] }, (inner) => {
       cx.work.count(1);

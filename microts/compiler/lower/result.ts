@@ -25,9 +25,10 @@ import { expectKind } from "../types/ty.ts";
 import { type PlaceRef, type Target, target, type TargetStep } from "./binding.ts";
 import type { FnCx } from "./context.ts";
 import type { Shared } from "./shared.ts";
+import { noteResult } from "./notes.ts";
 import { writtenAbi } from "./optional-params.ts";
 import { membersWith } from "./place.ts";
-import { keyedTarget, knownPresence, memberTarget, optionalOf, projectTarget } from "./targets.ts";
+import { insideNewtypes, keyedTarget, knownPresence, memberTarget, optionalOf, projectTarget } from "./targets.ts";
 
 /** The place form of a result. */
 export interface PlaceAbi {
@@ -80,6 +81,7 @@ function indexTypes(shared: Shared, root: TyId, steps: readonly PlaceStep[]): re
   const indices: TyId[] = [];
   let at = root;
   for (const step of steps) {
+    while (t.get(at).kind === "newtype") at = t.newtype(expectKind(t.get(at), "newtype").def).base;
     const ty = t.get(at);
     switch (step.kind) {
       case "field":
@@ -142,6 +144,7 @@ function returnAbsent(cx: FnCx, abi: PlaceAbi): void {
 function returnPresent(cx: FnCx, abi: PlaceAbi, place: Target): void {
   const { f } = cx;
   const found = indicesOf(cx, abi, place);
+  noteResult(cx, place);
   const [only] = found;
   if (only === undefined) return f.ret(abi.optional ? f.bool(true) : null);
   const t = cx.shared.types;
@@ -189,8 +192,8 @@ function pathOf(cx: FnCx, place: Target): TargetStep[] {
   const { base } = place.base;
   const named = base.kind === "local" ? cx.aliasOf(base.local) : null;
   const all = named === null ? steps : [...pathOf(cx, named), ...steps];
-  // The wrapper of a newtype is not a step of the source.
-  return all.filter((step) => step.kind !== "proj" || step.proj.kind !== "inner");
+  // The wrapper of a newtype is not a step of the source, and a note is none.
+  return all.filter((step) => step.kind !== "noted" && (step.kind !== "proj" || step.proj.kind !== "inner"));
 }
 
 function asIndex(cx: FnCx, index: Operand): Operand {
@@ -204,7 +207,7 @@ function keyOf(cx: FnCx, at: TargetStep, ty: TyId): Operand {
   const { variants } = t.enumDef(expectKind(t.get(ty), "enum").def);
   const constant = (name: string) => op.enumVariant(variants.findIndex((variant) => variant === name), ty);
   if (at.kind === "proj") return at.proj.kind === "field" ? constant(at.proj.name) : bug("a key step is no property");
-  if (at.kind === "member") return bug("a key selects a property of an object and not of a union");
+  if (at.kind !== "key") return bug("a key selects a property of an object and not of a union");
   if (operandType(at.key) === ty) return at.key;
   const names = t.enumDef(at.def).variants.map(String);
   const { key } = at;
@@ -299,7 +302,8 @@ function follow(cx: FnCx, root: Target, steps: readonly PlaceStep[], indices: re
   const pending = [...indices];
   const index = () => pending.shift() ?? bug("a returned place has fewer indices than steps");
   let at = root;
-  for (const step of steps) at = followStep(cx, at, step, index);
+  // The wrapper of a newtype is not a step of the source.
+  for (const step of steps) at = followStep(cx, insideNewtypes(cx, at), step, index);
   return at;
 }
 

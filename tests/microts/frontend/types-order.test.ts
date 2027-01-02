@@ -115,3 +115,9 @@ test("a union that only a library writes has the order of the library", () => {
   const f = typesFixture(`import type { Scene } from "./node_modules/lib/index.d.ts"; declare const scene: Scene; const item = scene.item;`, { files });
   expect(variants(f, "item")).toEqual(["line", "dot"]);
 });
+
+test("a library can write a text of the set with an escape", () => {
+  const files = { "node_modules/lib/index.d.ts": 'export interface Menu { dish: "th\\u00e9" | "caf\\u00e9" }' };
+  const f = typesFixture(`import type { Menu } from "./node_modules/lib/index.d.ts"; declare const menu: Menu; const dish = menu.dish;`, { files });
+  expect(variants(f, "dish")).toEqual(["th\u00e9", "caf\u00e9"]);
+});

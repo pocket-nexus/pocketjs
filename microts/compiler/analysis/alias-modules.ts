@@ -11,7 +11,7 @@ import { bug } from "../support/assert.ts";
 import type { DefId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { WriteRecord } from "./alias-context.ts";
-import type { PathSpace } from "./alias-paths.ts";
+import type { PathSpace } from "./alias-path-space.ts";
 import type { ClosureFacts } from "./closure-facts.ts";
 
 /** A constant that names the place of its initialiser. */
@@ -50,7 +50,9 @@ export function findModuleNames(program: HirProgram, paths: PathSpace, closures:
 
 /** An object that can be absent is none: a name of an absent place stays absent when the place is filled. */
 function isPresentObject({ types }: PathSpace, { ty }: HirExpr): boolean {
-  const { kind } = types.get(ty);
+  let at = types.get(ty);
+  while (at.kind === "newtype") at = types.get(types.newtype(at.def).base);
+  const { kind } = at;
   return kind === "object" || kind === "union" || kind === "array" || kind === "fixed" || kind === "tuple";
 }
 
@@ -66,7 +68,10 @@ function isFixedPlace(program: HirProgram, expr: HirExpr): boolean {
       return expr.index.kind === "literal" && isFixedPlace(program, expr.object);
     case "narrow":
       return (expr.how === "some" || expr.how === "variant") && isFixedPlace(program, expr.value);
+    case "coerce":
+      return expr.how === "newtype-unwrap" && isFixedPlace(program, expr.value);
     default:
+      // A new value, or a place that depends on what runs before.
       return false;
   }
 }
@@ -83,6 +88,7 @@ export function baseOf(names: ReadonlyMap<DefId, ModuleName>, expr: HirExpr): De
     case "index":
       return baseOf(names, expr.object);
     case "narrow":
+    case "coerce":
       return baseOf(names, expr.value);
     default:
       return bug(`a module-level constant names the place of a ${expr.kind}`);

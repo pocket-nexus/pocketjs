@@ -4,6 +4,7 @@ mir phase=owned dialect=solid
 export fn case_format = @case_format
 export fn case_append = @case_append
 export fn case_many = @case_many
+export fn case_wide = @case_wide
 export fn case_search = @case_search
 export fn case_units = @case_units
 export fn case_split = @case_split
@@ -39,6 +40,16 @@ fn @case_many() -> str role=function {
   let _0:x: i32 = add 1i32, 1i32
   let _1: str = rt text.format(&_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0) : str
   return move _1
+}
+
+// A tuple with more elements than the runtime has a tuple for is a struct, which has a text of its own.
+// OBSERVED: result case_wide "0,b,,3,4,5,6,7,8,9,10,11,12"
+fn @case_wide() -> str role=function {
+  let _0: i32? = none:i32?
+  let _1: (i32, str, i32?, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) = make tuple (i32, str, i32?, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) { 0i32, "b", copy _0, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32, 10i32, 11i32, 12i32 }
+  let _2: [(i32, str, i32?, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)] = array<(i32, str, i32?, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)>[move _1]
+  let _3: str = rt seq.join(&_2, ";") : str
+  return move _3
 }
 
 fn @case_search() -> (i32, i32, bool, bool, str, str) role=function {

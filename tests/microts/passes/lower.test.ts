@@ -184,3 +184,14 @@ fn @rename(_0: unitref<row>, _1:text: str) -> unit role=function {
     expect(rejection(notify, lowerReactive)).toContain('the operation "cell.notify" in "tell"');
   });
 });
+
+test("lower-tasks drops the notes of the identity check", () => {
+  const body = (note: string, makes: string): string => `fn @f(_0:xs: &[i32]) -> i32 role=function {${note}
+  let _1: [i32] = read _0${makes}
+  return read _1[0i32]
+}`;
+  check(functions(`// CHECK: fn @f(
+// CHECK-NEXT: let _1: [i32] = read _0{{$}}
+// CHECK-NEXT: return read _1[0i32]
+${body("\n  note @0 = _0", " makes array").replace("read _0 makes", "read _0@0 makes")}`), lowerTasks);
+});

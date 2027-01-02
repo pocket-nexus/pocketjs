@@ -11,6 +11,7 @@ import { asyncSample, cellAccessSample, closureSetSample, counterSample, rowsSam
 import { STRUCTURE_CASES, TYPING_CASES } from "./verify-cases-bodies.ts";
 import { ACCEPTED } from "./verify-accepts.ts";
 import { DEFINITION_CASES, DEFINITIONS_ACCEPTED } from "./verify-cases-definitions.ts";
+import { NOTE_CASES, NOTES_ACCEPTED } from "./verify-cases-notes.ts";
 import { CAPABILITY_CASES, PHASE_CASES } from "./verify-cases-phases.ts";
 import { REFERENCE_CASES, STATEMENT_CASES } from "./verify-cases-refs.ts";
 import { HANDLE_CASES, SLOT_CASES, UNIT_CASES } from "./verify-cases-state.ts";
@@ -20,7 +21,7 @@ import { fnNamed, Kit } from "./verify-kit.ts";
 
 const CASES = [
   ...TABLE_CASES, ...TYPE_CASES, ...UNIT_CASES, ...SLOT_CASES, ...HANDLE_CASES, ...STRUCTURE_CASES, ...TYPING_CASES,
-  ...REFERENCE_CASES, ...STATEMENT_CASES, ...PHASE_CASES, ...CAPABILITY_CASES, ...DEFINITION_CASES, ...WRITE_CASES,
+  ...REFERENCE_CASES, ...STATEMENT_CASES, ...PHASE_CASES, ...NOTE_CASES, ...CAPABILITY_CASES, ...DEFINITION_CASES, ...WRITE_CASES,
 ];
 
 describe("well-formed programs", () => {
@@ -35,6 +36,13 @@ describe("well-formed programs", () => {
     test(`${rule} accepts ${name}`, () => {
       const k = new Kit();
       expect(verifyMir(build(k), k.t, options)).toEqual([]);
+    });
+  }
+
+  for (const { name, build } of NOTES_ACCEPTED) {
+    test(`the rules about notes accept ${name}`, () => {
+      const k = new Kit();
+      expect(verifyMir(build(k), k.t)).toEqual([]);
     });
   }
 

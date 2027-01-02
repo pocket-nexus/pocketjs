@@ -106,8 +106,8 @@ export const aliasStage: Stage<WithClosures, WithAliases> = {
 /** `tryLowerToMir` ends with the verifier of MIR, so the stage has none of its own. */
 export const lowerStage: Stage<WithAliases, MirUnit> = {
   name: "lower",
-  run(input, { diagnostics }) {
-    const mir = tryLowerToMir(input, diagnostics);
+  run(input, { diagnostics, options }) {
+    const mir = tryLowerToMir({ ...input, notes: options.identityNotes === true }, diagnostics);
     return mir === null ? null : { ...input, mir, omitted: omittedExports(input.hir, input.mono.program, mir) };
   },
   dumps: { "mir-built": dumpMir },

@@ -5,7 +5,6 @@
 import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import type { TyId } from "../../support/ids.ts";
-import { skipWrappers } from "../../syntax/ts-util.ts";
 import { ABSENCES, absencesOf, presentPart, withAbsences } from "../../types/absence.ts";
 import type { Absence } from "../../types/ty.ts";
 import { absentLiteral, absentValue, liftedOpen, retested, testAbsence, withoutAbsences } from "./absence.ts";
@@ -15,8 +14,9 @@ import { lowerCondition, readTwice, truthiness } from "./conditions.ts";
 import type { FnContext } from "./context.ts";
 import { lowerExpr } from "./dispatch.ts";
 import { lowerWide } from "./exprs.ts";
+import { isUndetermined } from "./exprs-array.ts";
 import { drop, isAggregateSyntax, isError, isInert, isOption, kindOf, presentType } from "./exprs-kit.ts";
-import { hintFrom, isOpenNumber, openType } from "./numeric.ts";
+import { hintFrom, openType } from "./numeric.ts";
 
 export function lowerLogical(cx: FnContext, node: ts.BinaryExpression, expected: TyId | null): HirExpr {
   const { types, hir } = cx;
@@ -162,14 +162,6 @@ export function lowerConditional(cx: FnContext, node: ts.ConditionalExpression, 
   const b = coerceTo(cx, otherwise, ty, node.whenFalse);
   if (isError(cx, a) || isError(cx, b)) return isError(cx, a) ? a : b;
   return cx.hir.expr("cond", { cond, then: a, else: b }, ty, cx.span(node));
-}
-
-/** Whether the syntax leaves a part of its type open: a number, or the elements of an empty array. */
-function isUndetermined(node: ts.Expression): boolean {
-  if (isOpenNumber(node)) return true;
-  const inner = skipWrappers(node);
-  if (ts.isArrayLiteralExpression(inner)) return inner.elements.length === 0 || inner.elements.some((element) => !isOpenNumber(element) && isUndetermined(element));
-  return ts.isObjectLiteralExpression(inner) && inner.properties.some((property) => ts.isPropertyAssignment(property) && !isOpenNumber(property.initializer) && isUndetermined(property.initializer));
 }
 
 /**

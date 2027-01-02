@@ -121,9 +121,9 @@ class Lexer {
   private number(): void {
     const { text, at } = this;
     let end = this.scan(text[at] === "-" ? at + 1 : at, isDigit);
-    // A projection `.0` and a reference `#1` take the digits alone: `_1.0.1` has no fraction.
+    // A projection `.0`, a reference `#1` and a note `@1` take the digits alone: `_1.0.1` has no fraction.
     const last = this.tokens.at(-1);
-    const whole = last?.kind === "punct" && (last.text === "." || last.text === "#");
+    const whole = last?.kind === "punct" && (last.text === "." || last.text === "#" || (last.text === "@" && !this.spaced));
     const digits = end;
     if (!whole) {
       if (text[end] === "." && isDigit(text[end + 1])) end = this.scan(end + 1, isDigit);

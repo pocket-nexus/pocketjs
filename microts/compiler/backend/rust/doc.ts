@@ -25,6 +25,10 @@ export const softline: Doc = { kind: "line", flat: "" };
 export const hardline: Doc = { kind: "hardline" };
 
 export function concat(...parts: readonly Doc[]): Doc {
+  return sequence(parts);
+}
+/** `concat` of a list whose length the program decides: an argument list has a limit in the engine. */
+export function sequence(parts: readonly Doc[]): Doc {
   return { kind: "concat", parts };
 }
 export function nest(...parts: readonly Doc[]): Doc {
@@ -34,7 +38,7 @@ export function group(...parts: readonly Doc[]): Doc {
   return { kind: "group", doc: concat(...parts) };
 }
 export function join(items: readonly Doc[], separator: Doc): Doc {
-  return { kind: "concat", parts: items.flatMap((item, i) => (i === 0 ? [item] : [separator, item])) };
+  return sequence(items.flatMap((item, i) => (i === 0 ? [item] : [separator, item])));
 }
 
 export interface ListOptions {

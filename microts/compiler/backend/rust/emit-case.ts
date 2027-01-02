@@ -38,10 +38,11 @@ export function emitCaseUnit(program: MirProgram, types: TypeInterner, { name, f
   const results = calls.map((item) => program.fns.get(item.fn));
   for (const { name: fn, params } of results) if (params.length > 0) bug(`the case function "${fn}" of "${name}" has parameters`, { pass: "emit-rust" });
   const canon = [...results.map(({ ret }) => ret), ...reads.map(({ cell }) => program.cells.get(cell).ty)];
-  const { text, context } = emit?.(canon) ?? emitModule(program, types, { canon, ...(directory === undefined ? {} : { assetRoot: directory }) });
+  const { text, files, context } = emit?.(canon) ?? emitModule(program, types, { canon, ...(directory === undefined ? {} : { assetRoot: directory }) });
   return {
     name,
     rustModule: text,
+    files,
     // The harness lends its host; `App` owns one, and a copy reports to the same place.
     setup: "App::new(*host)",
     entries: calls.map((item, i) => {

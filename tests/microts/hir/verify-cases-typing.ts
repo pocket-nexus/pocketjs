@@ -72,6 +72,12 @@ function keyed(k: Kit, keys: readonly string[], value: HirExpr = k.i32(0), key: 
 
 const assign = (k: Kit, place: HirExpr, op: HirAssignOp, value: HirExpr, ty = place.ty): HirExpr => k.b.expr("assign", { place, op, value }, ty, SPAN);
 const variable = (k: Kit, f: FnKit, init: HirExpr): HirExpr => k.local(f.var("v", init));
+const list = (k: Kit): HirExpr => k.b.expr("array", { parts: [{ kind: "item", value: k.i32(1) }] }, k.t.array(k.t.i32), SPAN);
+/** A variable of a newtype over an array, at the type of the array. */
+function baseOf(k: Kit, f: FnKit): HirExpr {
+  const row = k.t.newtypeOf(k.t.internNewtype("Row", k.t.array(k.t.i32)));
+  return k.b.coerce("newtype-unwrap", variable(k, f, k.b.coerce("newtype-wrap", list(k), row)), k.t.array(k.t.i32));
+}
 
 function optChain(k: Kit, f: FnKit, binderTy: TyId, body: (binder: LocalId) => HirExpr, ty: TyId): HirExpr {
   const binder = f.local("it", binderTy, "binder");
@@ -249,6 +255,12 @@ export const typingCases: readonly RuleCase[] = [
     "the target is a property of a new object",
     (k, f) => assign(k, prop(k, k.local(f.const("p", point(k))), "x", k.t.i32), "set", k.i32(2)),
     (k) => assign(k, prop(k, point(k), "x", k.t.i32), "set", k.i32(2)),
+  ),
+  exprCase(
+    "assign-place",
+    "the target is a newtype at the type of its base",
+    (k, f) => assign(k, k.b.indexTarget(baseOf(k, f), k.i32(0), SPAN), "set", k.i32(2)),
+    (k, f) => assign(k, baseOf(k, f), "set", list(k)),
   ),
   exprCase("assign-mutable", "a narrowed const is assigned", (k, f) => assign(k, k.present(variable(k, f, none(k))), "set", k.i32(2)), (k, f) => assign(k, k.present(k.local(f.const("n", none(k)))), "set", k.i32(2))),
   exprCase("assign-mutable", "a const is assigned", (k, f) => assign(k, prop(k, k.local(f.const("p", point(k))), "x", k.t.i32), "set", k.i32(2)), (k, f) => assign(k, k.local(f.const("n", k.i32(1))), "set", k.i32(2))),

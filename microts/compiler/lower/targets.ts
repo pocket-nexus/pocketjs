@@ -23,6 +23,16 @@ export function projectTarget(cx: FnCx, at: Target, ...projections: readonly Pro
   return withSteps(cx, at, projections.map((step): TargetStep => ({ kind: "proj", proj: step })));
 }
 
+/** The location inside the newtype. One over a type with functions has the form of its base. */
+export function insideNewtype(cx: FnCx, at: Target): Target {
+  return cx.shared.types.get(at.ty).kind === "newtype" ? projectTarget(cx, at, proj.inner) : at;
+}
+
+/** The location inside every newtype around it. */
+export function insideNewtypes(cx: FnCx, at: Target): Target {
+  return cx.shared.types.get(at.ty).kind === "newtype" ? insideNewtypes(cx, projectTarget(cx, at, proj.inner)) : at;
+}
+
 /** The property of the object at `at` that the enum value `key` names. */
 export function keyedTarget(cx: FnCx, at: Target, key: Operand): Target {
   const { def } = expectKind(cx.shared.types.get(operandType(key)), "enum");
@@ -55,6 +65,8 @@ function selections(cx: FnCx, step: TargetStep): readonly (readonly Projection[]
       return cx.shared.types.enumDef(step.def).variants.map((_, variant) => [proj.field(propertyOf(cx, step.def, variant))]);
     case "member":
       return step.members.map((member) => [proj.variant(member), proj.field(step.name)]);
+    case "noted":
+      return [[]];
     default:
       return unreachable(step, "step");
   }
@@ -62,11 +74,10 @@ function selections(cx: FnCx, step: TargetStep): readonly (readonly Projection[]
 
 /** Runs `use` on the place of a location: once, or in one arm per location for each run-time selection. */
 export function withTarget(cx: FnCx, { base, steps }: Target, use: (place: Place) => void): void {
-  const at = steps.findIndex((step) => step.kind !== "proj");
-  const plain = (at < 0 ? steps : steps.slice(0, at)).flatMap((step) => selections(cx, step)[0] ?? []);
-  const place = plain.length === 0 ? base : cx.f.project(base, ...plain);
+  const at = steps.findIndex((step) => step.kind !== "proj" && step.kind !== "noted");
+  const place = (at < 0 ? steps : steps.slice(0, at)).reduce((from, step) => plainStep(cx, from, step), base);
   const step = steps[at];
-  if (step === undefined || step.kind === "proj") return use(place);
+  if (step === undefined || step.kind === "proj" || step.kind === "noted") return use(place);
   const rest = steps.slice(at + 1);
   const bodies = selections(cx, step).map((selected) => () => {
     const next = cx.f.project(place, ...selected);
@@ -82,6 +93,12 @@ export function withTarget(cx: FnCx, { base, steps }: Target, use: (place: Place
   const isEvery = arms.length === cx.shared.types.unionDef(expectKind(cx.shared.types.get(place.ty), "union").def).variants.length;
   // The narrowing that gave the property has excluded the other members.
   cx.f.match(place, isEvery ? arms : [...arms, { pattern: { kind: "default" as const }, body: () => cx.f.trap("unreachable") }], { exhaustive: true });
+}
+
+/** The place behind a step that selects nothing at run time. */
+function plainStep(cx: FnCx, from: Place, step: TargetStep): Place {
+  if (step.kind === "noted") return { ...from, of: { note: step.note, depth: from.proj.length } };
+  return cx.f.project(from, ...(selections(cx, step)[0] ?? []));
 }
 
 /** The variant of a key that is known without a test. */

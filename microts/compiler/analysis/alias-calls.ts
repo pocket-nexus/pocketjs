@@ -126,7 +126,7 @@ export function passArgument(run: Transfer, state: State, op: ArgOp): void {
   if (mode === "written" && op.chosen && temporary !== null) {
     const places = state.shares(source.path).map(({ other, cause }) => ({ other, cause }));
     if (places.some(({ other }) => other.root.kind !== "old")) run.issues?.push({ kind: "chosen", span, call, places });
-    state.filterDups(({ a, b }) => a.root !== temporary && b.root !== temporary);
+    state.forget(temporary);
   }
   const isPlace = mode !== "value" || (temporary === null && canLend(run.context, op) && run.context.isAlias(local));
   // An argument of another type is a new value, also for a union of some of the members.

@@ -67,9 +67,14 @@ export function containsPlace(outer: Place, inner: Place): boolean {
   return startsWith(outer, inner, sameValue);
 }
 
+/** The places have the same steps from the same base, and `same` holds for each pair of operands that select something in them. */
+export function samePlaceBy(a: Place, b: Place, same: SameAtom): boolean {
+  return a.proj.length === b.proj.length && startsWith(a, b, same);
+}
+
 /** The places have one text. Two elements at unknown positions are written alike and may be different elements. */
 export function writtenAlike(a: Place, b: Place): boolean {
-  return a.proj.length === b.proj.length && startsWith(a, b, sameAtom);
+  return samePlaceBy(a, b, sameAtom);
 }
 
 type SameAtom = (a: Operand, b: Operand) => boolean;

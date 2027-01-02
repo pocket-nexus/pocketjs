@@ -77,10 +77,9 @@ function boundOp(local: LocalId, op: HirCompareOp, value: number, span: Span): B
 
 /**
  * The variable a comparison tests. `i + 1 > 0` says nothing about `i`, since the sum can
- * wrap around. `--i` is an assignment, whose value is the one the variable has then.
+ * wrap around.
  */
 function testedVariable(b: Builder, expr: HirExpr): LocalId | null {
-  if (expr.kind === "assign") return testedVariable(b, expr.place);
   const value = indexValue(b, expr);
   return value.kind === "affine" && value.offset === 0 ? value.base : null;
 }

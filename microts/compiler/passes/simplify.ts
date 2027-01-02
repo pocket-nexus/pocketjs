@@ -1,7 +1,8 @@
 /**
  * Simplification: constant folding, copy propagation of temporaries, removal of dead and
- * unreachable code, flattening of blocks. It makes the output readable; rustc does the
- * optimisation, and no other pass depends on this one.
+ * unreachable code, flattening of blocks, and tests whose outcome the statement before them
+ * decides. It makes the output readable; rustc does the optimisation, and no other pass
+ * depends on this one.
  *
  * In the phase "owned" the functions that no call reaches go too: see simplify-unreached.ts.
  * The ids of functions are then other ones than before.
@@ -9,8 +10,8 @@
  * It runs on a valid program of any phase, keeps the phase, and keeps what the program
  * does, traps included. Each rule is stated where it is implemented:
  * simplify-fold.ts, simplify-forward.ts and simplify-dead.ts, on the answers of
- * simplify-storage.ts. In the phase "owned" the copies are brought up to date with what is
- * left: see ownership/settle.ts.
+ * simplify-storage.ts, and simplify-fuse.ts. In the phase "owned" the copies are brought up
+ * to date with what is left: see ownership/settle.ts.
  */
 
 import { computeEffects } from "../analysis/effects.ts";
@@ -20,6 +21,7 @@ import { settleCopies } from "./ownership/settle.ts";
 import type { PassContext } from "./pass-context.ts";
 import { removeDead, straighten } from "./simplify-dead.ts";
 import { forwardTemporaries } from "./simplify-forward.ts";
+import { fuseTests } from "./simplify-fuse.ts";
 import { compactLocals } from "./simplify-locals.ts";
 import { removeUnreached } from "./simplify-unreached.ts";
 
@@ -39,7 +41,8 @@ export function simplify(program: MirProgram, { types }: PassContext): void {
 
 /**
  * Repeats the rewrites until none applies. Each one deletes a statement, turns an
- * operator into a constant or drops the target of an evaluation, so the repetition ends.
+ * operator into a constant, drops the target of an evaluation or takes a test away, so the
+ * repetition ends.
  */
 function simplifyBody(program: MirProgram, fn: MirFn, types: TypeInterner): boolean {
   const { body } = fn;
@@ -49,7 +52,8 @@ function simplifyBody(program: MirProgram, fn: MirFn, types: TypeInterner): bool
     const forwarded = forwardTemporaries(program, fn, body, types);
     const straightened = straighten(fn, body);
     const removed = removeDead(program, fn, body, types);
-    if (!forwarded && !straightened && !removed) return changed;
+    const fused = program.phase !== "owned" && fuseTests(fn, body);
+    if (!forwarded && !straightened && !removed && !fused) return changed;
     changed = true;
   }
 }

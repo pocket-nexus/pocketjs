@@ -375,7 +375,9 @@ export class Machine {
     const fn = callback === undefined ? null : this.value(callback, frame);
     if (!(fn instanceof Fn)) return unsupported("a callback");
     const def = this.fn(fn.def);
-    for (let i = 0; i < elements(array).length; i++) {
+    // An element that a callback appends is not visited, and neither is one that a callback has removed.
+    const count = elements(array).length;
+    for (let i = 0; i < Math.min(count, elements(array).length); i++) {
       const args = def.params.map(({ local }, at) => (at === 0 ? this.element(local, below(array, i)) : at === 1 ? cell(i) : array));
       // The element is used after the callback: in its place, or as it was before the callback
       // when that put another element there.

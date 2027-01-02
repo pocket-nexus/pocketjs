@@ -5,8 +5,8 @@ import { Database, SQLiteError } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HeadlessCase } from "./cases.ts";
-import { moduleFile, writeProject } from "./native-project.ts";
+import type { ConformanceCase, HeadlessCase } from "./cases.ts";
+import { COUNT_ALLOCATIONS, moduleFile, writeProject } from "./native-project.ts";
 import type { NativeCaseUnit } from "./native-project.ts";
 import { functionsFor, observeProcess, runConcurrently, skipView } from "./runner.ts";
 import type { CaseOutcome, CaseRunner } from "./runner.ts";
@@ -41,31 +41,16 @@ export function nativeRunner(options: NativeOptions): CaseRunner {
   return {
     name: "native",
     async run(cases) {
-      const units = new Map<string, NativeCaseUnit>();
-      const failures = new Map<string, string>();
-      for (const testCase of cases) {
-        if (testCase.kind !== "headless") continue;
-        const compiled = await compileCase(testCase, options);
-        if (compiled.kind === "unit") units.set(testCase.name, compiled.unit);
-        else failures.set(testCase.name, compiled.message);
-      }
-      const suite = options.suite.toLowerCase().replaceAll(/[^a-z0-9_-]/g, "-");
-      const outputRoot = options.outputRoot ?? join(REPOSITORY, ".pocket-build/microts-conformance");
-      const directory = join(outputRoot, suite);
-      // Another run of the suite would replace the sources during the build and the executable
-      // before its cases have run.
-      using _lock = await lockDirectory(directory);
-      const build = await buildUnits([...units.values()], options, { suite, outputRoot, directory });
-      for (const [name, message] of build.failures) failures.set(name, message);
-
+      using build = await buildCases(cases, options);
+      const { executable, failures } = build;
       return await runConcurrently(cases, async (testCase): Promise<CaseOutcome> => {
         if (testCase.kind !== "headless") return skipView("native");
         const failure = failures.get(testCase.name);
-        if (failure !== undefined || build.executable === undefined) {
+        if (failure !== undefined || executable === undefined) {
           return { kind: "failed", message: failure ?? "the suite was not built", observations: [] };
         }
         return observeProcess({
-          command: [build.executable, testCase.name],
+          command: [executable, testCase.name],
           cwd: testCase.directory,
           timeoutMs: options.timeoutMs ?? 20_000,
           functions: functionsFor("native", testCase).map(({ name }) => name),
@@ -73,6 +58,50 @@ export function nativeRunner(options: NativeOptions): CaseRunner {
       });
     },
   };
+}
+
+/** The allocations of each function of a case, up to the return of its value. */
+export async function nativeAllocations(testCase: HeadlessCase, options: NativeOptions): Promise<ReadonlyMap<string, number>> {
+  using build = await buildCases([testCase], options);
+  const { executable, failures } = build;
+  if (executable === undefined) throw new Error(failures.get(testCase.name) ?? "the suite was not built");
+  const child = Bun.spawn([executable, testCase.name, COUNT_ALLOCATIONS], { cwd: testCase.directory, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+  const [stderr] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+  return new Map(
+    stderr.trim().split("\n").map((line) => {
+      const [name = "", count] = line.split(" ");
+      if (count === undefined || !Number.isInteger(Number(count))) throw new Error(`the process wrote "${line}"`);
+      return [name, Number(count)];
+    }),
+  );
+}
+
+interface CaseBuild extends SuiteBuild, Disposable {}
+
+/** Compiles and builds the cases. Until the result is disposed of, no other run builds the suite. */
+async function buildCases(cases: readonly ConformanceCase[], options: NativeOptions): Promise<CaseBuild> {
+  const units = new Map<string, NativeCaseUnit>();
+  const failures = new Map<string, string>();
+  for (const testCase of cases) {
+    if (testCase.kind !== "headless") continue;
+    const compiled = await compileCase(testCase, options);
+    if (compiled.kind === "unit") units.set(testCase.name, compiled.unit);
+    else failures.set(testCase.name, compiled.message);
+  }
+  const suite = options.suite.toLowerCase().replaceAll(/[^a-z0-9_-]/g, "-");
+  const outputRoot = options.outputRoot ?? join(REPOSITORY, ".pocket-build/microts-conformance");
+  const directory = join(outputRoot, suite);
+  // Another run of the suite would replace the sources during the build and the executable
+  // before its cases have run.
+  const lock = await lockDirectory(directory);
+  try {
+    const build = await buildUnits([...units.values()], options, { suite, outputRoot, directory });
+    for (const [name, message] of build.failures) failures.set(name, message);
+    return { executable: build.executable, failures, [Symbol.dispose]: () => lock[Symbol.dispose]() };
+  } catch (error) {
+    lock[Symbol.dispose]();
+    throw error;
+  }
 }
 
 /** An exception of the compiler fails the case it was compiling. */
@@ -141,9 +170,9 @@ async function buildUnits(units: readonly NativeCaseUnit[], options: NativeOptio
     writeProject(rest, { packageName, directory, runtimeCrate, seedLock: join(REPOSITORY, "Cargo.lock") });
     const result = await cargoBuild(cargo, directory, join(outputRoot, "cargo-target"));
     if (result.executable !== undefined) return { executable: result.executable, failures };
-    const rejected = rest.filter(({ name }) => result.errors.has(moduleFile(name)));
+    const rejected = rest.filter((unit) => result.errors.has(moduleFile(unit)));
     if (rejected.length === 0) return failAll(rest, result.output);
-    for (const { name } of rejected) failures.set(name, (result.errors.get(moduleFile(name)) ?? []).join("\n"));
+    for (const unit of rejected) failures.set(unit.name, (result.errors.get(moduleFile(unit)) ?? []).join("\n"));
     rest = rest.filter((unit) => !rejected.includes(unit));
   }
   return { executable: undefined, failures };

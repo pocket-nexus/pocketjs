@@ -38,6 +38,8 @@ export type TaskDefId = Id<"TaskDef">;
 export type MirLocalId = Id<"MirLocal">;
 /** A loop or block label of one MIR function. */
 export type LabelId = Id<"Label">;
+/** An object the source has in its hands, in MIR that was lowered with notes. */
+export type NoteId = Id<"Note">;
 /** A sum type the compiler generates: a closure set, a cell reference set or a task state; see `mir/nodes.ts`. */
 export type SumId = Id<"Sum">;
 

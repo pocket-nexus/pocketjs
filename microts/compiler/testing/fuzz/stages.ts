@@ -2,6 +2,9 @@
 // owned MIR, which are the stages of the driver.
 
 import type { Session } from "../../driver/session.ts";
+import { lowerToMir } from "../../lower/program.ts";
+import type { MirProgram } from "../../mir/nodes.ts";
+import { bug } from "../../support/assert.ts";
 import { mirStagesFrom, type MirUnit } from "../../driver/stages-mir.ts";
 
 /**
@@ -17,6 +20,12 @@ export type Stage = (typeof STAGES)[number];
 export interface Built {
   readonly unit: MirUnit;
   readonly session: Session;
+}
+
+/** The program lowered once more, with what the identity check compares. Later stages have the one without it, as in a build. */
+export function withNotes({ unit: { mono, types, closures, alias } }: Built): MirProgram {
+  if (mono === undefined || closures === undefined || alias === undefined) return bug("a program is lowered from the results of its analyses");
+  return lowerToMir({ mono, types, closures, alias, notes: true });
 }
 
 /** Takes the program to the phase "owned" in place. Throws CompilerBug when a pass breaks an invariant. */

@@ -6,6 +6,7 @@ import type { TypeInterner } from "../types/interner.ts";
 import type {
   AggregateField,
   AggregateKind,
+  Makes,
   MatchBind,
   MatchPattern,
   MirBlock,
@@ -135,6 +136,8 @@ export class BodyPrinter {
         return line(stmt.value === null ? "return" : `return ${this.operand(stmt.value)}`);
       case "trap":
         return line(`trap ${stmt.reason}${stmt.message === null ? "" : ` ${this.operand(stmt.message)}`}`);
+      case "note":
+        return line(`note ${stmt.shared ? "shared " : ""}@${stmt.id} = ${this.place(stmt.place)}`);
       default:
         return unreachable(stmt, "statement");
     }
@@ -166,8 +169,8 @@ export class BodyPrinter {
   }
 
   private localDecl(fn: MirFn, id: MirLocalId): string {
-    const { name, ty, mutable, binding }: MirLocal = fn.locals.get(id);
-    return `${mutable ? "mut " : ""}_${id}${name === "" ? "" : `:${nameText(name)}`}: ${BINDING_PREFIX[binding]}${this.type(ty)}`;
+    const { name, ty, mutable, binding, optional }: MirLocal = fn.locals.get(id);
+    return `${mutable ? "mut " : ""}_${id}${name === "" ? "" : `:${nameText(name)}`}: ${BINDING_PREFIX[binding]}${optional === true ? "?" : ""}${this.type(ty)}`;
   }
 
   // Rvalues
@@ -175,7 +178,7 @@ export class BodyPrinter {
   rvalue(value: Rvalue): string {
     switch (value.kind) {
       case "use":
-        return this.operand(value.value);
+        return this.operand(value.value) + makes(value.makes);
       case "unary":
         return `${value.op} ${this.operand(value.value)}`;
       case "binary":
@@ -183,7 +186,7 @@ export class BodyPrinter {
       case "cast":
         return `cast<${this.type(value.to)}>(${this.operand(value.value)})`;
       case "aggregate":
-        return `make ${this.aggregate(value.how, value.ty)} ${this.fields(value.fields)}`;
+        return `make ${this.aggregate(value.how, value.ty)} ${this.fields(value.fields)}${makes(value.makes)}`;
       case "array":
         return `array<${this.type(value.elem)}>[${this.operands(value.items)}]`;
       case "call":
@@ -191,7 +194,7 @@ export class BodyPrinter {
       case "rt": {
         const tyArgs = value.tyArgs.length === 0 ? "" : `<${value.tyArgs.map((ty) => this.type(ty)).join(", ")}>`;
         const statics = value.statics.length === 0 ? "" : `[${value.statics.map((arg) => this.rtStatic(arg)).join(", ")}]`;
-        return `rt ${value.op}${tyArgs}${statics}(${this.operands(value.args)}) : ${this.type(value.ty)}`;
+        return `rt ${value.op}${tyArgs}${statics}(${this.operands(value.args)}) : ${this.type(value.ty)}${makes(value.makes)}`;
       }
       case "await":
         return `await ${this.wait(value.wait)}`;
@@ -303,8 +306,9 @@ export class BodyPrinter {
     return list.map((operand) => this.operand(operand)).join(", ");
   }
 
-  place({ base, proj }: Place): string {
-    return this.base(base) + proj.map((step) => this.step(step)).join("");
+  place({ base, proj, of }: Place): string {
+    const mark = (depth: number): string => (of !== undefined && of.depth === depth ? `@${of.note}` : "");
+    return this.base(base) + mark(0) + proj.map((step, i) => this.step(step) + mark(i + 1)).join("");
   }
 
   private base(base: PlaceBase): string {
@@ -412,6 +416,20 @@ export class BodyPrinter {
 }
 
 const BINDING_PREFIX = { value: "", ref: "&", mut: "&mut " } as const satisfies Record<MirLocal["binding"], string>;
+
+function makes(what: Makes | undefined): string {
+  if (what === undefined) return "";
+  switch (what.kind) {
+    case "array":
+    case "deep":
+      return ` makes ${what.kind}`;
+    case "same":
+    case "content":
+      return ` makes ${what.kind} @${what.note}`;
+    default:
+      return unreachable(what, "what an rvalue makes");
+  }
+}
 
 function label(id: LabelId): string {
   return `'l${id}`;

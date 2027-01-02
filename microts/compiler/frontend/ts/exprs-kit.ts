@@ -66,14 +66,34 @@ export function intrinsic(cx: FnContext, op: IntrinsicId, args: readonly HirExpr
 export function toText(cx: FnContext, value: HirExpr): HirExpr {
   const { types, hir } = cx;
   const ty = types.get(value.ty);
+  if (ty.kind === "newtype" && isTextType(cx, value.ty)) return toText(cx, hir.coerce("newtype-unwrap", value, types.newtype(ty.def).base));
   if (ty.kind === "enum" && types.enumDef(ty.def).variants.every((variant) => typeof variant === "string")) return hir.coerce("enum-to-str", value, types.str);
   if (ty.kind === "cap" && ty.inner === types.str) return hir.coerce("cap-to-plain", value, types.str);
   return value;
 }
 
+/** An array or a tuple, or a newtype over one, whose type is the intersection of it with the marker. */
+export function isSequenceType(checker: ts.TypeChecker, type: ts.Type): boolean {
+  return checker.isArrayType(type) || checker.isTupleType(type) || (type.isIntersection() && type.types.some((part) => isSequenceType(checker, part)));
+}
+
+/**
+ * A newtype over an array or a tuple has the members of its base: the same object at the type
+ * of the base. Any other value is given as it is.
+ */
+export function atSequence(cx: FnContext, value: HirExpr): HirExpr {
+  const { types, hir } = cx;
+  const ty = types.get(value.ty);
+  if (ty.kind !== "newtype") return value;
+  const { base } = types.newtype(ty.def);
+  const inner = atSequence(cx, hir.coerce("newtype-unwrap", value, base));
+  return types.elementType(inner.ty) !== undefined || types.get(inner.ty).kind === "tuple" ? inner : value;
+}
+
 export function isTextType(cx: FnContext, ty: TyId): boolean {
   const { types } = cx;
   const found = types.get(ty);
+  if (found.kind === "newtype") return isTextType(cx, types.newtype(found.def).base);
   if (found.kind === "enum") return types.enumDef(found.def).variants.every((variant) => typeof variant === "string");
   return found.kind === "str" || (found.kind === "cap" && found.inner === types.str);
 }

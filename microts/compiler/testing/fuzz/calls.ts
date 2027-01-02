@@ -2,6 +2,7 @@
 
 import type { Callable, Context, Param } from "./context.ts";
 import { fresh, value } from "./exprs.ts";
+import { orderedOperand } from "./order.ts";
 import { place } from "./places.ts";
 import { type Expr, expr, type Item, item, list } from "./tree.ts";
 import { isAggregate, text, type Ty } from "./types.ts";
@@ -21,7 +22,7 @@ export function callOf(cx: Context, callable: Callable, nesting: number, depth?:
   const receiver = callable.receiver === null ? [] : [receiverOf(cx, callable.receiver, nesting), "."];
   const args = argumentsFor(cx, callable, nesting);
   if (callable.recursive) args.push(item(paramTag(callable, "d"), depth ?? String(choices.between(1, 3))));
-  return expr(text(callable.ret), ...receiver, callable.name, "(", list(args), ")");
+  return expr(text(callable.ret), ...receiver, callable.name, callable.typeArguments, "(", list(args), ")");
 }
 
 function receiverOf(cx: Context, name: string, nesting: number): Expr {
@@ -33,6 +34,10 @@ function argumentsFor(cx: Context, callable: Callable, nesting: number): Item[] 
   const { choices, profile } = cx;
   const places = new Map<string, Expr>();
   const argument = (param: Param): Expr => {
+    if (param.ty.kind === "i32" && choices.chance(profile.orderPercent)) {
+      const ordered = orderedOperand(cx);
+      if (ordered !== null) return ordered;
+    }
     if (param.ty.kind === "i32" && choices.chance(profile.positionPercent)) {
       // A position, or one that the evaluation of the argument changes.
       const counter = cx.counter();

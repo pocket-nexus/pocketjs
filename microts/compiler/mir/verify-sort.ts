@@ -63,6 +63,7 @@ function jumpsOut(body: MirBlock): readonly MirStmt[] {
       case "unwrap":
       case "sortBy":
       case "trap":
+      case "note":
         return;
       default:
         return unreachable(stmt, "statement");

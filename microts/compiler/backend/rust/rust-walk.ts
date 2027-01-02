@@ -3,7 +3,7 @@
 // is recorded for a node stays valid.
 
 import { unreachable } from "../../support/assert.ts";
-import type { Block, Cond, Expr, IfExpr, MacroArg, MatchArm, Path, Pattern, Stmt, Type } from "./ast.ts";
+import type { AssocItem, Block, Cond, Expr, IfExpr, Item, MacroArg, MatchArm, Path, Pattern, Stmt, Type } from "./ast.ts";
 
 export type Mapper = (expr: Expr) => Expr;
 
@@ -15,6 +15,7 @@ export type Mapper = (expr: Expr) => Expr;
 export function mapParts(expr: Expr, map: Mapper): Expr {
   switch (expr.kind) {
     case "lit":
+    case "text":
     case "path":
     case "continue":
       return expr;
@@ -159,6 +160,49 @@ export function mapStmt(stmt: Stmt, map: Mapper): Stmt {
   }
 }
 
+/** Applies `map` to the bodies and values of an item, and of the items in it. */
+export function mapItem(item: Item, map: Mapper): Item {
+  switch (item.kind) {
+    case "fn":
+    case "const":
+    case "typeAlias":
+    case "macroItem":
+      return mapAssocItem(item, map);
+    case "static":
+      return { ...item, value: map(item.value) };
+    case "impl":
+    case "trait":
+      return { ...item, items: item.items.map((inner) => mapAssocItem(inner, map)) };
+    case "mod":
+      return { ...item, items: item.items && item.items.map((inner) => mapItem(inner, map)) };
+    case "enum":
+      return { ...item, variants: item.variants.map((each) => ({ ...each, discriminant: optional(each.discriminant, map) })) };
+    case "use":
+    case "externCrate":
+    case "struct":
+      return item;
+    default:
+      return unreachable(item, "item");
+  }
+}
+
+function mapAssocItem(item: AssocItem, map: Mapper): AssocItem {
+  switch (item.kind) {
+    case "fn":
+      return { ...item, body: item.body && mapBody(item.body, map) };
+    case "const":
+      return { ...item, value: optional(item.value, map) };
+    case "macroItem": {
+      const call = map(item.call);
+      return call.kind === "macro" ? { ...item, call } : item;
+    }
+    case "typeAlias":
+      return item;
+    default:
+      return unreachable(item, "item");
+  }
+}
+
 const mapBody = (body: Block, map: Mapper): Block => asBlock(map(body));
 
 function asBlock(expr: Expr): Block {
@@ -219,6 +263,7 @@ export function mapPatterns(body: Block, map: (pattern: Pattern) => Pattern): Bl
         return { ...inner, pat: map(inner.pat) };
       case "match":
         return { ...inner, arms: inner.arms.map((arm) => ({ ...arm, pat: map(arm.pat) })) };
+      // No other expression binds a variable outside the blocks in it.
       default:
         return inner;
     }
@@ -248,6 +293,7 @@ export function mapBound(pattern: Pattern, map: (bound: Extract<Pattern, { reado
     case "wildcard":
     case "rest":
     case "const":
+    case "text":
     case "range":
     case "path":
       return pattern;
@@ -326,4 +372,12 @@ export function isPath(expr: Expr, ...segments: readonly string[]): boolean {
   if (expr.kind !== "path") return false;
   const { path } = expr;
   return path.segments.length === segments.length && segments.every((name, i) => path.segments[i]?.name === name);
+}
+
+/** A call of a function by its path. */
+export type NamedCall = Extract<Expr, { readonly kind: "call" }> & { readonly callee: Extract<Expr, { readonly kind: "path" }> };
+
+/** Whether an expression calls the function with this path, written as in Rust without types. */
+export function isCallOf(expr: Expr, target: string): expr is NamedCall {
+  return expr.kind === "call" && isPath(expr.callee, ...target.split("::"));
 }

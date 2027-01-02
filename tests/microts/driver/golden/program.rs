@@ -15,12 +15,12 @@
 )]
 #![allow(unconditional_recursion, reason = "a program may recurse without an end")]
 
-use microts::{String, Vec};
+use microts::Vec;
 
 /// The state of the module `Visits`.
 struct VisitsState {
-    visitors: Vec<String>,
-    last: String,
+    visitors: Vec<microts::Text>,
+    last: microts::Text,
 }
 
 /// The application and the host it runs on.
@@ -34,13 +34,13 @@ impl<H: microts::Host> App<H> {
     pub fn new(host: H) -> Self {
         let mut app = Self {
             host,
-            visits: VisitsState { visitors: Vec::new(), last: String::new() },
+            visits: VisitsState { visitors: Vec::new(), last: microts::Text::new() },
         };
         init(&mut app.visits);
         app
     }
 
-    pub fn visit(&mut self, name: String) -> i32 {
+    pub fn visit(&mut self, name: microts::Text) -> i32 {
         visit(&mut self.visits, name)
     }
 }
@@ -51,7 +51,7 @@ fn visits_dispose(self_: ()) {}
 
 fn visits_init(visits: &mut VisitsState) {
     visits.visitors = Vec::new();
-    visits.last = String::new();
+    visits.last = microts::Text::new();
 }
 
 fn init(visits: &mut VisitsState) {
@@ -59,12 +59,12 @@ fn init(visits: &mut VisitsState) {
     visits_init(visits);
 }
 
-fn visit(visits: &mut VisitsState, name: String) -> i32 {
-    visits.visitors.push(String::from(&name));
+fn visit(visits: &mut VisitsState, name: microts::Text) -> i32 {
+    visits.visitors.push(microts::Text::from(microts::lend(&name)));
     visits.last = name;
     count_string(&visits.visitors)
 }
 
-fn count_string(values: &[String]) -> i32 {
+fn count_string(values: &[microts::Text]) -> i32 {
     values.len() as i32
 }

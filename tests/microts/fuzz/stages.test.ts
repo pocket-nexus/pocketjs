@@ -16,8 +16,9 @@ import { judgeNative, NativeJudge } from "../../../microts/compiler/testing/fuzz
 import { type Activity, judge, type Verdict } from "../../../microts/compiler/testing/fuzz/oracle.ts";
 import { causeOf } from "../../../microts/compiler/testing/fuzz/report.ts";
 import { parseSeeded } from "../../../microts/compiler/testing/fuzz/seeded.ts";
-import { type Stage, STAGES } from "../../../microts/compiler/testing/fuzz/stages.ts";
+import { type Stage, STAGES, withNotes } from "../../../microts/compiler/testing/fuzz/stages.ts";
 import { cargoPath } from "../../../microts/compiler/testing/native.ts";
+import { acceptedSeed } from "./accepted-seed.ts";
 
 /** A program without an answer is waited for twice, so a test with one takes longer than the time it gives a stage. */
 const HANG_TEST_MS = 20_000;
@@ -115,21 +116,33 @@ describe("what the guest decides", () => {
     return { verdict: judge(batch, index, job, stage, new Set(), { enter: (activity) => void entered.push(activity) }), entered };
   };
 
-  test("a program without an end is excluded at every stage and not compiled", () => {
-    for (const stage of STAGES) {
-      for (const name of ["endless", "endlessAndRefused", "doubled"] as const) {
-        expect(judged(name, stage)).toEqual({ verdict: { kind: "excluded", reason: "no end" }, entered: ["built", "guest"] });
+  test("a program without an end is compiled up to the stage and not run", () => {
+    for (const [i, stage] of STAGES.entries()) {
+      for (const name of ["endless", "doubled"] as const) {
+        expect(judged(name, stage)).toEqual({ verdict: { kind: "excluded", reason: "no end" }, entered: ["built", "guest", ...STAGES.slice(0, i + 1)] });
       }
+      // A diagnostic needs no run.
+      expect(judged("endlessAndRefused", stage)).toMatchObject({ verdict: { kind: "rejected", code: "MT7030" }, entered: ["built", "guest", "built"] });
     }
   });
+
+  test("a guest that ends its process says nothing about the compiler", async () => {
+    const job = { ...at("endless").job, guest: "function case_a() { process.exit(7); }" };
+    using judging = new Judge({ stage: "owned", timeoutMs: 10_000 });
+    expect(await judging.all([job, ONE])).toEqual([{ kind: "excluded", reason: "no end" }, { kind: "equal", trapped: false }]);
+    // The stages behind it are asked for.
+    using seeded = new Judge({ stage: "owned", timeoutMs: 10_000, seeded: parseSeeded("owned:crash:end", STAGES) });
+    expect((await seeded.all([{ ...job, source: `${job.source}\n// end` }])).map(causeOf)).toEqual([expect.stringContaining("crash at owned: seeded at owned")]);
+  }, HANG_TEST_MS);
 
   test("the steps of the interpreter bound the memory of an array that is doubled", () => {
     const { index, job } = at("doubled");
     const compiled = batch.compile(index);
     if (compiled.kind !== "accepted") throw new Error("the program is accepted");
-    const { mir, types } = compiled.built.unit;
+    const { types } = compiled.built.unit;
+    const mir = withNotes(compiled.built);
     const started = performance.now();
-    expect(runInterp(mir, types, job.cases, 2_000_000)).toEqual({ kind: "no end" });
+    expect(runInterp(mir, types, job.cases, 2_000_000)).toEqual({ kind: "no end", limit: "steps" });
     expect(performance.now() - started).toBeLessThan(500);
   });
 
@@ -146,6 +159,7 @@ describe("what the guest decides", () => {
 });
 
 describe("a report", () => {
+  const seed = acceptedSeed();
   const print = spyOn(console, "log").mockImplementation(() => {});
   afterAll(() => print.mockRestore());
 
@@ -157,14 +171,13 @@ describe("a report", () => {
     describe.skipIf(stage === "native" && cargoPath() === undefined)(`of a defect at ${stage}`, () => {
       const out = join(scratch, stage);
       beforeAll(async () => {
-        // Seed 4 is a small program that the compiler accepts.
-        const status = await main(["--seed", "4", "--count", "1", "--stage", "native", "--timeout", "2000", "--budget", "1", "--seeded", `${stage}:${kind}:export function`, "--out", out]);
+        const status = await main(["--seed", String(seed), "--count", "1", "--stage", "native", "--timeout", "2000", "--budget", "1", "--seeded", `${stage}:${kind}:export function`, "--out", out]);
         expect(status).toBe(1);
       }, 60_000);
 
       test("is named after the area of the stage, and its command shows the defect", async () => {
         const name = `${prefix}-fuzz-${kind}-1`;
-        expect(readdirSync(out).sort()).toEqual([`${name}.md`, `${name}.ts`, "verdicts-4.jsonl"]);
+        expect(readdirSync(out).sort()).toEqual([`${name}.md`, `${name}.ts`, `verdicts-${seed}.jsonl`]);
         const report = readFileSync(join(out, `${name}.md`), "utf8");
         expect(report).toStartWith(`# ${prefix}-fuzz: ${kind}\n`);
         // The command without the wrapper that bounds its time and memory.

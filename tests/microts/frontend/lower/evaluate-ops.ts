@@ -256,4 +256,7 @@ export const OPERATIONS: Partial<Record<IntrinsicId, Operation>> = {
 
   "val.copy": ([x]) => std.copy(x),
   "val.equals": ([a, b]) => std.equals(a, b),
+
+  "host.random": (_, ty) => stored(Math.random(), ty),
+  "host.now": () => Date.now(),
 };

@@ -38,17 +38,6 @@ export const REFERENCE_CASES: readonly Case[] = [
       }),
   },
   {
-    rule: "ref-bound-once",
-    name: "a second binding on one path",
-    says: "the reference local _1 names a place already on some path to this binding",
-    build: (k) =>
-      owned(k, (f, xs) => {
-        const later = f.let(f.fn.locals.get(xs).ty, null, "later", { binding: "ref" });
-        f.if_(f.bool(true), () => f.assign(f.local(later), rv.ref(f.local(xs))));
-        f.assign(f.local(later), rv.ref(f.local(xs)));
-      }),
-  },
-  {
     rule: "uninitialized-local",
     name: "a reference that one path does not bind",
     says: "the local _1 has no value on some path to this use",

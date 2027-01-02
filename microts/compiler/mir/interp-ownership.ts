@@ -105,8 +105,8 @@ export class Ownership {
     return this.track(at, false, parent);
   }
 
-  private track(at: Location, exclusive: boolean, parent: Loan | null): Loan {
-    const loan: Loan = { at, exclusive, parent, scopes: 0, ended: null };
+  private track(at: Location, exclusive: boolean, from: Loan | null): Loan {
+    const loan: Loan = { at, exclusive, parent: from === null ? null : firstShared(from), scopes: 0, ended: null };
     at.root.loans.push(loan);
     return loan;
   }
@@ -163,6 +163,17 @@ export class Ownership {
     }
     if (ended) keep(loans, (loan) => loan.ended === null);
   }
+}
+
+/**
+ * The first of the shared references a reference was derived from one after the other. What
+ * the later ones name is inside what this one names, so an access that ends one of them ends
+ * this one, and no other has to be known. A reference that goes along a list of any length
+ * is derived from a fixed number of others.
+ */
+function firstShared(loan: Loan): Loan {
+  const { parent } = loan;
+  return !loan.exclusive && parent !== null && !parent.exclusive ? parent : loan;
 }
 
 function movedOf({ root }: Location): readonly MovedPart[] {

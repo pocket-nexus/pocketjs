@@ -25,6 +25,8 @@ export interface Problem {
   readonly message: string;
   readonly labels?: readonly { readonly node: ts.Node; readonly message: string }[];
   readonly help?: string;
+  /** The declaration with the problem, for one report at the first use. Without it the type is reported where each variable or property has it. */
+  readonly declaration?: ts.Node;
 }
 
 export type TypeForm =
@@ -110,7 +112,7 @@ export function problem(
   code: DiagCode,
   type: ts.Type,
   message: string,
-  extra: Pick<Problem, "labels" | "help"> = {},
+  extra: Pick<Problem, "labels" | "help" | "declaration"> = {},
 ): Extract<TypeForm, { readonly kind: "problem" }> {
   return { kind: "problem", problem: { code, type, message, ...extra } };
 }

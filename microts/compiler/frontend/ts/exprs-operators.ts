@@ -58,6 +58,7 @@ export function arithmeticOf(kind: ts.SyntaxKind): Arithmetic | null {
     case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken:
       return ">>>";
     default:
+      // A token that is no arithmetic operator.
       return null;
   }
 }
@@ -93,6 +94,7 @@ export function lowerBinary(cx: FnContext, node: ts.BinaryExpression, expected: 
     case ts.SyntaxKind.InKeyword:
       return cx.unsupported(node, "`in`", "compare the property with `undefined`, or test the discriminant of the union");
     default:
+      // The operators that remain are those of `arithmeticOf`, which reports any other one as an error of the compiler.
       return lowerArithmetic(cx, node, expected);
   }
 }
@@ -348,10 +350,15 @@ export function lowerTemplate(cx: FnContext, node: ts.TemplateExpression): HirEx
   return templateOf(cx, [text(node.head.text), ...parts], node);
 }
 
-/** An absent value is written as `undefined`, so the part keeps its declared type unless that has no text form. */
+/**
+ * A part has the type that control flow leaves where no code can make that untrue. Anywhere
+ * else an absent value is written as `undefined`, so the part keeps its declared type unless
+ * that has no text form.
+ */
 function partValue(cx: FnContext, node: ts.Expression): HirExpr {
   const value = isOpenNumber(node) ? synth(cx, node) : lowerWide(cx, node);
-  return queryOf(cx).isDisplayable(value.ty) ? value : narrowTo(cx, value, cx.tsType(node), node);
+  const holds = cx.program.settled.isSettled(node) && cx.claims.proofAt(node) === "flow";
+  return !holds && queryOf(cx).isDisplayable(value.ty) ? value : narrowTo(cx, value, cx.tsType(node), node);
 }
 
 /** The operands of `a + b + c`, which is one text. A sum of numbers inside it is a part. */

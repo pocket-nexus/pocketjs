@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use crate::sealed::Sealed;
+use crate::trap;
 
 /// Called before elements or characters are dropped because a `Cap<T, N>` place is full.
 ///
@@ -13,9 +14,14 @@ use crate::sealed::Sealed;
 #[track_caller]
 pub fn capacity_exceeded(capacity: usize) {
     if cfg!(debug_assertions) {
+        trap::begin();
         panic!("capacity {capacity} exceeded");
     }
 }
+
+/// Elements that are inserted together: an array, or a `Vec`. Their number is known.
+pub trait Items<T>: IntoIterator<Item = T, IntoIter: ExactSizeIterator> {}
+impl<T, I: IntoIterator<Item = T, IntoIter: ExactSizeIterator>> Items<T> for I {}
 
 /// An array that grows and shrinks. The index of every method is in range: the functions of
 /// [`seq`](crate::seq) clip the index they receive.
@@ -31,13 +37,15 @@ pub trait SeqBuf: Sealed {
     fn take(&mut self, index: usize) -> Self::Item;
     /// Removes `count` elements from `start`; the range is inside the array.
     fn take_range(&mut self, start: usize, count: usize) -> Vec<Self::Item>;
-    /// [`take_range`](Self::take_range), with `items` in the place of the range.
-    fn replace_range(
-        &mut self,
-        start: usize,
-        count: usize,
-        items: Vec<Self::Item>,
-    ) -> Vec<Self::Item>;
+    /// Drops `count` elements from `start`; the range is inside the array.
+    fn drop_range(&mut self, start: usize, count: usize);
+    /// Calls [`capacity_exceeded`] when `added` elements do not fit in the place of `removed`.
+    fn expect_room(&self, removed: usize, added: usize);
+    /// Inserts `items` before `index`, which is at most `size()`. Without room for all, the
+    /// elements from `index` on give way, the last one first, and then the last items.
+    fn put_all(&mut self, index: usize, items: impl ExactSizeIterator<Item = Self::Item>);
+    /// Inserts `items` behind the last element.
+    fn put_all_last(&mut self, items: impl ExactSizeIterator<Item = Self::Item>);
     /// Drops the elements from `length` on.
     fn keep_first(&mut self, length: usize);
 }
@@ -66,8 +74,19 @@ impl<T> SeqBuf for Vec<T> {
     fn take_range(&mut self, start: usize, count: usize) -> Vec<T> {
         self.drain(start..start + count).collect()
     }
-    fn replace_range(&mut self, start: usize, count: usize, items: Vec<T>) -> Vec<T> {
-        self.splice(start..start + count, items).collect()
+    fn drop_range(&mut self, start: usize, count: usize) {
+        self.drain(start..start + count);
+    }
+    #[inline]
+    fn expect_room(&self, _: usize, _: usize) {}
+    fn put_all(&mut self, index: usize, items: impl ExactSizeIterator<Item = T>) {
+        let count = items.len();
+        self.extend(items);
+        self[index..].rotate_right(count);
+    }
+    #[inline]
+    fn put_all_last(&mut self, items: impl ExactSizeIterator<Item = T>) {
+        self.extend(items);
     }
     #[inline]
     fn keep_first(&mut self, length: usize) {
@@ -108,22 +127,24 @@ impl<T, const N: usize> SeqBuf for heapless::Vec<T, N> {
     fn take_range(&mut self, start: usize, count: usize) -> Vec<T> {
         (0..count).map(|_| self.remove(start)).collect()
     }
-    fn replace_range(&mut self, start: usize, count: usize, items: Vec<T>) -> Vec<T> {
-        let after = self.len() - start - count;
-        if start + items.len() + after > N {
+    fn drop_range(&mut self, start: usize, count: usize) {
+        self[start..].rotate_left(count);
+        self.truncate(self.len() - count);
+    }
+    fn expect_room(&self, removed: usize, added: usize) {
+        if self.len() - removed + added > N {
             capacity_exceeded(N);
         }
-        let mut pop = |count: usize| -> Vec<T> { (0..count).filter_map(|_| self.pop()).collect() };
-        // Both parts are in reverse order.
-        let tail = pop(after);
-        let mut removed = pop(count);
-        removed.reverse();
-        for item in items.into_iter().chain(tail.into_iter().rev()) {
-            if self.push(item).is_err() {
-                break;
-            }
-        }
-        removed
+    }
+    fn put_all(&mut self, index: usize, items: impl ExactSizeIterator<Item = T>) {
+        self.truncate(index.max(N.saturating_sub(items.len())));
+        let before = self.len();
+        self.extend(items.take(N - before));
+        let added = self.len() - before;
+        self[index..].rotate_right(added);
+    }
+    fn put_all_last(&mut self, items: impl ExactSizeIterator<Item = T>) {
+        self.put_all(self.len(), items);
     }
     #[inline]
     fn keep_first(&mut self, length: usize) {

@@ -51,10 +51,11 @@ export class LocalParser {
     }
     let binding: Binding = "value";
     if (cursor.takePunct("&")) binding = cursor.takeWord("mut") ? "mut" : "ref";
-    const local: MirLocal = { name, ty: this.types.type(), mutable, binding, span: cursor.spanFrom(first) };
+    const optional = binding !== "value" && cursor.takePunct("?");
+    const local: MirLocal = { name, ty: this.types.type(), mutable, binding, span: cursor.spanFrom(first), ...(optional ? { optional } : {}) };
     const known = this.declared.get(id);
     if (known === undefined) this.declared.set(id, local);
-    else if (known.name !== name || known.ty !== local.ty || known.mutable !== mutable || known.binding !== binding) {
+    else if (known.name !== name || known.ty !== local.ty || known.mutable !== mutable || known.binding !== binding || (known.optional === true) !== optional) {
       cursor.fail(`_${id} is declared in another way before`, at);
     }
     return id;
@@ -169,7 +170,8 @@ export class LocalParser {
         const call = isProjectionCall(cursor);
         cursor.next();
         if (call) this.skipGroup();
-      } else if (!cursor.takePunct("?")) return;
+      } else if (cursor.takePunct("@")) cursor.next();
+      else if (!cursor.takePunct("?")) return;
     }
   }
 

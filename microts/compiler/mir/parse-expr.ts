@@ -1,16 +1,18 @@
 // Operands, places, constants and rvalues.
 
 import { unreachable } from "../support/assert.ts";
-import { type IndexVec, idOf, type MirLocalId, type TyId } from "../support/ids.ts";
+import { type IndexVec, idOf, type MirLocalId, type NoteId, type TyId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { Token } from "./lex.ts";
 import type {
   AggregateField,
   AggregateKind,
   ConstTree,
+  Makes,
   MirConst,
   MirLocal,
   MirWait,
+  NotedObject,
   Operand,
   Place,
   PlaceBase,
@@ -35,6 +37,8 @@ const WAITS = {
 const RT_STATICS = {
   cell: true, reaction: true, unit: true, task: true, handler: true, fn: true, static: true, name: true, int: true,
 } as const satisfies Record<RtStatic["kind"], true>;
+
+const MAKES = { array: true, deep: true, same: true, content: true } as const satisfies Record<Makes["kind"], true>;
 
 /** A constant without an annotation, and its type where its form implies one. */
 interface Bare {
@@ -138,6 +142,25 @@ export class ExprParser extends ConstParser {
   // Rvalues
 
   rvalue(): Rvalue {
+    const value = this.plain();
+    if (value.kind !== "use" && value.kind !== "aggregate" && value.kind !== "rt") return value;
+    const makes = this.makes();
+    return makes === null ? value : { ...value, makes };
+  }
+
+  private makes(): Makes | null {
+    const { cursor } = this;
+    if (!cursor.takeWord("makes")) return null;
+    const kind = cursor.choice(MAKES, "what the value makes");
+    return kind === "same" || kind === "content" ? { kind, note: this.note() } : { kind };
+  }
+
+  note(): NoteId {
+    this.cursor.punct("@");
+    return idOf<NoteId>(this.cursor.count("the number of a note"));
+  }
+
+  private plain(): Rvalue {
     const { cursor } = this;
     const token = cursor.peek();
     const word = token.kind === "identifier" ? token.text : "";
@@ -345,9 +368,15 @@ export class ExprParser extends ConstParser {
     const at = cursor.peek();
     const base = this.base();
     const proj: Projection[] = [];
-    for (let step = this.step(); step !== null; step = this.step()) proj.push(step);
+    let of: NotedObject | null = null;
+    for (;;) {
+      if (of === null && cursor.isPunct("@")) of = { note: this.note(), depth: proj.length };
+      const step = this.step();
+      if (step === null) break;
+      proj.push(step);
+    }
     const typed = typePlace({ interner, tables, locals }, base, proj);
-    return typed.ok ? { base, proj, ty: typed.ty } : cursor.fail(typed.message, at);
+    return typed.ok ? { base, proj, ty: typed.ty, ...(of === null ? {} : { of }) } : cursor.fail(typed.message, at);
   }
 
   private base(): PlaceBase {

@@ -32,6 +32,7 @@ import { lowerArray, lowerLiteral, lowerObjectLiteral, lowerTuple } from "./expr
 import { lowerBinary, lowerUnary } from "./expr-operators.ts";
 import { lowerTemplate } from "./expr-text.ts";
 import { lowerIntrinsic } from "./intrinsics.ts";
+import { holdOperand } from "./notes.ts";
 import { lowerReadPlace } from "./place.ts";
 import { ifPresent } from "./place-option.ts";
 import { canWrite } from "./place-writes.ts";
@@ -151,6 +152,7 @@ export function lowerEffect(cx: FnCx, expr: HirExpr): void {
       if (expr.how === "from-never") cx.f.trap("unreachable");
       return;
     default:
+      // The value of any other expression is computed and left.
       lowerExpr(cx, expr);
   }
 }
@@ -179,7 +181,8 @@ export function lowerOperands(cx: FnCx, exprs: readonly HirExpr[]): readonly Ope
  * new one in its place, and the temporary holds the old one.
  */
 export function keepAcross(cx: FnCx, value: Operand, later: readonly HirExpr[]): Operand {
-  if (value.kind === "const" || cx.isUnnamed(value.place) || !isChangedBy(cx, target(value.place), later)) return value;
+  if (value.kind === "const" || cx.isUnnamed(value.place)) return value;
+  if (!isChangedBy(cx, target(value.place), later)) return holdOperand(cx, value, later);
   return cx.shared.tys.isAggregate(value.place.ty) ? cx.temp(value.place.ty, rv.use(value)) : cx.keep(value);
 }
 

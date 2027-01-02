@@ -1,5 +1,6 @@
 // The Rust path and the calling convention of everything the emitter uses from the
-// runtime crate (engine/microts-next). No other file of the emitter names a runtime item.
+// runtime crate (engine/microts-next). No other file of the emitter names a runtime item,
+// except text-forms.ts, which has those a text is written with.
 //
 // The table is total over RtOp: an operation added to mir/rtops.ts is a type error here
 // until it has a form or is listed for the wave that gives it one.
@@ -12,30 +13,56 @@ import type { RtOp } from "../../mir/rtops.ts";
 import type { TypeInterner } from "../../types/interner.ts";
 import { expectKind, isInteger, type Ty } from "../../types/ty.ts";
 import type { Expr } from "./ast.ts";
-import { call, cast, closure, lit, method, neg, pat, path, ref, tuple, turbofish, ty as rust } from "./build.ts";
+import { call, cast, closure, lit, neg, pat, path, ref, tuple, turbofish, ty as rust } from "./build.ts";
 import type { NumberForm } from "./emit-const.ts";
 import type { RuntimeTrait } from "./emit-traits.ts";
+import { method, type RustMethod } from "./rust-methods.ts";
+import { copiedText, hostArgument, lentText, literal, storedText, strOf } from "./text-forms.ts";
 
 /** Items of the runtime crate that are not operations. */
 export const RUNTIME = {
   crate: "microts",
   host: "microts::Host",
-  capString: "microts::heapless::String",
   capVec: "microts::heapless::Vec",
   position: "microts::seq::position",
   sortBy: "microts::seq::sort_by",
+  /** `splice`, and its forms for a statement that drops the removed elements. */
+  splice: "microts::seq::splice",
+  replaceRange: "microts::seq::replace_range",
+  dropRange: "microts::seq::drop_range",
+  dropAt: "microts::seq::drop_at",
+  putAt: "microts::seq::put_at",
+  appendItems: "microts::seq::append",
+  pushItem: "microts::seq::push",
+  format: "microts::text::format",
+  appendText: "microts::text::append",
+  compareText: "microts::text::compare",
+  /** Several parts of a text as one. */
+  textGroup: "microts::text::Group",
   take: "microts::val::take",
+  /** The storage of a field on a cycle of a type: a box, and an array in the field itself. */
+  link: "microts::Link",
+  newLink: "microts::Link::new",
+  nest: "microts::Nest",
+  newNest: "microts::Nest::new",
+  /** The module with the traits a group of such types implements. */
+  links: "microts::link",
+  /** At the entry of a function that can recurse. */
+  checkStack: "microts::stack::check",
+  samePlace: "core::ptr::eq",
   equals: "microts::val::equals",
   jsEq: "microts::val::JsEq",
   jsDefault: "microts::val::JsDefault",
   jsEnum: "microts::val::JsEnum",
   jsEnumMacro: "microts::js_enum",
-  jsDisplay: "microts::text::JsDisplay",
   canon: "microts::canon::Canon",
   /** The module of the writers for types that admit `null`. */
   canonItems: "microts::canon",
   objectWriter: "microts::canon::ObjectWriter",
 } as const;
+
+/** The longest tuple that has traits: those of the standard library, and `FormatParts`, `Canon` and the others of the runtime crate. */
+export const MAX_TUPLE = 12;
 
 /** One use of an operation, as the table entries see it. */
 export interface RtSite {
@@ -43,8 +70,12 @@ export interface RtSite {
   readonly args: readonly Operand[];
   /** The declared result type. */
   readonly ty: TyId;
-  /** Operand `index`, passed the way RT_OPS says: a value, a shared or an exclusive reference. */
+  /** The operation is a statement, which drops the result. */
+  readonly dropped: boolean;
+  /** Operand `index`, passed the way RT_OPS says: a value, a shared or an exclusive reference. A text that is lent is a `Str`. */
   arg(index: number): Expr;
+  /** Operand `index` for a parameter of any type: a text that is lent is a reference to the value. */
+  given(index: number): Expr;
   /** Operand `index` as a value, a constant in the given form. */
   value(index: number, form: NumberForm): Expr;
   /** The place of operand `index`, for a method call. */
@@ -57,13 +88,9 @@ export interface RtSite {
   samePlace(a: number, b: number): boolean;
   /** The reference of the host. */
   host(): Expr;
-  /** An option of this type holds its value behind a box. */
+  /** An option of this type holds its value behind a link. */
   boxedOption(ty: TyId): boolean;
   need(trait: RuntimeTrait, ty: TyId): void;
-  /** The output uses `Box`. */
-  box(): void;
-  /** The output uses `String`. */
-  string(): void;
 }
 
 /** The waves that add operations the core language does not have. */
@@ -86,15 +113,17 @@ interface CallShape {
   readonly ints?: readonly number[];
   /** Traits the function asks of the elements of operand 0. */
   readonly elems?: readonly RuntimeTrait[];
+  /** Operands that are lent to a generic parameter. */
+  readonly given?: readonly number[];
   /** What the function returns where that is not the declared type of the operation. */
   readonly returns?: "i32" | "f64";
 }
 
 /** A call of a runtime function with the operands in their order. */
-function fn(target: string, { ints = [], elems = [], returns }: CallShape = {}): RtEmission {
+function fn(target: string, { ints = [], elems = [], given = [], returns }: CallShape = {}): RtEmission {
   return emit((site) => {
     needElems(site, elems);
-    const result = call(`${RUNTIME.crate}::${target}`, ...site.args.map((_, i) => (ints.includes(i) ? int32(site, i) : site.arg(i))));
+    const result = call(`${RUNTIME.crate}::${target}`, ...site.args.map((_, i) => (ints.includes(i) ? int32(site, i) : given.includes(i) ? site.given(i) : site.arg(i))));
     return returns === undefined ? result : number(result, returns, site.types.get(site.ty));
   });
 }
@@ -103,14 +132,12 @@ function fn(target: string, { ints = [], elems = [], returns }: CallShape = {}):
 function elemOption(target: string, ints: readonly number[] = []): RtEmission {
   return emit((site) => {
     const result = call(`${RUNTIME.crate}::${target}`, ...site.args.map((_, i) => (ints.includes(i) ? int32(site, i) : site.arg(i))));
-    if (!site.boxedOption(site.ty)) return result;
-    site.box();
-    return method(result, "map", path("Box::new"));
+    return site.boxedOption(site.ty) ? method(result, "map", path(RUNTIME.newLink)) : result;
   });
 }
 
 /** An operation that is a method of `Vec`. A buffer with a capacity has rules of its own, which `other` follows. */
-function vecMethod(name: string, other: RtEmission): RtEmission {
+function vecMethod(name: RustMethod, other: RtEmission): RtEmission {
   return emit((site) => {
     const [target, ...rest] = site.args;
     const isVec = target !== undefined && site.types.get(operandType(target)).kind === "array" && !site.boxedOption(site.ty);
@@ -169,16 +196,16 @@ export const RUNTIME_ABI: { readonly [Op in RtOp]: RtEmission } = {
   "math.pow": fn("math::pow"),
   "math.hypot": fn("math::hypot"),
 
-  "text.format": emit((site) => formatted(site, textParts(site, 0), "owned")),
+  "text.format": emit((site) => formatted(textParts(site, 0))),
   "text.append": emit((site) => {
     const parts = textParts(site, 1);
-    return call("microts::text::append", site.arg(0), parts.length === 0 ? tuple(lit.str("")) : partsTuple(parts));
+    return call(RUNTIME.appendText, site.arg(0), partsTuple(parts));
   }),
   "text.toFixed": fn("text::to_fixed", { ints: [1] }),
   "text.fromIntRadix": fn("text::from_int_radix", { ints: [1] }),
   "text.eq": fn("text::eq"),
   // `Ordering` has the discriminants -1, 0 and 1.
-  "text.compare": emit((site) => cast(call("microts::text::compare", site.arg(0), site.arg(1)), scalarType(site.types.get(site.ty)))),
+  "text.compare": emit((site) => cast(call(RUNTIME.compareText, site.arg(0), site.arg(1)), scalarType(site.types.get(site.ty)))),
   "text.codePointCount": fn("text::code_point_count", { returns: "i32" }),
   "text.length": fn("text::length", { returns: "i32" }),
   "text.at": fn("text::at", { ints: [1] }),
@@ -221,8 +248,7 @@ export const RUNTIME_ABI: { readonly [Op in RtOp]: RtEmission } = {
   "text.enumName": emit((site) => {
     const [operand] = site.args;
     if (operand !== undefined) site.need("enum", operandType(operand));
-    site.string();
-    return call("String::from", call("microts::text::enum_name", site.arg(0)));
+    return copiedText(call("microts::text::enum_name", site.arg(0)));
   }),
 
   "seq.length": emit((site) => {
@@ -233,11 +259,11 @@ export const RUNTIME_ABI: { readonly [Op in RtOp]: RtEmission } = {
   "seq.withCapacity": fn("seq::with_capacity", { ints: [0] }),
   "seq.filled": emit((site) => {
     site.need("clone", expectKind(site.types.get(site.ty), "array").elem);
-    return call("microts::seq::filled", int32(site, 0), site.arg(1));
+    return call("microts::seq::filled", int32(site, 0), site.given(1));
   }),
-  "seq.includes": fn("seq::includes", { elems: ["eq"] }),
-  "seq.indexOf": fn("seq::index_of", { elems: ["eq"], returns: "i32" }),
-  "seq.lastIndexOf": fn("seq::last_index_of", { elems: ["eq"], returns: "i32" }),
+  "seq.includes": fn("seq::includes", { elems: ["eq"], given: [1] }),
+  "seq.indexOf": fn("seq::index_of", { elems: ["eq"], given: [1], returns: "i32" }),
+  "seq.lastIndexOf": fn("seq::last_index_of", { elems: ["eq"], given: [1], returns: "i32" }),
   "seq.slice": fn("seq::slice", { ints: [1, 2], elems: ["clone"] }),
   "seq.concat": fn("seq::concat", { elems: ["clone"] }),
   "seq.join": fn("seq::join", { elems: ["display"] }),
@@ -251,26 +277,31 @@ export const RUNTIME_ABI: { readonly [Op in RtOp]: RtEmission } = {
   "seq.unshift": fn("seq::unshift"),
   "seq.insert": fn("seq::insert", { ints: [1] }),
   "seq.removeAt": elemOption("seq::remove_at", [1]),
-  "seq.removeRange": fn("seq::remove_range", { ints: [1, 2] }),
-  "seq.splice": fn("seq::splice", { ints: [1, 2] }),
+  "seq.removeRange": emit((site) => {
+    if (!site.dropped) return call("microts::seq::remove_range", site.arg(0), int32(site, 1), int32(site, 2));
+    const [, , count] = site.args;
+    const isOne = count?.kind === "const" && count.value.kind === "int" && count.value.value === 1n;
+    return isOne ? call(RUNTIME.dropAt, site.arg(0), int32(site, 1)) : call(RUNTIME.dropRange, site.arg(0), int32(site, 1), int32(site, 2));
+  }),
+  "seq.splice": emit((site) => call(site.dropped ? RUNTIME.replaceRange : RUNTIME.splice, site.arg(0), int32(site, 1), int32(site, 2), site.arg(3))),
   "seq.clear": vecMethod("clear", fn("seq::clear")),
   "seq.truncate": fn("seq::truncate", { ints: [1] }),
   "seq.reverse": vecMethod("reverse", fn("seq::reverse")),
   "seq.swap": fn("seq::swap", { ints: [1, 2] }),
-  "seq.fillRange": fn("seq::fill_range", { ints: [1, 2], elems: ["clone"] }),
+  "seq.fillRange": fn("seq::fill_range", { ints: [1, 2], given: [3], elems: ["clone"] }),
   "seq.copyRange": emit((site) => copyWindow(site, "seq::copy_range", { source: 2, skip: 5 })),
-  "seq.fillRect": fn("seq::fill_rect", { ints: [1, 2, 3, 4], elems: ["clone"] }),
+  "seq.fillRect": fn("seq::fill_rect", { ints: [1, 2, 3, 4], given: [5], elems: ["clone"] }),
   "seq.copyRect": emit((site) => copyWindow(site, "seq::copy_rect", { source: 3, skip: 8 })),
   "seq.copyRangeWithin": emit((site) => copyInside(site, "seq::copy_range_within", 4)),
   "seq.copyRectWithin": emit((site) => copyInside(site, "seq::copy_rect_within", 7)),
   "seq.toCap": fn("seq::cap_from"),
   "seq.fromCap": fn("seq::from_cap"),
-  "seq.capacity": fn("seq::capacity", { returns: "i32" }),
+  "seq.capacity": fn("seq::capacity", { given: [0], returns: "i32" }),
 
   "val.equals": emit((site) => {
     const [operand] = site.args;
     if (operand !== undefined) site.need("eq", operandType(operand));
-    return call(RUNTIME.equals, site.arg(0), site.arg(1));
+    return call(RUNTIME.equals, site.given(0), site.given(1));
   }),
   "val.default": emit((site) => {
     site.need("default", site.ty);
@@ -283,14 +314,14 @@ export const RUNTIME_ABI: { readonly [Op in RtOp]: RtEmission } = {
   "unit.cast": later("units"),
 
   // The operands follow each other, as in text.format.
-  "host.log": emit((site) => method(site.host(), "log", formatted(site, textParts(site, 0), "lent"))),
+  "host.log": emit((site) => method(site.host(), "log", hostText(textParts(site, 0)))),
   "host.random": emit((site) => number(method(site.host(), "random"), "f64", site.types.get(site.ty))),
   "host.now": emit((site) => number(method(site.host(), "now"), "f64", site.types.get(site.ty))),
 };
 
 // ---------------------------------------------------------------- traps
 
-/** Stops the program. `message` is a string slice, or null for the text of the reason: a `throw` alone has one. */
+/** Stops the program. `message` is a text as the host takes one, or null for the text of the reason: a `throw` alone has one. */
 export function trapCall(reason: TrapReason, message: Expr | null): Expr {
   return message === null ? call("microts::trap::stop", path(`microts::trap::Reason::${reasonName(reason)}`)) : call("microts::trap::throw", message);
 }
@@ -364,10 +395,7 @@ function int32(site: RtSite, index: number): Expr {
 // ---------------------------------------------------------------- text
 
 /** A piece of a text: known at compile time, or the reference to a value that is formatted. */
-type TextPart = { readonly kind: "text"; readonly text: string } | { readonly kind: "value"; readonly expr: Expr; readonly isStr: boolean };
-
-/** FormatParts is implemented for tuples up to this length. */
-const MAX_PARTS = 12;
+type TextPart = { readonly kind: "text"; readonly text: string } | { readonly kind: "value"; readonly expr: Expr; readonly isText: boolean };
 
 /** The operands from `from` on. Adjacent constants are one part. */
 function textParts(site: RtSite, from: number): readonly TextPart[] {
@@ -385,7 +413,7 @@ function textParts(site: RtSite, from: number): readonly TextPart[] {
     }
     const ty = operandType(operand);
     site.need("display", ty);
-    parts.push({ kind: "value", expr: site.arg(from + offset), isStr: site.types.get(ty).kind === "str" });
+    parts.push({ kind: "value", expr: site.given(from + offset), isText: site.types.get(ty).kind === "str" });
   }
   return parts;
 }
@@ -394,37 +422,44 @@ function textParts(site: RtSite, from: number): readonly TextPart[] {
 function constantText(operand: Operand, types: TypeInterner): string | null {
   if (operand.kind !== "const") return null;
   const { value } = operand;
-  // Two halves of a pair do not become one character when two texts are joined.
-  if (value.kind === "str") return value.value.toWellFormed();
+  // Two halves of a pair become one character where the crate can store a half.
+  if (value.kind === "str") return storedText(value.value);
   if (value.kind === "int" || value.kind === "bool") return String(value.value);
   if (value.kind !== "float") return null;
   // The shortest text of an `f32` is not that of the `f64` with its value.
   return expectKind(types.get(operand.ty), "float").bits === 64 ? String(value.value) : null;
 }
 
-/** The whole text, as a new string or as a reference to one. */
-function formatted(site: RtSite, parts: readonly TextPart[], as: "owned" | "lent"): Expr {
-  const [only] = parts;
-  const single = only === undefined ? lit.str("") : parts.length > 1 ? null : only.kind === "text" ? lit.str(only.text) : only.isStr ? only.expr : null;
-  if (single !== null && as === "lent") return single;
-  if (single !== null) {
-    site.string();
-    return only === undefined ? call("String::new") : call("String::from", single);
-  }
-  const text = call("microts::text::format", partsTuple(parts));
-  return as === "owned" ? text : ref(text);
+/** The whole text where it is one text already. */
+function singleText(parts: readonly TextPart[]): Expr | null {
+  const [only, ...more] = parts;
+  if (only === undefined) return literal("", "lent");
+  if (more.length > 0) return null;
+  return only.kind === "text" ? literal(only.text, "lent") : only.isText ? strOf(only.expr) : null;
+}
+
+/** The whole text as a new one. */
+function formatted(parts: readonly TextPart[]): Expr {
+  const single = singleText(parts);
+  return single === null ? call(RUNTIME.format, partsTuple(parts)) : copiedText(single);
+}
+
+/** The whole text as an argument of the host. */
+function hostText(parts: readonly TextPart[]): Expr {
+  return hostArgument(singleText(parts) ?? lentText(call(RUNTIME.format, partsTuple(parts))));
 }
 
 function partsTuple(parts: readonly TextPart[]): Expr {
-  return nested(parts.map((part) => (part.kind === "text" ? lit.str(part.text) : part.expr)));
+  return textTuple(parts.map((part) => (part.kind === "text" ? literal(part.text, "given") : part.expr)));
 }
 
-/** A tuple no longer than the runtime accepts: longer lists are split into groups. */
-function nested(parts: readonly Expr[]): Expr {
-  if (parts.length <= MAX_PARTS) return tuple(...parts);
+/** The parts of a text as the operand of `format` and `append`: a list longer than the runtime accepts is split into groups. */
+export function textTuple(parts: readonly Expr[]): Expr {
+  if (parts.length === 0) return tuple(literal("", "given"));
+  if (parts.length <= MAX_TUPLE) return tuple(...parts);
   const groups: Expr[] = [];
-  for (let at = 0; at < parts.length; at += MAX_PARTS) groups.push(ref(call("microts::text::Group", tuple(...parts.slice(at, at + MAX_PARTS)))));
-  return nested(groups);
+  for (let at = 0; at < parts.length; at += MAX_TUPLE) groups.push(ref(call(RUNTIME.textGroup, tuple(...parts.slice(at, at + MAX_TUPLE)))));
+  return textTuple(groups);
 }
 
 // ---------------------------------------------------------------- windows of arrays

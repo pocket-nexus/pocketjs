@@ -9,6 +9,7 @@ import type { Binding, CapMode, MirBlock, MirFn, MirLocal, MirProgram, MirStmt, 
 import { makePlace, type PlaceEnv } from "../../mir/place.ts";
 import { printStmt } from "../../mir/print.ts";
 import { sumFieldTypes } from "../../mir/verify-report.ts";
+import { Allocations } from "./copy-cost.ts";
 import { Work } from "./work.ts";
 
 export const PASS = "ownership";
@@ -19,17 +20,24 @@ export interface Body {
   readonly block: MirBlock;
 }
 
+const NONE: ReadonlySet<never> = new Set();
+
 export class OwnershipContext {
   readonly work = new Work();
+  readonly allocations: Allocations;
   private readonly facts: TypeFacts;
   /** Parameters that hold a value in the source program and are passed by reference in the output. */
   private readonly lentParams = new Map<FnId, Set<MirLocalId>>();
+  private readonly present = new WeakSet<MirStmt>();
+  /** By function, the locals of its original body that are references to one place after another: see cursors.ts. */
+  private readonly cursors = new Map<FnId, ReadonlySet<MirLocalId>>();
 
   constructor(
     readonly program: MirProgram,
     readonly types: TypeInterner,
   ) {
     this.facts = new TypeFacts(types, OWNED_REPR, { fields: (id) => sumFieldTypes(program, id) });
+    this.allocations = new Allocations(types, (ty) => this.copyable(ty));
   }
 
   copyable(ty: TyId): boolean {
@@ -58,6 +66,23 @@ export class OwnershipContext {
   /** The callee sees the value the argument had when the call began. */
   isLentValue(fn: FnId, param: MirLocalId): boolean {
     return this.lentParams.get(fn)?.has(param) === true;
+  }
+
+  /** The declaration names a place that is there for certain, such as the element at the position of a loop. */
+  isPresent(declaration: MirStmt): boolean {
+    return this.present.has(declaration);
+  }
+
+  setPresent(declaration: MirStmt): void {
+    this.present.add(declaration);
+  }
+
+  setCursors(fn: FnId, locals: ReadonlySet<MirLocalId>): void {
+    this.cursors.set(fn, locals);
+  }
+
+  cursorsOf(fn: FnId): ReadonlySet<MirLocalId> {
+    return this.cursors.get(fn) ?? NONE;
   }
 
   fail(message: string, fn: MirFn, stmt: MirStmt | null = null): never {

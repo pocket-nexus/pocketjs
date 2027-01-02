@@ -1,6 +1,6 @@
 // Which binding of a reference local that is declared without a value reaches a statement:
-// a forward problem on the solver of dataflow.ts. Until the analysis of initialisation has
-// accepted a body a local can have several bindings on one path.
+// a forward problem on the solver of dataflow.ts. The last binding on a path is the one that
+// counts.
 
 import type { MirLocalId } from "../support/ids.ts";
 import { BitTree } from "./bit-tree.ts";
@@ -44,14 +44,13 @@ export class LateBindings {
   }
 
   /** When control is at `at`, the local can name what the binding gave it. The binding reaches its own statement. */
-  reaches({ stmt, index }: BindingSite, at: MirStmt): boolean {
-    return stmt === at || this.reaching?.before(at)?.has(index) === true;
+  reaches(site: BindingSite, at: MirStmt): boolean {
+    return site.stmt === at || this.isBefore(site, at);
   }
 
-  /** What the place can be in terms of what the local it starts at names at the statement. Empty when that local has no binding. */
-  placesAt(place: Place, at: MirStmt): readonly Place[] {
-    if (place.base.kind !== "local") return [];
-    return this.of(place.base.local).filter((site) => this.reaches(site, at)).map((site) => below(site.place, place));
+  /** The same for the moment the statement reads its places: a binding does not count for the place it names itself. */
+  isBefore({ index }: BindingSite, at: MirStmt): boolean {
+    return this.reaching?.before(at)?.has(index) === true;
   }
 
   private solve(body: MirBlock, owners: ReadonlyMap<MirStmt, BindingSite>): ForwardResult<BitTree> {
@@ -61,7 +60,10 @@ export class LateBindings {
       join: (into, from) => into.unionWith(from),
       stmt: (stmt, state) => {
         const site = owners.get(stmt);
-        if (site !== undefined) state.set(site.index);
+        if (site !== undefined) {
+          for (const { index } of this.of(site.local)) state.clear(index);
+          state.set(site.index);
+        }
         // In another turn of a loop the declaration runs again.
         if (stmt.kind === "let") for (const { index } of this.of(stmt.local)) state.clear(index);
       },

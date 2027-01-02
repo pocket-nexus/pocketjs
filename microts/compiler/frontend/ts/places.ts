@@ -12,7 +12,7 @@ import { callAccessor, isStaticAccessor } from "./calls.ts";
 import { coerceTo } from "./coerce.ts";
 import { synth } from "./dispatch.ts";
 import type { AccessorEntity } from "./entities.ts";
-import { accessedName, intrinsic, isNamedAccess, type NamedAccess, skipParens } from "./exprs-kit.ts";
+import { accessedName, atSequence, intrinsic, isNamedAccess, isSequenceType, type NamedAccess, skipParens } from "./exprs-kit.ts";
 import { lowerSelector } from "./exprs-members.ts";
 import { elementOf, fieldOf } from "./members.ts";
 import { resolve, variableRef } from "./resolve.ts";
@@ -84,7 +84,8 @@ export function lowerObjectPlace(cx: FnContext, node: ts.Expression): HirExpr {
 }
 
 /** The same for an object that is already lowered. A new object gets a name; nothing else can see it. */
-export function asObjectPlace(cx: FnContext, object: HirExpr, at: ts.Node): HirExpr {
+export function asObjectPlace(cx: FnContext, value: HirExpr, at: ts.Node): HirExpr {
+  const object = atSequence(cx, value);
   if (object.ty === cx.types.error || isPlaceExpr(object)) return object;
   if (choosesObject(object)) {
     cx.error("MT7031", at, `the object that changes here is chosen by ${ts.isExpression(at) ? skipParens(at).getText() : "an expression"}, so the write has more than one target`, {
@@ -115,8 +116,7 @@ export function accessorOf(cx: FnContext, node: ts.Expression): { readonly acces
 export function isLengthOfArray(cx: FnContext, node: ts.Expression): node is NamedAccess {
   if (!isNamedAccess(node) || accessedName(node) !== "length") return false;
   const { checker } = cx;
-  const type = checker.getNonNullableType(cx.tsType(node.expression));
-  return checker.isArrayType(type) || checker.isTupleType(type);
+  return isSequenceType(checker, checker.getNonNullableType(cx.tsType(node.expression)));
 }
 
 export function rejectLength(cx: FnContext, node: NamedAccess): HirExpr {

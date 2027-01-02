@@ -31,6 +31,8 @@ export class SourceOrder {
   private readonly libraries: readonly Library[];
   /** The sets of the library files that were searched. */
   private readonly searched = new Map<ts.SourceFile, WrittenSets>();
+  /** The texts a library file writes with an escape. */
+  private readonly escaped = new Map<ts.SourceFile, ReadonlySet<string>>();
 
   constructor(private readonly env: TypeEnv) {
     const { program } = env;
@@ -58,7 +60,7 @@ export class SourceOrder {
     if (own !== undefined) return own;
     const texts = sorted.filter((value) => typeof value === "string");
     for (const library of this.libraries) {
-      if (!texts.every((text) => library.file.text.includes(text))) continue;
+      if (!texts.every((text) => this.writes(library.file, text))) continue;
       const written = this.search(library).literals.get(sorted);
       if (written !== undefined) return written;
     }
@@ -109,6 +111,20 @@ export class SourceOrder {
     return findUnion(this.libraries.filter(({ file }) => writes(file)).map((library) => this.search(library)), type);
   }
 
+  /**
+   * Whether the file can hold a literal of this text. The search of a file asks the checker
+   * for the type of every set in it, so a file without one of the texts is left out.
+   */
+  private writes(file: ts.SourceFile, text: string): boolean {
+    if (file.text.includes(text)) return true;
+    let escaped = this.escaped.get(file);
+    if (escaped === undefined) {
+      escaped = escapedTexts(file);
+      this.escaped.set(file, escaped);
+    }
+    return escaped.has(text);
+  }
+
   private search({ file, start }: Library): WrittenSets {
     const known = this.searched.get(file);
     if (known !== undefined) return known;
@@ -134,6 +150,18 @@ function findUnion(sets: readonly WrittenSets[], type: ts.UnionType): WrittenUni
     .flatMap(({ byMember }) => byMember.get(symbol) ?? [])
     .filter((written) => type.types.every((member) => rankIn(written, member) < written.groups.length));
   return candidates.find((written) => written.size === type.types.length) ?? candidates[0];
+}
+
+/** The values of the string literals whose source text is not their value: `"caf\\u00e9"`. */
+function escapedTexts(file: ts.SourceFile): ReadonlySet<string> {
+  const out = new Set<string>();
+  if (!file.text.includes("\\")) return out;
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node) && !node.getText(file).includes(node.text)) out.add(node.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return out;
 }
 
 /** The name of the declaration, or of the one around an object type without a name. */

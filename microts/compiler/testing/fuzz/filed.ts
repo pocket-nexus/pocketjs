@@ -7,7 +7,7 @@ import { jobOf } from "./job.ts";
 import type { Judge } from "./judge.ts";
 import { NativeJudge } from "./native-batch.ts";
 import type { Verdict } from "./oracle.ts";
-import { causeOf, type DefectVerdict, isDefect, REPORT_PREFIXES, type Report, reportPrefix, reportText, shapeOf } from "./report.ts";
+import { causeIn, causeKey, type DefectVerdict, isDefect, REPORT_PREFIXES, type Report, reportPrefix, reportText, shapeOf } from "./report.ts";
 import { type Judging, shrink } from "./shrink.ts";
 import { type Program, printProgram } from "./tree.ts";
 
@@ -30,15 +30,15 @@ const hangMsOf = (verdict: Verdict): number | undefined => (verdict.kind === "de
 
 /** The smallest program with the cause of the verdict that was found in the time. */
 export async function reduce(program: Program, verdict: Verdict, judge: Judging, budgetMs?: number): Promise<Program> {
-  const cause = causeOf(verdict);
+  const cause = causeKey(verdict);
   const hangMs = hangMsOf(verdict);
   const kind = hangMs !== undefined ? "hang" : verdict.kind === "defect" && verdict.stage === "native" ? "native" : "other";
-  return shrink(program, judge, (other) => causeOf(other) === cause, { budgetMs: budgetMs ?? BUDGET_MS[kind], ...(hangMs === undefined ? {} : { hangMs }) });
+  return shrink(program, judge, (other) => causeKey(other) === cause, { budgetMs: budgetMs ?? BUDGET_MS[kind], ...(hangMs === undefined ? {} : { hangMs }) });
 }
 
-/** The reports in the output directory. Two programs of one shape are one report. */
+/** The reports in the output directory. Two programs of one shape with one cause are one report. */
 export class Filed {
-  private readonly shapes = new Set<string>();
+  private readonly known = new Set<string>();
 
   /** `options`: those of the command that found the defects, which the command of a report repeats. */
   constructor(
@@ -46,7 +46,13 @@ export class Filed {
     private readonly options: Pick<Report, "timeoutMs" | "seeded"> = {},
   ) {
     if (directory === null || !existsSync(directory)) return;
-    for (const name of readdirSync(directory)) if (name.endsWith(".ts") && REPORT_PREFIXES.some((prefix) => name.startsWith(prefix))) this.shapes.add(shapeOf(readFileSync(join(directory, name), "utf8")));
+    for (const file of readdirSync(directory)) {
+      const report = join(directory, file);
+      const program = report.replace(/\.md$/, ".ts");
+      if (program === report || !REPORT_PREFIXES.some((prefix) => file.startsWith(prefix)) || !existsSync(program)) continue;
+      const cause = causeIn(readFileSync(report, "utf8"));
+      if (cause !== null) this.known.add(keyOf(cause, readFileSync(program, "utf8")));
+    }
   }
 
   /**
@@ -56,7 +62,7 @@ export class Filed {
    */
   async add(found: Program, verdict: DefectVerdict, smaller: Program, judge: Judging): Promise<string> {
     const again = await first(judge.run([jobOf(smaller)]));
-    const isSame = again !== undefined && isDefect(again) && causeOf(again) === causeOf(verdict);
+    const isSame = again !== undefined && isDefect(again) && causeKey(again) === causeKey(verdict);
     const shown = isSame ? { program: smaller, verdict: again } : { program: found, verdict };
     const note = isSame ? "" : "  the reduced program does not show the defect when it runs again, so the program is filed as it was found\n";
     return note + this.file(shown.program, shown.verdict, printProgram(found));
@@ -64,9 +70,9 @@ export class Filed {
 
   private file(program: Program, verdict: DefectVerdict, found: string): string {
     const source = printProgram(program);
-    const shape = shapeOf(source);
-    if (this.shapes.has(shape)) return "  a program of this shape is reported";
-    this.shapes.add(shape);
+    const key = keyOf(causeKey(verdict), source);
+    if (this.known.has(key)) return "  a program of this shape with this cause is reported";
+    this.known.add(key);
     if (this.directory === null) return `${source}\n${verdict.detail}`;
     const name = this.free(`${reportPrefix(verdict.stage)}${verdict.class}`);
     const file = join(this.directory, `${name}.ts`);
@@ -83,6 +89,9 @@ export class Filed {
     for (let n = 1; ; n++) if (this.directory === null || !existsSync(join(this.directory, `${name}-${n}.md`))) return `${name}-${n}`;
   }
 }
+
+/** A program that shows a second defect, or the same one in another stage, has a report of its own. */
+const keyOf = (cause: string, source: string): string => `${cause}\n${shapeOf(source)}`;
 
 async function first(verdicts: AsyncIterable<Verdict>): Promise<Verdict | undefined> {
   for await (const verdict of verdicts) return verdict;

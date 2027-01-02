@@ -161,7 +161,7 @@ function numberFrom(cx: FnContext, value: HirExpr, at: ts.Node, expected: TyId |
 /** What a name or a member access is in JavaScript's library. */
 export function builtinOf(cx: FnContext, node: ts.Expression): Builtin | undefined {
   if (!ts.isIdentifier(node) && !isNamedAccess(node)) return undefined;
-  const builtin = cx.program.session.table(BUILTINS).classify(symbolAt(cx.checker, node));
+  const builtin = cx.program.session.table(BUILTINS).classify(symbolAt(cx.program.program, node));
   return builtin?.kind === "member" || hasNamedOwner(node) ? builtin : undefined;
 }
 

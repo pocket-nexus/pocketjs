@@ -12,6 +12,7 @@ import type { FnCx } from "./context.ts";
 import { isControl, lowerCondition } from "./expr-control.ts";
 import { lowerEffect, lowerExpr, lowerInto } from "./expr.ts";
 import { displayText } from "./expr-text.ts";
+import { hold, noteConstant } from "./notes.ts";
 import { lowerPlace } from "./place.ts";
 import { type PlaceAbi, returnPlace } from "./result.ts";
 import { lowerLoop } from "./stmt-loops.ts";
@@ -58,8 +59,10 @@ function lower(cx: FnCx, stmt: HirStmt, names: readonly string[]): void {
       return lowerLet(cx, stmt);
     case "globalInit":
       // A binding that stands for a function has no storage.
-      if (cx.shared.alias.modulePlace(stmt.def) !== null) lowerEffect(cx, stmt.value);
-      else if (cx.shared.closures.staticGlobal(stmt.def) === null) lowerInto(cx, stmt.value, cx.shared.state.global(f, stmt.def));
+      if (cx.shared.alias.modulePlace(stmt.def) !== null) {
+        lowerEffect(cx, stmt.value);
+        noteConstant(cx, stmt.def, () => lowerPlace(cx, stmt.value));
+      } else if (cx.shared.closures.staticGlobal(stmt.def) === null) lowerInto(cx, stmt.value, cx.shared.state.global(f, stmt.def));
       return;
     case "expr":
       lowerEffect(cx, stmt.expr);
@@ -115,7 +118,7 @@ function lowerLet(cx: FnCx, { local, init }: HirLetStmt): void {
   if (aliasing.kind === "alias" && init !== null) {
     const ref = lowerPlace(cx, init);
     const isPlain = ref.kind === "target" && ref.steps.length === 0;
-    return cx.bind(local, isPlain ? cx.alias(ref.base, aliasing.written, program.locals.get(local).name) : ref);
+    return cx.bind(local, isPlain ? cx.alias(ref.base, aliasing.written, program.locals.get(local).name) : hold(cx, ref));
   }
   const place = closures.isPromoted(local) ? cx.shared.state.promoted(cx.f, local) : null;
   if (place !== null) {
@@ -197,6 +200,7 @@ function returnNamed(cx: FnCx, abi: PlaceAbi, value: HirExpr): void {
       // A present value: its place is the place of the payload.
       return value.how === "some" && isControl(value.value) ? returnNamed(cx, abi, value.value) : returnPlace(cx, abi, lowerPlace(cx, value));
     default:
+      // `lowerPlace` decides what any other expression names.
       return returnPlace(cx, abi, lowerPlace(cx, value));
   }
 }

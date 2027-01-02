@@ -283,8 +283,8 @@ export function absentGlobal(cx: FnContext, ty: TyId, at: ts.Node): HirExpr {
  * The expression a constant name stands for: the initialiser of a `const` or of a
  * `static readonly` field. Null for any other expression.
  */
-export function constantInitialiser({ checker, program }: FnContext, node: ts.Expression): HirExpr | null {
-  const symbol = symbolAt(checker, withoutParentheses(node));
+export function constantInitialiser({ program }: FnContext, node: ts.Expression): HirExpr | null {
+  const symbol = symbolAt(program.program, withoutParentheses(node));
   const entity = symbol === undefined ? undefined : program.entities.get(symbol);
   if (entity?.kind !== "variable" || entity.unit === null || entity.unit.form.mutable || entity.binding === null) return null;
   const { binding, unit } = entity;

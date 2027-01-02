@@ -21,7 +21,7 @@ import type { MirProgram } from "../../mir/nodes.ts";
 import type { TypeInterner } from "../../types/interner.ts";
 import type { Attr, Item, RustFile } from "./ast.ts";
 import { attr, doc, file, meta, use, useGroup } from "./build-item.ts";
-import { staticDef } from "./emit-const.ts";
+import { type EmbeddedFile, embeddedFiles, staticDef } from "./emit-const.ts";
 import { EmitContext, PRELUDE, type Prelude } from "./emit-context.ts";
 import { fnDef } from "./emit-fn.ts";
 import { nominalItems } from "./emit-nominal.ts";
@@ -39,6 +39,8 @@ export interface EmitOptions {
 export interface EmittedModule {
   readonly file: RustFile;
   readonly text: string;
+  /** The files the text refers to. */
+  readonly files: readonly EmbeddedFile[];
   /** The names and types of the output, for code that refers to it. */
   readonly context: EmitContext;
 }
@@ -61,14 +63,15 @@ export function emitModule(program: MirProgram, types: TypeInterner, options: Em
   assert(program.phase === "owned", `the Rust emitter takes a program in the phase "owned", not "${program.phase}"`);
   const context = new EmitContext(program, types);
   for (const ty of options.canon ?? []) context.needs.need("canon", ty);
-  const statics = Array.from(program.statics, (def) => staticDef(context, def, options.assetRoot));
+  const files = embeddedFiles(program.statics, options.assetRoot);
+  const statics = Array.from(program.statics, (def) => staticDef(context, def, files));
   const state = [...storageItems(context), ...appItems(context)];
   const fns = Array.from(program.fns, (fn) => fnDef(context, fn)).filter((item) => item !== null);
   // Last: the code above asks for the types and their traits.
   const nominal = nominalItems(context);
   const items: readonly Item[] = [...imports(context.prelude), ...nominal, ...statics, ...state, ...fns];
   const rust = file(items, header());
-  return { file: rust, text: printFile(rust), context };
+  return { file: rust, text: printFile(rust), files: [...files.values()], context };
 }
 
 function header(): readonly Attr[] {

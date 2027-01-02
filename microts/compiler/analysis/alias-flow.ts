@@ -64,16 +64,44 @@ function statesFrom(context: Context, fn: FnInfo, entry: readonly Dup[]): Readon
     return start;
   };
 
+  const runBlock = (block: number, start: State): State => {
+    const state = start.clone();
+    blocks[block]?.ops.forEach((op, i) => {
+      transfer.run(block, i, op, state);
+      prune(fn, state, fn.live.after(block, i));
+    });
+    return state;
+  };
+
   // The first outdated block in the order comes next, so a loop is stable before the code
   // behind it runs. With a pass over all blocks, one loop after another would each need a pass more.
   const places = new Map(order.map((block, place) => [block, place]));
   const outdated = new Set([0]);
-  while (outdated.size > 0) {
-    const place = Math.min(...outdated);
+  /**
+   * Blocks that ran with the new pairs alone since they ran with all. What an operation makes
+   * of a pair hardly depends on the others, and a loop that moves an object through n arrays,
+   * one array on in each round, has n rounds with up to n * n / 2 pairs. Nothing rests on that:
+   * when all is stable, each of these blocks runs with all pairs, and a pair that was missed
+   * goes on from there.
+   */
+  const partial = new Set<number>();
+  while (outdated.size + partial.size > 0) {
+    const isCheck = outdated.size === 0;
+    const place = Math.min(...(isCheck ? partial : outdated));
     outdated.delete(place);
     const block = order[place] ?? bug("a place has no block");
-    const { ops, loopHead, successors } = blocks[block] ?? bug("a block is missing");
+    const { loopHead, successors } = blocks[block] ?? bug("a block is missing");
     const old = starts.get(block);
+    const end = ends.get(block);
+    if (isCheck && old !== undefined && end !== undefined) {
+      partial.delete(place);
+      const state = runBlock(block, old);
+      if (end.covers(state)) continue;
+      state.addPairs(end);
+      ends.set(block, state);
+      for (const successor of successors) outdated.add(places.get(successor) ?? bug("a successor is not in the order"));
+      continue;
+    }
     let start = startOf(block);
     if (old !== undefined && loopHead) {
       const widened = old.clone();
@@ -81,13 +109,18 @@ function statesFrom(context: Context, fn: FnInfo, entry: readonly Dup[]): Readon
       start = widened;
     }
     if (old !== undefined && start.sameAs(old)) continue;
+    const added = start.isLong && old?.isLong === true && end !== undefined ? start.addedTo(old) : null;
+    if (added?.length === 0) continue;
     starts.set(block, start);
-    const state = start.clone();
-    ops.forEach((op, i) => {
-      transfer.run(block, i, op, state);
-      prune(fn, state, fn.live.after(block, i));
-    });
-    ends.set(block, state);
+    if (added === null || end === undefined) {
+      partial.delete(place);
+      ends.set(block, runBlock(block, start));
+    } else {
+      partial.add(place);
+      const state = end.clone();
+      state.addPairs(runBlock(block, start.withPairs(added)));
+      ends.set(block, state);
+    }
     for (const successor of successors) outdated.add(places.get(successor) ?? bug("a successor is not in the order"));
   }
   return starts;
@@ -149,18 +182,23 @@ function atExit(fn: FnInfo, root: Root): Future {
  * which puts the whole body before the code behind the loop.
  */
 function reversePostorder({ body }: FnInfo): readonly number[] {
+  return postorder(0, (block) => body.blocks[block]?.successors.toReversed() ?? []).reverse();
+}
+
+/** The nodes that can be reached from `first`, each one after those it leads to apart from cycles. */
+export function postorder(first: number, successors: (node: number) => readonly number[]): number[] {
   const out: number[] = [];
-  const seen = new Set([0]);
-  const stack = [{ block: 0, next: 0 }];
+  const seen = new Set([first]);
+  const stack = [{ node: first, next: successors(first)[Symbol.iterator]() }];
   for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
-    const successor = body.blocks[top.block]?.successors.at(-1 - top.next++);
-    if (successor === undefined) {
-      out.push(top.block);
+    const { done, value: node } = top.next.next();
+    if (done === true) {
+      out.push(top.node);
       stack.pop();
-    } else if (!seen.has(successor)) {
-      seen.add(successor);
-      stack.push({ block: successor, next: 0 });
+    } else if (!seen.has(node)) {
+      seen.add(node);
+      stack.push({ node, next: successors(node)[Symbol.iterator]() });
     }
   }
-  return out.reverse();
+  return out;
 }

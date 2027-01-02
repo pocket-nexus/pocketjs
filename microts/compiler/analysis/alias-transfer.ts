@@ -11,10 +11,11 @@ import { type Change, movesElements } from "./alias-edits.ts";
 import type { Event } from "./alias-events.ts";
 import { END, isExact, term, termOf, UNKNOWN, withTerm } from "./alias-index.ts";
 import type { EditOp, Op, Ref, StoreOp } from "./alias-ops.ts";
-import { contains, isExactPath, isSameSlot, isStrict, mapIndices, type Path, type PathSpace, relate, type Root, rootPath, SOME_ELEMENT } from "./alias-paths.ts";
+import type { PathSpace } from "./alias-path-space.ts";
+import { contains, isExactPath, isSameSlot, isStrict, mapIndices, type Path, relate, type Root, rootPath, SOME_ELEMENT } from "./alias-paths.ts";
 import { resolve, type Resolved, valueOf } from "./alias-resolve.ts";
 import type { SharedNames } from "./alias-sharing.ts";
-import { type Cause, causeAt, following, type Share } from "./alias-pairs.ts";
+import { type Cause, causeAt, following, MANY_IN_BLOCK, type Share } from "./alias-pairs.ts";
 import type { State } from "./alias-state.ts";
 import { type Effect, type Returned, sameSteps } from "./alias-summary.ts";
 
@@ -230,6 +231,7 @@ export class Transfer {
       if (other !== null && !isGone(other.path)) state.addShares(slot, [{ ...share, other: other.path, when: other.when }], causeOf);
     });
     state.addInner(slot, shares, causeOf);
+    state.limitPairs(MANY_IN_BLOCK);
   }
 
   private readValue(src: Ref, { path, chain }: Resolved): void {

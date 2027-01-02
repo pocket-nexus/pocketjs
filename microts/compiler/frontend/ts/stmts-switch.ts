@@ -76,7 +76,7 @@ function rejectSkippedDeclarations(cx: FnContext, { clauses }: ts.CaseBlock): vo
   for (const clause of clauses) {
     const visit = (node: ts.Node): void => {
       if (ts.isTypeNode(node)) return;
-      const symbol = ts.isIdentifier(node) ? symbolAt(cx.checker, node) : undefined;
+      const symbol = ts.isIdentifier(node) ? symbolAt(cx.program.program, node) : undefined;
       const found = symbol === undefined ? undefined : declared.get(symbol);
       if (symbol !== undefined && found !== undefined && found.clause !== clause) {
         declared.delete(symbol);
@@ -176,6 +176,7 @@ function valueCount(types: TypeInterner, id: TyId): number | null {
   if (ty.kind === "null") return 1;
   if (ty.kind === "bool") return 2;
   if (ty.kind === "enum") return types.enumDef(ty.def).variants.length;
+  if (ty.kind === "newtype") return valueCount(types, types.newtype(ty.def).base);
   const inner = ty.kind === "option" ? valueCount(types, ty.inner) : null;
   return inner === null ? null : inner + 1;
 }

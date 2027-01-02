@@ -280,7 +280,7 @@ export function constructionField(cx: FnContext, node: NamedAccess): HirExpr | n
 function slotAt(cx: FnContext, { slots }: Construction, node: ts.Expression): Slot | null {
   if (!isNamedAccess(node)) return null;
   if (withoutParentheses(node.expression).kind !== ts.SyntaxKind.ThisKeyword) return null;
-  const symbol = symbolAt(cx.checker, node);
+  const symbol = symbolAt(cx.program.program, node);
   const declaration = symbol === undefined ? undefined : declarationOf(symbol);
   return declaration === undefined ? null : (slots.get(declaration) ?? null);
 }

@@ -3,9 +3,10 @@
 
 import { bug } from "../../support/assert.ts";
 import { Choices } from "./choices.ts";
+import type { Effect } from "./order.ts";
 import type { Profile } from "./profiles.ts";
 import { type Expr, expr, type Stmt, stmt } from "./tree.ts";
-import { optionOf, text, type Ty, Universe } from "./types.ts";
+import { isOpen, text, type Ty, Universe } from "./types.ts";
 
 export interface Variable {
   /** The expression that names it: an identifier, `this`, or a narrowed place. */
@@ -31,18 +32,42 @@ export interface Param {
 
 export interface Callable {
   readonly name: string;
+  /** `<P>` for an instance of a generic function. Empty for other functions. */
+  readonly typeArguments: string;
   /** The class of a method. */
   readonly receiver: string | null;
   readonly params: readonly Param[];
   readonly ret: Ty;
   /** Has the last parameter `d`, which bounds the depth of recursive calls. */
   readonly recursive: boolean;
+  /** Gives a function with a state of its own. */
+  readonly isFactory: boolean;
   /** A function calls only functions before it, except with a smaller depth. */
   readonly order: number;
 }
 
 /** Below this nesting every object is a small literal. */
 export const MOST_NESTING = 2;
+
+/** A generic function. Its instances are callables; it is none itself. */
+export interface Generic extends Callable {
+  /** Each has a parameter of its type. */
+  readonly vars: readonly string[];
+}
+
+/** What a generic function has more than the rest of the module: types with its parameters, and calls with them. */
+interface Scope {
+  readonly pool: readonly (readonly [Ty, number])[];
+  readonly fnTypes: readonly Ty[];
+  readonly callables: readonly Callable[];
+  /** A value of each type parameter. */
+  readonly seeds: ReadonlyMap<string, Expr>;
+}
+
+const NOTHING: Scope = { pool: [], fnTypes: [], callables: [], seeds: new Map() };
+
+/** Names of number types, which a letter and a number can give. */
+const NUMBER_TYPES: ReadonlySet<string> = new Set(["i32", "f64"]);
 
 interface FunctionState {
   level: number;
@@ -54,11 +79,21 @@ interface FunctionState {
 export class Context {
   readonly choices: Choices;
   readonly universe = new Universe();
-  readonly callables: Callable[] = [];
+  private readonly moduleCallables: Callable[] = [];
+  private readonly modulePool: (readonly [Ty, number])[] = [];
+  private readonly moduleFnTypes: Ty[] = [];
+  private scope = NOTHING;
   /** Types of variables, parameters and results, with their weights. */
-  readonly pool: (readonly [Ty, number])[] = [];
+  pool: readonly (readonly [Ty, number])[] = [];
   /** Function types that occur in the program. */
-  readonly fnTypes: Ty[] = [];
+  fnTypes: readonly Ty[] = [];
+  callables: readonly Callable[] = [];
+  readonly generics: Generic[] = [];
+  /** Instances of generic interfaces. */
+  readonly instances: Ty[] = [];
+  /** Calls that write a place, with the place. They end with their region, as names do. */
+  effects: readonly Effect[] = [];
+  private readonly imports = new Set<string>();
   /** Declarations a generated expression needs. */
   readonly helpers: Stmt[] = [];
   /** The order of the function whose body is generated. Infinity in a case function. */
@@ -82,8 +117,56 @@ export class Context {
     this.choices = new Choices(seed);
   }
 
+  addTypes(...entries: readonly (readonly [Ty, number])[]): void {
+    this.modulePool.push(...entries);
+    this.enter(this.scope);
+  }
+
+  addFnTypes(...types: readonly Ty[]): void {
+    this.moduleFnTypes.push(...types.filter((ty) => !this.moduleFnTypes.some((known) => text(known) === text(ty))));
+    this.enter(this.scope);
+  }
+
+  addCallables(...callables: readonly Callable[]): void {
+    this.moduleCallables.push(...callables);
+    this.enter(this.scope);
+  }
+
+  /** Generates the body of a generic function. */
+  inGeneric<T>(scope: Scope, generate: () => T): T {
+    this.enter(scope);
+    try {
+      return generate();
+    } finally {
+      this.enter(NOTHING);
+    }
+  }
+
+  private enter(scope: Scope): void {
+    this.scope = scope;
+    this.pool = [...this.modulePool, ...scope.pool];
+    this.fnTypes = [...this.moduleFnTypes, ...scope.fnTypes];
+    this.callables = [...this.moduleCallables, ...scope.callables];
+  }
+
+  /** A value of a type parameter. Nothing makes a new one. */
+  seedOf(name: string): Expr {
+    return this.scope.seeds.get(name) ?? bug(`no value of the type parameter ${name}`);
+  }
+
+  /** The name of a function of the standard library, which the program imports. */
+  std(name: string): string {
+    this.imports.add(name);
+    return name;
+  }
+
+  get imported(): readonly string[] {
+    return [...this.imports];
+  }
+
   name(prefix: string): string {
-    return `${prefix}${this.names++}`;
+    const name = `${prefix}${this.names++}`;
+    return NUMBER_TYPES.has(name) ? this.name(prefix) : name;
   }
 
   declare(name: string, ty: Ty, { assignable = false, isIndex = false }: { readonly assignable?: boolean; readonly isIndex?: boolean } = {}): Variable {
@@ -101,7 +184,7 @@ export class Context {
 
   /** Generates a region whose declarations end with it. */
   nested<T>(generate: () => T): T {
-    const { variables, pins } = this;
+    const { variables, pins, effects } = this;
     this.blockDepth++;
     try {
       return generate();
@@ -109,6 +192,7 @@ export class Context {
       this.blockDepth--;
       this.variables = variables;
       this.pins = pins;
+      this.effects = effects;
     }
   }
 
@@ -177,15 +261,18 @@ export class Context {
    * An absent value. TypeScript narrows a variable to the type of the assigned value, and a
    * later use after `undefined` would be an error, so the value comes from a function.
    */
-  none(inner: Ty): Expr {
-    const ty = text(optionOf(inner));
-    let name = this.absent.get(ty);
+  none(option: Extract<Ty, { readonly kind: "option" }>): Expr {
+    const ty = text(option);
+    // A declaration of the module names no type parameter.
+    const isGeneric = isOpen(option);
+    const key = isGeneric ? option.absent : ty;
+    let name = this.absent.get(key);
     if (name === undefined) {
       name = `none${this.absent.size}`;
-      this.absent.set(ty, name);
-      this.helpers.push(stmt(`const ${name} = (): ${ty} => undefined;`));
+      this.absent.set(key, name);
+      this.helpers.push(stmt(isGeneric ? `function ${name}<T>(): T | ${option.absent} { return ${option.absent}; }` : `const ${name} = (): ${ty} => ${option.absent};`));
     }
-    return expr(ty, `${name}()`);
+    return expr(ty, isGeneric ? `${name}<${text(option.inner)}>()` : `${name}()`);
   }
 
   /** A variable that is assigned and serves as a position. */

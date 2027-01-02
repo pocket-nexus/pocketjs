@@ -61,7 +61,7 @@ pub fn from_int_radix<T: crate::num::Int>(value: T, radix: i32) -> String {
 fn radix_digits(mut magnitude: u64, negative: bool, radix: i32) -> String {
     let radix = match radix {
         2..=36 => radix as u32,
-        _ => panic!("toString() radix must be between 2 and 36"),
+        _ => crate::trap::throw("toString() radix must be between 2 and 36"),
     };
     // 64 binary digits and a sign.
     let mut digits = [0u8; 65];
@@ -119,7 +119,7 @@ const INTEGER_DIGITS: usize = 27;
 pub fn to_fixed<T: crate::num::Float>(value: T, digits: i32) -> String {
     match digits {
         0..=100 => fixed(value.to_f64(), digits as usize),
-        _ => panic!("toFixed() digits must be between 0 and 100"),
+        _ => crate::trap::throw("toFixed() digits must be between 0 and 100"),
     }
 }
 

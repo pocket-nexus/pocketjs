@@ -121,6 +121,7 @@ export function exprPrec(expr: Expr): Prec {
     case "try":
       return Prec.postfix;
     case "lit":
+    case "text":
     case "path":
     case "macro":
     case "struct":
@@ -157,6 +158,7 @@ export function isBlockLike(expr: Expr): boolean {
     case "macro":
       return expr.delimiter === "brace";
     case "lit":
+    case "text":
     case "path":
     case "unary":
     case "binary":
@@ -224,6 +226,7 @@ export function leftOperand(expr: Expr): LeftOperand | null {
     case "try":
       return beforeDot(expr.expr);
     case "lit":
+    case "text":
     case "path":
     case "unary":
     case "ref":

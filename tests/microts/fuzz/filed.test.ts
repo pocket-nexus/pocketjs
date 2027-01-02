@@ -59,7 +59,7 @@ test("the smaller program is filed with the command that shows it", async () => 
   expect(report).toContain("then reduced. Stage: `native`, with the forced forms `dyn.tree`");
 
   // The reports of an earlier run count.
-  expect(await new Filed(out).add(PROGRAM, DIFFERENT, small, judge)).toBe("  a program of this shape is reported");
+  expect(await new Filed(out).add(PROGRAM, DIFFERENT, small, judge)).toBe("  a program of this shape with this cause is reported");
   expect(readdirSync(out)).toHaveLength(2);
 });
 
@@ -95,4 +95,35 @@ test("a hang is filed when it shows with the time of the command, not with that 
   expect(given.at(-1)).toBeUndefined();
   expect(readdirSync(out).sort()).toEqual(["own-fuzz-hang-1.md", "own-fuzz-hang-1.ts"]);
   expect(readFileSync(join(out, "own-fuzz-hang-1.md"), "utf8")).toContain("own-fuzz-hang-1.ts --stage owned\n");
+});
+
+test("the reduction keeps the cause, and not another defect of the program", async () => {
+  // Every program has the second defect, and those with a loop have the first one.
+  const [first, second] = [{ ...DIFFERENT, stage: "built", class: "crash", detail: "one", cause: "at one" }, { ...DIFFERENT, stage: "built", class: "crash", detail: "two", cause: "at two" }] as const;
+  const program = Array.from({ length: 50 }, (_, seed) => randomProgram(seed)).find((one) => printProgram(one).includes("for (")) ?? PROGRAM;
+  const judge = judging((source) => (source.includes("for (") ? first : second));
+  const small = await reduce(program, first, judge);
+  expect(printProgram(small)).toContain("for (");
+  expect(printProgram(small).length).toBeLessThan(printProgram(program).length);
+  expect(printProgram(await reduce(program, second, judging(() => second))).length).toBeLessThan(printProgram(small).length);
+
+  // When the reduced program shows the other defect in its own run, it is no report of the first one.
+  const out = directory("causes");
+  expect(await new Filed(out).add(program, first, small, judging(() => second))).toContain("filed as it was found");
+});
+
+test("programs of one shape have a report for each stage, class and cause", async () => {
+  const out = directory("shape");
+  const verdicts: readonly DefectVerdict[] = [
+    DIFFERENT,
+    { ...DIFFERENT, stage: "owned" },
+    { ...DIFFERENT, stage: "owned", class: "trap", cause: "the compiled program does not trap" },
+    { ...DIFFERENT, stage: "owned", class: "trap", cause: "the compiled program traps, index" },
+  ];
+  // Two runs of the command, of which the second one finds the reports of the first.
+  for (const expected of ["  reported in ", "  a program of this shape with this cause is reported"]) {
+    const filed = new Filed(out);
+    for (const verdict of verdicts) expect(await filed.add(PROGRAM, verdict, PROGRAM, judging(() => verdict))).toStartWith(expected);
+  }
+  expect(readdirSync(out).filter((name) => name.endsWith(".md")).sort()).toEqual(["back-fuzz-different-1.md", "own-fuzz-different-1.md", "own-fuzz-trap-1.md", "own-fuzz-trap-2.md"]);
 });

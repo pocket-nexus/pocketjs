@@ -48,7 +48,8 @@ interface Findings {
 
 export class TypeReporter {
   private readonly findings = new Map<Entry, Findings>();
-  private readonly reported = new Map<ts.Type, Set<ts.Node>>();
+  /** The places that are reported, for each type or declaration with a problem. */
+  private readonly reported = new Map<ts.Type | ts.Node, Set<ts.Node>>();
   private readonly plainReported = new Set<ts.Node>();
 
   constructor(
@@ -86,9 +87,10 @@ export class TypeReporter {
   }
 
   private reportProblem({ problem, field, owner }: Finding, at: ts.Node): void {
-    const sites = this.reported.get(problem.type) ?? new Set();
-    this.reported.set(problem.type, sites);
-    const site = owner ?? at;
+    const subject = problem.declaration ?? problem.type;
+    const sites = this.reported.get(subject) ?? new Set();
+    this.reported.set(subject, sites);
+    const site = problem.declaration ?? owner ?? at;
     if (sites.has(site)) return;
     sites.add(site);
     const labels: DiagnosticLabel[] = [];

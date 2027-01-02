@@ -73,3 +73,20 @@ test("the help at a computed position says how to make it known", () => {
   const { aliases } = analyse(`${TYPES}export function main(r: R): i32 { const v = r.xs[(r.h + 1) % r.n]!; r.xs[(r.h + 1) % r.n] = { n: 9 }; v.n = 5; return r.xs[0]!.n; }`);
   expect(aliases.diagnostics.map(({ code, help }) => [code, help])).toEqual([["MT7030", expect.stringContaining("bind the position to a `const`")]]);
 });
+
+test("the number of a slot is known until those of many others have been found", () => {
+  const between = (count: number): readonly string[] => {
+    const fields = Array.from({ length: count }, (_, i) => `f${i}`);
+    const type = `interface P { n: i32 } interface W { xs: P[]; h: i32; ${fields.map((name) => `${name}: i32`).join("; ")} }`;
+    return analyse(`${type} export function main(w: W): i32 { const v = w.xs[w.h]!; ${fields.map((name) => `w.${name} = 1;`).join(" ")} w.xs[w.h] = { n: 9 }; v.n = 5; return w.xs.length; }`).errors;
+  };
+  expect(between(40)).toEqual([]);
+  expect(between(80)).toHaveLength(1);
+  expect(between(80)[0]).toStartWith("MT7030");
+});
+
+test("thousands of fields that are written once", () => {
+  const fields = Array.from({ length: 3000 }, (_, i) => `f${i}`);
+  const main = `export function main(): i32 { const w: W = { ${fields.map((name) => `${name}: 0`).join(", ")} }; ${fields.map((name) => `w.${name} += 1;`).join(" ")} return w.f0; }`;
+  expect(analyse(`interface W { ${fields.map((name) => `${name}: i32`).join("; ")} } ${main}`).errors).toEqual([]);
+}, 5_000);

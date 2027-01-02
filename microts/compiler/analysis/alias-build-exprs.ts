@@ -5,7 +5,7 @@
 import { isIntrinsicId, intrinsicInfo } from "../hir/intrinsics.ts";
 import { type HirExpr, type HirLambdaExpr, type HirNarrowExpr, type HirObjectExpr, type HirOptChainExpr, isSolidExpr, isTaskExpr, isVueExpr } from "../hir/nodes.ts";
 import { changesAbsence, forEachChildExpr, walkExpr } from "../hir/visit.ts";
-import { bug } from "../support/assert.ts";
+import { bug, unreachable } from "../support/assert.ts";
 import type { LocalId, TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { LiteralValue } from "../types/keys.ts";
@@ -125,6 +125,8 @@ export function lowerExpr(b: Builder, expr: HirExpr): Ref | null {
       const value = lowerExpr(b, expr.value);
       if (value === null) return null;
       if (expr.how === "some") return lift(value);
+      // The storage of a newtype is that of its base.
+      if (expr.how === "newtype-unwrap") return { ...value, exprs: [...value.exprs, expr.id] };
       return { ...value, conversion: conversionOf(b, expr.value.ty, expr.ty) };
     }
     case "narrow": {
@@ -217,6 +219,7 @@ export function runsCode(expr: HirExpr): boolean {
       // A read of a cell.
       return false;
     default:
+      // A core expression runs the code of its operands alone. A call is an operation of its own in the analysis.
       return isSolidExpr(expr) || isVueExpr(expr) || isTaskExpr(expr);
   }
 }
@@ -258,8 +261,14 @@ function narrowed(b: Builder, expr: HirNarrowExpr): Ref | null {
       return { ...value, steps: [...value.steps, { kind: "variant", name: String(memberTag(b, expr)) }], exprs };
     case "subunion":
       return { ...value, conversion: value.conversion === "none" ? "subset" : value.conversion, exprs };
-    default:
+    case "subenum":
+    case "int-to-enum":
+    case "str-to-enum":
+    case "never":
+    case "map-array":
       return { ...value, conversion: "other", exprs };
+    default:
+      return unreachable(expr.how, "narrowing");
   }
 }
 

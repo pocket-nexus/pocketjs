@@ -225,3 +225,54 @@ test("the analysis ends where an object and a part of it with another type chang
   );
   expect(a.errors.every((text) => text.startsWith("MT7030"))).toBe(true);
 }, 2_000);
+
+describe("an index expression that assigns its variable names the position it had as a value", () => {
+  // The object of the position is read under one name and written under the other one.
+  const same = ["const a = xs[AT]!; const j = WRITTEN; a.n = 5; return xs[j]!.n;"];
+  const run = (start: number, at: string, written: string, first = "const a"): readonly string[] =>
+    program("export function main(): i32 {", three, `let i: i32 = ${start};`, ...same.map((line) => line.replace("const a", first).replace("AT", at).replace("WRITTEN", written)), "}").errors;
+
+  test.each([
+    ["i++", 0, "i"],
+    ["++i", 0, "i - 1"],
+    ["i--", 2, "i"],
+    ["--i", 2, "i + 1"],
+    ["i += 2", 0, "i - 1"],
+    ["i -= 2", 2, "i + 1"],
+    ["i = 1", 0, "0"],
+  ])("`xs[%s]` is not another element", (at, start, other) => {
+    expect(run(start, at, other)).toEqual([]);
+  });
+
+  test.each([
+    ["i++", 0, "i - 1"],
+    ["++i", 0, "i"],
+    ["i--", 2, "i + 1"],
+    ["--i", 2, "i"],
+    ["i += 2", 0, "i"],
+    ["i -= 2", 2, "i"],
+  ])("`xs[%s]` is this element", (at, start, written) => {
+    const errors = program("export function main(): i32 {", three, `let i: i32 = ${start};`, `keep.v = xs[${at}]!; xs[${written}]!.n = 5; return keep.v.n; }`).errors;
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toStartWith("MT7030");
+  });
+
+  test("an element that moves to the slot behind it", () => {
+    expect(errors(three, "let i: i32 = 0; const v = xs[i++]!; xs[i++] = { n: 9 }; v.n = 1;")).toEqual([]);
+    expect(errors(three, "let to: i32 = 0; for (let from: i32 = 1; from < xs.length; from++) { const v = xs[from]!; xs[from] = { n: 0 }; xs[to++] = v; }")).toEqual([]);
+  });
+
+  test("the operand on the left has the value from before the assignment on the right", () => {
+    expect(errors(three, "let i: i32 = 1; keep.v = xs[i - (i = 1)]!; xs[0]!.n = 5;")).toHaveLength(1);
+    expect(errors(three, "let i: i32 = 0; keep.v = xs[i + (i++, 2)]!; xs[2]!.n = 5;")).toHaveLength(1);
+  });
+
+  test("a number in a slot", () => {
+    const queue = (take: string, back: string): readonly string[] =>
+      program("class Queue { xs: P[] = [{ n: 1 }, { n: 2 }, { n: 3 }]; head: i32 = 0;", `main(): i32 { keep.v = this.xs[${take}]!; this.xs[${back}] = { n: 7 }; keep.v.n = 5; return this.xs[0]!.n; } }`, "export function main(): i32 { return new Queue().main(); }").errors;
+    expect(queue("this.head++", "this.head - 1")).toEqual([]);
+    expect(queue("++this.head", "this.head")).toEqual([]);
+    expect(queue("this.head++", "this.head")).toHaveLength(1);
+    expect(queue("++this.head", "this.head - 1")).toHaveLength(1);
+  });
+});

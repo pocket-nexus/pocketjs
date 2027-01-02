@@ -16,33 +16,27 @@ export type Captures = ReadonlyMap<DefId, ReadonlySet<LocalId>>;
  */
 export function collectCaptures(program: HirProgram): Captures {
   const captures = new Map<DefId, Set<LocalId>>();
-  const created = new Map<DefId, Set<DefId>>();
+  /** The functions whose body creates each function. */
+  const creators = new Map<DefId, Set<DefId>>();
+  const added: { readonly fn: DefId; readonly local: LocalId }[] = [];
+  const add = (fn: DefId, local: LocalId): void => {
+    const own = captures.get(fn);
+    if (own === undefined || own.has(local) || !isCapture(program, fn, local)) return;
+    own.add(local);
+    added.push({ fn, local });
+  };
   for (const def of program.defs) {
     if (def.kind !== "fn") continue;
-    const locals = new Set<LocalId>();
-    const lambdas = new Set<DefId>();
+    captures.set(def.id, new Set());
     walkFn(def, {
       enterExpr: (expr) => {
-        if (expr.kind === "local" && isCapture(program, def.id, expr.local)) locals.add(expr.local);
-        else if (expr.kind === "lambda") lambdas.add(expr.def);
+        if (expr.kind === "local") add(def.id, expr.local);
+        else if (expr.kind === "lambda") creators.set(expr.def, (creators.get(expr.def) ?? new Set()).add(def.id));
       },
     });
-    captures.set(def.id, locals);
-    created.set(def.id, lambdas);
   }
-  // A nested function has a higher id than the function around it in most programs, so
-  // that going backwards reaches the fixed point in few rounds.
-  const order = [...captures.keys()].reverse();
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const id of order) {
-      const own = captures.get(id);
-      if (own === undefined) continue;
-      const before = own.size;
-      for (const lambda of created.get(id) ?? []) for (const local of captures.get(lambda) ?? []) if (isCapture(program, id, local)) own.add(local);
-      changed ||= own.size > before;
-    }
-  }
+  // The loop visits what it adds: each capture of each function is passed on once.
+  for (const { fn, local } of added) for (const creator of creators.get(fn) ?? []) add(creator, local);
   return captures;
 }
 
@@ -137,8 +131,9 @@ class Scopes {
       case "switch":
         this.expr(stmt.scrutinee);
         for (const { tests } of stmt.clauses) for (const test of tests) this.expr(test);
-        // The clauses share one scope.
-        return this.block(stmt.clauses.flatMap(({ body }) => body.stmts));
+        // The frontend rejects a variable of one clause that another uses, so each is a scope of its own.
+        for (const { body } of stmt.clauses) this.block(body.stmts);
+        return;
       case "break":
       case "continue":
         return;

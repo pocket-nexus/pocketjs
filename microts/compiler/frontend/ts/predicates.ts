@@ -157,6 +157,7 @@ export class PredicateClaims {
         return equal === null ? null : !equal;
       }
       default:
+        // The result of any other operator is not known, and the predicate is then not proven.
         return null;
     }
   }

@@ -46,17 +46,19 @@ export function lowerCallOn(cx: FnContext, node: ts.CallExpression, receiver: Hi
       return isError(cx, object) ? object : callFunction(cx, node, to.fn, object, expected);
     }
     default: {
+      // Everything else is called as the value it is.
       const isMember = receiver !== null && (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee));
       return callValue(cx, node, isMember ? readMember(cx, receiver, callee) : synth(cx, node.expression));
     }
   }
 }
 
-/** A call of a value of a function type. */
+/** A call of a value of a function type, or of a newtype over one. */
 export function callValue(cx: FnContext, node: ts.CallExpression, callee: HirExpr): HirExpr {
   const { types, hir } = cx;
   const fn = types.get(callee.ty);
   if (fn.kind === "error") return callee;
+  if (fn.kind === "newtype") return callValue(cx, node, hir.coerce("newtype-unwrap", callee, types.newtype(fn.def).base));
   if (fn.kind !== "fn") return cx.unsupported(node, `a call of a value of type ${cx.program.typeText(callee.ty)}`);
   return cx.sequence(cx.span(node), () => {
     const passed = passArguments(cx, node.arguments, fn.params, callee, node);

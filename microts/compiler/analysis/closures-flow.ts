@@ -63,7 +63,7 @@ class FlowCollector implements ProgramFlows {
   readonly dynamic = new Set<LocalId>();
 
   /** Parameters given to other parameters without a value in the static instances. */
-  private readonly passed: { readonly from: LocalId; readonly to: LocalId }[] = [];
+  private readonly passed = new Map<LocalId, Set<LocalId>>();
   /** Definitions that run other than as the callee a `call` names: their parameters get values. */
   private readonly calledIndirectly = new Set<DefId>();
 
@@ -110,24 +110,18 @@ class FlowCollector implements ProgramFlows {
           unreachable(def, "definition");
       }
     }
-    const exported = program.entry.kind === "headless" ? [...program.modules.get(program.entry.module).exports.values()] : [];
     for (const def of program.defs) {
       if (def.kind !== "fn") continue;
-      if (def.role === "sfc-setup" || uses.components.has(def.id) || exported.includes(def.id)) this.crossFn(def);
+      // No function crosses an export: see host-exports.ts.
+      if (def.role === "sfc-setup" || uses.components.has(def.id)) this.crossFn(def);
       this.fn(def);
     }
     for (const def of this.calledIndirectly) {
       const fn = program.defs.get(def);
       if (fn.kind === "fn") for (const { local } of fn.params) if (this.statics.params.has(local)) this.dynamic.add(local);
     }
-    for (let changed = true; changed; ) {
-      changed = false;
-      for (const { from, to } of this.passed) {
-        if (!this.dynamic.has(from) || this.dynamic.has(to)) continue;
-        this.dynamic.add(to);
-        changed = true;
-      }
-    }
+    // The iteration of a set visits what is added to it.
+    for (const from of this.dynamic) for (const to of this.passed.get(from) ?? []) this.dynamic.add(to);
   }
 
   // Locations
@@ -422,7 +416,7 @@ class FlowCollector implements ProgramFlows {
     const bound = this.bound.get(call) ?? new Map<number, StaticTarget>();
     this.bound.set(call, bound.set(index, target));
     if (target.kind !== "param") return this.bindSignature(target.def, this.local(param));
-    this.passed.push({ from: target.param, to: param });
+    this.passed.set(target.param, (this.passed.get(target.param) ?? new Set()).add(param));
     this.exprs.set(arg.id, this.local(target.param));
     this.slots.flow(this.local(target.param), this.local(param));
   }

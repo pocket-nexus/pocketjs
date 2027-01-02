@@ -22,6 +22,7 @@ import type { FnContext } from "./context.ts";
 import { bindLocal, bindVariable, initialise } from "./decls.ts";
 import { check } from "./dispatch.ts";
 import type { VariableForm } from "./entities.ts";
+import { atSequence, intrinsic, isTextType, toText } from "./exprs-kit.ts";
 import { readElement, readProperty } from "./members.ts";
 import { narrowReference } from "./narrow.ts";
 import { fallbacksOf, leavesOf, type Pattern, type PatternLeaf, patternOf, type PatternPart, type PatternTarget, sourceType } from "./patterns-syntax.ts";
@@ -91,8 +92,8 @@ function takeApart(cx: FnContext, pattern: Pattern, value: HirExpr, mode: Mode):
 
 /** A string is taken apart into its code points, as an iterator of it yields them. */
 function elementsOf(cx: FnContext, value: HirExpr, at: ts.Node): HirExpr {
-  const { types, hir } = cx;
-  return value.ty === types.str ? hir.expr("intrinsic", { op: "str.chars", typeArgs: [], args: [value] }, types.array(types.str), cx.span(at)) : value;
+  const { types } = cx;
+  return isTextType(cx, value.ty) ? intrinsic(cx, "str.chars", [toText(cx, value)], types.array(types.str), cx.span(at)) : atSequence(cx, value);
 }
 
 /** Whether `value`, a place, holds the same object until the last part of the pattern is read. */

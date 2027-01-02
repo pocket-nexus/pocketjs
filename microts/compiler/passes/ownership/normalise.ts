@@ -2,8 +2,11 @@
  * Brings a body into the form the other parts of the pass work on. The program means the
  * same afterwards:
  *
+ * - a local that gets one value after another and is only read is a reference to where each
+ *   value is: see cursors.ts;
  * - an operand inside a place is a constant or a "value" local, and the places of
  *   references, loops and sorts name their elements by locals nobody assigns again;
+ * - two positions that are one number have one name: see numbering.ts;
  * - a value that is read and then replaced leaves its place by `replace`: see exchange.ts;
  * - the item of a loop is a reference, unless it is a bitwise copy;
  * - an arm of a `match` binds the payload its body uses;
@@ -11,30 +14,36 @@
  *   changes is a reference to the place. own.ts turns the ones back that should own it.
  */
 
-import { unreachable } from "../../support/assert.ts";
+import { bug, unreachable } from "../../support/assert.ts";
 import type { MirLocalId } from "../../support/ids.ts";
 import { op, rv } from "../../mir/construct.ts";
 import { containsPlace, indexLocals, samePlace } from "../../mir/dataflow-places.ts";
-import type { MatchArm, MatchPattern, MirStmt, Place, Projection } from "../../mir/nodes.ts";
+import type { MatchArm, MatchPattern, MirStmt, Operand, Place, Projection } from "../../mir/nodes.ts";
 import { project } from "../../mir/place.ts";
-import { forEachPlace, forEachStmt } from "../../mir/visit.ts";
+import { forEachPlace, forEachStmt, lateBindingOf, mapPlaces } from "../../mir/visit.ts";
 import { accessesOf } from "./access.ts";
 import { Aliases } from "./alias.ts";
 import { type Body, type OwnershipContext, localPlace, newLocal, rootLocal, setBinding } from "./context.ts";
-import { Edits, insertBefore, letRef, letValue, type Let, pinned, rebase, replaceIndex, statements } from "./edit.ts";
+import { Edits, insertBefore, letRef, letValue, type Let, pinned, rebase, replaceIndex, statements, withIndices } from "./edit.ts";
 import type { CallEffects } from "./effects.ts";
+import { followPlaces, isBoundIn } from "./cursors.ts";
 import { exchangeValues } from "./exchange.ts";
 import { Flow } from "./flow.ts";
+import { Numbering } from "./numbering.ts";
 import { usesOf } from "./uses.ts";
 
-export function normalise(cx: OwnershipContext, body: Body, effects: CallEffects): void {
+/** Returns the local that stands for each cursor of the function: see `followPlaces`. */
+export function normalise(cx: OwnershipContext, body: Body, effects: CallEffects, cursors = cx.cursorsOf(body.fn.id)): ReadonlyMap<MirLocalId, MirLocalId> {
+  const names = followPlaces(cx, body, cursors);
   valueAtoms(cx, body);
+  unifyPositions(cx, body, effects);
   exchangeValues(cx, body, effects);
   lendItems(cx, body);
   const changes = assignedLocals(cx, body);
   pinIndices(cx, body, (local) => changes.has(local));
   bindPayloads(cx, body, (local) => changes.has(local));
   lendSnapshots(cx, body, effects);
+  return names;
 }
 
 /** An operand inside a place that is a reference local becomes a local with its value. A value that is read and dropped is not copied. */
@@ -58,6 +67,22 @@ function valueAtoms(cx: OwnershipContext, { fn, block }: Body): void {
     if (!cx.copyable(place.ty)) unused.replace(stmt, [letRef(fn, "unused", place, false, stmt.span)]);
   }
   unused.apply(block);
+}
+
+/** Gives every position that is the number of an earlier local in scope the name of that local. */
+function unifyPositions(cx: OwnershipContext, body: Body, effects: CallEffects): void {
+  const { same } = new Numbering(cx, new Flow(cx, body, effects));
+  if (same.size === 0) return;
+  const { fn, block } = body;
+  const named = (place: Place): Place => {
+    const others = new Map<MirLocalId, Operand>();
+    for (const local of indexLocals(place)) {
+      const other = same.get(local);
+      if (other !== undefined) others.set(local, op.read(localPlace(fn, other)));
+    }
+    return others.size === 0 ? place : withIndices(place, others);
+  };
+  forEachStmt(block, (stmt) => mapPlaces(stmt, fn, named));
 }
 
 /** A loop lends its elements. A body that changes its own copy of one makes the copy itself. */
@@ -88,6 +113,10 @@ function pinIndices(cx: OwnershipContext, { fn, block }: Body, changes: (local: 
       const { value } = stmt;
       return held(value.place, (place) => void (stmt.value = { ...value, place }));
     }
+    if (stmt.kind === "assign" && stmt.value.kind === "ref") {
+      const { value } = stmt;
+      return held(value.place, (place) => void (stmt.value = { ...value, place }));
+    }
     const snapshot = snapshotOf(cx, stmt);
     if (snapshot !== null) return held(snapshot.place, (place) => void (snapshot.stmt.value = rv.use(op.read(place))));
     if (stmt.kind === "forEach" && stmt.source.kind !== "const") return held(stmt.source.place, (place) => void (stmt.source = op.read(place)));
@@ -115,7 +144,11 @@ function bindPayloads(cx: OwnershipContext, body: Body, changes: (local: MirLoca
 
 function bindArm(cx: OwnershipContext, { fn }: Body, { scrutinee, span }: Extract<MirStmt, { readonly kind: "match" }>, arm: MatchArm): readonly MirLocalId[] {
   const parts: Place[] = [];
-  forEachStmt(arm.body, (stmt) =>
+  const root = rootLocal(scrutinee);
+  // The name a part has is for the value the match has looked at. A reference that is bound again names another one from there on.
+  const again = root === null ? -1 : arm.body.stmts.findIndex((stmt) => isBoundIn({ stmts: [stmt] }, root));
+  const looked = again < 0 ? arm.body : { stmts: arm.body.stmts.slice(0, lateBindingOf(arm.body.stmts[again] ?? bug("a statement of the arm")) === null ? again : again + 1) };
+  forEachStmt(looked, (stmt) =>
     forEachPlace(stmt, fn, (place) => {
       const step = place.proj[scrutinee.proj.length];
       // A downcast to another case is a trap, which the unwrap that replaces it keeps.
@@ -128,7 +161,7 @@ function bindArm(cx: OwnershipContext, { fn }: Body, { scrutinee, span }: Extrac
     const step = part.proj.at(-1);
     const field = step?.kind === "variantField" ? step.field : null;
     const local = newLocal(fn, { name: field ?? "payload", ty: part.ty, span, binding: "ref" });
-    rebase(fn, arm.body, part, local);
+    rebase(fn, looked, part, local);
     arm.binds.push({ field, local });
     return local;
   });

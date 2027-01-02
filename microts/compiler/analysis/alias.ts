@@ -56,11 +56,14 @@
 // - *Fixpoints.* Pairs, summaries and the pairs between calls of the host grow in rounds. At the
 //   head of a loop, in a recursion and between calls, positions that differ from round to
 //   round are replaced by what covers all of them, so the rounds end and nothing is left out.
+//   Where there are many pairs, a round has the new ones alone. That finds what follows from
+//   them and decides nothing: a last round with all pairs has to find no other one.
 // - *Limits.* The length of a path in records that contain records of their own type
-//   (`OCCURRENCES`), the number of pairs (`MANY`) and the number of paths of one kind in a summary
-//   (`MANY_ENTRIES`) are limited. Beyond a limit, entries are replaced by fewer ones that stand
-//   for all of them, never left out, and a replaced entry is not added again. This can reject a
-//   program that is correct and accepts none that is not.
+//   (`OCCURRENCES`), the number of pairs, also of those between calls of the host (`MANY`),
+//   and the number of paths of one kind in a summary (`MANY_ENTRIES`) are limited. Beyond a
+//   limit, entries are replaced by fewer and shorter ones that stand for all of them, never
+//   left out, and a replaced entry is not added again. This can reject a program that is
+//   correct and accepts none that is not.
 //
 // Operations the analysis does not know (those of a view or a reactive dialect) keep what they
 // get in storage that is always read. Where one of these steps cannot be proven the program is

@@ -2,11 +2,12 @@
 import ts from "typescript";
 import type { HirArrayPart, HirExpr } from "../../hir/nodes.ts";
 import type { TyId } from "../../support/ids.ts";
+import { skipWrappers } from "../../syntax/ts-util.ts";
 import type { Joined } from "./coerce-join.ts";
 import { coerceTo, commonType, widenInferred } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
 import { check, lowerExpr, synth } from "./dispatch.ts";
-import { intrinsic, isError, isTextType, presentType, toText } from "./exprs-kit.ts";
+import { atSequence, intrinsic, isError, isTextType, presentType, toText } from "./exprs-kit.ts";
 import { readElement } from "./members.ts";
 import { hintFrom, isOpenNumber } from "./numeric.ts";
 import { readerOf } from "./reread.ts";
@@ -28,7 +29,15 @@ export function lowerArrayLiteral(cx: FnContext, node: ts.ArrayLiteralExpression
       return tupleOf(cx, node, ty.elems);
     case "view":
       return arrayOf(cx, node, types.view);
+    case "newtype":
+      // The elements have the types of the base. The value is then converted.
+      return lowerArrayLiteral(cx, node, types.newtype(ty.def).base);
+    case "error":
+      // The type of the position was reported. The elements can have reports of their own.
+      for (const element of node.elements) lowerExpr(cx, ts.isSpreadElement(element) ? element.expression : element, types.error);
+      return cx.poisoned(node);
     default:
+      // No type of an array is expected: the literal has a type of its own, which is then converted or reported.
       return inferArray(cx, node);
   }
 }
@@ -68,7 +77,7 @@ function tupleOf(cx: FnContext, node: ts.ArrayLiteralExpression, elems: readonly
         add(lowerExpr(cx, element, elems[items.length] ?? null), element);
         continue;
       }
-      const source = synth(cx, element.expression);
+      const source = atSequence(cx, synth(cx, element.expression));
       if (isError(cx, source)) return source;
       const ty = cx.types.get(source.ty);
       const length = ty.kind === "fixed" ? ty.len : ty.kind === "tuple" ? ty.elems.length : null;
@@ -100,10 +109,10 @@ export function toSpread(cx: FnContext, value: HirExpr, elem: TyId, at: ts.Node)
   return coerceTo(cx, source, types.array(elem), at);
 }
 
-/** A string is spread into its code points. */
+/** The array a value is spread as: of a string its code points. */
 function charactersOf(cx: FnContext, value: HirExpr): HirExpr {
   const { types } = cx;
-  return isTextType(cx, value.ty) ? intrinsic(cx, "str.chars", [toText(cx, value)], types.array(types.str), value.span) : value;
+  return isTextType(cx, value.ty) ? intrinsic(cx, "str.chars", [toText(cx, value)], types.array(types.str), value.span) : atSequence(cx, value);
 }
 
 /** Without an expected type the elements decide, the constants last. */
@@ -119,11 +128,14 @@ function inferArray(cx: FnContext, node: ts.ArrayLiteralExpression): HirExpr {
   if (node.elements.length === 0) return undeterminedElements(cx, node);
 
   const values = new Map<ts.Expression, HirExpr>();
-  const closed = node.elements.filter((element) => !isOpenNumber(element));
+  const undetermined = node.elements.filter((element) => !isOpenNumber(element) && isUndetermined(element));
+  // `[[1], []]`: the other elements give an empty array its type, so it comes after them.
+  const late = new Set(undetermined.length < node.elements.length ? undetermined : []);
+  const closed = node.elements.filter((element) => !isOpenNumber(element) && !late.has(element));
   for (const element of closed) values.set(element, ts.isSpreadElement(element) ? charactersOf(cx, synth(cx, element.expression)) : widenInferred(cx, synth(cx, element)));
   const [first] = closed;
   const hint = first === undefined ? null : (values.get(first)?.ty ?? null);
-  for (const element of node.elements) if (!values.has(element)) values.set(element, lowerExpr(cx, element, hint === null || (first !== undefined && ts.isSpreadElement(first)) ? null : hintFrom(cx, hint, element)));
+  for (const element of node.elements) if (!values.has(element) && !late.has(element)) values.set(element, lowerExpr(cx, element, hint === null || (first !== undefined && ts.isSpreadElement(first)) ? null : hintFrom(cx, hint, element)));
 
   const failed = [...values.values()].find((value) => isError(cx, value));
   if (failed !== undefined) return failed;
@@ -135,11 +147,20 @@ function inferArray(cx: FnContext, node: ts.ArrayLiteralExpression): HirExpr {
   }
   const elem = commonType(cx, samples, node);
   if (elem === null || elem === types.error) return cx.poisoned(node);
+  for (const element of late) values.set(element, lowerExpr(cx, element, elem));
   const parts = node.elements.map((element): HirArrayPart => {
     const value = values.get(element) ?? cx.poisoned(element);
     return ts.isSpreadElement(element) ? { kind: "spread", value: toSpread(cx, value, elem, element) } : { kind: "item", value: coerceTo(cx, value, elem, element) };
   });
   return literalOf(cx, node, parts, elem);
+}
+
+/** Whether the syntax leaves a part of its type open: a number, or the elements of an empty array. */
+export function isUndetermined(node: ts.Expression): boolean {
+  if (isOpenNumber(node)) return true;
+  const inner = skipWrappers(node);
+  if (ts.isArrayLiteralExpression(inner)) return inner.elements.length === 0 || inner.elements.some((element) => !isOpenNumber(element) && isUndetermined(element));
+  return ts.isObjectLiteralExpression(inner) && inner.properties.some((property) => ts.isPropertyAssignment(property) && !isOpenNumber(property.initializer) && isUndetermined(property.initializer));
 }
 
 /** Reports an empty array that neither its position nor a later use gives a type. */

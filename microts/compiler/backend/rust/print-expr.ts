@@ -1,6 +1,6 @@
-import { assert, unreachable } from "../../support/assert.ts";
+import { assert, bug, unreachable } from "../../support/assert.ts";
 import type { Block, Cond, Expr, ExprOf, IfExpr, MacroArg, MacroCall, MatchArm, Stmt } from "./ast.ts";
-import { bracedLines, concat, type Doc, filledList, group, line, list, nest, softline } from "./doc.ts";
+import { bracedLines, concat, type Doc, filledList, group, line, list, nest, sequence, softline } from "./doc.ts";
 import { literalText } from "./literals.ts";
 import { binaryPrec, exprPrec, isBlockLike, leadingExpr, leftOperand, Prec, tighterThan } from "./precedence.ts";
 import { itemDoc } from "./print-item.ts";
@@ -45,6 +45,8 @@ function bareDoc(expr: Expr, context: Context): Doc {
   switch (expr.kind) {
     case "lit":
       return literalText(expr.lit);
+    case "text":
+      return bug("a text reaches the printer without its form in Rust", { pass: "emit-rust" });
     case "path":
       return pathDoc(expr.path, "value");
     case "unary": {
@@ -167,7 +169,7 @@ function binaryDoc(expr: ExprOf<"binary">, context: Context): Doc {
     concat(line, link.op, " ", operandDoc(link.right, tighter, beforeOperator(i + 1))),
   );
   // Outside the group: a head that spans lines does not force breaks after it.
-  return concat(head, group(nest(...tail)));
+  return concat(head, group(nest(sequence(tail))));
 }
 
 function rangeDoc(expr: ExprOf<"range">, left: Context): Doc {
@@ -206,12 +208,12 @@ function chainDoc(expr: ChainLink, context: Context): Doc {
   const head = leftOperandDoc(first, context);
   const firstCall = links.findIndex((link) => link.kind === "methodCall");
   const calls = links.filter((link) => link.kind === "methodCall").length;
-  if (calls < 2) return concat(head, ...links.map(linkDoc));
+  if (calls < 2) return concat(head, sequence(links.map(linkDoc)));
 
   const tail = links.slice(firstCall).flatMap((link) =>
     link.kind === "methodCall" ? [softline, linkDoc(link)] : [linkDoc(link)],
   );
-  return concat(head, ...links.slice(0, firstCall).map(linkDoc), group(nest(...tail)));
+  return concat(head, sequence(links.slice(0, firstCall).map(linkDoc)), group(nest(sequence(tail))));
 }
 
 function isLink(expr: Expr): expr is ChainLink {

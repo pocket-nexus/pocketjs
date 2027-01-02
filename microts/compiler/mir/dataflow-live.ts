@@ -162,6 +162,18 @@ export interface QueryWithout {
   readonly without: readonly MirLocalId[];
 }
 
+/** What is known about the paths of a body beside its statements. */
+export interface PathFacts {
+  /** The blocks no execution starts. Default: none. */
+  readonly unreached?: ReadonlySet<MirBlock>;
+  /**
+   * References to the element a loop is at. They stand for its position: see `elementOf`. A
+   * loop comes to each element once, and nothing adds or removes one while it runs, so its
+   * later turns read the element of this one only by another name. Default: none.
+   */
+  readonly items?: ReadonlySet<MirLocalId>;
+}
+
 interface Entry {
   readonly place: Place;
   readonly without: readonly MirLocalId[];
@@ -195,6 +207,8 @@ export class PlaceLiveness {
   private readonly tree = new PlaceTree<Entry>();
   private readonly byLocal = new Map<MirLocalId, Forgotten[]>();
   private readonly leftOut = new Map<MirLocalId, Entry[]>();
+  /** For each item of a loop the places in the element of a turn, and as entries that leave the item out what the turns after it do to them. */
+  private readonly byItem = new Map<MirLocalId, Forgotten[]>();
   private readonly reached = new PlaceTree<Reached>();
   private readonly result: BackwardResult<BitTree>;
   /** What is read after the function has returned. */
@@ -208,6 +222,7 @@ export class PlaceLiveness {
     queries: readonly Place[],
     without: readonly QueryWithout[] = [],
     private readonly work?: WorkCounter,
+    private readonly facts: PathFacts = {},
   ) {
     for (const place of queries) this.add(place, []);
     for (const query of without) this.add(query.place, query.without);
@@ -227,6 +242,13 @@ export class PlaceLiveness {
       enter: (stmt, block, state) => {
         for (const local of declaredFor(stmt, block)) this.declare(local, state);
       },
+      turn: (loop, state) => {
+        for (const { index, general } of loop.kind === "forEach" ? (this.byItem.get(loop.item) ?? []) : []) {
+          if (state.has(general)) state.set(index);
+          else state.clear(index);
+        }
+      },
+      starts: (block) => this.facts.unreached?.has(block) !== true,
     };
     this.result = solveBackward(body, problem);
   }
@@ -279,6 +301,11 @@ export class PlaceLiveness {
       const others = this.byLocal.get(local);
       if (others === undefined) this.byLocal.set(local, [forgotten]);
       else others.push(forgotten);
+      if (this.facts.items?.has(local) !== true || without.includes(local)) continue;
+      const passed = { index: entry.index, general: this.add(forgetLocal(place, local), [...without, local]).index };
+      const turns = this.byItem.get(local);
+      if (turns === undefined) this.byItem.set(local, [passed]);
+      else turns.push(passed);
     }
     return entry;
   }

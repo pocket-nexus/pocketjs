@@ -6,10 +6,17 @@ import { paramTag } from "./calls.ts";
 import { type Callable, Context, type Param } from "./context.ts";
 import { constructorParams, factoryName, fieldTag, fresh, value } from "./exprs.ts";
 import { type Profile, PROFILES } from "./profiles.ts";
+import { genericSignature, instanceFor, isGeneric, scopeOf, T, typeArgument } from "./generic.ts";
+import { effectFunctions } from "./order.ts";
 import { showFunctions, showOf } from "./show.ts";
+import { COUNTER, factoryBody } from "./state.ts";
 import { functionBody, isPlain, prefixOf, statements } from "./stmts.ts";
 import { type Block, block, type Expr, expr, type Item, item, list, type Program, type Stmt, stmt } from "./tree.ts";
-import { arrayOf, BOOL, type Field, I32, isAggregate, optionOf, record, STR, text, type Ty, UNIT } from "./types.ts";
+import { arrayOf, BOOL, F64, type Field, I32, instanceOf, isAggregate, optionOf, record, STR, text, type Ty, UNIT } from "./types.ts";
+
+/** A number type is a type and a conversion, so one import has both. */
+const importOf = ({ imported }: Context): Stmt =>
+  stmt("import { ", list([...new Set(["i32", "f64", ...imported])].map((name) => item(null, (name === "i32" || name === "f64") && !imported.includes(name) ? `type ${name}` : name))), ' } from "@pocketjs/framework/solid/std";\n');
 
 /** The program of a seed. Without a profile, the seed selects one. */
 export function randomProgram(seed: number, profile: Profile = PROFILES[seed % PROFILES.length] ?? bug("no profiles")): Program {
@@ -18,6 +25,7 @@ export function randomProgram(seed: number, profile: Profile = PROFILES[seed % P
   const types = typeDeclarations(cx);
   const signatures = declareFunctions(cx);
   const state = moduleState(cx);
+  const effects = effectFunctions(cx, cx.choices.between(...profile.effects));
   const functions = signatures.filter(({ receiver }) => receiver === null).map((callable) => functionDeclaration(cx, callable));
   const classes = [...cx.universe.classes.keys()].map((name) => classDeclaration(cx, name, signatures));
   const count = cx.choices.chance(25) ? 2 : 1;
@@ -26,7 +34,7 @@ export function randomProgram(seed: number, profile: Profile = PROFILES[seed % P
   return {
     seed,
     profile: profile.name,
-    stmts: [stmt('import type { i32 } from "@pocketjs/framework/solid/std";\n'), ...types, ...cx.helpers, ...showFunctions(cx), ...classes, ...state, ...functions, ...cases],
+    stmts: [importOf(cx), ...types, ...cx.helpers, ...showFunctions(cx), ...classes, ...state, ...effects, ...functions, ...cases],
     simplest: simplestValues(cx),
     cases: names,
   };
@@ -42,16 +50,17 @@ function declareTypes(cx: Context): void {
   if (profile.isSmall) {
     records.set("P", [field("n", I32)]);
     records.set("Q", [field("p", P), ...choices.some([field("ps", arrayOf(P)), field("o", optionOf(P), true)], 50)]);
-    pool.push([P, 8], [arrayOf(P), 9], [Q, 5], [optionOf(P), 2], [arrayOf(Q), 1]);
-    fnTypes.push({ kind: "fn", params: choices.chance(70) ? [P] : [], ret: choices.pick([P, UNIT, I32]) });
-    if (choices.chance(profile.handlerPercent)) pool.push([choices.pick(fnTypes), 3]);
+    cx.addTypes([P, 8], [arrayOf(P), 9], [Q, 5], [optionOf(P), 2], [arrayOf(Q), 1]);
+    cx.addFnTypes({ kind: "fn", params: choices.chance(70) ? [P] : [], ret: choices.pick([P, UNIT, I32]) });
+    if (choices.chance(profile.handlerPercent)) cx.addTypes([choices.pick(cx.fnTypes), 3]);
+    commonTypes(cx, P);
     return;
   }
   records.set("P", [field("n", I32), ...choices.some([field("m", I32), field("s", STR), field("b", BOOL)], 35)]);
   const pair: Ty = { kind: "tuple", items: choices.chance(50) ? [P, I32] : [P, arrayOf(P)] };
   const parts = choices.some([field("p", P), field("ps", arrayOf(P)), field("n", I32), field("o", optionOf(P), choices.chance(70)), field("t", pair), field("ns", arrayOf(I32))], 45);
   records.set("Q", parts.some(({ ty }) => isAggregate(ty)) ? parts : [field("p", P), ...parts]);
-  pool.push([I32, 1], [P, 6], [arrayOf(P), 5], [Q, 4], [arrayOf(Q), 2], [optionOf(P), 2], [pair, 1], [arrayOf(I32), 1]);
+  cx.addTypes([I32, 1], [P, 6], [arrayOf(P), 5], [Q, 4], [arrayOf(Q), 2], [optionOf(P), 2], [pair, 1], [arrayOf(I32), 1]);
   const all: [Ty, number][] = [[P, 3], [arrayOf(P), 2], [Q, 2], [UNIT, 2], [I32, 3]];
 
   const [first, ...others] = records.get("P") ?? [];
@@ -60,11 +69,11 @@ function declareTypes(cx: Context): void {
     records.set("W", [first]);
     universe.widened.set(text(W), P);
     universe.widened.set(text(arrayOf(W)), arrayOf(P));
-    pool.push([W, 2], [arrayOf(W), 1]);
+    cx.addTypes([W, 2], [arrayOf(W), 1]);
   }
   if (choices.chance(40)) {
     records.set("R", [field("q", Q), ...choices.some([field("qs", arrayOf(Q)), field("p", P), field("grid", arrayOf(arrayOf(P))), field("o", optionOf(Q), true)], 45)]);
-    pool.push([record("R"), 3]);
+    cx.addTypes([record("R"), 3]);
   }
   if (choices.chance(profile.unionPercent)) {
     const common = choices.some([field("n", I32), field("p", P)], 40);
@@ -75,34 +84,59 @@ function declareTypes(cx: Context): void {
       ...(choices.chance(40) ? [{ tag: "c", fields: withPart(...(choices.chance(50) ? [field("q", Q)] : [])) }] : []),
     ]);
     const U: Ty = { kind: "union", name: "U" };
-    pool.push([U, 4], [arrayOf(U), 2]);
+    cx.addTypes([U, 4], [arrayOf(U), 2]);
     all.push([U, 2]);
   }
   if (choices.chance(profile.recursivePercent)) {
     const N = record("N");
     records.set("N", [field("n", I32), choices.chance(50) ? field("next", optionOf(N), true) : field("kids", arrayOf(N)), ...choices.some([field("p", P)], 30)]);
-    pool.push([N, 4], [arrayOf(N), 1], [optionOf(N), 2]);
+    cx.addTypes([N, 4], [arrayOf(N), 1], [optionOf(N), 2]);
   }
   if (choices.chance(profile.classPercent)) {
     const C: Ty = { kind: "class", name: "C" };
     classes.set("C", [field("n", I32), ...choices.some([field("p", P), field("ps", arrayOf(P)), field("q", Q), field("o", optionOf(P))], 50)]);
-    pool.push([C, 5], [arrayOf(C), 1]);
+    cx.addTypes([C, 5], [arrayOf(C), 1]);
     all.push([C, 2]);
   }
   for (let i = choices.between(1, 2); i > 0; i--) {
     const params = Array.from({ length: choices.weighted([[0, 4], [1, 4], [2, 1]]) }, () => choices.weighted(all.filter(([ty]) => ty.kind !== "unit")));
     const ty: Ty = { kind: "fn", params, ret: choices.weighted(all) };
-    if (!fnTypes.some((known) => text(known) === text(ty))) fnTypes.push(ty);
+    cx.addFnTypes(ty);
   }
   if (choices.chance(profile.handlerPercent)) {
-    records.set("H", [field("f", choices.pick(fnTypes)), ...choices.some([field("g", choices.pick(fnTypes)), field("p", P), field("n", I32)], 40)]);
-    pool.push([record("H"), 3], [arrayOf(choices.pick(fnTypes)), 1], [choices.pick(fnTypes), 2]);
+    records.set("H", [field("f", choices.pick(cx.fnTypes)), ...choices.some([field("g", choices.pick(cx.fnTypes)), field("p", P), field("n", I32)], 40)]);
+    cx.addTypes([record("H"), 3], [arrayOf(choices.pick(cx.fnTypes)), 1], [choices.pick(cx.fnTypes), 2]);
+  }
+  commonTypes(cx, P);
+}
+
+/** Types that a program of every profile can have. */
+function commonTypes(cx: Context, P: Ty): void {
+  const { choices, profile, universe } = cx;
+  if (choices.chance(profile.nullPercent)) {
+    cx.addTypes([optionOf(P, "null"), 3]);
+    const fields = universe.records.get("Q");
+    if (fields !== undefined) universe.records.set("Q", [...fields, field("z", optionOf(P, "null"))]);
+  }
+  if (choices.chance(profile.scalarPercent)) cx.addTypes([STR, 3], [F64, 3], [I32, 3], [arrayOf(STR), 2], [arrayOf(F64), 1], [arrayOf(I32), 2]);
+  if (choices.chance(profile.statePercent)) {
+    cx.addFnTypes(COUNTER);
+    cx.addTypes([COUNTER, 2], [arrayOf(COUNTER), 1]);
+  }
+  if (choices.chance(profile.genericPercent)) {
+    universe.generics.set("Box", [field("v", T), ...choices.some([field("vs", arrayOf(T)), field("o", optionOf(T), choices.chance(50)), field("n", I32)], 50)]);
+    for (const arg of choices.some([P, I32, arrayOf(P), STR], 50)) {
+      const ty = instanceOf("Box", arg);
+      cx.instances.push(ty);
+      cx.addTypes([ty, 2]);
+    }
   }
 }
 
 function typeDeclarations({ universe }: Context): Stmt[] {
   const members = (owner: string, fields: readonly Field[]): Item[] => fields.map(({ name, ty, optional }) => item(fieldTag(owner, name), `${name}${optional && ty.kind === "option" ? `?: ${text(ty.inner)}` : `: ${text(ty)}`}`));
   const out: Stmt[] = [];
+  for (const [name, fields] of universe.generics) out.push(stmt(`interface ${name}<T> { `, list(members(name, fields), "; "), " }"));
   for (const [name, fields] of universe.records) out.push(stmt(`interface ${name} { `, list(members(name, fields), "; "), " }"));
   for (const [name, variants] of universe.unions) {
     const types = variants.map(({ tag, fields }) => item(null, `{ kind: "${tag}"; `, list(members(`${name}.${tag}`, fields), "; "), " }"));
@@ -116,9 +150,9 @@ function typeDeclarations({ universe }: Context): Stmt[] {
   return out;
 }
 
-/** The signatures of all functions and methods. The bodies are generated later, in the order of the calls they can make. */
+/** The functions and methods that the module declares. The bodies are generated later, in the order of the calls they can make. */
 function declareFunctions(cx: Context): readonly Callable[] {
-  const { choices, profile, universe, callables } = cx;
+  const { choices, profile, universe } = cx;
   const results: [Ty, number][] = [[UNIT, 10], [I32, 3], ...cx.pool.map(([ty, weight]) => [ty, weight] as [Ty, number])];
   const signature = (name: string, receiver: string | null, least: number, order: number): Callable => {
     const params = Array.from({ length: choices.between(least, 3) }, (): Param => {
@@ -129,15 +163,33 @@ function declareFunctions(cx: Context): readonly Callable[] {
     const recursive = choices.chance(profile.stmts.recurse * 4);
     if (last !== undefined && !recursive && choices.chance(15)) {
       const { name: lastName, ty } = last;
-      params[params.length - 1] = ty.kind === "option" ? { name: lastName, ty, form: "optional" } : { name: lastName, ty, form: ty.kind === "fn" ? "plain" : "defaulted" };
+      const form = ty.kind === "fn" || (ty.kind === "option" && ty.absent === "null") ? "plain" : ty.kind === "option" ? "optional" : "defaulted";
+      params[params.length - 1] = { name: lastName, ty, form };
     }
     const own: Ty | null = receiver !== null && choices.chance(30) ? { kind: "class", name: receiver } : null;
-    return { name, receiver, params, ret: own ?? choices.weighted(results), recursive, order };
+    return { name, typeArguments: "", receiver, params, ret: own ?? choices.weighted(results), recursive, isFactory: false, order };
+  };
+  const declared: Callable[] = [];
+  const declare = (...callables: readonly Callable[]): void => {
+    declared.push(...callables);
+    cx.addCallables(...callables);
   };
   let order = 1;
-  for (const name of universe.classes.keys()) for (let i = choices.between(2, 3); i > 0; i--) callables.push(signature(cx.name("m"), name, 0, order++));
-  for (let i = choices.between(...profile.functions); i > 0; i--) callables.push(signature(cx.name("fn"), null, 1, order++));
-  return callables.slice();
+  for (const name of universe.classes.keys()) for (let i = choices.between(2, 3); i > 0; i--) declare(signature(cx.name("m"), name, 0, order++));
+  if (cx.fnTypes.some((ty) => text(ty) === text(COUNTER))) {
+    const params: readonly Param[] = choices.chance(50) ? [{ name: cx.name("n"), ty: I32, form: "plain" }] : [];
+    declare({ name: cx.name("fn"), typeArguments: "", receiver: null, params, ret: choices.chance(75) ? COUNTER : choices.pick(cx.fnTypes), recursive: false, isFactory: true, order: order++ });
+  }
+  if (universe.generics.size > 0) {
+    for (let i = choices.between(1, 3); i > 0; i--) {
+      const generic = genericSignature(cx, order++);
+      declared.push(generic);
+      cx.generics.push(generic);
+      cx.addCallables(...Array.from({ length: 2 }, () => instanceFor(generic, generic.vars.map(() => typeArgument(cx)))));
+    }
+  }
+  for (let i = choices.between(...profile.functions); i > 0; i--) declare(signature(cx.name("fn"), null, 1, order++));
+  return declared;
 }
 
 function moduleState(cx: Context): Stmt[] {
@@ -167,7 +219,7 @@ function parameters(cx: Context, callable: Callable): Item[] {
   return callable.recursive ? [...params, item(paramTag(callable, "d"), "d: i32")] : params;
 }
 
-/** The parameters and the body. `self`: the class of `this`. */
+/** The parameters and the body of a function or a method. */
 function callableCode(cx: Context, callable: Callable): readonly [params: Item[], body: Block] {
   cx.order = callable.order;
   cx.hasDepth = callable.recursive;
@@ -175,15 +227,15 @@ function callableCode(cx: Context, callable: Callable): readonly [params: Item[]
   const body = cx.inFunction(callable.ret, () => {
     if (callable.receiver !== null) cx.declare("this", { kind: "class", name: callable.receiver });
     for (const { name, ty } of callable.params) cx.declare(name, ty, { assignable: cx.choices.chance(8), isIndex: ty.kind === "i32" });
-    return functionBody(cx, callable.ret, cx.choices.between(1, 3));
+    return callable.isFactory ? factoryBody(cx, callable) : functionBody(cx, callable.ret, cx.choices.between(1, 3));
   });
   cx.hasDepth = false;
   return [params, body];
 }
 
 function functionDeclaration(cx: Context, callable: Callable): Stmt {
-  const [params, body] = callableCode(cx, callable);
-  return stmt(`function ${callable.name}(`, list(params), `)${RESULT_SUFFIX(callable.ret)}`, body);
+  const [params, body] = isGeneric(callable) ? cx.inGeneric(scopeOf(cx, callable), () => callableCode(cx, callable)) : callableCode(cx, callable);
+  return stmt(`function ${callable.name}${callable.typeArguments}(`, list(params), `)${RESULT_SUFFIX(callable.ret)}`, body);
 }
 
 function classDeclaration(cx: Context, name: string, signatures: readonly Callable[]): Stmt {
@@ -236,7 +288,7 @@ function simplestValues(cx: Context): ReadonlyMap<string, Expr> {
     if (made !== null) out.set(key, made);
     return made;
   };
-  for (const ty of [I32, BOOL, STR, ...cx.pool.map(([type]) => type), ...cx.fnTypes]) add(ty);
+  for (const ty of [I32, F64, BOOL, STR, ...cx.pool.map(([type]) => type), ...cx.fnTypes]) add(ty);
   return out;
 }
 
@@ -246,6 +298,8 @@ function simplest(cx: Context, ty: Ty, of: (ty: Ty) => Expr | null): Expr | null
   switch (ty.kind) {
     case "i32":
       return expr(key, "1");
+    case "f64":
+      return expr(key, "1.5");
     case "bool":
       return expr(key, "true");
     case "str":
@@ -253,7 +307,7 @@ function simplest(cx: Context, ty: Ty, of: (ty: Ty) => Expr | null): Expr | null
     case "array":
       return expr(key, "[]");
     case "option":
-      return expr(key, "undefined");
+      return expr(key, ty.absent);
     case "tuple":
       return expr(key, "[", list(ty.items.map((type) => item(null, part(type)))), "]");
     case "record":

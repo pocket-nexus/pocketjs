@@ -4,7 +4,7 @@
 // compared by a runtime operation, and an option is compared case by case.
 
 import type { HirBinaryExpr, HirExpr, HirFieldExpr, HirUnaryExpr } from "../hir/nodes.ts";
-import { op, proj, rv } from "../mir/construct.ts";
+import { op, rv } from "../mir/construct.ts";
 import type { MirBinaryOp, Operand } from "../mir/nodes.ts";
 import { operandType } from "../mir/place.ts";
 import { bug, unreachable } from "../support/assert.ts";
@@ -16,7 +16,7 @@ import type { FnCx } from "./context.ts";
 import { hasEffect, lowerExpr, lowerOperands } from "./expr.ts";
 import { lowerReadObject, lowerReadPlace, variantNames } from "./place.ts";
 import { hasValue, holdsNull, ifPresent, isPresent, not } from "./place-option.ts";
-import { projectTarget, readTarget, refOf, valueOf, withTarget } from "./targets.ts";
+import { readTarget, refOf, valueOf, withTarget } from "./targets.ts";
 
 export function lowerUnary(cx: FnCx, expr: HirUnaryExpr): Operand {
   const { op: operator, operand } = expr;
@@ -200,9 +200,4 @@ function valuesEqual(cx: FnCx, a: Operand, b: Operand): Operand {
 /** Whether a location holds a constant of its type: a label of a `switch`. */
 export function equalsLabel(cx: FnCx, at: PlaceRef, label: HirExpr): Operand {
   return sidesEqual(cx, sideOf(cx, at), side(cx, label, false));
-}
-
-/** The location inside every newtype around it. */
-export function insideNewtypes(cx: FnCx, at: Target): Target {
-  return cx.shared.types.get(at.ty).kind === "newtype" ? insideNewtypes(cx, projectTarget(cx, at, proj.inner)) : at;
 }

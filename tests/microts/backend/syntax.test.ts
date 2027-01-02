@@ -20,7 +20,7 @@ describe("let with an else", () => {
 });
 
 test("a macro with brackets", () => {
-  expect(printExpr(macroBrackets("vec", lit.int(1), path("x")))).toBe("vec![1, x]");
+  expect(printExpr(macroBrackets("vec", [lit.int(1), path("x")]))).toBe("vec![1, x]");
 });
 
 describe("NameScope", () => {

@@ -20,6 +20,7 @@ import { interpRunner } from "../../../microts/compiler/testing/interp.ts";
 import { nativeCorpusRunner } from "../../../microts/compiler/testing/native-corpus.ts";
 import { cargoPath } from "../../../microts/compiler/testing/native.ts";
 import type { CaseRunner } from "../../../microts/compiler/testing/runner.ts";
+import { acceptedSeed } from "../fuzz/accepted-seed.ts";
 import { temporarySuite } from "./conformance-fixtures.ts";
 
 const TREE: ForceSet = new Set<ForceName>(["dyn.tree"]);
@@ -99,12 +100,13 @@ describe.skipIf(cargoPath() === undefined)("a form that the emitter reads, in th
   }, 60_000);
 
   test("the command finds it, and files the program with the form", async () => {
+    const seed = acceptedSeed();
     restore = seeded(emitStage).seed();
     const out = `${output.directory}/fuzz`;
     const print = spyOn(console, "log").mockImplementation(() => {});
     try {
-      // Seed 4 is a small program that the compiler accepts. Without time for a step it is filed as it is.
-      const status = await fuzz(["--seed", "4", "--count", "1", "--stage", "native", "--force", "dyn.tree", "--budget", "0", "--out", out]);
+      // Without time for a step the program is filed as it is.
+      const status = await fuzz(["--seed", String(seed), "--count", "1", "--stage", "native", "--force", "dyn.tree", "--budget", "0", "--out", out]);
       const printed = print.mock.calls.flat().join("\n");
       expect(printed).toContain("crash at native --force dyn.tree: CompilerBug: seeded in emit");
       expect(status).toBe(1);

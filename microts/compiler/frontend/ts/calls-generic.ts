@@ -209,6 +209,8 @@ export class Inference {
     const wanted = types.get(pattern);
     const given = types.get(actual);
     if (wanted.kind === "param") return this.bind(wanted.def, actual);
+    // `first<T>(xs: readonly T[])` takes an array of a newtype as an array.
+    if (given.kind === "newtype" && wanted.kind !== "newtype" && wanted.kind !== "option") return this.match(pattern, types.newtype(given.def).base, seen);
     // A type that contains itself is compared once.
     if (seen.has(pattern)) return;
     seen.add(pattern);

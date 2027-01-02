@@ -1,30 +1,28 @@
 // Execution of statements.
 //
-// The blocks that are open in one activation are a list on the heap (`OpenBlock`), not calls
-// of the engine: statements nest as deep as the source is written, and each level would take
-// a part of the stack of the engine in every activation of a recursion. So one call of the
-// program takes the same stack wherever it stands in the body of its caller. The body of a
-// sort is the exception: the engine calls it, for each comparison.
+// The stack of the engine holds one frame of `run` for each activation, and nothing else of
+// the interpreter while a call of the program runs. Two rules keep it so, because the depth
+// a recursion reaches must not depend on the statements around its call, nor on what the
+// optimizing compiler of the engine inlines: it puts the registers of an inlined function in
+// the frame of its caller.
+// - The open blocks of an activation are a list on the heap (`OpenBlock`).
+// - `advance`, which has the whole interpreter below it, returns at a call, and `run` makes
+//   the call. `run` stays small for this reason.
+// The comparisons of a sort are the exception: the engine calls them.
 
 import { bug, unreachable } from "../support/assert.ts";
-import type { LabelId, MirLocalId, TyId } from "../support/ids.ts";
-import { Calls, type Completion, type Result, valueResult } from "./interp-call.ts";
+import type { FnId, LabelId, MirLocalId, TyId } from "../support/ids.ts";
+import { type Call, Calls, type Completion, type Result, valueResult } from "./interp-call.ts";
+import { type Loop, Loops } from "./interp-loops.ts";
 import { type Frame, localName, type Machine } from "./interp-machine.ts";
 import { below, describeLocation, type Location, readAt, type Step } from "./interp-memory.ts";
 import { Rvalues } from "./interp-rvalue.ts";
 import { trap } from "./interp-trap.ts";
 import { expectBool, expectItems, expectNumeric, expectText, isTagged, seq, UNIT, type Value, valuesEqual } from "./interp-value.ts";
-import type { MatchBind, MatchPattern, MirBlock, MirStmt, Operand, TrapReason } from "./nodes.ts";
+import type { MatchBind, MatchPattern, MirBlock, MirStmt, Operand, Rvalue, TrapReason } from "./nodes.ts";
 import { lateBindingOf } from "./walk.ts";
 
 type Of<K extends MirStmt["kind"]> = Extract<MirStmt, { readonly kind: K }>;
-
-type Loop =
-  | { readonly kind: "loop"; readonly stmt: Of<"loop"> }
-  /** `next`: the number of the turn that comes, if there is one. */
-  | { readonly kind: "forRange"; readonly stmt: Of<"forRange">; next: number | bigint; readonly first: number | bigint; readonly end: number | bigint }
-  /** `start`: the array before the first turn. `outer`, `height`: the references of the frame before the loop, and before a turn. */
-  | { readonly kind: "forEach"; readonly stmt: Of<"forEach">; next: number; readonly at: Location; readonly start: Value; readonly outer: number; readonly height: number };
 
 /** What a block belongs to, which says what happens at its end. */
 type Owner =
@@ -37,10 +35,19 @@ type Owner =
 
 const PLAIN: Owner = { kind: "plain" };
 
+/** What takes the result of a call. */
+type Receiver =
+  | Of<"let" | "eval">
+  /** The place of an assignment is evaluated before the call. */
+  | { readonly kind: "assign"; readonly at: Location };
+
+/** A statement that runs a body of its own, which `run` starts. */
+type Nested = { readonly kind: "call"; readonly call: Call; readonly receiver: Receiver } | { readonly kind: "sort"; readonly stmt: Of<"sortBy"> };
+
 /** A block that is running. */
 class OpenBlock {
   readonly kind = "open";
-  /** The block around it in the same run. */
+  /** The block around it in the same activation. */
   outer: OpenBlock | null = null;
   /** The position of the next statement. */
   next = 0;
@@ -53,42 +60,89 @@ class OpenBlock {
   ) {}
 }
 
+/** A frame and the innermost block that is open in it. */
+interface Activation {
+  readonly frame: Frame;
+  open: OpenBlock;
+}
+
 export class Body {
-  readonly calls: Calls;
+  private readonly calls: Calls;
+  private readonly loops: Loops;
   private readonly rvalues: Rvalues;
 
   constructor(private readonly machine: Machine) {
-    this.calls = new Calls(machine, this);
-    this.rvalues = new Rvalues(machine, this.calls);
+    this.calls = new Calls(machine);
+    this.loops = new Loops(machine);
+    this.rvalues = new Rvalues(machine);
+  }
+
+  /** Runs a function on values that come from outside the program. */
+  call(fn: FnId, args: readonly Value[]): Value {
+    const call = this.calls.startWithValues(fn, args);
+    const result = this.calls.leave(call, this.run(call.frame, call.body));
+    return result.kind === "value" ? result.value : this.machine.load(result.at);
   }
 
   /** Runs a block to its end, or to the jump that leaves it. */
-  run(frame: Frame, { stmts }: MirBlock): Completion {
-    let open = new OpenBlock(PLAIN, stmts, frame.loans.length);
+  private run(frame: Frame, { stmts }: MirBlock): Completion {
+    const activation: Activation = { frame, open: new OpenBlock(PLAIN, stmts, frame.loans.length) };
+    let stop = this.advance(activation);
+    while (stop !== null && (stop.kind === "call" || stop.kind === "sort")) {
+      stop = stop.kind === "call" ? this.resume(activation, stop, this.run(stop.call.frame, stop.call.body)) : this.sort(activation, stop.stmt);
+    }
+    return stop;
+  }
+
+  /** Runs statements up to the next one that runs a body of its own, or to the end. */
+  private advance(activation: Activation): Completion | Nested {
+    const { frame } = activation;
     for (;;) {
+      const { open } = activation;
       const stmt = open.stmts[open.next++];
       let left: Completion = null;
       if (stmt !== undefined) {
         this.machine.begin(frame.fn, stmt);
         const after = this.stmt(frame, stmt);
         if (after === null) continue;
+        if (after.kind === "call" || after.kind === "sort") return after;
         if (after.kind === "open") {
           after.outer = open;
-          open = after;
+          activation.open = after;
           continue;
         }
         left = after;
       }
       // The block ends, and a jump ends the blocks around it up to its target.
       for (;;) {
-        const after = this.close(frame, open, left);
+        const after = this.close(frame, activation.open, left);
         if (after === "again") break;
-        if (open.outer === null) return after;
-        open = open.outer;
+        const { outer } = activation.open;
+        if (outer === null) return after;
+        activation.open = outer;
         if (after === null) break;
         left = after;
       }
     }
+  }
+
+  /** Gives the result of a call to the statement that made it, and goes on. */
+  private resume(activation: Activation, { call, receiver }: Extract<Nested, { readonly kind: "call" }>, completion: Completion): Completion | Nested {
+    const { frame } = activation;
+    const result = this.calls.end(frame, call, completion);
+    switch (receiver.kind) {
+      case "let":
+        this.declare(frame, receiver, result);
+        break;
+      case "assign":
+        this.machine.store(receiver.at, valueOf(result, "call"));
+        break;
+      case "eval":
+        break;
+      default:
+        return unreachable(receiver, "receiver of a call");
+    }
+    return this.advance(activation);
   }
 
   private open(frame: Frame, owner: Owner, { stmts }: MirBlock): OpenBlock {
@@ -114,7 +168,7 @@ export class Body {
         machine.tick();
         const isInside = left !== null && left.kind !== "return" && left.label === owner.stmt.label;
         if (left === null || (isInside && left.kind === "continue")) {
-          if (!this.turn(frame, owner)) return null;
+          if (!this.loops.turn(frame, owner)) return null;
           open.next = 0;
           open.height = frame.loans.length;
           return "again";
@@ -127,17 +181,16 @@ export class Body {
     }
   }
 
-  /** Runs a statement up to its first block, which the caller runs. */
-  private stmt(frame: Frame, stmt: MirStmt): Completion | OpenBlock {
+  /** Runs a statement up to its first block or the body it calls, which the caller runs. */
+  private stmt(frame: Frame, stmt: MirStmt): Completion | OpenBlock | Nested {
     const { machine } = this;
     switch (stmt.kind) {
       case "let":
-        this.let(frame, stmt);
-        return null;
+        return this.let(frame, stmt);
       case "assign":
-        this.assign(frame, stmt);
-        return null;
+        return this.assign(frame, stmt);
       case "eval":
+        if (stmt.value.kind === "call") return this.start(frame, stmt.value, stmt);
         this.rvalues.evaluate(frame, stmt.value);
         return null;
       case "if":
@@ -151,12 +204,11 @@ export class Body {
       case "loop":
         return this.open(frame, { kind: "loop", stmt }, stmt.body);
       case "forRange":
-        return this.forRange(frame, stmt);
+        return this.first(frame, this.loops.range(frame, stmt));
       case "forEach":
-        return this.forEach(frame, stmt);
+        return this.first(frame, this.loops.each(frame, stmt));
       case "sortBy":
-        this.sortBy(frame, stmt);
-        return null;
+        return { kind: "sort", stmt };
       case "block":
         return this.open(frame, stmt.label === null ? PLAIN : { kind: "block", label: stmt.label }, stmt.body);
       case "break":
@@ -167,6 +219,9 @@ export class Body {
       case "trap":
         // An empty message is that of a `new Error()`.
         return trap(stmt.reason, (stmt.message === null ? "" : expectText(machine.lent(frame, stmt.message))) || trapText(stmt.reason));
+      case "note":
+        machine.note(frame, stmt);
+        return null;
       default:
         return unreachable(stmt, "statement");
     }
@@ -174,13 +229,25 @@ export class Body {
 
   // Locals
 
-  private let(frame: Frame, { local, value }: Of<"let">): void {
+  private let(frame: Frame, stmt: Of<"let">): Nested | null {
+    const { machine } = this;
+    const { local, value } = stmt;
+    if (value === null) {
+      if (frame.fn.locals.get(local).binding === "ref") machine.declareUnbound(frame, local);
+      else machine.declareValue(frame, local, undefined);
+      return null;
+    }
+    if (value.kind === "call") return this.start(frame, value, stmt);
+    const result = this.rvalues.evaluate(frame, value);
+    this.declare(frame, stmt, result);
+    return null;
+  }
+
+  private declare(frame: Frame, { local, value }: Of<"let">, result: Result): void {
     const { machine } = this;
     const { binding } = frame.fn.locals.get(local);
-    if (value === null) return binding === "ref" ? machine.declareUnbound(frame, local) : machine.declareValue(frame, local, undefined);
-    const result = this.rvalues.evaluate(frame, value);
     if (result.kind === "reference") {
-      if (value.kind === "ref" && value.mutable !== (binding === "mut")) bug(`the local ${localName(frame.fn, local)} with the binding "${binding}" receives another kind of reference`);
+      if (value?.kind === "ref" && value.mutable !== (binding === "mut")) bug(`the local ${localName(frame.fn, local)} with the binding "${binding}" receives another kind of reference`);
       return machine.declareRef(frame, local, result.at);
     }
     if (binding !== "value") return bug(`the reference local ${localName(frame.fn, local)} receives a value`);
@@ -188,13 +255,25 @@ export class Body {
   }
 
   /** A reference that is assigned to a whole reference local is what the local names; a value is stored in the place it names. */
-  private assign(frame: Frame, stmt: Of<"assign">): void {
+  private assign(frame: Frame, stmt: Of<"assign">): Nested | null {
     const { machine } = this;
     const { place, value } = stmt;
     const bound = lateBindingOf(stmt);
-    if (bound !== null) return machine.bindRef(frame, bound.local, machine.locate(frame, bound.place));
+    if (bound !== null) {
+      machine.bindRef(frame, bound.local, machine.locate(frame, bound.place));
+      return null;
+    }
     const at = machine.locate(frame, place);
-    machine.store(at, this.rvalues.value(frame, value));
+    if (value.kind === "call") return this.start(frame, value, { kind: "assign", at });
+    const result = valueOf(this.rvalues.evaluate(frame, value), value.kind);
+    // The array of the note is the one at the place, and it stays there.
+    if (value.kind === "use" && value.makes?.kind === "content") machine.identity?.inspect(at);
+    machine.store(at, result);
+    return null;
+  }
+
+  private start(frame: Frame, { fn, args }: Extract<Rvalue, { readonly kind: "call" }>, receiver: Receiver): Nested {
+    return { kind: "call", call: this.calls.start(frame, fn, args), receiver };
   }
 
   private returned(frame: Frame, value: Operand | null): Result {
@@ -212,8 +291,7 @@ export class Body {
   private match(frame: Frame, { scrutinee, arms, exhaustive }: Of<"match">): OpenBlock | null {
     const { machine } = this;
     const at = machine.locate(frame, scrutinee);
-    machine.ownership?.inspect(at);
-    const value = readAt(at);
+    const value = machine.inspect(at);
     for (const { pattern, binds, body } of arms) {
       if (!this.matches(value, pattern, scrutinee.ty)) continue;
       const height = frame.loans.length;
@@ -226,8 +304,7 @@ export class Body {
   private unwrap(frame: Frame, { place, pattern, binds, trap: reason }: Of<"unwrap">): void {
     const { machine } = this;
     const at = machine.locate(frame, place);
-    machine.ownership?.inspect(at);
-    if (!this.matches(readAt(at), pattern, place.ty)) trap(reason, trapText(reason));
+    if (!this.matches(machine.inspect(at), pattern, place.ty)) trap(reason, trapText(reason));
     this.bind(frame, at, place.base.kind === "local" ? place.base.local : null, pattern, binds);
   }
 
@@ -267,89 +344,20 @@ export class Body {
 
   // Loops
 
-  private forRange(frame: Frame, stmt: Of<"forRange">): OpenBlock | null {
-    const first = expectNumeric(this.machine.value(frame, stmt.from));
-    const end = expectNumeric(this.machine.value(frame, stmt.to));
-    const loop: Loop = { kind: "forRange", stmt, next: stmt.reverse ? previous(end) : first, first, end };
-    return this.turn(frame, loop) ? this.open(frame, loop, stmt.body) : null;
-  }
-
-  private forEach(frame: Frame, stmt: Of<"forEach">): OpenBlock | null {
-    const { machine } = this;
-    const { source, item, body } = stmt;
-    const { binding, ty } = frame.fn.locals.get(item);
-    const outer = frame.loans.length;
-    const at = this.iterated(frame, source, binding === "mut");
-    const given = source.kind === "move" || source.kind === "copy";
-    if (machine.ownership !== null && binding === "value" && !given && !machine.types.copyable(ty)) {
-      machine.ownership.violation(`the loop lends the elements of ${describeLocation(at)}, and ${localName(frame.fn, item)} owns one: the output would need a clone`);
-    }
-    const start = readAt(at);
-    expectItems(start);
-    const loop: Loop = { kind: "forEach", stmt, next: 0, at, start, outer, height: frame.loans.length };
-    return this.turn(frame, loop) ? this.open(frame, loop, body) : null;
-  }
-
-  /** Declares the locals of the next turn. False when there is none: then the loop has ended. */
-  private turn(frame: Frame, loop: Loop): boolean {
-    switch (loop.kind) {
-      case "loop":
-        return true;
-      case "forRange": {
-        const { local, reverse } = loop.stmt;
-        // The bounds have one type.
-        const i = loop.next;
-        if (!(reverse ? i >= loop.first : i < loop.end)) return false;
-        loop.next = reverse ? previous(i) : next(i);
-        this.machine.declareValue(frame, local, i);
-        return true;
-      }
-      case "forEach":
-        return this.nextElement(frame, loop);
-      default:
-        return unreachable(loop, "loop");
-    }
-  }
-
-  private nextElement(frame: Frame, loop: Extract<Loop, { readonly kind: "forEach" }>): boolean {
-    const { machine } = this;
-    const { stmt, at, start } = loop;
-    const { binding } = frame.fn.locals.get(stmt.item);
-    machine.closeScope(frame, loop.height);
-    this.assertUnchanged(at, start, binding === "mut");
-    const i = loop.next++;
-    if (i >= expectItems(start).length) {
-      machine.ownership?.use(at.via, at);
-      machine.closeScope(frame, loop.outer);
-      return false;
-    }
-    const element = below(at, { kind: "elem", index: i, fixed: false });
-    if (binding === "value") machine.declareValue(frame, stmt.item, machine.load(element));
-    else machine.declareRef(frame, stmt.item, element);
-    if (stmt.index !== null) machine.declareValue(frame, stmt.index, machine.types.int(i, frame.fn.locals.get(stmt.index).ty));
-    return true;
-  }
-
-  /** The array a loop goes through. Elements that the loop gives out come from storage of its own. */
-  private iterated(frame: Frame, source: Operand, mutable: boolean): Location {
-    const { machine } = this;
-    if (source.kind !== "move" && source.kind !== "copy") return machine.referent(frame, source, mutable);
-    return machine.temporary(machine.value(frame, source), mutable);
-  }
-
-  /** The body of a loop does not add or remove elements, and changes them through a "mut" item alone. */
-  private assertUnchanged(at: Location, start: Value, written: boolean): void {
-    const now = readAt(at);
-    const broken = written ? expectItems(now).length !== expectItems(start).length : now !== start;
-    if (broken) bug(`the body of a loop over ${describeLocation(at)} changes the array`);
+  /** The first turn of a loop; null when it has none. */
+  private first(frame: Frame, loop: Loop | null): OpenBlock | null {
+    return loop === null ? null : this.open(frame, loop, loop.stmt.body);
   }
 
   /** The comparisons run on the elements the target had before; the sorted array is stored once. */
-  private sortBy(frame: Frame, { target, a, b, result, body }: Of<"sortBy">): void {
+  private sort(activation: Activation, stmt: Of<"sortBy">): Completion | Nested {
     const { machine } = this;
+    const { target, a, b, result, body } = stmt;
+    const { frame } = activation;
     const outer = frame.loans.length;
     const at = machine.reference(frame, machine.locate(frame, target), true);
-    const before = readAt(at);
+    const before = machine.load(at);
+    machine.identity?.whole(before, at);
     const compare = (x: Value, y: Value): number => {
       machine.tick();
       const height = frame.loans.length;
@@ -364,17 +372,19 @@ export class Body {
     machine.steps.spend(expectItems(before).length);
     const sorted = expectItems(before).toSorted(compare);
     if (readAt(at) !== before) bug(`the body of a sort changes ${describeLocation(at)}`);
-    machine.store(at, seq(sorted));
+    machine.returnTo(frame.fn, stmt);
+    const after = { value: seq(sorted), result: UNIT };
+    if (machine.identity === null) machine.store(at, after.value);
+    // The elements are those JavaScript has, so its array gets the same order.
+    else machine.identity.update(at, before, after, () => after, machine.pass);
     machine.closeScope(frame, outer);
+    return this.advance(activation);
   }
 }
 
-function next(value: number | bigint): number | bigint {
-  return typeof value === "bigint" ? value + 1n : value + 1;
-}
-
-function previous(value: number | bigint): number | bigint {
-  return typeof value === "bigint" ? value - 1n : value - 1;
+/** An rvalue that yields a reference declares a reference local and has no value. */
+function valueOf(result: Result, kind: Rvalue["kind"]): Value {
+  return result.kind === "value" ? result.value : bug(`the rvalue "${kind}" yields a reference where a value is stored`);
 }
 
 /** The step to the part a bind receives. */

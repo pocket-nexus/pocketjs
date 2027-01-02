@@ -69,6 +69,7 @@ function escapeChar(char: string): string {
       return "\\0";
     case "\\":
       return "\\\\";
+    // Every other character stands for itself where it can be seen.
     default: {
       const code = char.codePointAt(0) ?? 0;
       // Iterating a string yields an unpaired surrogate as a character of its own.

@@ -4,6 +4,10 @@
 // stored in their Rust spelling (`r#type` for a keyword, see names.ts). Absent parts are
 // `null`, so that a constructor cannot forget one. `dyn` types and `static mut` have no
 // node: generated programs do not contain them.
+//
+// The texts of the program have nodes of their own (`TextExpr`, `RefExpr.gives` and the
+// pattern "text"), which say what is meant. text-forms.ts alone makes them, and gives them
+// their Rust when the tree is printed.
 
 // ---------------------------------------------------------------- paths and generics
 
@@ -118,6 +122,37 @@ export type BinaryOp =
 export type AssignOp =
   | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=";
 
+/**
+ * The positions a text of the program can stand in.
+ * - "owned": a value of the type `Text`.
+ * - "lent": a value of the type `Str`.
+ * - "given": a reference to a value of any type, which the operand of a generic function is.
+ * - "host": what the host and the message of a stop take.
+ * - "harness": a `&'static str` of Rust, which the writers of the test harness take.
+ */
+export type TextPosition = "owned" | "lent" | "given" | "host" | "harness";
+
+/** A text the program contains. `text` has the units the runtime crate can store. */
+export interface TextExpr {
+  readonly kind: "text";
+  readonly text: string;
+  readonly as: TextPosition;
+}
+
+/**
+ * A reference, as the operator of Rust or to a text:
+ * - "value": `&expr`, whatever the type of `expr` is.
+ * - "text": `expr` is a place of the type `Text`, and the value is a `Str`.
+ * - "capped": the same for a place of the type `Cap`.
+ * - "str": `expr` has the type `Str`, and the value is a reference to it in the position "given".
+ */
+export interface RefExpr {
+  readonly kind: "ref";
+  readonly mutable: boolean;
+  readonly expr: Expr;
+  readonly gives: "value" | "text" | "capped" | "str";
+}
+
 export interface LitExpr {
   readonly kind: "lit";
   readonly lit: Lit;
@@ -192,11 +227,12 @@ export interface MacroCall {
 
 export type Expr =
   | LitExpr
+  | TextExpr
   | PathExpr
   | UnaryExpr
   | { readonly kind: "binary"; readonly op: BinaryOp; readonly left: Expr; readonly right: Expr }
   | { readonly kind: "assign"; readonly op: AssignOp; readonly place: Expr; readonly value: Expr }
-  | { readonly kind: "ref"; readonly mutable: boolean; readonly expr: Expr }
+  | RefExpr
   | { readonly kind: "cast"; readonly expr: Expr; readonly ty: Type }
   | { readonly kind: "field"; readonly object: Expr; readonly name: string }
   | { readonly kind: "tupleField"; readonly object: Expr; readonly index: number }
@@ -273,6 +309,8 @@ export type Pattern =
       readonly sub: Pattern | null;
     }
   | { readonly kind: "const"; readonly value: PatConst }
+  /** The pattern of an arm that takes one of these texts. `tested` is a name the function does not have. */
+  | { readonly kind: "text"; readonly texts: readonly string[]; readonly tested: string }
   | {
       readonly kind: "range";
       readonly lo: PatConst | null;

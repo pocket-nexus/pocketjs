@@ -4,9 +4,12 @@ import type { HirExpr } from "../../hir/nodes.ts";
 import { unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { StdFunction } from "../../syntax/wellknown-modules.ts";
-import { coerceTo } from "./coerce.ts";
+import { coerceTo, commonType } from "./coerce.ts";
+import { lowerExpr } from "./dispatch.ts";
+import { isUndetermined } from "./exprs-array.ts";
+import { lowerWide } from "./exprs.ts";
 import { elementNumbers, floatPair, numbersOfOneType } from "./intrinsics-math.ts";
-import { isError, isTextType, presentType } from "./exprs-kit.ts";
+import { atSequence, isError, isTextType, presentType } from "./exprs-kit.ts";
 import { standardConversion } from "./intrinsics-convert.ts";
 import type { LibraryCall } from "./intrinsics-kit.ts";
 import { constraintOf } from "./members.ts";
@@ -19,7 +22,7 @@ export function lowerStandard(call: LibraryCall, fn: StdFunction): HirExpr {
   const { i32, str, bool, unit } = types;
   switch (fn) {
     case "len": {
-      const value = call.any(0);
+      const value = atSequence(cx, call.any(0));
       if (isError(cx, value)) return value;
       if (isTextType(cx, value.ty) || constraintOf(cx, value.ty) === str) return call.make("str.codePointCount", [call.asText(value, call.node)], i32);
       const isArray = types.elementType(constraintOf(cx, value.ty)) !== undefined;
@@ -114,10 +117,8 @@ export function lowerStandard(call: LibraryCall, fn: StdFunction): HirExpr {
       const value = call.any(0, call.expected);
       return call.make("val.copy", [value], value.ty);
     }
-    case "equals": {
-      const left = call.any(0);
-      return call.make("val.equals", [left, call.value(1, left.ty)], bool);
-    }
+    case "equals":
+      return call.make("val.equals", compared(call), bool);
     case "codePoints":
       return call.make("str.codePoints", [call.text(0)], types.array(i32));
     case "fromCodePoint":
@@ -146,7 +147,7 @@ function onTarget(call: LibraryCall, run: (xs: HirExpr, elem: TyId) => HirExpr):
 }
 
 function onElements(call: LibraryCall, run: (xs: HirExpr, elem: TyId) => HirExpr): HirExpr {
-  return withElements(call, call.any(0), run);
+  return withElements(call, atSequence(call.cx, call.any(0)), run);
 }
 
 function withElements(call: LibraryCall, xs: HirExpr, run: (xs: HirExpr, elem: TyId) => HirExpr): HirExpr {
@@ -167,4 +168,25 @@ function source(call: LibraryCall, i: number, elem: TyId): HirExpr {
 /** The value a copy leaves out, where it is given. */
 function skipped(call: LibraryCall, i: number, elem: TyId): readonly HirExpr[] {
   return call.args.length > i ? [call.value(i, call.cx.types.option(elem))] : [];
+}
+
+/**
+ * The operands of `equals` at the type they have in common. The first one has its declared
+ * type: what a test before the call excluded for it can still be the value of the second.
+ */
+function compared(call: LibraryCall): readonly HirExpr[] {
+  const { cx, node } = call;
+  const [first, second] = call.args;
+  if (first === undefined || second === undefined) return [call.any(0), call.any(1)];
+  const beside = (other: HirExpr): TyId | null => (isError(cx, other) ? null : other.ty);
+  const pair = (left: HirExpr, right: HirExpr): readonly HirExpr[] => {
+    const common = commonType(cx, [left, right], node);
+    return common === null ? [cx.poisoned(node)] : [coerceTo(cx, left, common, first), coerceTo(cx, right, common, second)];
+  };
+  if (isUndetermined(first) && !isUndetermined(second)) {
+    const right = lowerWide(cx, second);
+    return pair(lowerExpr(cx, first, beside(right)), right);
+  }
+  const left = lowerWide(cx, first);
+  return pair(left, lowerExpr(cx, second, beside(left)));
 }

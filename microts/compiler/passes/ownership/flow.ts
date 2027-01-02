@@ -17,6 +17,7 @@ import type { CallEffects, StateEffect } from "./effects.ts";
 import { Layout } from "./layout.ts";
 import { Lending, type Loan } from "./lending.ts";
 import { NearAccesses } from "./near.ts";
+import { Numbering } from "./numbering.ts";
 import { borrowedPart, downcastOf, isPartOf } from "./place-parts.ts";
 
 export interface Conflict {
@@ -61,6 +62,8 @@ export class Flow {
   private references: Lending | null = null;
   private liveness: PlaceLiveness | null = null;
   private livenessOfOwners: PlaceLiveness | null = null;
+  private ruledOut: ReadonlySet<MirBlock> | null = null;
+  private reading: ReadonlyMap<MirLocalId, readonly { readonly storage: Storage; readonly isInside: boolean }[]> | null = null;
   private located: ReadonlyMap<MirLocalId, readonly Located[]> | null = null;
 
   /** What needs the whole body is computed when it is asked for. */
@@ -214,11 +217,53 @@ export class Flow {
   }
 
   /**
-   * Nothing writes what the reference names while it is live, so it stands for the value
-   * the place had when the reference was made.
+   * The reference stands for the value the place had when it was made: while it is live,
+   * nothing writes a part that is read through it. A write beside these parts shows in none of
+   * its uses, also when Rust does not tell the two apart. Then the uses name the place itself,
+   * and find what they would have found in a copy. Neither does a write by a statement that
+   * uses the reference last and has read the value before it writes.
    */
   isStable(local: MirLocalId): boolean {
-    return this.keeps(this.aliases.of(local), local);
+    const range = this.lending.statementsOf(local, this.layout).filter((stmt) => this.isInUse(local, stmt) || this.isHeldThrough(local, stmt));
+    this.cx.work.count(range.length);
+    return this.aliases.allOf(local).every((named) => {
+      const writing = range.filter((stmt) => this.writes(stmt, named));
+      if (writing.length === 0) return true;
+      const reads = this.readsThrough(local);
+      this.cx.work.count(writing.length * reads.length);
+      return !writing.some((stmt) => reads.some(({ storage, isInside }) => this.writes(stmt, storage, isInside)));
+    });
+  }
+
+  /** A callee reads through the reference while it runs. One that is lent a value sees what the value was when the call began: calls.ts sees to that. */
+  private isHeldThrough(local: MirLocalId, stmt: MirStmt): boolean {
+    return this.accesses(stmt).some(({ storage, held, lentTo }) => {
+      if (!held || !storage.via.includes(local)) return false;
+      const param = lentTo === null ? undefined : this.cx.program.fns.get(lentTo.callee).params[lentTo.param];
+      return lentTo === null || param === undefined || !this.cx.isLentValue(lentTo.callee, param);
+    });
+  }
+
+  /** What is read through a reference. `isInside`: the statement finds a place inside the storage, and reads nothing of what is there. */
+  private readsThrough(local: MirLocalId): readonly { readonly storage: Storage; readonly isInside: boolean }[] {
+    this.reading ??= this.findReads();
+    return this.reading.get(local) ?? [];
+  }
+
+  private findReads(): ReadonlyMap<MirLocalId, readonly { readonly storage: Storage; readonly isInside: boolean }[]> {
+    const reads = new Map<MirLocalId, { readonly storage: Storage; readonly isInside: boolean }[]>();
+    for (const stmt of this.layout.statements) {
+      for (const { storage, effect, creates } of this.accesses(stmt)) {
+        // A reference reads at its own uses. A loop over references takes the length of the array, and a pattern looks at the variant.
+        const isInside = effect === "length" || (creates.length > 0 && stmt.kind !== "match" && stmt.kind !== "unwrap");
+        for (const local of storage.via) {
+          const known = reads.get(local);
+          if (known === undefined) reads.set(local, [{ storage, isInside }]);
+          else known.push({ storage, isInside });
+        }
+      }
+    }
+    return reads;
   }
 
   /** Nothing writes the place while the local is live. */
@@ -228,7 +273,13 @@ export class Flow {
     return !range.some((stmt) => this.writes(stmt, named));
   }
 
-  private writes(stmt: MirStmt, named: Storage): boolean {
+  /** The statement writes the place, or calls a function that does. `isLength`: it changes the length of the array at the place. Its blocks do not count. */
+  mayWrite(stmt: MirStmt, named: Storage, isLength: boolean): boolean {
+    return this.writes(stmt, named, isLength);
+  }
+
+  /** With `isOfPosition` only what is around the place or the whole of it counts, which decides whether the place is there and how long it is. */
+  private writes(stmt: MirStmt, named: Storage, isOfPosition = false): boolean {
     const callee = calleeOf(stmt);
     if (callee !== null && this.effects.writesState(callee, named.place)) return true;
     return this.accessesNear(stmt, named).some(({ storage, effect, creates, held: lent, lentTo }) => {
@@ -238,7 +289,9 @@ export class Flow {
       }
       // A reference for a call is written by it, one that is bound by its own uses.
       const writes = effect === "write" || (effect === "update" && (lent || creates.length === 0));
-      return writes && this.overlap(storage, named);
+      if (!writes) return false;
+      const met = this.aliases.meet(storage, named);
+      return met !== null && placesOverlap(...met) && (!isOfPosition || met[0].proj.length <= met[1].proj.length);
     });
   }
 
@@ -387,12 +440,12 @@ export class Flow {
     return (this.livenessOfOwners ??= this.newLiveness([], this.owners()));
   }
 
-  /** Every place a statement reads, with what its downcasts are applied to: what `give` can be asked about. */
+  /** Every place a statement reads or lends to a call, with what its downcasts are applied to: what `give` can be asked about. */
   private givers(): readonly Place[] {
     const places: Place[] = [];
     for (const stmt of this.layout.statements) {
-      for (const { storage, effect } of this.accesses(stmt)) {
-        if (effect !== "read" || this.cx.copyable(storage.place.ty)) continue;
+      for (const { storage, effect, lentTo } of this.accesses(stmt)) {
+        if ((effect !== "read" && lentTo === null) || this.cx.copyable(storage.place.ty)) continue;
         places.push(storage.place);
         const tagged = downcastOf(storage.place);
         if (tagged !== null) places.push(tagged);
@@ -422,9 +475,21 @@ export class Flow {
     return queries;
   }
 
+  /** The blocks no execution starts: see numbering.ts. */
+  private get unreached(): ReadonlySet<MirBlock> {
+    return (this.ruledOut ??= new Numbering(this.cx, this).unreached);
+  }
+
+  /** The references to the elements loops go over. */
+  private get items(): ReadonlySet<MirLocalId> {
+    const { locals } = this.body.fn;
+    return new Set(this.layout.statements.flatMap((stmt) => (stmt.kind === "forEach" && locals.get(stmt.item).binding !== "value" ? [stmt.item] : [])));
+  }
+
   private newLiveness(queries: readonly Place[], without: readonly QueryWithout[]): PlaceLiveness {
     const { cx, body, effects } = this;
-    return new PlaceLiveness(body.fn, body.block, storageModel(body, effects, (stmt) => this.accesses(stmt)), queries, without, cx.work);
+    const model = storageModel(body, effects, (stmt) => this.accesses(stmt));
+    return new PlaceLiveness(body.fn, body.block, model, queries, without, cx.work, { unreached: this.unreached, items: this.items });
   }
 }
 

@@ -94,6 +94,7 @@ export class TypeQuery {
           if (!this.types.unionDef(ty.def).variants.every((v) => this.addShape(v.shape, types))) return { defect: "undefined-shape", params };
           break;
         default:
+          // `children` knows the parts of every kind.
           for (const part of this.types.children(id)) types.add(part);
       }
     }
@@ -277,6 +278,7 @@ export class TypeQuery {
       case "array":
         return this.isShown(ty.elem);
       default:
+        // No other type has a form on the screen.
         return isNumeric(ty);
     }
   }

@@ -5,12 +5,12 @@
 // members of a union declare with different types. Its value is read in a `match` over the
 // members, and a use that needs the location itself is not supported.
 
-import type { HirExpr, HirFieldExpr, HirIndexExpr, HirNarrowExpr } from "../hir/nodes.ts";
+import { type HirExpr, type HirFieldExpr, type HirIndexExpr, type HirNarrowExpr, isCoreExpr } from "../hir/nodes.ts";
 import { changesAbsence } from "../hir/visit.ts";
 import { op, proj, rv } from "../mir/construct.ts";
 import type { Operand, Place } from "../mir/nodes.ts";
 import { operandType } from "../mir/place.ts";
-import { bug } from "../support/assert.ts";
+import { bug, unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import { expectKind } from "../types/ty.ts";
 import { operandValue, type PlaceRef, type Target, target } from "./binding.ts";
@@ -21,10 +21,11 @@ import type { FnCx } from "./context.ts";
 import { lowerAssign } from "./expr-assign.ts";
 import { lowerExpr, unreachedValue } from "./expr.ts";
 import { lowerIntrinsicPlace } from "./intrinsics.ts";
+import { asConstant, holdAcross } from "./notes.ts";
 import { lowerChainPlace } from "./place-chain.ts";
 import { lowerStmt } from "./stmt.ts";
 import type { Shared } from "./shared.ts";
-import { keyedTarget, memberTarget, optionalOf, projectTarget, refOf, valueOf, withTarget } from "./targets.ts";
+import { insideNewtype, keyedTarget, memberTarget, optionalOf, projectTarget, refOf, valueOf, withTarget } from "./targets.ts";
 import { unsupported } from "./unsupported.ts";
 
 /** Whether the location itself is needed ("name") or its value alone ("read"). */
@@ -65,6 +66,7 @@ export function placeFor(cx: FnCx, expr: HirExpr, use: PlaceUse): PlaceRef {
 
 function locate(cx: FnCx, expr: HirExpr, use: PlaceUse): PlaceRef {
   if (cx.isLeftOut(expr)) return refOf(cx, operandValue(unreachedValue(cx, expr)));
+  if (!isCoreExpr(expr)) return refOf(cx, operandValue(lowerExpr(cx, expr)));
   switch (expr.kind) {
     case "local": {
       const binding = cx.lookup(expr.local);
@@ -72,7 +74,7 @@ function locate(cx: FnCx, expr: HirExpr, use: PlaceUse): PlaceRef {
     }
     case "global": {
       const place = cx.shared.alias.modulePlace(expr.def);
-      return place === null ? target(cx.shared.state.global(cx.f, expr.def)) : placeFor(cx, place, use);
+      return place === null ? target(cx.shared.state.global(cx.f, expr.def)) : asConstant(cx, expr.def, placeFor(cx, place, use));
     }
     case "field":
       return property(cx, expr, use);
@@ -81,7 +83,7 @@ function locate(cx: FnCx, expr: HirExpr, use: PlaceUse): PlaceRef {
       return projectTarget(cx, tuple, cx.shared.types.get(tuple.ty).kind === "tuple" ? proj.tupleField(expr.index) : proj.index(cx.f.i32(expr.index)));
     }
     case "keyedField": {
-      const object = objectFor(cx, expr.object, use);
+      const object = holdAcross(cx, objectFor(cx, expr.object, use), [expr.key]);
       return keyedTarget(cx, object, lowerExpr(cx, expr.key));
     }
     case "index":
@@ -91,6 +93,10 @@ function locate(cx: FnCx, expr: HirExpr, use: PlaceUse): PlaceRef {
     case "optChain":
       return lowerChainPlace(cx, expr, use);
     case "coerce": {
+      if (expr.how === "newtype-unwrap") {
+        const ref = placeFor(cx, expr.value, use);
+        return ref.kind === "target" ? insideNewtype(cx, ref) : bug("a newtype that can be absent is unwrapped without a narrowing");
+      }
       if (expr.how !== "some") return refOf(cx, operandValue(lowerExpr(cx, expr)));
       const payload = placeFor(cx, expr.value, use);
       const ty = cx.ty(expr);
@@ -113,8 +119,23 @@ function locate(cx: FnCx, expr: HirExpr, use: PlaceUse): PlaceRef {
       return lowerCallPlace(cx, expr);
     case "intrinsic":
       return lowerIntrinsicPlace(cx, expr);
-    default:
+    // These give a value without a place of its own.
+    case "cond":
+    case "literal":
+    case "enumLit":
+    case "fnRef":
+    case "lambda":
+    case "unary":
+    case "binary":
+    case "object":
+    case "array":
+    case "tuple":
+    case "template":
+    case "await":
+    case "error":
       return refOf(cx, operandValue(lowerExpr(cx, expr)));
+    default:
+      return unreachable(expr, "expression");
   }
 }
 
@@ -209,7 +230,7 @@ function variantsIn(cx: FnCx, union: TyId, part: TyId): readonly string[] {
 function element(cx: FnCx, expr: HirIndexExpr, use: PlaceUse): PlaceRef {
   const { types } = cx.shared;
   const { f } = cx;
-  const array = objectFor(cx, expr.object, use);
+  const array = holdAcross(cx, objectFor(cx, expr.object, use), [expr.index]);
   const index = cx.atom(lowerExpr(cx, expr.index), "index");
   const at = projectTarget(cx, array, proj.index(index));
   const present = insideOf(cx, array, index);
@@ -280,7 +301,14 @@ function narrowed(cx: FnCx, expr: HirNarrowExpr, use: PlaceUse): PlaceRef {
       if (expr.proof !== "flow") withTarget(cx, union, (at) => testVariants(cx, at, [name], expr.proof));
       return projectTarget(cx, union, proj.variant(name));
     }
-    default:
+    case "subunion":
+    case "subenum":
+    case "never":
+    case "int-to-enum":
+    case "str-to-enum":
+    case "map-array":
       return refOf(cx, operandValue(lowerExpr(cx, expr)));
+    default:
+      return unreachable(expr.how, "narrowing");
   }
 }

@@ -14,6 +14,7 @@ import type { FnCx } from "./context.ts";
 import { arrayArg, copyOfArray, direct, elementOf, end, lowerArgs, placeOf, resolved, rtValue, runtimeOp, toI32, withOperands } from "./intrinsics-args.ts";
 import { positionIn } from "./intrinsics-search.ts";
 import type { IntrinsicLowering } from "./intrinsics.ts";
+import { making } from "./notes.ts";
 
 /** `xs.slice()` is a copy of the array. */
 const slice: IntrinsicLowering = (cx, expr) => {
@@ -39,6 +40,11 @@ const withElement: IntrinsicLowering = (cx, expr) => {
   withOperands(cx, [value], ([stored = bug("an element without a value")]) => f.assign(f.project(placeOf(out), proj.index(at)), rv.use(stored)));
   return out;
 };
+
+/** The library stores a copy of the value at each position. `Array.fill` stores the value itself. */
+function fills(name: RtOp): IntrinsicLowering {
+  return direct(name, undefined, (cx, value) => making(cx, value, "deep"));
+}
 
 /** `new Array(count).fill(value)`. A negative count stops the program, as JavaScript throws. */
 const filledShared: IntrinsicLowering = (cx, expr) => {
@@ -139,7 +145,7 @@ export const SEQUENCES = {
   "arr.toReversed": toReversed,
   "arr.with": withElement,
   "arr.flat": direct("seq.flat"),
-  "arr.filled": direct("seq.filled"),
+  "arr.filled": fills("seq.filled"),
   "arr.filledShared": filledShared,
   "arr.push": adds("seq.push"),
   "arr.pop": direct("seq.pop"),
@@ -152,9 +158,9 @@ export const SEQUENCES = {
   "arr.clear": direct("seq.clear"),
   "arr.truncate": direct("seq.truncate"),
   "arr.reverse": direct("seq.reverse"),
-  "arr.fillRange": direct("seq.fillRange"),
+  "arr.fillRange": fills("seq.fillRange"),
   "arr.fillRangeShared": direct("seq.fillRange"),
   "arr.copyRange": copies("seq.copyRange", "seq.copyRangeWithin", 2),
-  "arr.fillRect": direct("seq.fillRect"),
+  "arr.fillRect": fills("seq.fillRect"),
   "arr.copyRect": copies("seq.copyRect", "seq.copyRectWithin", 3),
 } as const satisfies Readonly<Record<string, IntrinsicLowering>>;

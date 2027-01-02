@@ -5,19 +5,20 @@
 import { unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { Operand, Place, Projection } from "../../mir/nodes.ts";
-import { constsEqual } from "../../mir/place.ts";
 import { expectKind } from "../../types/ty.ts";
 import type { Expr } from "./ast.ts";
 import { call, cast, deref, field, index, lit, path, ref, refMut, ty as rust } from "./build.ts";
-import { constExpr, isLentStatic, type NumberForm, textExpr } from "./emit-const.ts";
+import { constExpr, hollowValue, isLentStatic, type NumberForm } from "./emit-const.ts";
 import type { FnScope } from "./emit-scope.ts";
+import { isHeld } from "./held.ts";
 import { RUNTIME } from "./runtime-abi.ts";
+import { givenText, lentCapped, lentText, literal } from "./text-forms.ts";
 
 /**
  * How an expression stands for a place: it is the place, or it is a reference to it, or
- * the box that holds the value.
+ * the box of a link that holds the value, or the `Str` of a text.
  */
-type Via = "direct" | "shared" | "exclusive" | "box";
+type Via = "direct" | "shared" | "exclusive" | "box" | "text";
 
 interface RustPlace {
   readonly expr: Expr;
@@ -50,15 +51,34 @@ export class Operands {
     }
   }
 
-  /** An operand as a shared reference. */
+  /** An operand as a shared reference, which for a text is a `Str`. */
   lent(operand: Operand): Expr {
+    return this.shared(operand, "lent");
+  }
+
+  /** The same for a function of the runtime over texts, which takes one with a capacity as a `Str` too. */
+  lentText(operand: Operand): Expr {
+    const { types } = this.scope.cx;
+    if (operand.kind !== "borrow") return this.lent(operand);
+    const ty = types.get(operand.place.ty);
+    if (ty.kind !== "cap" || types.get(ty.inner).kind !== "str") return this.lent(operand);
+    const { expr, via } = this.resolve(operand.place);
+    return lentCapped(via === "direct" ? expr : deref(expr));
+  }
+
+  /** An operand as a reference for a generic function, which takes one to a value of any type. */
+  given(operand: Operand): Expr {
+    return this.shared(operand, "given");
+  }
+
+  private shared(operand: Operand, as: "lent" | "given"): Expr {
     switch (operand.kind) {
       case "const":
-        return operand.value.kind === "str" ? textExpr(operand.value.value) : ref(constExpr(this.scope.cx, operand.value, operand.ty, "free"));
+        return operand.value.kind === "str" ? literal(operand.value.value, as) : ref(constExpr(this.scope.cx, operand.value, operand.ty, "free"));
       case "copy":
       case "move":
       case "borrow":
-        return this.borrow(operand.place);
+        return as === "lent" ? this.borrow(operand.place) : this.reference(operand.place);
       case "borrowMut":
         return this.scope.fail("an exclusive reference where a shared one is taken");
       case "read":
@@ -78,9 +98,17 @@ export class Operands {
     const { base, proj } = place;
     if (base.kind !== "local" || scope.info(base.local).binding !== "value") return scope.fail("a move out of a place the function does not own: it needs a take, a replace or a clone");
     if (proj.some((step) => step.kind === "index") && !scope.cx.copy(place.ty)) return scope.fail("a move out of an element: it needs a take, a replace or a clone");
+    if (!scope.cx.copy(place.ty) && isHeld(scope.cx, scope.fn, place)) return this.emptied(place);
     const taken = this.place(place);
     if (!scope.cx.copy(place.ty)) scope.facts.moves.add(taken);
     return taken;
+  }
+
+  /** The value of a place in a link or a nest, where a hollow one stays. */
+  emptied(place: Place): Expr {
+    const { scope } = this;
+    const hollow = hollowValue(scope.cx, place.ty) ?? scope.fail("a move of a value whose type has none");
+    return call("core::mem::replace", this.borrowMut(place), hollow);
   }
 
   // Places
@@ -91,9 +119,17 @@ export class Operands {
     return via === "direct" ? expr : deref(expr);
   }
 
-  /** A shared reference to the place. */
+  /** A shared reference to the place, which for a text is a `Str`. */
   borrow(place: Place): Expr {
+    if (this.scope.cx.types.get(place.ty).kind !== "str") return this.reference(place);
     const { expr, via } = this.resolve(place);
+    return via === "text" ? expr : lentText(via === "direct" ? expr : deref(expr));
+  }
+
+  /** A reference to the value at the place, whatever its type is. */
+  private reference(place: Place): Expr {
+    const { expr, via } = this.resolve(place);
+    if (via === "text") return givenText(expr);
     return via === "shared" ? expr : ref(via === "direct" ? expr : deref(expr));
   }
 
@@ -110,7 +146,7 @@ export class Operands {
   }
 
   private exclusive(expr: Expr, via: Via): Expr {
-    if (via === "shared") return this.scope.fail("a write through a shared reference");
+    if (via === "shared" || via === "text") return this.scope.fail("a write through a shared reference");
     return refMut(via === "direct" ? expr : deref(expr));
   }
 
@@ -135,7 +171,8 @@ export class Operands {
     switch (base.kind) {
       case "local": {
         const { binding, ty } = scope.info(base.local);
-        return { expr: path(scope.local(base.local)), via: binding === "value" ? "direct" : binding === "ref" ? "shared" : "exclusive", ty };
+        const isText = cx.types.get(ty).kind === "str" && scope.isSlice(base.local);
+        return { expr: path(scope.local(base.local)), via: isText ? "text" : binding === "value" ? "direct" : binding === "ref" ? "shared" : "exclusive", ty };
       }
       case "cap": {
         const { kind } = cx.program.caps.get(base.cap);
@@ -144,9 +181,9 @@ export class Operands {
       }
       case "static": {
         const def = cx.program.statics.get(base.static);
-        // A string or an array is stored as a reference to the data.
+        // An array is stored as a reference to the data.
         const lent = def.value.kind === "bytes" || isLentStatic(cx, def);
-        return { expr: path(cx.names.static(base.static)), via: lent ? "shared" : "direct", ty: def.ty };
+        return { expr: path(cx.names.static(base.static)), via: !lent ? "direct" : cx.types.get(def.ty).kind === "str" ? "text" : "shared", ty: def.ty };
       }
       case "cell":
         return scope.fail("a cell that is not reached through a capability");
@@ -164,7 +201,9 @@ export class Operands {
       case "field": {
         const { shape } = expectKind(at("object"), "object");
         const def = program.types.structs.get(shape).fields.find(({ name }) => name === step.name) ?? scope.fail(`no field "${step.name}"`);
-        return { expr: field(expr, names.field(shape, step.name)), via: scope.cx.boxedField(def) ? "box" : "direct", ty: def.ty };
+        const own = field(expr, names.field(shape, step.name));
+        const { kind } = scope.cx.links.storage(types.object(shape), def);
+        return { expr: kind === "plain" ? own : field(own, 0), via: kind === "link" ? "box" : "direct", ty: def.ty };
       }
       case "tupleField":
         return { expr: field(expr, step.index), via: "direct", ty: expectKind(at("tuple"), "tuple").elems[step.index] ?? scope.fail(`no element ${step.index}`) };
@@ -205,57 +244,4 @@ export class Operands {
     if (expectKind(ty, "int").bits === 64) return call(RUNTIME.position, this.value(operand, "free"));
     return cast(this.value(operand, "receiver"), rust.usize);
   }
-}
-
-/** Whether two places are written the same way and so name one storage. */
-export function samePlace(a: Place, b: Place): boolean {
-  if (a.proj.length !== b.proj.length || !sameBase(a.base, b.base)) return false;
-  return a.proj.every((step, i) => {
-    const other = b.proj[i];
-    return other !== undefined && sameStep(step, other);
-  });
-}
-
-function sameBase(a: Place["base"], b: Place["base"]): boolean {
-  switch (a.kind) {
-    case "local":
-      return b.kind === "local" && a.local === b.local;
-    case "cap":
-      return b.kind === "cap" && a.cap === b.cap;
-    case "static":
-      return b.kind === "static" && a.static === b.static;
-    case "cell":
-      return b.kind === "cell" && a.cell === b.cell && sameAtom(a.instance, b.instance);
-    default:
-      return unreachable(a, "place base");
-  }
-}
-
-function sameStep(a: Projection, b: Projection): boolean {
-  switch (a.kind) {
-    case "field":
-      return b.kind === "field" && a.name === b.name;
-    case "tupleField":
-      return b.kind === "tupleField" && a.index === b.index;
-    case "index":
-      return b.kind === "index" && sameAtom(a.index, b.index);
-    case "variant":
-      return b.kind === "variant" && a.name === b.name;
-    case "variantField":
-      return b.kind === "variantField" && a.variant === b.variant && a.field === b.field;
-    case "some":
-    case "inner":
-      return a.kind === b.kind;
-    case "unit":
-      return b.kind === "unit" && sameAtom(a.instance, b.instance);
-    case "cell":
-      return b.kind === "cell" && a.cell === b.cell;
-    default:
-      return unreachable(a, "projection");
-  }
-}
-
-function sameAtom(a: Operand, b: Operand): boolean {
-  if (a.kind === "const" || b.kind === "const") return a.kind === "const" && b.kind === "const" && constsEqual(a.value, b.value);
-  return samePlace(a.place, b.place);
 }

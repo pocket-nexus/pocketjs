@@ -179,7 +179,7 @@ function refusedBy(cx: OwnershipContext, body: Body, effects: CallEffects, candi
     const place = stmt.kind === "let" && !used.has(stmt.local) ? sourceOf(cx, callee, args, candidates.get(callee)?.target ?? null) : null;
     if (stmt.kind !== "let" || place === null) refused.push(callee);
     else {
-      parts.push({ local: stmt.local, place });
+      parts.push({ local: stmt.local, place, stmt });
       makers.set(stmt.local, callee);
     }
   }
@@ -207,7 +207,7 @@ export function returnedParts(cx: OwnershipContext, { block }: Body): readonly P
   return statements(block).flatMap((stmt) => {
     if (stmt.kind !== "let" || stmt.value?.kind !== "call") return [];
     const place = sourceOf(cx, stmt.value.fn, stmt.value.args, cx.program.fns.get(stmt.value.fn).retRef);
-    return place === null ? [] : [{ local: stmt.local, place }];
+    return place === null ? [] : [{ local: stmt.local, place, stmt }];
   });
 }
 

@@ -1,6 +1,6 @@
 //! `val.*`: equality and default values of whole values.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::convert::Infallible;
 
 /// Structural equality.
@@ -9,10 +9,14 @@ use core::convert::Infallible;
 /// `===`: NaN differs from NaN at every depth, and -0 equals 0. Generated structs compare
 /// field by field, generated enums with fields variant by variant.
 ///
+/// **The comparison of two aggregates starts with a test whether both are one place**, as the
+/// guest compares the identity of objects first. An object of the program is stored in one
+/// place, so a value equals itself at any depth and with NaN inside.
+///
 /// Two results differ from the guest's, which compares property lists of objects:
 /// an absent optional property equals one that holds `undefined`, because both are `None`;
-/// and a value that contains NaN differs from itself, because there is no object identity
-/// to compare first.
+/// and a copy of a value that contains NaN differs from the value, where the guest has one
+/// object for both.
 ///
 /// `Rhs` differs from `Self` for strings, so that a lent string is compared with an owned
 /// one without a copy.
@@ -111,7 +115,7 @@ float!(f32 f64);
 /// once per enum: `microts::js_enum!(Phase);`.
 ///
 /// A macro rather than implementations for every `JsEnum`: those would overlap with the
-/// implementations for `Box<T>`.
+/// implementations for `&T`.
 #[macro_export]
 macro_rules! js_enum {
     ($($ty:ty),* $(,)?) => { $(
@@ -223,20 +227,10 @@ impl<T> JsDefault for Option<T> {
     }
 }
 
-impl<T: JsEq> JsEq for Box<T> {
-    fn js_eq(&self, other: &Self) -> bool {
-        (**self).js_eq(other)
-    }
-}
-impl<T: JsDefault> JsDefault for Box<T> {
-    fn js_default() -> Self {
-        Box::new(T::js_default())
-    }
-}
-
 impl<T: JsEq> JsEq for [T] {
     fn js_eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.iter().zip(other).all(|(a, b)| a.js_eq(b))
+        core::ptr::eq(self, other)
+            || self.len() == other.len() && self.iter().zip(other).all(|(a, b)| a.js_eq(b))
     }
 }
 impl<T: JsEq> JsEq for Vec<T> {
@@ -291,7 +285,9 @@ impl<T: JsDefault, const N: usize> JsDefault for [T; N] {
 macro_rules! tuples {
     ($($($name:ident $index:tt)*;)*) => { $(
         impl<$($name: JsEq),*> JsEq for ($($name,)*) {
-            fn js_eq(&self, other: &Self) -> bool { $(self.$index.js_eq(&other.$index))&&* }
+            fn js_eq(&self, other: &Self) -> bool {
+                core::ptr::eq(self, other) || $(self.$index.js_eq(&other.$index))&&*
+            }
         }
         impl<$($name: JsDefault),*> JsDefault for ($($name,)*) {
             fn js_default() -> Self { ($($name::js_default(),)*) }

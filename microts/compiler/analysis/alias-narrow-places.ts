@@ -51,6 +51,8 @@ export class Places {
         return this.root(this.context.paths.roots.global(expr.def));
       case "narrow":
         return expr.how === "map-array" ? null : this.of(expr.value);
+      case "coerce":
+        return expr.how === "newtype-unwrap" ? this.of(expr.value) : null;
       case "field":
         return this.below(expr.object, { kind: "field", name: expr.name });
       case "tupleField":
@@ -76,6 +78,7 @@ export class Places {
         return receiver === undefined ? this.extend(this.root(null), { kind: "getter", def }) : this.below(receiver, { kind: "getter", def });
       }
       default:
+        // The checker narrows references alone: names and the properties and elements below them.
         return null;
     }
   }
@@ -129,6 +132,7 @@ export class Places {
       case "coerce":
         return expr.how === "int-widen" || expr.how === "enum-to-int" || expr.how === "enum-widen" ? this.position(expr.value) : null;
       default:
+        // The checker knows an element by a constant or a name in the brackets, and by nothing else.
         return null;
     }
   }
@@ -232,6 +236,7 @@ export function placeText(program: HirProgram, { root, parent, step }: Place): s
     case "global":
       return program.defs.get(root.def).name;
     default:
+      // The text of a static property begins with the name of its type, which the accessor has. No other root is narrowed.
       return "";
   }
 }

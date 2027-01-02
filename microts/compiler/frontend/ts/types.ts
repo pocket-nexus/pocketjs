@@ -54,10 +54,18 @@ interface PendingShape {
   readonly scopes: TypeScope[];
 }
 
-/** Nesting of types that are identified by their structure. */
-const MAX_NESTING = 200;
-/** Instances of one generic declaration, each met in the fields of the one before. */
-const MAX_INSTANCES = 50;
+/**
+ * The depth of types that are identified by their structure, such as arrays of arrays. A type
+ * that reaches it is reported as one that grows without end (MT1042); the bound is far above
+ * what a source nests and below what the recursion of the lowering has stack for.
+ */
+export const MAX_NESTING = 200;
+/**
+ * The instances of one generic declaration where each is met in the fields of the one before.
+ * Only a declaration that contains itself counts. With larger arguments in each instance it has
+ * no last one, and is reported when it reaches the bound (MT1042).
+ */
+export const MAX_INSTANCES = 50;
 
 export class TypeLowering {
   private readonly env: TypeEnv;

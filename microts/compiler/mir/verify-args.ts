@@ -66,7 +66,9 @@ function ofWait(program: MirProgram, wait: MirWait): readonly MutOperand[] {
 function mutArguments({ name, params, locals }: MirFn, args: readonly Operand[]): readonly MutOperand[] {
   return args.flatMap((operand, index) => {
     const param = params[index];
-    return param !== undefined && locals.get(param).binding === "mut" ? [{ operand, callee: name, index }] : [];
+    // Nothing is written through an absent argument.
+    const isAbsent = param !== undefined && locals.get(param).optional === true && operand.kind === "const";
+    return param !== undefined && locals.get(param).binding === "mut" && !isAbsent ? [{ operand, callee: name, index }] : [];
   });
 }
 

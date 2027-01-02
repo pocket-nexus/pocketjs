@@ -23,6 +23,7 @@ import { argAt, arrayArg, copyOfArray, elementOf, placeOf, rtValue } from "./int
 import { writesParam } from "./intrinsics-loop.ts";
 import { sourceUse } from "./intrinsics-source.ts";
 import type { IntrinsicLowering } from "./intrinsics.ts";
+import { sameArray } from "./notes.ts";
 import { ifPresent } from "./place-option.ts";
 import { readTarget, withTarget } from "./targets.ts";
 
@@ -44,8 +45,9 @@ const sort: IntrinsicLowering = (cx, expr) => {
     if (!isFixed && (expr.args.length === 1 || !sourceUse(cx, expr, place).touches)) return sortPlace(cx, place, comparison);
     const ty = isFixed ? types.array(elementOf(cx, place.ty)) : place.ty;
     const sorted = placeOf(copyOfArray(cx, target(place), ty));
+    const content = sameArray(cx, place);
     sortPlace(cx, sorted, comparison);
-    storeElements(cx, place, sorted);
+    storeElements(cx, place, sorted, content);
   });
   return cx.f.unit();
 };
@@ -106,6 +108,7 @@ function sortPositions(cx: FnCx, place: Place, comparison: Comparison): void {
   const push = (to: Place, value: Operand): void => f.eval(rv.rt("seq.push", [op.read(to), value], types.unit));
   const element = (position: Place): Place => f.project(place, proj.index(f.read(f.let(i32, rv.use(op.read(position)), "position"))));
 
+  const content = sameArray(cx, place);
   const positions = newArray(i32);
   f.forRange({ name: "i", from: f.i32(0), to: count }, (i) => push(positions, f.read(i)));
   f.sortBy({ target: positions, result: { ty: comparison.ty } }, (a, b, result) => {
@@ -118,13 +121,13 @@ function sortPositions(cx: FnCx, place: Place, comparison: Comparison): void {
   });
   const sorted = newArray(elem);
   f.forRange({ name: "i", from: f.i32(0), to: count }, (i) => push(sorted, takeFrom(cx, target(element(f.project(positions, proj.index(f.read(i))))))));
-  storeElements(cx, place, sorted);
+  storeElements(cx, place, sorted, content);
 }
 
 /** Gives the sorted elements back to the array, which has as many. */
-function storeElements(cx: FnCx, into: Place, from: Place): void {
+function storeElements(cx: FnCx, into: Place, from: Place, content: ReturnType<typeof sameArray>): void {
   const { f } = cx;
-  if (from.ty === into.ty) return f.assign(into, rv.use(op.read(from)));
+  if (from.ty === into.ty) return f.assign(into, content === null ? rv.use(op.read(from)) : content(op.read(from)));
   const count = rtValue(cx, "seq.length", [op.read(from)], cx.shared.types.i32);
   f.forRange({ name: "i", from: f.i32(0), to: count }, (i) => {
     const at = proj.index(f.read(i));

@@ -10,6 +10,7 @@
 // - a member whose declared type is the type the checker gives, of an object whose own type
 //   is settled.
 import ts from "typescript";
+import type { TsProgram } from "../../syntax/program.ts";
 import { skipParens } from "./exprs-kit.ts";
 import { symbolAt } from "./resolve.ts";
 
@@ -17,17 +18,21 @@ export class SettledTypes {
   /** The variables that are assigned, by file. Code of another file cannot assign a variable. */
   private readonly assigned = new Map<ts.SourceFile, ReadonlySet<ts.Symbol>>();
 
-  constructor(private readonly checker: ts.TypeChecker) {}
+  private readonly checker: ts.TypeChecker;
+
+  constructor(private readonly program: TsProgram) {
+    this.checker = program.checker;
+  }
 
   isSettled(at: ts.Expression): boolean {
-    const { checker } = this;
+    const { program } = this;
     const node = skipParens(at);
     if (node.kind === ts.SyntaxKind.ThisKeyword) return true;
     if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return false;
-    const symbol = symbolAt(checker, node);
+    const symbol = symbolAt(program, node);
     if (symbol === undefined) return false;
     if ((symbol.flags & ts.SymbolFlags.EnumMember) !== 0) return true;
-    if (this.hasDeclaredType(node, symbol)) return ts.isIdentifier(node) || isScope(symbolAt(checker, node.expression)) || this.isSettled(node.expression);
+    if (this.hasDeclaredType(node, symbol)) return ts.isIdentifier(node) || isScope(symbolAt(program, node.expression)) || this.isSettled(node.expression);
     return isVariable(symbol) && !this.isAssigned(symbol);
   }
 
@@ -62,7 +67,7 @@ export class SettledTypes {
   /** The variables a target assigns. A name inside a pattern that is read there, as in a default, counts as assigned. */
   private addTargets(target: ts.Node, into: Set<ts.Symbol>): void {
     if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) return;
-    const symbol = ts.isIdentifier(target) ? symbolAt(this.checker, target) : undefined;
+    const symbol = ts.isIdentifier(target) ? symbolAt(this.program, target) : undefined;
     if (symbol !== undefined) into.add(symbol);
     ts.forEachChild(target, (child) => this.addTargets(child, into));
   }

@@ -2,24 +2,28 @@
 
 import type { Context } from "./context.ts";
 import { named, value } from "./exprs.ts";
+import { arrayFromLibrary } from "./library.ts";
 import { index, place, predicate, signedIndex } from "./places.ts";
 import { functionBody } from "./stmts.ts";
 import { type Expr, expr } from "./tree.ts";
 import { arrayOf, isAggregate, type Ty, text } from "./types.ts";
 
 type ArrayTy = Extract<Ty, { readonly kind: "array" }>;
-type OptionTy = Extract<Ty, { readonly kind: "option" }>;
 
 export function deriveArray(cx: Context, ty: ArrayTy, nesting: number): Expr | null {
   const { choices } = cx;
   const { elem } = ty;
+  if (!isAggregate(elem) && choices.chance(cx.profile.libraryPercent)) {
+    const made = arrayFromLibrary(cx, elem, nesting);
+    if (made !== null) return made;
+  }
   const kind = choices.weighted([
     ["filter", 4],
     ["slice", 4],
     ["concat", 2],
     ["append", 4],
     ["reversed", 1],
-    ["sorted", 2],
+    ["sorted", 3],
     ["with", 2],
     ["splice", 2],
     ["map", 5],
@@ -69,8 +73,10 @@ export function deriveArray(cx: Context, ty: ArrayTy, nesting: number): Expr | n
   }
 }
 
-export function deriveOption(cx: Context, ty: OptionTy): Expr | null {
+/** `ty`: the optional type with `undefined`, which is what an array gives for an absent element. */
+export function deriveOption(cx: Context, ty: Ty): Expr | null {
   const { choices } = cx;
+  if (ty.kind !== "option") return null;
   const elem = ty.inner;
   const array = place(cx, arrayOf(elem))?.expr;
   if (array === undefined) return null;
@@ -122,9 +128,15 @@ export function callback(cx: Context, params: readonly Ty[], ret: Ty, nesting: n
 /** An order of the elements by one integer of each. Null: an element has none. */
 export function comparator(cx: Context, elem: Ty): Expr | null {
   const [a, b] = ["a", "b"];
-  if (elem.kind === "i32") return expr("comparator", `(${a}, ${b}) => ${a} - ${b}`);
+  // By a part of the value: elements that are equal to the order then differ, and keep their places.
+  const isPart = cx.choices.chance(65);
+  if (isPart && elem.kind === "i32") return expr("comparator", `(${a}, ${b}) => (${a} % 3) - (${b} % 3)`);
+  if (isPart && elem.kind === "str") return expr("comparator", `(${a}, ${b}) => ${a}.length - ${b}.length`);
+  if (elem.kind === "i32" || elem.kind === "f64") return expr("comparator", `(${a}, ${b}) => ${a} - ${b}`);
+  if (elem.kind === "str") return expr("comparator", `(${a}, ${b}) => (${a} < ${b} ? -1 : ${a} > ${b} ? 1 : 0)`);
   const field = cx.universe.fields(elem).find(({ ty }) => ty.kind === "i32");
   if (field === undefined) return null;
   const [first, second] = cx.choices.chance(50) ? [a, b] : [b, a];
-  return expr("comparator", `(${a}, ${b}) => ${first}.${field.name} - ${second}.${field.name}`);
+  const part = isPart ? " % 2" : "";
+  return expr("comparator", `(${a}, ${b}) => ${first}.${field.name}${part} - ${second}.${field.name}${part}`);
 }

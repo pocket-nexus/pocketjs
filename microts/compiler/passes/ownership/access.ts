@@ -4,6 +4,7 @@ import { unreachable } from "../../support/assert.ts";
 import type { CapId, FnId, MirLocalId } from "../../support/ids.ts";
 import type { StorageAccess, StorageModel } from "../../mir/dataflow-live.ts";
 import type { CapUse, MatchBind, MirProgram, MirStmt, Place, RtStatic, Rvalue } from "../../mir/nodes.ts";
+import { noteLeft } from "../../mir/notes.ts";
 import { rtOpInfo } from "../../mir/rtops.ts";
 import { forEachOperandInPlace, lateBindingOf, rvalueOf } from "../../mir/visit.ts";
 import type { Aliases, Storage } from "./alias.ts";
@@ -97,6 +98,8 @@ export function accessesOf(cx: OwnershipContext, body: Body, aliases: Aliases, s
     case "return":
     case "trap":
       break;
+    case "note":
+      return noteLeft();
     default:
       return unreachable(stmt, "statement");
   }

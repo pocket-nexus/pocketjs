@@ -3,13 +3,14 @@
 
 import { unreachable } from "../support/assert.ts";
 import type { MirLocalId } from "../support/ids.ts";
-import type { Binding, MirBlock, MirFn, MirProgram, MirStmt, Rvalue } from "./nodes.ts";
+import type { Binding, MirBlock, MirFn, MirProgram, MirStmt, Place, Rvalue } from "./nodes.ts";
 import { mutOperands } from "./verify-args.ts";
 import type { VerifyContext } from "./verify-report.ts";
 import { forEachPlace, forEachStmt, lateBindingOf, rvalueOf } from "./walk.ts";
 
 export function checkBindings(cx: VerifyContext, fn: MirFn, body: MirBlock): void {
   const { program } = cx;
+  checkOptional(cx, fn, body);
   forEachStmt(body, (stmt) => {
     const problem = bindingProblem(program, fn, stmt);
     if (problem !== null) cx.report("ref-binding", problem, fn, stmt);
@@ -21,6 +22,40 @@ export function checkBindings(cx: VerifyContext, fn: MirFn, body: MirBlock): voi
     forEachPlace(stmt, fn, ({ base }, access) => {
       const owns = base.kind === "local" && fn.locals.get(base.local).binding === "value";
       if (access === "move" && !owns) cx.report("move-source", `a move out of ${base.kind === "local" ? `the reference _${base.local}` : `a ${base.kind}`}`, fn, stmt);
+    });
+  });
+}
+
+/** See `MirLocal.optional`. */
+function checkOptional(cx: VerifyContext, fn: MirFn, body: MirBlock): void {
+  const { program } = cx;
+  const optional = [...fn.locals.entries()].filter(([, local]) => local.optional === true);
+  if (optional.length === 0) return;
+  for (const [id, { binding, ty }] of optional) {
+    const problem =
+      program.phase !== "owned" ? `in the phase ${program.phase}`
+      : !fn.params.includes(id) ? "and is no parameter"
+      : binding === "value" ? "and holds a value"
+      : cx.types.get(ty).kind !== "option" ? "and its type is no option"
+      : fn.retRef?.kind === "param" && fn.retRef.local === id ? "and the function returns a reference into it"
+      : null;
+    if (problem !== null) cx.report("ref-binding", `_${id} can be absent ${problem}`, fn);
+  }
+  const isOptional = ({ base }: Place) => base.kind === "local" && fn.locals.get(base.local).optional === true;
+  forEachStmt(body, (stmt) => {
+    const value = rvalueOf(stmt);
+    const allowed = new Set<Place>();
+    if (stmt.kind === "match") allowed.add(stmt.scrutinee);
+    if (stmt.kind === "unwrap") allowed.add(stmt.place);
+    if (value?.kind === "call") {
+      const { params, locals } = program.fns.get(value.fn);
+      value.args.forEach((arg, i) => {
+        const param = params[i];
+        if (arg.kind !== "const" && param !== undefined && locals.get(param).optional === true) allowed.add(arg.place);
+      });
+    }
+    forEachPlace(stmt, fn, (place) => {
+      if (isOptional(place) && (place.proj.length > 0 || !allowed.has(place))) cx.report("ref-binding", "a parameter that can be absent is used without a test", fn, stmt);
     });
   });
 }
@@ -63,6 +98,7 @@ function bindingProblem(program: MirProgram, { locals }: MirFn, stmt: MirStmt): 
     case "continue":
     case "return":
     case "trap":
+    case "note":
       return null;
     default:
       return unreachable(stmt, "statement");

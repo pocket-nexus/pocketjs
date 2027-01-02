@@ -7,7 +7,8 @@
 
 import { bug, unreachable } from "../support/assert.ts";
 import type { CellId, UnitId } from "../support/ids.ts";
-import type { Loan, MovedPart } from "./interp-ownership.ts";
+import type { Named } from "./interp-js.ts";
+import type { Loan, MovedPart, Site } from "./interp-ownership.ts";
 import { trap } from "./interp-trap.ts";
 import { expectValue, isTagged, seq, some, type Value } from "./interp-value.ts";
 
@@ -38,6 +39,8 @@ export class Slot {
   readonly loans: Loan[] = [];
   /** Parts whose value has left them, in the phase "owned". */
   readonly moved: MovedPart[] = [];
+  /** The last assignment of the whole slot, in a run that checks identity. */
+  written: Site | null = null;
 
   constructor(
     readonly kind: SlotKind,
@@ -75,6 +78,10 @@ export interface Location {
   readonly writable: boolean;
   /** The reference the location was reached through, in the phase "owned". */
   readonly via: Loan | null;
+  /** The source name the location was reached through, in a run that checks identity. */
+  readonly named?: Named;
+  /** An option that is present, and whose payload is at the location: a parameter that can be absent is lent a place of the type of its payload. */
+  readonly wraps?: true;
 }
 
 export function slotLocation(slot: Slot): Location {
@@ -82,7 +89,11 @@ export function slotLocation(slot: Slot): Location {
 }
 
 export function below(at: Location, ...steps: readonly Step[]): Location {
-  return steps.length === 0 ? at : { ...at, path: [...at.path, ...steps] };
+  if (steps.length === 0) return at;
+  const { wraps, ...inside } = at;
+  if (wraps === undefined) return { ...at, path: [...at.path, ...steps] };
+  const [first, ...rest] = steps;
+  return first?.kind === "some" ? below(inside, ...rest) : bug(`a part of an option is selected as ${first?.kind ?? "nothing"}`);
 }
 
 export function describeLocation({ root, path }: Location): string {
@@ -114,7 +125,7 @@ export function readAt(at: Location): Value {
   if (root instanceof UnitInstance) return bug(`${describeLocation(at)} is storage, not a value`);
   let value = root.value ?? uninitialised(root);
   for (const step of path) value = partOf(value, step);
-  return value;
+  return at.wraps === true ? some(value) : value;
 }
 
 /** Replaces the value at a location by rebuilding the values around it. `pass` counts the elements of each array that is copied. */
@@ -128,7 +139,8 @@ function uninitialised(slot: Slot): never {
   return bug(`${slot.name} is used before it has a value`);
 }
 
-function partOf(value: Value, step: Step): Value {
+/** The part of a value that a step selects. */
+export function partOf(value: Value, step: Step): Value {
   switch (step.kind) {
     case "field": {
       const { fields } = expectValue(value, "struct");

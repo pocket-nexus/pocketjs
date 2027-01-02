@@ -6,6 +6,7 @@ import type { MirProgram } from "../../../microts/compiler/mir/nodes.ts";
 import { verifyOwned } from "../../../microts/compiler/mir/verify-owned.ts";
 import { verifyMir } from "../../../microts/compiler/mir/verify.ts";
 import { assignOwnership, clonesOf } from "../../../microts/compiler/passes/ownership/index.ts";
+import type { PassContext } from "../../../microts/compiler/passes/pass-context.ts";
 import { parse, type Parsed } from "../passes/kit.ts";
 
 /** Both verifiers, one line for each issue. */
@@ -23,10 +24,15 @@ export function input(text: string): Parsed {
   return parsed;
 }
 
-export function owned(text: string): Parsed {
+export function owned(text: string, options: Omit<PassContext, "types"> = {}): Parsed {
   const parsed = input(text);
-  assignOwnership(parsed.program, { types: parsed.types });
+  assignOwnership(parsed.program, { ...options, types: parsed.types });
   return parsed;
+}
+
+/** One directive for each line of `after`. Each function follows its first line without a gap. */
+export function directives(after: string): string {
+  return after.split("\n").map((line) => `// ${line.startsWith("fn ") ? "CHECK" : "CHECK-NEXT"}: ${line.trim()}`).join("\n");
 }
 
 /** "function reason" for each copy. */

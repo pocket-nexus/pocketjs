@@ -3,6 +3,7 @@ import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import { unreachable } from "../../support/assert.ts";
 import type { DefId, LocalId } from "../../support/ids.ts";
+import type { TsProgram } from "../../syntax/program.ts";
 import { declarationOf, skipWrappers } from "../../syntax/ts-util.ts";
 import type { WellKnown } from "../../syntax/wellknown.ts";
 import type { LiteralValue } from "../../types/keys.ts";
@@ -49,7 +50,7 @@ export type Denotation =
  * its declaration if that has not happened, so a `local` or `global` has its type.
  */
 export function resolve(cx: FnContext, node: ts.Node): Denotation {
-  const found = denotationOf(cx.program, symbolAt(cx.checker, node), node);
+  const found = denotationOf(cx.program, symbolAt(cx.program.program, node), node);
   return hasNamedOwner(node) || isOfValue(found) ? found : { kind: "unknown", symbol: null };
 }
 
@@ -128,17 +129,18 @@ export function isForeignApi(cx: FnContext, api: WellKnown, at: ts.Node): boolea
 }
 
 /** The symbol of the value a name or a member access stands for. Aliases are not resolved. */
-export function symbolAt(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | undefined {
-  if (ts.isPropertyAccessExpression(node)) return checker.getSymbolAtLocation(node.name);
+export function symbolAt(program: TsProgram, node: ts.Node): ts.Symbol | undefined {
+  const { checker } = program;
+  if (ts.isPropertyAccessExpression(node)) return program.symbolOf(node.name);
   if (ts.isElementAccessExpression(node)) {
-    return ts.isStringLiteralLike(node.argumentExpression) ? checker.getSymbolAtLocation(node.argumentExpression) : undefined;
+    return ts.isStringLiteralLike(node.argumentExpression) ? program.symbolOf(node.argumentExpression) : undefined;
   }
   // In `{ x }` the name is that of the property; the value is another symbol.
   if (ts.isIdentifier(node) && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node) {
     return checker.getShorthandAssignmentValueSymbol(node.parent);
   }
   if (ts.isIdentifier(node) && ts.isExportSpecifier(node.parent)) return checker.getExportSpecifierLocalTargetSymbol(node.parent);
-  return checker.getSymbolAtLocation(node);
+  return program.symbolOf(node);
 }
 
 /** The expression for a variable. A flow-narrowed type is not applied: `narrowReference` does that. */

@@ -16,6 +16,7 @@ import { type Arg, operandValue, plainPlace, type Target } from "./binding.ts";
 import type { FnCx } from "./context.ts";
 import { keepAcross, lowerExpr } from "./expr.ts";
 import type { IntrinsicLowering } from "./intrinsics.ts";
+import { holdAcross, making } from "./notes.ts";
 import { lowerObject, lowerReadObject, placeFor, type PlaceUse } from "./place.ts";
 import { valueOf, withTarget } from "./targets.ts";
 
@@ -36,7 +37,7 @@ export function lowerArgs(cx: FnCx, { op: name, args }: HirIntrinsicExpr, place:
   const { mutates }: IntrinsicInfo = INTRINSICS[name];
   return args.map((expr, i) => {
     if (place(i) && cx.shared.tys.isAggregate(cx.ty(expr))) {
-      const ref = placeFor(cx, expr, mutates.includes(i) ? "name" : "read");
+      const ref = holdAcross(cx, placeFor(cx, expr, mutates.includes(i) ? "name" : "read"), args.slice(i + 1));
       return ref.kind === "target" ? ref : operandValue(valueOf(cx, ref));
     }
     return operandValue(keepAcross(cx, lowerExpr(cx, expr), args.slice(i + 1)));
@@ -46,7 +47,7 @@ export function lowerArgs(cx: FnCx, { op: name, args }: HirIntrinsicExpr, place:
 /** What an operation does with its array: reads it, or needs its location for a write or for a result that names an element. */
 export function arrayArg(cx: FnCx, expr: HirIntrinsicExpr, use: PlaceUse): Target {
   const array = argAt(expr, 0);
-  return use === "name" ? lowerObject(cx, array) : lowerReadObject(cx, array);
+  return holdAcross(cx, use === "name" ? lowerObject(cx, array) : lowerReadObject(cx, array), expr.args.slice(1));
 }
 
 /** The type of the elements of an array. */
@@ -92,8 +93,8 @@ export function withOperands(cx: FnCx, args: readonly Arg[], use: (operands: rea
 }
 
 /** A runtime operation on arguments. */
-export function runtimeOp(cx: FnCx, name: RtOp, args: readonly Arg[], ty: TyId): Operand {
-  return compute(cx, args, ty, (operands) => rv.rt(name, apart(cx, name, operands), ty));
+export function runtimeOp(cx: FnCx, name: RtOp, args: readonly Arg[], ty: TyId, annotate: (value: Rvalue) => Rvalue = (value) => value): Operand {
+  return compute(cx, args, ty, (operands) => annotate(rv.rt(name, apart(cx, name, operands), ty)));
 }
 
 /** A runtime operation on operands. */
@@ -140,12 +141,12 @@ export function anyElement(array: Place): Projection {
  * An intrinsic that is one runtime operation with the same operands. `rest` gives the
  * operands of the optional positions; those the source has an argument for are not used.
  */
-export function direct(name: RtOp, rest: (cx: FnCx) => readonly Operand[] = () => []): IntrinsicLowering {
+export function direct(name: RtOp, rest: (cx: FnCx) => readonly Operand[] = () => [], annotate: (cx: FnCx, value: Rvalue) => Rvalue = (_, value) => value): IntrinsicLowering {
   return (cx, expr) => {
     const given = lowerArgs(cx, expr, (i) => isLent(name, i));
     const missing = arityOf(name) - given.length;
     const omitted = missing === 0 ? [] : rest(cx).slice(-missing);
-    return runtimeOp(cx, name, [...given, ...omitted.map(operandValue)], cx.ty(expr));
+    return runtimeOp(cx, name, [...given, ...omitted.map(operandValue)], cx.ty(expr), (value) => annotate(cx, value));
   };
 }
 
@@ -194,7 +195,7 @@ export function toI32(cx: FnCx, value: Operand): Operand {
 
 /** A value for an operation that takes ownership, or stores a copy: the array is a new one. */
 export function copyOfArray(cx: FnCx, from: Target, ty: TyId): Operand {
-  if (from.ty === ty) return compute(cx, [from], ty, ([array]) => rv.use(array ?? bug("a copy of nothing")));
+  if (from.ty === ty) return compute(cx, [from], ty, ([array]) => making(cx, rv.use(array ?? bug("a copy of nothing")), "array"));
   return runtimeOp(cx, "seq.slice", [from, operandValue(cx.f.i32(0)), operandValue(end(cx))], ty);
 }
 

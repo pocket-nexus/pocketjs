@@ -100,7 +100,7 @@ function compared(cx: FnContext, left: ts.Expression, right: ts.Expression): rea
   const isOpen = (node: ts.Expression): boolean => isOpenNumber(node) || ts.isStringLiteralLike(skipParens(node));
   const valueOf = (other: HirExpr): TyId | null => {
     if (other.ty === cx.types.error) return null;
-    return isNumberType(cx, other.ty) ? other.ty : presentType(cx, other.ty);
+    return isNumberType(cx, other.ty) ? other.ty : unwrapped(cx, presentType(cx, other.ty));
   };
   if (isOpen(left) && !isOpen(right)) {
     const second = lowerWide(cx, right);
@@ -145,11 +145,17 @@ function unified(cx: FnContext, a: HirExpr, b: HirExpr, isLoose: boolean): reado
 /** The type in which values of two types are compared. */
 function commonValue(cx: FnContext, a: TyId, b: TyId): TyId | "numbers" | null {
   const { types } = cx;
-  const [first, second] = [literalsOf(types, a), literalsOf(types, b)];
+  const [first, second] = [literalsOf(types, unwrapped(cx, a)), literalsOf(types, unwrapped(cx, b))];
   if (first !== null && second !== null) return enumOf(types, [...first, ...second]);
   if (isTextType(cx, a) && isTextType(cx, b)) return types.str;
   const [left, right] = [numberOf(cx, a), numberOf(cx, b)];
   return left === null || right === null ? null : left === right ? left : "numbers";
+}
+
+/** The type below the newtypes over it. */
+function unwrapped(cx: FnContext, ty: TyId): TyId {
+  const found = cx.types.get(ty);
+  return found.kind === "newtype" ? unwrapped(cx, cx.types.newtype(found.def).base) : ty;
 }
 
 /** The number type `toNumber` gives a value of the type. */
@@ -167,7 +173,10 @@ function asValue(cx: FnContext, value: HirExpr, common: TyId): HirExpr | null {
   const { types, hir } = cx;
   if (value.ty === common) return value;
   if (common === types.str) return toText(cx, value);
-  if (literalsOf(types, common) !== null) return hir.coerce("enum-widen", value, common);
+  if (literalsOf(types, common) !== null) {
+    const ty = types.get(value.ty);
+    return ty.kind === "newtype" ? asValue(cx, hir.coerce("newtype-unwrap", value, types.newtype(ty.def).base), common) : hir.coerce("enum-widen", value, common);
+  }
   const number = toNumber(cx, value);
   return number !== null && number.ty === common ? number : null;
 }

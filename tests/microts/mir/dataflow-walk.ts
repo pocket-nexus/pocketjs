@@ -37,6 +37,7 @@ export function walk(body: MirBlock, below: (n: number) => number, limit = 400):
       case "assign":
       case "eval":
       case "unwrap":
+      case "note":
         return null;
       case "return":
       case "trap":

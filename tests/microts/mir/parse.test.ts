@@ -81,7 +81,7 @@ describe("round trip", () => {
     const all = Array.from({ length: 50 }, (_, seed) => stmts(randomMir(seed + 1).program)).flat();
     const rvalues = all.flatMap((stmt) => rvalueOf(stmt)?.kind ?? []);
     expect([...new Set(all.map((stmt) => stmt.kind))].sort()).toEqual(
-      ["assign", "block", "break", "continue", "eval", "forEach", "forRange", "if", "let", "loop", "match", "return", "sortBy", "trap", "unwrap"],
+      ["assign", "block", "break", "continue", "eval", "forEach", "forRange", "if", "let", "loop", "match", "note", "return", "sortBy", "trap", "unwrap"],
     );
     expect([...new Set(rvalues)].sort()).toEqual(
       ["aggregate", "array", "await", "binary", "call", "cast", "clone", "ref", "replace", "rt", "take", "unary", "use"],

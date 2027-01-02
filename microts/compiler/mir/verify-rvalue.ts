@@ -181,7 +181,9 @@ export class RvalueTyping {
     for (const [i, param] of params.entries()) {
       // The two lists have one length.
       const found = operandType(args[i] as Operand);
-      const { ty } = callee.locals.get(param);
+      const { ty, optional } = callee.locals.get(param);
+      const at = this.cx.types.get(ty);
+      if (optional === true && at.kind === "option" && found === at.inner) continue;
       if (found !== ty) this.bad("call-type", `the parameter ${i} of "${callee.name}" has the type ${this.show(ty)}, not ${this.show(found)}`);
     }
   }

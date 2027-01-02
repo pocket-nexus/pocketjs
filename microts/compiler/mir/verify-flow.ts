@@ -6,7 +6,7 @@ import type { MirBlock, MirFn, MirStmt, Place } from "./nodes.ts";
 import { implicitWrites } from "./verify-args.ts";
 import { definiteInit } from "./verify-init.ts";
 import type { VerifyContext } from "./verify-report.ts";
-import { forEachPlace, forEachStmt, lateBindingOf } from "./walk.ts";
+import { forEachPlace, forEachStmt } from "./walk.ts";
 
 export function checkFlow(cx: VerifyContext, fn: MirFn, body: MirBlock): void {
   const { uninitialised, overwrites, openSorts, endReachable } = definiteInit(fn);
@@ -15,9 +15,6 @@ export function checkFlow(cx: VerifyContext, fn: MirFn, body: MirBlock): void {
   }
   for (const stmt of openSorts) cx.report("sort-result", "the body of a sort ends without a result on some path", fn, stmt);
   if (endReachable && fn.ret !== cx.types.unit) cx.report("missing-return", `the end of a function that returns ${cx.show(fn.ret)} is reachable`, fn);
-  for (const { local, stmt } of overwrites) {
-    if (lateBindingOf(stmt) !== null && fn.locals.get(local).binding === "ref") cx.report("ref-bound-once", `the reference local _${local} names a place already on some path to this binding`, fn, stmt);
-  }
   checkWrites(cx, fn, body, new Set(overwrites.map((use) => use.stmt)));
 }
 

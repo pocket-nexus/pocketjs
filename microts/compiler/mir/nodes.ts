@@ -38,6 +38,7 @@ import type {
   LabelId,
   MirLocalId,
   ModuleId,
+  NoteId,
   NewtypeId,
   ReactionId,
   ShapeId,
@@ -556,9 +557,10 @@ export type MirFnRole =
  * In the phase "owned" a "ref" local may be declared without a value. An assignment of a
  * `ref` rvalue that is not mutable to the whole local then binds it: the local names that
  * place from there on, and nothing is stored in what it names. Every path from the
- * declaration to a use passes exactly one binding, and no path passes two. What a binding
- * names outlives every use it reaches, and nothing writes, moves or exclusively borrows it
- * while the local is in use and the binding reaches that point. Before the phase "owned" a
+ * declaration to a use passes a binding, and the last one on the path says what the local
+ * names: a later binding ends the earlier one, also where it names a part of what the local
+ * named. What a binding names outlives every use it reaches, and nothing writes, moves or
+ * exclusively borrows it while the local is in use and the binding reaches that point. Before the phase "owned" a
  * reference has one place from its declaration on, because the ownership pass puts the
  * place where the reference was. A "mut" local is declared with its place in every phase.
  */
@@ -570,11 +572,20 @@ export interface MirLocal {
   /**
    * Assigned after its initialisation, or mutated in place. False for a reference
    * binding: an assignment to the local is a write to the place it names, or, for a "ref"
-   * local declared without a value, the one binding of a path: see `Binding`.
+   * local declared without a value, a binding: see `Binding`.
    */
   mutable: boolean;
   binding: Binding;
   span: Span;
+  /**
+   * A parameter of a function that only calls reach, in the phase "owned". Its type is an option and its binding "ref"
+   * or "mut". It holds nothing, or a reference to the payload: the option itself is no
+   * storage, as in `Option<&T>` and `Option<&mut T>`. The argument is a place of the type of
+   * the payload, a place of the option type, whose payload is lent when it is there, or the
+   * constant `none`. The body matches it, unwraps it or lends it on to another such
+   * parameter, each of which leaves it usable.
+   */
+  optional?: true;
 }
 
 /** Where the reference a function returns points. */
@@ -673,7 +684,44 @@ export interface Place {
    * type and is used only to declare a reference local.
    */
   ty: TyId;
+  /**
+   * The first `depth` projections lead to the object that the note has. Phase "built" only,
+   * in a program that was lowered with notes. Absent: nothing is said.
+   */
+  of?: NotedObject;
 }
+
+/**
+ * Notes are annotations for the identity check of the interpreter (interp-identity.ts). In
+ * JavaScript an expression that names an object evaluates to the object, and what the
+ * program does with the value later is done to that object. MIR goes to the place again at
+ * each use, which is the same only while the place holds that object: this is what the alias
+ * analysis has shown. Where MIR has no name for the object between the evaluation and the
+ * use, the lowering writes a statement "note" at the evaluation and the mark `Place.of` at
+ * each use, so that the interpreter can test it.
+ *
+ * The lowering writes notes only when it is asked to. They change nothing that a program
+ * computes, and a program that is lowered without them has no trace of them. They exist in
+ * the phase "built" alone, and the first pass after it drops them.
+ */
+export interface NotedObject {
+  readonly note: NoteId;
+  readonly depth: number;
+}
+
+/**
+ * What JavaScript makes where MIR makes a value: a note on the rvalues "use", "aggregate"
+ * and "rt". Absent: a "use" gives the object that is at the place, and the other two make one.
+ */
+export type Makes =
+  /** A new array with the elements of the one that is read, as `[...xs]`. */
+  | { readonly kind: "array" }
+  /** New objects at every depth, as `copy(x)`. An operation that fills an array stores one such copy at each position. */
+  | { readonly kind: "deep" }
+  /** Nothing: the value is the object of the note in a type of its own, as after a conversion to a type with fewer properties. */
+  | { readonly kind: "same"; readonly note: NoteId }
+  /** Nothing: the array of the note has the elements of the value from here on, as after a sort. */
+  | { readonly kind: "content"; readonly note: NoteId };
 
 export type MirConst =
   | { readonly kind: "bool"; readonly value: boolean }
@@ -794,7 +842,7 @@ export type RtStatic =
   | { readonly kind: "int"; readonly value: number };
 
 export type Rvalue =
-  | { readonly kind: "use"; readonly value: Operand }
+  | { readonly kind: "use"; readonly value: Operand; readonly makes?: Makes }
   | { readonly kind: "unary"; readonly op: MirUnaryOp; readonly value: Operand }
   | { readonly kind: "binary"; readonly op: MirBinaryOp; readonly left: Operand; readonly right: Operand }
   /**
@@ -802,7 +850,7 @@ export type Rvalue =
    * and saturates, enum to integer gives the variant's value.
    */
   | { readonly kind: "cast"; readonly value: Operand; readonly to: TyId }
-  | { readonly kind: "aggregate"; readonly ty: TyId; readonly how: AggregateKind; readonly fields: readonly AggregateField[] }
+  | { readonly kind: "aggregate"; readonly ty: TyId; readonly how: AggregateKind; readonly fields: readonly AggregateField[]; readonly makes?: Makes }
   /** A new array of type `array(elem)`. */
   | { readonly kind: "array"; readonly elem: TyId; readonly items: readonly Operand[] }
   /**
@@ -818,7 +866,7 @@ export type Rvalue =
    * them (the element type of an empty array); it is empty otherwise. Lengths, positions
    * and character codes are `i32` operands.
    */
-  | { readonly kind: "rt"; readonly op: RtOp; readonly tyArgs: readonly TyId[]; readonly statics: readonly RtStatic[]; readonly args: readonly Operand[]; readonly ty: TyId }
+  | { readonly kind: "rt"; readonly op: RtOp; readonly tyArgs: readonly TyId[]; readonly statics: readonly RtStatic[]; readonly args: readonly Operand[]; readonly ty: TyId; readonly makes?: Makes }
   /** Suspends until the wait settles; yields its result. Async functions before "tasks-lowered" only. */
   | { readonly kind: "await"; readonly wait: MirWait }
   /** A reference to a place: the value of the `let` that declares a "ref" or "mut" local, or of the `assign` that binds a "ref" local. */
@@ -938,7 +986,15 @@ export type MirStmt =
   | { readonly kind: "continue"; readonly label: LabelId; readonly span: Span }
   | { readonly kind: "return"; value: Operand | null; readonly span: Span }
   /** Stops the program. `message` is a string operand for the reason "throw" and null otherwise. */
-  | { readonly kind: "trap"; readonly reason: TrapReason; message: Operand | null; readonly span: Span };
+  | { readonly kind: "trap"; readonly reason: TrapReason; message: Operand | null; readonly span: Span }
+  /**
+   * The source has the object at `place` in its hands from here on; a place with the mark
+   * `of` the note starts at that object. Each run of the statement replaces what the note
+   * has. A note belongs to the activation that runs it. A `shared` one belongs to the
+   * program: the object that a constant of a module names, and the one whose position a
+   * function returns. Phase "built" only: see `NotedObject`.
+   */
+  | { readonly kind: "note"; readonly id: NoteId; readonly shared: boolean; place: Place; readonly span: Span };
 
 export type MirStmtKind = MirStmt["kind"];
 export type RvalueKind = Rvalue["kind"];

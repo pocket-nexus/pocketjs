@@ -13,6 +13,11 @@ export interface CompileOptions {
    * same with every set. The configuration of an application has no member for it.
    */
   readonly force: ForceSet;
+  /**
+   * For tests: the lowering writes what the identity check of the interpreter compares
+   * (`LowerInput.notes`). Default: off.
+   */
+  readonly identityNotes?: boolean;
   /** Names of the IR dumps to collect; each stage declares the names it can produce. */
   readonly emit?: readonly string[];
   /** Name of the last stage to run. */

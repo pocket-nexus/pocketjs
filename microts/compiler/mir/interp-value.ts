@@ -3,9 +3,12 @@
 //
 // A value does not carry its type. The type of every place and operand is known from the
 // program, and the operations that depend on it receive it.
+//
+// `js` and `meant` exist in a run that checks identity alone (interp-identity.ts).
 
 import { bug, unreachable } from "../support/assert.ts";
 import type { UnitId } from "../support/ids.ts";
+import type { JsArray, JsRecord, Meant } from "./interp-js.ts";
 
 export type Value =
   /** A bool. */
@@ -27,47 +30,55 @@ export type Value =
   | NewtypeValue
   | UnitRefValue;
 
-export interface UnitValue {
+/** What a value has in a run that checks identity. */
+interface Checked {
+  readonly meant?: Meant;
+}
+
+export interface UnitValue extends Checked {
   readonly kind: "unit";
 }
 /** A variant of an enum type, by index. */
-export interface EnumValue {
+export interface EnumValue extends Checked {
   readonly kind: "enum";
   readonly variant: number;
 }
 /** An array, a fixed array, an array with a capacity or a tuple. */
-export interface SeqValue {
+export interface SeqValue extends Checked {
   readonly kind: "seq";
   readonly items: readonly Value[];
+  readonly js?: JsArray;
 }
-export interface StructValue {
+export interface StructValue extends Checked {
   readonly kind: "struct";
   readonly fields: ReadonlyMap<string, Value>;
+  readonly js?: JsRecord;
 }
-export interface UnionValue {
+export interface UnionValue extends Checked {
   readonly kind: "union";
   readonly variant: string;
   /** The struct of the variant. */
   readonly member: Value;
 }
-export interface SumValue {
+export interface SumValue extends Checked {
   readonly kind: "sum";
   readonly variant: string;
   readonly fields: ReadonlyMap<string, Value>;
+  readonly js?: JsRecord;
 }
-export interface NoneValue {
+export interface NoneValue extends Checked {
   readonly kind: "none";
 }
-export interface SomeValue {
+export interface SomeValue extends Checked {
   readonly kind: "some";
   readonly value: Value;
 }
-export interface NewtypeValue {
+export interface NewtypeValue extends Checked {
   readonly kind: "newtype";
   readonly value: Value;
 }
 /** The reference of a unit instance: its slot in the storage of the unit. */
-export interface UnitRefValue {
+export interface UnitRefValue extends Checked {
   readonly kind: "unitref";
   readonly unit: UnitId;
   readonly slot: number;

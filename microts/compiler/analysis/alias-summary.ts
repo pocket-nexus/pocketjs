@@ -8,8 +8,9 @@ import type { Span } from "../support/span.ts";
 import { MANY_ENTRIES, withoutCovered } from "./alias-cover.ts";
 import type { PlaceStep } from "./alias-facts.ts";
 import { ORIGIN, UNKNOWN } from "./alias-index.ts";
-import { contains, type Path, mapIndices, mergePaths, PathPairs, type PathSpace, relate, type Root, samePath } from "./alias-paths.ts";
-import { type Cause, type Dup, limited, WidenedPairs } from "./alias-pairs.ts";
+import type { PathSpace } from "./alias-path-space.ts";
+import { contains, hashPath, type Path, mapIndices, mergePaths, PathPairs, relate, type Root, samePath } from "./alias-paths.ts";
+import { type Cause, type Dup, hashPair, limited, WidenedPairs } from "./alias-pairs.ts";
 import type { State } from "./alias-state.ts";
 
 export type Effect =
@@ -141,19 +142,22 @@ function widerReturn(before: Returned, next: Returned): Returned {
 
 export function sameSummary(a: Summary, b: Summary): boolean {
   return (
-    sameLists(a.writes, b.writes, (x, y) => x.effect === y.effect && x.scalar === y.scalar && samePath(x.path, y.path)) &&
-    sameLists(a.reads, b.reads, samePath) &&
-    sameLists(a.passed, b.passed, samePath) &&
-    sameLists(a.dups, b.dups, (x, y) => samePath(x.a, y.a) && samePath(x.b, y.b)) &&
-    sameLists(a.demands, b.demands, (x, y) => samePath(x.path, y.path)) &&
-    sameLists(a.filled, b.filled, (x, y) => x === y) &&
-    sameLists(a.replaced, b.replaced, samePath) &&
+    sameLists(a.writes, b.writes, ({ path }) => hashPath(path), (x, y) => x.effect === y.effect && x.scalar === y.scalar && samePath(x.path, y.path)) &&
+    sameLists(a.reads, b.reads, (path) => hashPath(path), samePath) &&
+    sameLists(a.passed, b.passed, (path) => hashPath(path), samePath) &&
+    sameLists(a.dups, b.dups, (dup) => hashPair(dup.a, dup.b), (x, y) => samePath(x.a, y.a) && samePath(x.b, y.b)) &&
+    sameLists(a.demands, b.demands, ({ path }) => hashPath(path), (x, y) => samePath(x.path, y.path)) &&
+    sameLists(a.filled, b.filled, (local) => local, (x, y) => x === y) &&
+    sameLists(a.replaced, b.replaced, (path) => hashPath(path), samePath) &&
     sameReturned(a.returned, b.returned)
   );
 }
 
-function sameLists<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean): boolean {
-  return a.length === b.length && a.every((x) => b.some((y) => same(x, y)));
+/** The lists have the same entries in some order. `hash` gives the same number for the same entries. */
+function sameLists<T>(a: readonly T[], b: readonly T[], hash: (entry: T) => number, same: (x: T, y: T) => boolean): boolean {
+  if (a.length !== b.length) return false;
+  const byHash = Map.groupBy(b, hash);
+  return a.every((x) => byHash.get(hash(x))?.some((y) => same(x, y)) === true);
 }
 
 function sameReturned(a: Returned, b: Returned): boolean {

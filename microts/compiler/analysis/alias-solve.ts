@@ -15,12 +15,13 @@ import { buildBody } from "./alias-build.ts";
 import { type Demotion, judge, type Verdict } from "./alias-check.ts";
 import { isValueArgument } from "./alias-calls.ts";
 import type { Context, FnInfo, WriteRecord } from "./alias-context.ts";
-import { type FnResult, pairsAfterRun, runFunction } from "./alias-flow.ts";
+import { type FnResult, pairsAfterRun, postorder, runFunction } from "./alias-flow.ts";
 import { liveness } from "./alias-liveness.ts";
 import { findModuleNames, type ModuleName, type RefusedName, runsAfter } from "./alias-modules.ts";
-import { type Path, PathSpace, type Root } from "./alias-paths.ts";
+import { PathSpace } from "./alias-path-space.ts";
+import type { Path, Root } from "./alias-paths.ts";
 import { resolve } from "./alias-resolve.ts";
-import { type Dup, WidenedPairs } from "./alias-pairs.ts";
+import { type Dup, limited, MANY, shortest, WidenedPairs } from "./alias-pairs.ts";
 import { State } from "./alias-state.ts";
 import { addDemand, type Demand, demandsOf, EMPTY_SUMMARY, type Exports, exportAccess, exportPath, exportState, readsOf, sameSummary, type Summary, type SummaryWrite, widenSummary, writesOf } from "./alias-summary.ts";
 import { endsPlace } from "./alias-transfer.ts";
@@ -91,6 +92,8 @@ class Solver {
   private readonly shared = new Map<DefId, ReadonlySet<Root>>();
   /** The pairs of module-level slots that exist between two calls of the host, as far as they are known. */
   private lasting = new WidenedPairs();
+  /** They were more than `MANY` and have given up what tells them apart. */
+  private isLastingLimited = false;
   /** The functions that lie on a cycle of calls. */
   private readonly recursive = new Set<DefId>();
   private readonly moduleNames: ReadonlyMap<DefId, ModuleName>;
@@ -179,9 +182,11 @@ class Solver {
   private calleesFirst(): readonly (readonly FnInfo[])[] {
     const fns = [...this.fns.values()];
     const numbers = new Map(fns.map(({ def }, i) => [def.id, i]));
-    const graph = fromAdjacency(fns.map(({ callees }) => callees.flatMap((callee) => numbers.get(callee) ?? [])));
-    return stronglyConnectedComponents(graph).map(({ nodes, cyclic }) => {
-      const group = nodes.map((i) => fns[i] ?? bug("a component has an unknown node"));
+    const calls = fns.map(({ callees }) => callees.flatMap((callee) => numbers.get(callee) ?? []));
+    return stronglyConnectedComponents(fromAdjacency(calls)).map(({ nodes, cyclic }) => {
+      const inside = new Set(nodes);
+      const order = postorder(nodes[0] ?? bug("a component has no node"), (i) => calls[i]?.filter((callee) => inside.has(callee)) ?? []);
+      const group = order.map((i) => fns[i] ?? bug("a component has an unknown node"));
       if (cyclic) for (const { body } of group) for (const owner of body.owners) this.recursive.add(owner);
       return group;
     });
@@ -246,24 +251,29 @@ class Solver {
   private forgetLasting(entered: ReadonlySet<DefId>): void {
     for (const id of entered) if (this.fns.has(id) && this.lasting.pairs.some((dup) => this.concerns(id, dup))) this.outdated.add(id);
     this.lasting = new WidenedPairs();
+    this.isLastingLimited = false;
   }
 
-  /** Functions that call each other, from no knowledge to a fixpoint. Gives those whose summary is another one than before. */
+  /**
+   * Functions that call each other, from no knowledge to a fixpoint: each one is analysed until
+   * the summaries it uses stay as they are. Gives those whose summary is another one than before.
+   */
   private analyseGroup(group: readonly FnInfo[], entered: ReadonlySet<DefId>): readonly DefId[] {
     const last = new Map(group.map(({ def }) => [def.id, this.summaries.get(def.id)]));
     for (const { def } of group) this.summaries.delete(def.id);
-    const isRecursive = group.length > 1 || group.some(({ def, callees }) => callees.includes(def.id));
-    let isStable = false;
-    while (!isStable) {
-      isStable = true;
+    const callers = new Map(group.map(({ def }) => [def.id, group.filter(({ callees }) => callees.includes(def.id))]));
+    const waiting = new Set(group);
+    while (waiting.size > 0) {
+      // In the order of the group, in which a callee comes before its caller where there is no cycle.
       for (const fn of group) {
+        if (!waiting.delete(fn)) continue;
         const solved = this.analyse(fn, entered.has(fn.def.id));
         this.solved.set(fn.def.id, solved);
         const before = this.summaries.get(fn.def.id);
         const found = this.summarise(solved);
         const next = before === undefined ? found : widenSummary(before, found, this.paths);
         this.summaries.set(fn.def.id, next);
-        if (isRecursive && (before === undefined || !sameSummary(before, next))) isStable = false;
+        if (before === undefined || !sameSummary(before, next)) for (const caller of callers.get(fn.def.id) ?? []) waiting.add(caller);
       }
     }
     return [...last].flatMap(([id, before]) => (before !== undefined && sameSummary(before, this.summaries.get(id) ?? EMPTY_SUMMARY) ? [] : [id]));
@@ -281,10 +291,19 @@ class Solver {
   /**
    * The calls of the host form a loop over the functions it can call: the pairs at the end of
    * one call are there at the start of the next. Gives the pairs that say more than before.
+   * Their number has the limit that holds inside a function.
    */
   private addLasting(ends: readonly Dup[]): readonly Dup[] {
     const lasts = ({ kind }: Root): boolean => kind === "global" || kind === "cell" || kind === "opaque";
-    return ends.flatMap(({ a, b, cause }) => (lasts(a.root) && lasts(b.root) ? (this.lasting.add({ a: exportPath(a, NOTHING), b: exportPath(b, NOTHING), cause, when: null }) ?? []) : []));
+    const added = ends.flatMap(({ a, b, cause }) => {
+      if (!lasts(a.root) || !lasts(b.root)) return [];
+      const dup: Dup = { a: exportPath(a, NOTHING), b: exportPath(b, NOTHING), cause, when: null };
+      return this.lasting.add(this.isLastingLimited ? shortest(dup, this.paths) : dup) ?? [];
+    });
+    if (this.isLastingLimited || this.lasting.pairs.length <= MANY) return added;
+    this.isLastingLimited = true;
+    this.lasting = new WidenedPairs(limited(this.lasting.pairs, this.paths));
+    return this.lasting.pairs;
   }
 
   /**

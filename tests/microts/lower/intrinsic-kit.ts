@@ -42,16 +42,18 @@ const FUNCTIONS = "abs, capacity, ceil, clamp, clear, codePoints, copy, copyRang
 export function lower(source: string, { host = new RecordingHost() }: { readonly host?: RecordingHost } = {}): Lowered {
   const input = analyse(withStd(source), { std: false });
   const program = lowerToMir(input);
-  const run = new Run(program, input.types, { host });
+  // The program with notes runs, so that each read is compared with JavaScript.
+  const noted = lowerToMir({ ...input, notes: true });
+  const run = new Run(noted, input.types, { host });
   run.interp.init();
   return {
     program,
     text: printProgram(program, input.types),
     host,
     call(name, ...args) {
-      const exported = program.exports.find((item) => item.kind === "fn" && item.name === name);
+      const exported = noted.exports.find((item) => item.kind === "fn" && item.name === name);
       if (exported?.kind !== "fn") throw new Error(`the program exports no function "${name}"`);
-      const fn = program.fns.get(exported.fn);
+      const fn = noted.fns.get(exported.fn);
       const values = args.map((text, i) => {
         const param = fn.params[i];
         if (param === undefined) throw new Error(`"${name}" has no parameter ${i}`);

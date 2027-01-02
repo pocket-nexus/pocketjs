@@ -18,26 +18,38 @@ import { callersIn } from "./call-graph.ts";
 import { type Body, bodyOf, type OwnershipContext, rootLocal, setBinding } from "./context.ts";
 import type { CallEffects } from "./effects.ts";
 import { giveParts } from "./parts.ts";
+import type { Specialiser } from "./specialise.ts";
 import { usesOf } from "./uses.ts";
 
 /** Sets the binding of every parameter that holds a value. The bodies are in the form of normalise.ts. */
-export function chooseParams(cx: OwnershipContext, effects: CallEffects): void {
+export function chooseParams(cx: OwnershipContext, effects: CallEffects, specialiser: Specialiser): void {
   const lent = lendAll(cx);
-  const bodies = [...cx.program.fns].flatMap((fn) => bodyOf(fn) ?? []);
+  const bodies = () => [...cx.program.fns].flatMap((fn) => bodyOf(fn) ?? []);
   const callers = callersIn(cx.program);
-  // Whether a body uses a parameter up depends on how the functions it calls receive theirs.
-  const pending = new Set(bodies.map(({ fn }) => fn.id));
-  while (pending.size > 0) {
-    for (const body of bodies) {
-      if (!pending.delete(body.fn.id)) continue;
-      for (const param of ownedRoots(cx, body)) {
-        if (lent.get(body.fn.id)?.delete(param) !== true) continue;
-        setBinding(body.fn, param, "value");
-        for (const caller of callers(body.fn.id)) pending.add(caller);
-      }
+  // Whether a body uses a parameter up, and whether a reference in it saves a copy, depends on how the functions it calls receive theirs.
+  const pending = new Set(bodies().map(({ fn }) => fn.id));
+  const unsettled = new Set([...pending].filter((id) => cx.cursorsOf(id).size > 0));
+  const own = (id: FnId, param: MirLocalId): void => {
+    if (lent.get(id)?.delete(param) !== true) return;
+    setBinding(cx.program.fns.get(id), param, "value");
+    for (const caller of callers(id)) {
+      pending.add(caller);
+      if (cx.cursorsOf(caller).size > 0) unsettled.add(caller);
+    }
+  };
+  // Each round takes the reference from a parameter or from a cursor, and none gets one back.
+  while (pending.size + unsettled.size > 0) {
+    for (const body of bodies()) if (pending.delete(body.fn.id)) for (const param of ownedRoots(cx, body)) own(body.fn.id, param);
+    if (pending.size > 0) continue;
+    for (const id of unsettled) {
+      unsettled.delete(id);
+      const refused = specialiser.settle(id);
+      if (refused.size === 0) continue;
+      pending.add(id);
+      for (const cursor of refused) own(id, cursor);
     }
   }
-  giveParts(cx, effects, bodies, lent, callers);
+  giveParts(cx, effects, bodies(), lent, callers);
   for (const [fn, params] of lent) cx.setLent(fn, params);
 }
 
@@ -57,7 +69,7 @@ function lendAll(cx: OwnershipContext): Lent {
 }
 
 /** A function of the role is reached through calls alone. The others have the signature the runtime expects. */
-function isCalledOnly(role: MirFnRole): boolean {
+export function isCalledOnly(role: MirFnRole): boolean {
   switch (role) {
     case "function":
     case "closure":

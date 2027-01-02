@@ -2,8 +2,8 @@
 // those it accepts run twice, as JavaScript and with every name an independent value or a
 // place as the facts say (`alias-machine.ts`), and give the same numbers. This file lowers
 // eight modules of twenty programs each, five with records that contain records of their
-// own type (`alias-tree-programs.ts`) and eight with positions in fields (`alias-slot-programs.ts`),
-// so it takes several seconds.
+// own type (`alias-tree-programs.ts`), eight with positions in fields (`alias-slot-programs.ts`)
+// and twelve programs with hundreds of names (`alias-wide-programs.ts`), so it takes several seconds.
 
 import { expect, test } from "bun:test";
 import { lowerSource } from "../frontend/lower/kit.ts";
@@ -13,6 +13,7 @@ import { Stopped } from "./alias-machine-values.ts";
 import { type RandomModule, randomModule } from "./alias-programs.ts";
 import { randomSlotModule } from "./alias-slot-programs.ts";
 import { randomTreeModule } from "./alias-tree-programs.ts";
+import { randomWideModule } from "./alias-wide-programs.ts";
 
 const PROGRAMS = 20;
 
@@ -75,3 +76,5 @@ test("an accepted program gives the results of JavaScript", () => expectEqual(8,
 test("so does a program over records that contain records of their own type", () => expectEqual(5, randomTreeModule, 15), 60_000);
 
 test("so does a program whose positions are integers in fields", () => expectEqual(8, randomSlotModule, 25), 60_000);
+
+test("so does a program whose objects have more names than the analysis tells apart", () => expectEqual(6, (seed) => randomWideModule(seed, 2), 1), 60_000);

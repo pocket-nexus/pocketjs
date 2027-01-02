@@ -5,7 +5,7 @@ import { bug } from "../../support/assert.ts";
 import type { CapId } from "../../support/ids.ts";
 import type { CapMode, MirFn } from "../../mir/nodes.ts";
 import type { FnItem, FnParam, Generics, Type } from "./ast.ts";
-import { bound, generics, pat, param, ty as rust } from "./build.ts";
+import { block, bound, call, generics, letMut, pat, param, path, stmt, ty as rust } from "./build.ts";
 import { fn as fnItem, fnParam } from "./build-item.ts";
 import { Body } from "./emit-body.ts";
 import type { EmitContext } from "./emit-context.ts";
@@ -25,12 +25,17 @@ export function fnDef(cx: EmitContext, fn: MirFn): FnItem | null {
   const caps = fn.caps.map(({ cap, mode }) => fnParam(cx.names.cap(cap), capType(cx, cap, mode, retRef?.kind === "cap" && retRef.cap === cap ? RETURNED : null)));
   // Names are given to the parameters first. Which of them are `mut` is known when the body is complete.
   for (const local of fn.params) scope.local(local);
-  const written = cx.body(() => new Body(scope).fnBody(body));
+  const shaped = cx.body(() => new Body(scope).fnBody(body));
+  // The reference a caller lends outlives the function, and a variable of that type takes no
+  // reference to a local. A variable of the function does.
+  const rebound = fn.params.filter((local) => scope.info(local).binding === "ref" && scope.facts.mutable.has(scope.local(local))).map((local) => scope.local(local));
+  const first = [...(cx.recursive.has(fn.id) ? [stmt(call(RUNTIME.checkStack))] : []), ...rebound.map((name) => letMut(name, path(name)))];
+  const written = first.length === 0 ? shaped : block([...first, ...shaped.stmts], shaped.tail);
   const params = fn.params.map((local): FnParam => {
     const { ty, binding } = scope.info(local);
     const name = scope.local(local);
     const lifetime = retRef?.kind === "param" && retRef.local === local ? RETURNED : null;
-    return fnParam(scope.facts.mutable.has(name) ? pat.bindMut(name) : name, boundType(cx, ty, binding, lifetime));
+    return fnParam(scope.facts.mutable.has(name) && binding !== "ref" ? pat.bindMut(name) : name, boundType(cx, ty, binding, lifetime));
   });
   const lent: Generics = generics(retRef === null ? [] : [param.lifetime(RETURNED)]);
   return fnItem(cx.names.fn(fn.id), [...caps, ...params], written, { generics: lent, ...result(returnType(cx, fn, RETURNED)) });

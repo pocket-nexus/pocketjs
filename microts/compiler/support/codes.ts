@@ -112,6 +112,7 @@ export const CODES = {
   MT7040: { title: "generic function needs instances without end", category: "analysis" },
   MT7041: { title: "type argument does not have the representation its constraint gives", category: "analysis" },
   MT7042: { title: "type argument has no text form", category: "analysis" },
+  MT7044: { title: "function needs more than 1,024 instances", category: "analysis" },
   MT7090: { title: "construct is not implemented in this version", category: "analysis" },
 
   // MT9xxx — internal compiler errors

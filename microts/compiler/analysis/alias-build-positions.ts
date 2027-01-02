@@ -13,7 +13,7 @@ import type { BoundOp, IndexExpr, Ref, RefStep } from "./alias-ops.ts";
 
 const UNKNOWN: IndexExpr = { kind: "unknown" };
 
-/** The position an integer expression stands for; unknown for what is stored in a slot. Emits nothing. */
+/** The position an integer expression, which has been evaluated, stands for; unknown for what is stored in a slot. Emits nothing. */
 export function indexValue(b: Builder, expr: HirExpr): IndexExpr {
   return positionOf(b, expr, () => UNKNOWN);
 }
@@ -47,11 +47,18 @@ function positionOf(b: Builder, expr: HirExpr, stored: (slot: Ref) => IndexExpr)
       return expr.how === "int-widen" ? positionOf(b, expr.value, stored) : UNKNOWN;
     case "binary": {
       if (expr.op !== "add" && expr.op !== "sub") return UNKNOWN;
-      const left = positionOf(b, expr.left, stored);
+      // The left operand was evaluated before the right one assigned a variable of it.
+      const left = mayWrite(expr.right) && expr.left.kind !== "literal" ? UNKNOWN : positionOf(b, expr.left, stored);
       const right = positionOf(b, expr.right, stored);
       if (right.kind === "affine" && right.base === null) return moved(left, expr.op === "add" ? right.offset : -right.offset);
       return expr.op === "add" && left.kind === "affine" && left.base === null ? moved(right, left.offset) : UNKNOWN;
     }
+    // The expression has been evaluated, so its value is what the place holds: `xs[++i]`, `xs[i += 2]`.
+    case "assign":
+      return positionOf(b, expr.place, stored);
+    // `i++` keeps the value from before the assignment in a variable of its own.
+    case "seq":
+      return positionOf(b, expr.value, stored);
     case "intrinsic": {
       if (expr.op === "arr.findIndex" || expr.op === "arr.findLastIndex" || expr.op === "arr.indexOf") return { kind: "least", value: -1 };
       const [array] = expr.args;
@@ -59,6 +66,7 @@ function positionOf(b: Builder, expr: HirExpr, stored: (slot: Ref) => IndexExpr)
       return place === null ? UNKNOWN : { kind: "length", array: place, offset: 0 };
     }
     default:
+      // Any other integer is computed from values that no later operation is compared with.
       return UNKNOWN;
   }
 }
@@ -71,7 +79,7 @@ function positionOf(b: Builder, expr: HirExpr, stored: (slot: Ref) => IndexExpr)
 export function numberSlot(b: Builder, expr: HirExpr): Ref | null {
   if (!b.isPosition(expr.ty)) return null;
   let at = expr;
-  while (at.kind === "field" || (at.kind === "narrow" && at !== expr)) at = at.kind === "field" ? at.object : at.value;
+  while (at.kind === "field" || (at.kind === "narrow" && at !== expr) || (at.kind === "coerce" && at !== expr && at.how === "newtype-unwrap")) at = at.kind === "field" ? at.object : at.value;
   if (at.kind !== "global" && at.kind !== "local") return null;
   return at === expr && at.kind === "local" && !b.closures.isPromoted(at.local) ? null : plainPlace(b, expr);
 }
@@ -134,7 +142,10 @@ function plainPlace(b: Builder, expr: HirExpr): Ref | null {
       return extend(expr.object, { kind: "elem", index: indexValue(b, expr.index) });
     case "narrow":
       return expr.how === "some" || expr.how === "variant" ? plainPlace(b, expr.value) : null;
+    case "coerce":
+      return expr.how === "newtype-unwrap" ? plainPlace(b, expr.value) : null;
     default:
+      // A new value, or a place whose evaluation has an effect.
       return null;
   }
 }

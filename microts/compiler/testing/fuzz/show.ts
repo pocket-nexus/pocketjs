@@ -17,10 +17,11 @@ function show(cx: Context, ty: Ty, source: Part, nesting: number): readonly Part
     case "str":
       return [source];
     case "i32":
+    case "f64":
     case "bool":
       return ["`${", source, "}`"];
     case "option":
-      return ["(", source, ' === undefined ? "-" : ', ...show(cx, ty.inner, source, nesting), ")"];
+      return ["(", source, ` === ${ty.absent} ? "-" : `, ...show(cx, ty.inner, source, nesting), ")"];
     case "array": {
       const name = `v${nesting}`;
       return ["`[${", source, `.map((${name}) => `, ...show(cx, ty.elem, name, nesting + 1), ').join(";")}]`'];
@@ -30,11 +31,12 @@ function show(cx: Context, ty: Ty, source: Part, nesting: number): readonly Part
     case "record":
     case "class":
     case "union":
-      return [`show${ty.name}(`, source, ")"];
+      return [`${showName(ty.name)}(`, source, ")"];
     case "fn":
       return ['"f"'];
     case "unit":
     case "member":
+    case "var":
       return bug(`no text of the type ${text(ty)}`);
     default:
       return unreachable(ty, "type");
@@ -47,11 +49,15 @@ const fieldsText = (cx: Context, owner: string, fields: readonly Field[]): reado
   "}`",
 ];
 
+/** The function for a declared type. An instance of a generic interface has one of its own. */
+const showName = (name: string): string => `show${name.replaceAll(/\W/g, "_")}`;
+
 /** `function showP(v: P): string { … }` for every declared type. */
 export function showFunctions(cx: Context): Stmt[] {
   const { records, classes, unions } = cx.universe;
-  const head = (name: string): string => `function show${name}(v: ${name}): string `;
-  const plain = [...records, ...classes].map(([name, fields]) => stmt(head(name), block([stmt("return ", ...fieldsText(cx, name, fields), ";")])));
+  const head = (name: string): string => `function ${showName(name)}(v: ${name}): string `;
+  const instances = new Map(cx.instances.map((ty) => [text(ty), cx.universe.fields(ty)]));
+  const plain = [...records, ...instances, ...classes].map(([name, fields]) => stmt(head(name), block([stmt("return ", ...fieldsText(cx, name, fields), ";")])));
   const tagged = [...unions].map(([name, members]) => {
     const branches = members.map(({ tag, fields }, i) => {
       const result = ["return ", ...fieldsText(cx, `${name}.${tag}`, fields), ` + "${tag}";`];

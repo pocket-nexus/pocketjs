@@ -80,7 +80,7 @@ export function tupleField(type: Type, options: ItemOptions = {}): TupleFieldDef
 }
 export const data = {
   unit: { kind: "unit" } satisfies VariantData,
-  named: (...fields: readonly FieldDef[]): VariantData => ({ kind: "named", fields }),
+  named: (fields: readonly FieldDef[]): VariantData => ({ kind: "named", fields }),
   /** Fields of a tuple struct or variant; a bare type is a private field. */
   tuple: (...fields: readonly (Type | TupleFieldDef)[]): VariantData => ({
     kind: "tuple",

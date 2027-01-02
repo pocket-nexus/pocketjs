@@ -7,6 +7,7 @@ import { lowerCondition } from "./conditions.ts";
 import type { FnContext } from "./context.ts";
 import { bindLocal, declareInPlace, isLexical } from "./decls.ts";
 import { lowerExpr, lowerStatements, lowerStmt, synth } from "./dispatch.ts";
+import { atSequence, intrinsic, isTextType, toText } from "./exprs-kit.ts";
 import { assignPattern, bindPattern } from "./patterns.ts";
 import { assignTo } from "./places.ts";
 import { emitDropped } from "./stmts.ts";
@@ -66,26 +67,21 @@ export function lowerForOf(cx: FnContext, node: ts.ForOfStatement): void {
 /** The array a `for…of` runs over. A string is iterated by code point. */
 function iterableOf(cx: FnContext, node: ts.Expression): HirExpr {
   const { hir, types } = cx;
-  const value = synth(cx, node);
+  const value = atSequence(cx, synth(cx, node));
   const ty = types.get(value.ty);
-  const chars = (text: HirExpr): HirExpr => hir.expr("intrinsic", { op: "str.chars", typeArgs: [], args: [text] }, types.array(types.str), cx.span(node));
+  if (isTextType(cx, value.ty)) return intrinsic(cx, "str.chars", [toText(cx, value)], types.array(types.str), cx.span(node));
   switch (ty.kind) {
     case "error":
     case "array":
     case "fixed":
-      return value;
-    case "str":
-      return chars(value);
     case "cap":
-      return ty.inner === types.str ? chars(hir.coerce("cap-to-plain", value, types.str)) : value;
-    case "enum":
-      if (types.enumDef(ty.def).variants.every((variant) => typeof variant === "string")) return chars(hir.coerce("enum-to-str", value, types.str));
-      break;
+      return value;
     case "tuple":
       // An empty literal has no element type, and the body does not run.
       if (ty.elems.length === 0) return hir.coerce("fixed-to-array", value, types.array(types.never));
       return cx.unsupported(node, "iterating over a tuple whose elements have different types", "read its elements by position, or annotate the array with the type of its elements");
     default:
+      // Reported below.
       break;
   }
   return cx.unsupported(node, `iterating over a value of type ${cx.program.typeText(value.ty)}`, "iterate an array or a string");

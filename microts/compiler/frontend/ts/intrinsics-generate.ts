@@ -3,7 +3,7 @@ import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import type { TyId } from "../../support/ids.ts";
 import { synth } from "./dispatch.ts";
-import { intrinsic, isError, isTextType, presentType, skipParens, toText } from "./exprs-kit.ts";
+import { atSequence, intrinsic, isError, isTextType, presentType, skipParens, toText } from "./exprs-kit.ts";
 import type { LibraryCall } from "./intrinsics-kit.ts";
 import { constraintOf } from "./members.ts";
 
@@ -23,10 +23,10 @@ export function arrayFrom(call: LibraryCall): HirExpr {
 
   const value = synth(cx, source);
   if (isError(cx, value)) return value;
-  const array = isTextType(cx, value.ty) ? intrinsic(cx, "str.chars", [toText(cx, value)], types.array(types.str), value.span) : value;
+  const array = isTextType(cx, value.ty) ? intrinsic(cx, "str.chars", [toText(cx, value)], types.array(types.str), value.span) : atSequence(cx, value);
   const elem = types.elementType(constraintOf(cx, array.ty));
   if (elem === undefined) return call.reject(`\`Array.from\` of a value of type ${cx.program.typeText(value.ty)}`, "pass an array, a string or `{ length: n }`", source);
-  if (mapper === undefined) return array === value ? call.make("arr.slice", [array], types.array(elem)) : array;
+  if (mapper === undefined) return isTextType(cx, value.ty) ? array : call.make("arr.slice", [array], types.array(elem));
   const callback = call.callback(1, [elem, types.i32], wantedElement(call));
   return call.make("arr.map", [array, callback], types.array(resultOf(call, callback)));
 }

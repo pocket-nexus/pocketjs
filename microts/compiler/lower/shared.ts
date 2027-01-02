@@ -7,6 +7,7 @@ import type { TypeInterner } from "../types/interner.ts";
 import type { ClosureValues } from "./closures.ts";
 import type { Instances } from "./instances.ts";
 import type { ModuleState } from "./module.ts";
+import type { Notes } from "./notes.ts";
 import type { FunctionWrites } from "./place-writes.ts";
 import type { TypeLowering } from "./types.ts";
 
@@ -23,8 +24,12 @@ export interface Shared {
   readonly state: ModuleState;
   readonly instances: Instances;
   readonly closureValues: ClosureValues;
+  /** Null for a program that is lowered without notes. */
+  readonly notes: Notes | null;
   /** Filled by `place-writes.ts` for the functions it has gone through. */
   readonly functionWrites: Map<DefId, FunctionWrites>;
   /** A readable name of a definition with its type arguments and the functions around it. It identifies nothing. */
   nameOf(def: DefId): string;
+  /** The definition of the program as written that a definition is an instance of. */
+  sourceOf(def: DefId): DefId;
 }

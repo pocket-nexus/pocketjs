@@ -5,7 +5,8 @@ import type { LocalId } from "../support/ids.ts";
 import type { PlaceStep } from "./alias-facts.ts";
 import { atLeast, END, fromEitherEnd, type Index, indexOf, ORIGIN, shiftTerm, term, termOf, UNKNOWN } from "./alias-index.ts";
 import type { Conversion, IndexExpr, Ref, RefStep } from "./alias-ops.ts";
-import { isSameSlot, type Path, type PathSpace, rootPath } from "./alias-paths.ts";
+import type { PathSpace } from "./alias-path-space.ts";
+import { isSameSlot, type Path, rootPath } from "./alias-paths.ts";
 import type { Alias, State } from "./alias-state.ts";
 
 export interface Resolved {

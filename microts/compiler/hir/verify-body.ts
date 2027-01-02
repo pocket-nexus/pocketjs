@@ -278,8 +278,18 @@ function frameOf(stmt: HirStmt): ControlFrame | null {
       return { kind: "switch" };
     case "labeled":
       return { kind: "label", label: stmt.label, loop: labelsLoop(stmt.body) };
-    default:
+    case "let":
+    case "globalInit":
+    case "expr":
+    case "if":
+    case "break":
+    case "continue":
+    case "return":
+    case "throw":
+    case "block":
       return null;
+    default:
+      return unreachable(stmt, "statement");
   }
 }
 

@@ -20,6 +20,7 @@ import type { TypeInterner } from "../types/interner.ts";
 import { Body } from "./interp-body.ts";
 import { parseCanonText } from "./interp-canon-parse.ts";
 import { canonText } from "./interp-canon.ts";
+import { StaleReadError } from "./interp-identity.ts";
 import { type InterpHost, type InterpOptions, Machine } from "./interp-machine.ts";
 import { DEFAULT_STEP_LIMIT, spendText, StepBudget } from "./interp-steps.ts";
 import { MirTrap } from "./interp-trap.ts";
@@ -28,6 +29,7 @@ import type { Value } from "./interp-value.ts";
 import type { HostExport, MirProgram } from "./nodes.ts";
 
 export { CanonParseError } from "./interp-canon-parse.ts";
+export { StaleReadError } from "./interp-identity.ts";
 export type { InterpHost, InterpOptions } from "./interp-machine.ts";
 export { type InterpTrapReason, MirTrap } from "./interp-trap.ts";
 export type { Value } from "./interp-value.ts";
@@ -67,7 +69,8 @@ export class Interpreter {
   call(fn: FnId, args: readonly Value[] = []): Value {
     this.machine.reset();
     try {
-      return this.body.calls.callWithValues(fn, args);
+      const { identity } = this.machine;
+      return this.body.call(fn, identity === null ? args : args.map((value) => identity.adopted(value)));
     } catch (e) {
       throw this.explain(e);
     }
@@ -96,6 +99,7 @@ export class Interpreter {
    */
   text({ value, ty }: TypedValue): string {
     spendText(value, new StepBudget(this.stepLimit));
+    this.machine.identity?.deep(value);
     return canonText(value, ty, this.machine.types);
   }
 
@@ -115,7 +119,8 @@ export class Interpreter {
     // recursion goes through the comparisons of sorts, which are calls of the engine too.
     const caught = e instanceof RangeError && isStackOverflow(e) ? new MirTrap("recursion-limit", "the recursion is too deep for the interpreter") : e;
     if (caught instanceof MirTrap) this.machine.locateTrap(caught);
-    if (!(caught instanceof CompilerBug)) return caught;
+    // Its message names the statement that reads.
+    if (!(caught instanceof CompilerBug) || caught instanceof StaleReadError) return caught;
     return new CompilerBug(`${caught.message}\n  ${this.machine.where()}`, { pass: "interp", ...(caught.detail === undefined ? {} : { detail: caught.detail }) });
   }
 }

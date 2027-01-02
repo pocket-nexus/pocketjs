@@ -5,6 +5,7 @@
 
 import { bug, unreachable } from "../../support/assert.ts";
 import type { MirFn, MirStmt, Operand, Rvalue } from "../../mir/nodes.ts";
+import { noteLeft } from "../../mir/notes.ts";
 import { operandType } from "../../mir/place.ts";
 import { rtParamMode } from "../../mir/rtops.ts";
 import { rvalueOf } from "../../mir/visit.ts";
@@ -52,6 +53,7 @@ export function mapUses(cx: OwnershipContext, fn: MirFn, stmt: MirStmt, map: Map
       stmt.value = mapRvalue(cx, stmt.value, map);
       return;
     default:
+      // Every other statement holds its operands itself. `mapControl` lists them all.
       return mapControl(cx, fn, stmt, map, (store) => store());
   }
 }
@@ -97,6 +99,8 @@ function mapControl(cx: OwnershipContext, fn: MirFn, stmt: MirStmt, map: MapUse,
     case "break":
     case "continue":
       return;
+    case "note":
+      return noteLeft();
     default:
       return unreachable(stmt, "statement");
   }

@@ -83,3 +83,78 @@ test("loops that follow each other, each of which shares objects with the next o
   const loops = all.map((i) => `for (const p of g${i}) if (g${(i + 1) % count}.length < 3) g${(i + 1) % count}.push(p);`);
   expect(analyse(["interface P { n: i32 }", ...arrays, "export function main(): i32 { for (let k: i32 = 0; k < 2; k++) {", ...loops, "} return g0.length; }"].join("\n")).errors).toEqual([]);
 }, 5_000);
+
+/** `count` arrays, each of which gets an object of the next one. `name` names an array, `wrap` makes the code that moves one object a function. */
+function ring(count: number, name: (i: number) => string, wrap = (i: number, move: string): string => `function move${i}(): void { ${move} }`): readonly string[] {
+  return Array.from({ length: count }, (_, i) => wrap(i, `${name(i)}.push(${name((i + 1) % count)}[0]!);`));
+}
+
+const numbers = (count: number): readonly number[] => Array.from({ length: count }, (_, i) => i);
+const arrays = (count: number): readonly string[] => numbers(count).map((i) => `const g${i}: P[] = [{ n: ${i} }];`);
+const moveAll = (count: number): string => numbers(count).map((i) => `move${i}();`).join(" ");
+const errorsOf = (...lines: readonly string[]): readonly string[] => analyse(["interface P { n: i32 }", ...lines].join("\n")).errors;
+
+test("an object reaches the last of many arrays after as many calls of the host", () => {
+  const count = 100;
+  expect(errorsOf(...arrays(count), ...ring(count, (i) => `g${i}`), `export function main(): i32 { ${moveAll(count)} return g0[0]!.n; }`)).toEqual([]);
+}, 5_000);
+
+test("the same with arrays in the fields of one object", () => {
+  const count = 80;
+  const state = `const s: { ${numbers(count).map((i) => `g${i}: P[]`).join("; ")} } = { ${numbers(count).map((i) => `g${i}: [{ n: ${i} }]`).join(", ")} };`;
+  expect(errorsOf(state, ...ring(count, (i) => `s.g${i}`), `export function main(): i32 { ${moveAll(count)} return s.g0[0]!.n; }`)).toEqual([]);
+}, 5_000);
+
+test("the same with functions that the host calls in any order", () => {
+  const count = 80;
+  const exported = ring(count, (i) => `g${i}`, (i, move) => `export function move${i}(): void { ${move} }`);
+  expect(errorsOf(...arrays(count), ...exported, "export function main(): i32 { return g0[0]!.n; }")).toEqual([]);
+}, 5_000);
+
+test("the same in one loop over local arrays", () => {
+  const count = 80;
+  const moves = ring(count, (i) => `g${i}`, (_, move) => move);
+  expect(errorsOf("export function main(k: i32): i32 {", ...arrays(count), "for (let r: i32 = 0; r < k; r++) {", ...moves, "} return g0[0]!.n; }")).toEqual([]);
+}, 5_000);
+
+test("the same with functions that call each other", () => {
+  const count = 15;
+  const calls = ring(count, (i) => `g${i}`, (i, move) => `function move${i}(d: i32): void { if (d > 0) { ${move} move${(i + 1) % count}(d - 1); } }`);
+  expect(errorsOf(...arrays(count), ...calls, "export function main(): i32 { move0(3); return g0[0]!.n; }")).toEqual([]);
+}, 5_000);
+
+test("a write shows through the name that is furthest away, in each of these forms", () => {
+  const count = 24;
+  const last = count - 1;
+  const variables = arrays(count).map((line) => line.replace("const", "let"));
+  // An object of the last array gets to the first one only after as many rounds as there are arrays.
+  const line = (wrap?: (i: number, move: string) => string): readonly string[] => ring(count, (i) => `g${i}`, wrap).slice(0, last);
+  // The arrays from `from` on are empty when the object is written: no other name of it is left.
+  const writeAfter = (from: number): string => `${numbers(last).slice(from).map((i) => `g${i} = [];`).join(" ")} g${last}[0]!.n++;`;
+  const forms = [
+    (from: number) => [...variables, ...line(), `export function run(): void { ${moveAll(last)} }`, `export function write(): void { ${writeAfter(from)} }`, "export function main(): i32 { return g0.length > 0 ? g0[0]!.n : 0; }"],
+    (from: number) => [...variables, ...line((i, move) => `export function move${i}(): void { ${move} }`), `export function write(): void { ${writeAfter(from)} }`, "export function main(): i32 { return g0.length > 0 ? g0[0]!.n : 0; }"],
+    (from: number) => ["export function main(k: i32): i32 {", ...variables, "for (let r: i32 = 0; r < k; r++) {", ...line((_, move) => move), "}", writeAfter(from), "return g0.length > 0 ? g0[0]!.n : 0; }"],
+  ];
+  for (const form of forms) {
+    const errors = errorsOf(...form(1));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/^MT7030 .*g23\[0\]!\.n\+\+/);
+    expect(errorsOf(...form(0))).toEqual([]);
+  }
+}, 10_000);
+
+test("an object that is a part of another one twice, at each of many levels", () => {
+  const levels = numbers(13);
+  const main = (calls: string): string => `export function main(): i32 { ${calls} }`;
+  const generic = "interface Two<A> { a: A; b: A } function two<T>(x: T): Two<T> { return { a: x, b: x }; }";
+  expect(errorsOf(generic, main(`const v = ${"two(".repeat(levels.length)}1${")".repeat(levels.length)}; return v.a === undefined ? 0 : 1;`))).toEqual([]);
+
+  const types = ["interface T0 { n: i32 }", ...levels.map((i) => `interface T${i + 1} { a: T${i}; b: T${i} }`)];
+  const build = ["const v0: T0 = { n: 1 };", ...levels.map((i) => `const v${i + 1}: T${i + 1} = { a: v${i}, b: v${i} };`)].join(" ");
+  const at = (name: "a" | "b"): string => `v${levels.length}${`.${name}`.repeat(levels.length)}.n`;
+  expect(errorsOf(...types, main(`${build} return ${at("a")} + ${at("b")};`))).toEqual([]);
+  const written = errorsOf(...types, main(`${build} ${at("a")} = 2; return ${at("b")};`));
+  expect(written).toHaveLength(1);
+  expect(written[0]).toStartWith("MT7030");
+}, 10_000);

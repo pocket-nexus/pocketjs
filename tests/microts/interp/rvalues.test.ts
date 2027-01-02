@@ -9,7 +9,7 @@ import type { ConstTree, MirConst } from "../../../microts/compiler/mir/nodes.ts
 import { idOf, type ModuleId, type TyId, type UnitId } from "../../../microts/compiler/support/ids.ts";
 import { field, literals, variant } from "../types/helpers.ts";
 import { fnNamed, Kit } from "../mir/verify-kit.ts";
-import { bugOf, Run, runValid } from "./run.ts";
+import { bugOf, COPIES_SHOW, Run, runValid } from "./run.ts";
 
 /** A union `Shape` of a circle with a radius and an empty shape. */
 function shape(k: Kit): { readonly union: TyId; readonly circle: TyId; readonly tag: TyId } {
@@ -61,7 +61,7 @@ describe("aggregates", () => {
       f.assign(f.local(xs, proj.index(f.i32(0))), rv.use(f.i32(2)));
       f.ret(f.read(both));
     }, { ret: k.t.array(list) });
-    expect(runValid(program, k.t).call("f")).toBe("[[1],[1]]");
+    expect(runValid(program, k.t, COPIES_SHOW).call("f")).toBe("[[1],[1]]");
   });
 });
 

@@ -36,17 +36,19 @@ export function constantOf(node: ts.Expression): Constant | null {
     return node.operator === ts.SyntaxKind.TildeToken ? bits(~operand.value, "i32") : null;
   }
   if (!ts.isBinaryExpression(node)) return null;
-  const left = constantOf(node.left);
-  const right = left === null ? null : constantOf(node.right);
+  // A chain `a + b + c` nests to the left and is asked at each of its operators: its last term answers without a walk.
+  const right = constantOf(node.right);
+  const left = right === null ? null : constantOf(node.left);
   return left === null || right === null ? null : fold(node.operatorToken.kind, left, right);
 }
 
 function literalConstant(node: ts.NumericLiteral): Constant {
   // `text` is the value in decimal, also for `0xff` and `1_000`.
   const value = Number(node.text);
-  const isFloat = isWrittenAsFloat(node);
+  const source = node.getText();
+  const isFloat = isWrittenAsFloat(source);
   // `text` of a large number is in exponent form; the source has all digits.
-  const exact = !Number.isInteger(value) ? null : isFloat ? BigInt(value) : BigInt(node.getText().replaceAll("_", ""));
+  const exact = !Number.isInteger(value) ? null : isFloat ? BigInt(value) : BigInt(source.replaceAll("_", ""));
   return { value, exact, natural: isFloat ? "f64" : "i32", isBits: false };
 }
 
@@ -83,6 +85,7 @@ function fold(operator: ts.SyntaxKind, a: Constant, b: Constant): Constant | nul
     case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken:
       return bits(a.value >>> b.value, "u32");
     default:
+      // The value of any other operator is no constant.
       return null;
   }
 }
@@ -91,8 +94,8 @@ function bits(value: number, natural: "i32" | "u32"): Constant {
   return { value, exact: BigInt(value), natural, isBits: true };
 }
 
-function isWrittenAsFloat(node: ts.NumericLiteral): boolean {
-  const text = node.getText().toLowerCase();
+function isWrittenAsFloat(source: string): boolean {
+  const text = source.toLowerCase();
   const hasPrefix = text.startsWith("0x") || text.startsWith("0b") || text.startsWith("0o");
   return !hasPrefix && (text.includes(".") || text.includes("e"));
 }

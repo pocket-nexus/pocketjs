@@ -3,7 +3,7 @@ import type {
   AssocItem, Attr, FieldDef, FnItem, Item, ItemOf, Meta, RustFile, SelfParam, TupleFieldDef,
   UseTree, VariantData, Variant, Visibility,
 } from "./ast.ts";
-import { bracedLines, concat, type Doc, hardline, list } from "./doc.ts";
+import { bracedLines, concat, type Doc, hardline, list, sequence } from "./doc.ts";
 import { commentText, literalText } from "./literals.ts";
 import { isPathSegment } from "./names.ts";
 import { bodyDoc, exprDoc, macroDoc } from "./print-expr.ts";
@@ -17,7 +17,7 @@ type Owner = "module" | "impl" | "traitImpl" | "trait";
 
 export function fileDoc(file: RustFile): Doc {
   const attrs = file.attrs.map((attr) => attrDoc(attr, "inner"));
-  const head = attrs.length === 0 ? "" : concat(...attrs, file.items.length === 0 ? "" : hardline);
+  const head = attrs.length === 0 ? "" : concat(sequence(attrs), file.items.length === 0 ? "" : hardline);
   if (file.items.length === 0) return head;
   return concat(head, itemsDoc(file.items, "module"), hardline);
 }
@@ -31,7 +31,7 @@ function itemsDoc(items: readonly Item[], owner: Owner): Doc {
     parts.push(itemDoc(item, owner));
     previous = item;
   }
-  return concat(...parts);
+  return sequence(parts);
 }
 
 function isRun(a: Item, b: Item): boolean {
@@ -146,7 +146,7 @@ function memberBlock(items: readonly Item[] | readonly AssocItem[], owner: Owner
 // ---------------------------------------------------------------- attributes and visibility
 
 function attrsDoc(attrs: readonly Attr[]): Doc {
-  return concat(...attrs.map((attr) => attrDoc(attr, "outer")));
+  return sequence(attrs.map((attr) => attrDoc(attr, "outer")));
 }
 
 /** The attribute and the line break after it. */
@@ -157,7 +157,7 @@ function attrDoc(attr: Attr, style: "inner" | "outer"): Doc {
     case "doc": {
       const marker = style === "inner" ? "//!" : "///";
       const lines = attr.text.split("\n").map((text) => (text === "" ? marker : `${marker} ${commentText(text)}`));
-      return concat(...lines.flatMap((text) => [text, hardline]));
+      return sequence(lines.flatMap((text) => [text, hardline]));
     }
     default:
       return unreachable(attr, "attribute");

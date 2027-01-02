@@ -94,6 +94,7 @@ export class Referents {
       case "continue":
       case "return":
       case "trap":
+      case "note":
         return;
       default:
         return unreachable(stmt, "statement");

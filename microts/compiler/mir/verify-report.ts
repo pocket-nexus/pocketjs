@@ -61,13 +61,14 @@ export const MIR_RULES = {
   "unwrap-pattern": "the pattern of an unwrap is some or a variant",
   "ref-binding":
     "a let declares a ref or mut local exactly when its value is a reference of that kind; in the phase owned a ref local may be declared without a value, and an assignment of a shared reference to the whole local binds it; a reference is stored nowhere else",
-  "ref-bound-once": "no path binds a ref local twice",
   "sort-type": "a sort has an array or capacity buffer as its target, ref locals of the element type and a numeric result",
   "sort-target": "the body of a sort does not touch the target, by any name or through a call",
   "sort-result": "every path through the body of a sort ends at the end of the body with a result",
   "trap-message": "a trap has a message of the type str exactly for the reason throw",
   "return-type": "a returned value has the return type",
   "missing-return": "control does not reach the end of a function that returns a value",
+  // Notes
+  note: "the note of a mark and of what an rvalue makes is given an object by a statement of the same function, or by a shared one; the object is behind some of the projections of its place",
   // Typing
   "place-type": "a place is well formed and carries its type",
   "const-type": "a constant is a value of its type",
@@ -101,6 +102,7 @@ export const MIR_RULES = {
   "await-context": "an await is in an async function and not in the body of a sort",
   "phase-task": "the task lowering, and no earlier pass, sets the state of a task",
   "phase-rt": "a runtime operation appears in its phases",
+  "phase-note": "a note is in the phase built only",
   "phase-entry": "the pass that generates an entry function has set its slot",
   // Capabilities
   /** Before the reactive lowering, tracking and notification have no operation in the body, so the scheduler is not among what a cell access needs. */

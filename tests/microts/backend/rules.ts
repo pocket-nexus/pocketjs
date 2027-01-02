@@ -3,21 +3,25 @@
 
 import type { Block, Expr, FnItem, Item, Pattern, Stmt, Type } from "../../../microts/compiler/backend/rust/ast.ts";
 import { printExpr } from "../../../microts/compiler/backend/rust/print.ts";
+import { sourceOfCopy } from "../../../microts/compiler/backend/rust/text-forms.ts";
 import { forEachExpr, forEachRoot, mapParts, type Mapper, variableOf } from "../../../microts/compiler/backend/rust/rust-walk.ts";
 
 /** A function of the output with its body. */
 export interface Body {
   readonly name: string;
+  /** The trait that the function implements. */
+  readonly trait: string | null;
   readonly fn: FnItem;
   readonly block: Block;
 }
 
 /** Every function with a body, those of the implementations included. */
-export function bodiesOf(items: readonly Item[]): readonly Body[] {
+export function bodiesOf(items: readonly Item[], trait: string | null = null): readonly Body[] {
   return items.flatMap((item): readonly Body[] => {
-    if (item.kind === "fn") return item.body === null ? [] : [{ name: item.name, fn: item, block: item.body }];
+    if (item.kind === "fn") return item.body === null ? [] : [{ name: item.name, trait, fn: item, block: item.body }];
     if (item.kind !== "impl" && item.kind !== "trait") return [];
-    return bodiesOf(item.items.filter((inner): inner is FnItem => inner.kind === "fn"));
+    const implemented = item.kind === "impl" ? (item.trait?.segments.at(-1)?.name ?? null) : null;
+    return bodiesOf(item.items.filter((inner): inner is FnItem => inner.kind === "fn"), implemented);
   });
 }
 
@@ -38,7 +42,7 @@ export function forbidden({ block }: Body, declared: ReadonlySet<string> = new S
 }
 
 /** The functions of the runtime and the methods of `core` that take an operation and run it at once. */
-const TAKES_OPERATION: ReadonlySet<string> = new Set(["sort_by", "map"]);
+const TAKES_OPERATION: ReadonlySet<string> = new Set(["sort_by", "map", "find_map", "any"]);
 
 /** Closures that are values: the comparison of a sort and the conversion of an element are not. */
 export function closureValues({ block }: Body): readonly string[] {
@@ -59,22 +63,70 @@ function calledName(expr: Expr): string | undefined {
 
 const argumentsOf = (expr: Expr): readonly Expr[] => (expr.kind === "call" || expr.kind === "methodCall" ? expr.args : []);
 
-const CLONING: ReadonlySet<string> = new Set(["clone", "to_vec", "to_owned", "to_string", "cloned", "clone_from", "clone_from_slice"]);
+/** The traits that are the `Clone` of a type: what `derive` writes for the types that do not hold themselves. */
+export const COPIES: ReadonlySet<string> = new Set(["Copies", "CopyChain"]);
 
-/** The calls that duplicate a value with an allocation. `texts` are those that make a `String` of a slice. */
-export function clonesIn({ block }: Body): { readonly values: number; readonly texts: number } {
+const CLONING: ReadonlySet<string> = new Set(["clone", "to_vec", "to_owned", "to_string", "clone_from", "clone_from_slice"]);
+
+/**
+ * The calls that duplicate a value with an allocation. `texts` are those that make an
+ * owned text of a lent one, and `elements` those that duplicate each element of an array, of
+ * either kind.
+ */
+export function clonesIn({ block }: Body): { readonly values: number; readonly texts: number; readonly elements: number } {
   let values = 0;
   let texts = 0;
+  let elements = 0;
   forEachExpr(block, (expr) => {
+    if (expr.kind === "methodCall" && expr.name === "cloned") elements++;
     if (expr.kind === "methodCall" && CLONING.has(expr.name)) values++;
-    if (expr.kind !== "call" || expr.callee.kind !== "path") return;
-    const [owner, method] = expr.callee.path.segments;
-    const [text] = expr.args;
+    const text = sourceOfCopy(expr);
     // The text of an enum value is a constant of the program.
-    const isConstant = text === undefined || text.kind === "lit" || calledName(text) === "enum_name";
-    if (owner?.name === "String" && method?.name === "from" && !isConstant) texts++;
+    if (text !== null && text.kind !== "text" && calledName(text) !== "enum_name") texts++;
   });
-  return { values, texts };
+  return { values, texts, elements };
+}
+
+/**
+ * Values that are built to be added to another one: a `format` that `append` takes alone, a
+ * text that is built again with itself in front, a loop that pushes what an array holds, and
+ * the array of removed elements that a statement drops.
+ */
+export function builtToBeAdded({ block }: Body): readonly string[] {
+  const found: string[] = [];
+  const isFormat = (expr: Expr | undefined): expr is Extract<Expr, { readonly kind: "call" }> => expr?.kind === "call" && calledName(expr) === "format";
+  const partsOf = (expr: Expr): readonly Expr[] => {
+    const parts = argumentsOf(expr).at(-1);
+    return parts?.kind === "tuple" ? parts.elems : [];
+  };
+  const inExpr = (expr: Expr): void => {
+    if (expr.kind === "call" && calledName(expr) === "append") {
+      const [only, ...more] = partsOf(expr);
+      if (only?.kind === "ref" && more.length === 0 && isFormat(only.expr)) found.push(printExpr(expr));
+    }
+    if (expr.kind === "assign" && isFormat(expr.value)) {
+      const [first, ...rest] = partsOf(expr.value).map(printExpr);
+      const place = printExpr(expr.place);
+      if (rest.length > 0 && first === `&${place}` && !rest.some((part) => part.includes(place))) found.push(printExpr(expr));
+    }
+    if (expr.kind === "for" && expr.pat.kind === "ident" && expr.label === null && !isBuiltByCall(expr.iter)) {
+      const [only, ...more] = expr.body.stmts;
+      const push = more.length === 0 && only?.kind === "expr" && only.expr.kind === "methodCall" && only.expr.name === "push" ? only.expr : null;
+      const isIndexed = push !== null && printExpr(push.receiver).includes("[");
+      if (push !== null && !isIndexed && variableOf(push.args[0] ?? push) === expr.pat.name) found.push(printExpr(expr));
+    }
+  };
+  forEachExpr(block, inExpr);
+  forEachStmt(block, (stmt) => {
+    const name = stmt.kind === "expr" ? calledName(stmt.expr) : undefined;
+    if (stmt.kind === "expr" && (name === "splice" || name === "remove_range")) found.push(printExpr(stmt.expr));
+  });
+  return found;
+}
+
+/** The elements are those of a call, which can write the array they are added to. */
+function isBuiltByCall(iter: Expr): boolean {
+  return iter.kind === "methodCall" ? isBuiltByCall(iter.receiver) : iter.kind === "call";
 }
 
 /** A loop that begins or ends with its only exit is a `while`. */

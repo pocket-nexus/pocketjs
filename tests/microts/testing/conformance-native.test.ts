@@ -288,7 +288,7 @@ describe.skipIf(cargo === undefined)("native runner, repeated", () => {
       impl microts::canon::Canon for O {
         fn canon(&self, out: &mut String) { let mut object = microts::canon::ObjectWriter::new(); ${object} object.finish(out); }
       }
-      (vec![${literals}], "${escaped}", O, None::<i32>, (), 0.1f32, Some(&O), Box::new(1))
+      (vec![${literals}], "${escaped}", O, None::<i32>, (), 0.1f32, Some(&O), &1)
     }`;
     const record = Object.fromEntries(keys.map((key, i) => [key, i]));
     const expected = canon([numbers, text, record, undefined, undefined, Math.fround(0.1), record, 1]);

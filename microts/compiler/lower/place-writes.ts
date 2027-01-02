@@ -108,6 +108,7 @@ function writesOf(cx: FnCx, id: DefId): FunctionWrites {
 function pathOf(cx: FnCx, { base, steps }: Target): AccessPath {
   const own: Step[] = [];
   for (const step of [...base.proj.map((proj) => ({ kind: "proj" as const, proj })), ...steps]) {
+    if (step.kind === "noted") continue;
     if (step.kind === "key") own.push(null);
     else if (step.kind === "member") own.push({ variant: null }, step.name);
     else if (step.proj.kind === "field") own.push(step.proj.name);
@@ -212,6 +213,8 @@ class WriteScan {
   private leave(expr: HirExpr): void {
     // The object leaves its place.
     if (this.cx.shared.alias.read(expr.id) !== "read") this.write(this.path(expr));
+    // What an operation of a dialect runs is not known here.
+    if (!isCoreExpr(expr)) return this.write("unknown");
     switch (expr.kind) {
       case "assign":
         return this.write(this.path(expr.place));
@@ -219,9 +222,35 @@ class WriteScan {
         return this.call(expr);
       case "intrinsic":
         return this.intrinsic(expr);
+      // Other functions run until the task is done.
+      case "await":
+        return this.write("unknown");
+      case "literal":
+      case "enumLit":
+      case "local":
+      case "global":
+      case "fnRef":
+      case "lambda":
+      case "unary":
+      case "binary":
+      case "logical":
+      case "cond":
+      case "field":
+      case "keyedField":
+      case "tupleField":
+      case "index":
+      case "optChain":
+      case "object":
+      case "array":
+      case "tuple":
+      case "template":
+      case "coerce":
+      case "narrow":
+      case "seq":
+      case "error":
+        return;
       default:
-        // What an operation of a dialect runs is not known here.
-        if (!isCoreExpr(expr) || expr.kind === "await") this.write("unknown");
+        return unreachable(expr, "expression");
     }
   }
 
@@ -315,6 +344,7 @@ class WriteScan {
   /** The location an expression names. A new object is storage of its own. */
   private path(expr: HirExpr): Named {
     const { cx } = this;
+    if (!isCoreExpr(expr)) return "unknown";
     switch (expr.kind) {
       case "local":
         return this.local(expr.local);
@@ -333,7 +363,7 @@ class WriteScan {
         if (expr.how === "variant") return below(this.path(expr.value), { variant: variantOfMember(cx, cx.ty(expr.value), cx.ty(expr)) });
         return expr.how === "some" || expr.how === "subunion" ? this.path(expr.value) : "own";
       case "coerce":
-        return expr.how === "some" ? this.path(expr.value) : "own";
+        return expr.how === "some" || expr.how === "newtype-unwrap" ? this.path(expr.value) : "own";
       case "assign":
         return this.path(expr.place);
       case "seq":
@@ -353,8 +383,23 @@ class WriteScan {
         if (shared === undefined || arg === undefined) return "own";
         return shared.via === "element" ? below(this.path(arg), null) : this.path(arg);
       }
+      // No write goes through a choice of two objects: the alias analysis rejects it.
+      case "cond":
+      case "literal":
+      case "enumLit":
+      case "fnRef":
+      case "lambda":
+      case "unary":
+      case "binary":
+      case "object":
+      case "array":
+      case "tuple":
+      case "template":
+      case "await":
+      case "error":
+        return "own";
       default:
-        return isCoreExpr(expr) ? "own" : "unknown";
+        return unreachable(expr, "expression");
     }
   }
 }

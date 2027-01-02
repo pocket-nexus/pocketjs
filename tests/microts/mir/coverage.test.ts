@@ -43,7 +43,7 @@ type Kinds<K extends string> = Readonly<Record<K, true>>;
 
 const STMTS: Kinds<MirStmtKind> = {
   let: true, assign: true, eval: true, if: true, match: true, loop: true, forRange: true, forEach: true,
-  block: true, break: true, continue: true, return: true, trap: true, unwrap: true, sortBy: true,
+  block: true, break: true, continue: true, return: true, trap: true, unwrap: true, sortBy: true, note: true,
 };
 const RVALUES: Kinds<RvalueKind> = {
   use: true, unary: true, binary: true, cast: true, aggregate: true, array: true, call: true, rt: true, await: true, ref: true, clone: true,

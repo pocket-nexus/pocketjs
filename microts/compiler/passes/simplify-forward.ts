@@ -17,6 +17,7 @@ import { BitSet } from "../support/bitset.ts";
 import { IdMap, type MirLocalId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { MirBlock, MirFn, MirProgram, MirStmt, Operand, Place } from "../mir/nodes.ts";
+import { noteLeft } from "../mir/notes.ts";
 import { isAtom } from "../mir/place.ts";
 import type { PlaceAccess } from "../mir/visit.ts";
 import { forEachDeclaredLocal, forEachNestedBlock, forEachOperand, forEachOperandInPlace, forEachPlace, forEachStmt, lateBindingOf, mapOperands, mapPlaces, mapRvalues, rvalueOf } from "../mir/visit.ts";
@@ -281,6 +282,8 @@ function holdsOperand(stmt: MirStmt): boolean {
     case "return":
     case "trap":
       return false;
+    case "note":
+      return noteLeft();
     default:
       return unreachable(stmt, "statement");
   }

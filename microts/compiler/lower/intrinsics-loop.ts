@@ -24,6 +24,7 @@ import type { FnCx } from "./context.ts";
 import { type Callback, lowerCallback, runCallback } from "./inline.ts";
 import { anyElement, arrayArg, elementOf, rtValue } from "./intrinsics-args.ts";
 import { callbackShape, type SourceUse, sourceUse } from "./intrinsics-source.ts";
+import { hold } from "./notes.ts";
 import { withTarget } from "./targets.ts";
 import { describeNode, unsupported } from "./unsupported.ts";
 
@@ -90,7 +91,7 @@ export function eachElement(cx: FnCx, visitor: Visitor, source: Place, options: 
   const use = sourceUse(cx, expr, source);
   const element = elementForm(cx, visitor, elementOf(cx, source.ty), use, options);
   if (isLoopStatement(use, element, options)) return loopOverElements(cx, visitor, source, element, options, visit);
-  return loopOverIndices(cx, visitor, source, element, { ...options, tested: use.writes }, visit);
+  return loopOverIndices(cx, visitor, hold(cx, target(source)).base, element, { ...options, tested: use.writes }, visit);
 }
 
 /** A "mut" element is the only way to the array while the loop statement runs. */

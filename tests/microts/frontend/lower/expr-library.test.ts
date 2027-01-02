@@ -134,3 +134,19 @@ test("the help for a name without an intrinsic says what to write in its place",
 test("the text of a boolean is an intrinsic", () => {
   accepted(lowerSource(`export function f(b: boolean): string { return b.toString(); }`));
 });
+
+test("`equals` compares at the type its arguments have in common", () => {
+  const lowered = lowerSource(`import { equals } from "@pocketjs/framework/solid/std"; type S = { kind: "n" } | { kind: "d"; x: i32 };
+  export function f(d: S, o: i32 | undefined, ys: i32[]): void {
+    const n: S = { kind: "n" }; const a = equals(n, d); const p: i32 | undefined = 1; const b = equals(p, o); const c = equals([], ys); const e = equals(1, o);
+  }`);
+  accepted(lowered);
+  // A test before the call says nothing about the second argument, so neither has a `narrow`.
+  expectHir(
+    lowered.def("f"),
+    `// CHECK: const a#{{[0-9]+}}: boolean = val.equals(n#{{[0-9]+}}, d#{{[0-9]+}})
+     // CHECK: const b#{{[0-9]+}}: boolean = val.equals(p#{{[0-9]+}}, [[O:o#[0-9]+]])
+     // CHECK-NEXT: const c#{{[0-9]+}}: boolean = val.equals([], ys#{{[0-9]+}})
+     // CHECK-NEXT: const e#{{[0-9]+}}: boolean = val.equals(coerce<some>(1), [[O]])`,
+  );
+});

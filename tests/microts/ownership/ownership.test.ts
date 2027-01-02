@@ -4,13 +4,8 @@ import { assignOwnership, cloneReport } from "../../../microts/compiler/passes/o
 import { fileCheck, formatFailures } from "../../../microts/compiler/testing/filecheck.ts";
 import { rejection } from "../passes/kit.ts";
 import { CASES } from "./cases.ts";
-import { copiesOf, input, issuesOf, observe, owned } from "./kit.ts";
+import { copiesOf, directives, input, issuesOf, observe, owned } from "./kit.ts";
 import { MAIN as M, stateProgram } from "./state.ts";
-
-/** Each function follows its first line without a gap. */
-function directives(after: string): string {
-  return after.split("\n").map((line) => `// ${line.startsWith("fn ") ? "CHECK" : "CHECK-NEXT"}: ${line.trim()}`).join("\n");
-}
 
 describe("the program after the pass", () => {
   test.each(CASES.map((each) => [each.name, each] as const))("%s", (_, { source, after, clones }) => {

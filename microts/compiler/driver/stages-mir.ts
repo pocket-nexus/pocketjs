@@ -20,6 +20,7 @@ import { bug } from "../support/assert.ts";
 import type { Diagnostics } from "../support/diag.ts";
 import { NO_SPAN } from "../support/span.ts";
 import type { TypeInterner } from "../types/interner.ts";
+import { gapsOfEmitter, gapsOfPass, type LoweringPass, type MirGap } from "./mir-gaps.ts";
 import type { Stage } from "./pipeline.ts";
 import { clonesText, configText, type OmittedExport, omittedText } from "./reports.ts";
 import type { WithAliases } from "./stages-front.ts";
@@ -55,10 +56,17 @@ interface MirStage {
 
 export const dumpMir = ({ mir, types }: MirUnit): string => printProgram(mir, types);
 
-function pass(name: string, from: MirPhase, run: (program: MirProgram, context: PassContext) => void, dumps: Dumps = {}): MirStage {
+interface PassOptions {
+  readonly dumps?: Dumps;
+  /** For a pass that lowers a part of the language that is not built. */
+  readonly lowers?: LoweringPass;
+}
+
+function pass(name: string, from: MirPhase, run: (program: MirProgram, context: PassContext) => void, { dumps = {}, lowers }: PassOptions = {}): MirStage {
   const stage: Stage<MirUnit, MirUnit> = {
     name,
-    run(unit) {
+    run(unit, { diagnostics }) {
+      if (lowers !== undefined && reportGaps(name, gapsOfPass(lowers, unit.mir), diagnostics)) return null;
       run(unit.mir, { types: unit.types });
       return unit;
     },
@@ -72,21 +80,29 @@ function pass(name: string, from: MirPhase, run: (program: MirProgram, context: 
   return { from, stage };
 }
 
+/** Reports what a stage has no code for, and returns whether there is something. */
+function reportGaps(stage: string, gaps: readonly MirGap[], diagnostics: Diagnostics): boolean {
+  for (const { what, span } of gaps) diagnostics.error("MT7090", span, `${what} is not implemented in this version: the stage ${stage} has no code for it`);
+  return gaps.length > 0;
+}
+
 /**
  * In order. The phase a pass leaves behind is the one the next pass takes. The first run of
  * `simplify` deletes evaluations whose operands would else need a copy; the second cleans up
  * what the ownership pass wrote.
  */
 const MIR_STAGES: readonly MirStage[] = [
-  pass("lower-tasks", "built", lowerTasks),
-  pass("lower-view", "tasks-lowered", lowerView),
-  pass("lower-reactive", "view-lowered", lowerReactive),
-  pass("repr", "reactive-lowered", selectRepr, { "mir-repr": dumpMir }),
+  pass("lower-tasks", "built", lowerTasks, { lowers: "lower-tasks" }),
+  pass("lower-view", "tasks-lowered", lowerView, { lowers: "lower-view" }),
+  pass("lower-reactive", "view-lowered", lowerReactive, { lowers: "lower-reactive" }),
+  pass("repr", "reactive-lowered", selectRepr, { dumps: { "mir-repr": dumpMir } }),
   pass("simplify", "repr-selected", simplify),
   pass("ownership", "repr-selected", assignOwnership),
   pass("simplify-owned", "owned", simplify, {
-    "mir-owned": dumpMir,
-    clones: ({ mir, types }, { sources }) => clonesText(mir, types, sources),
+    dumps: {
+      "mir-owned": dumpMir,
+      clones: ({ mir, types }, { sources }) => clonesText(mir, types, sources),
+    },
   }),
 ];
 
@@ -103,7 +119,8 @@ export function mirStagesFrom(phase: MirPhase): readonly Stage<MirUnit, MirUnit>
 /** The one place that emits: the native runners of the tests take it too, so that what it reads of the session holds there. */
 export const emitStage: Stage<EmitInput, RustUnit> = {
   name: "emit",
-  run({ canon = [], ...unit }, { app }) {
+  run({ canon = [], ...unit }, { app, diagnostics }) {
+    if (reportGaps("emit", gapsOfEmitter(unit.mir, unit.types), diagnostics)) return null;
     const module = emitModule(unit.mir, unit.types, { assetRoot: app.rootDir, canon });
     return { ...unit, module, rust: omittedText(unit.omitted) + module.text };
   },

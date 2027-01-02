@@ -2,6 +2,7 @@
 import ts from "typescript";
 import { isWithin, resolvePath } from "../driver/paths.ts";
 import { tableKey, type Session } from "../driver/session.ts";
+import { bug } from "../support/assert.ts";
 import type { DiagCode } from "../support/codes.ts";
 import { Span, type FileId } from "../support/span.ts";
 import { createCompilerHost } from "./compiler-host.ts";
@@ -27,6 +28,10 @@ export interface TsProgram {
   fileId(file: ts.SourceFile): FileId;
   /** The node without its leading comments and blanks. The node must come from a parsed file. */
   spanOf(node: ts.Node): Span;
+  /** The source file of a node, found once per node: TypeScript walks to the root for each call. */
+  fileOf(node: ts.Node): ts.SourceFile;
+  /** `checker.getSymbolAtLocation`, asked once per node: for a name the checker walks the scopes around it. */
+  symbolOf(node: ts.Node): ts.Symbol | undefined;
   /**
    * Reports what TypeScript found in the configuration and in the application's files,
    * once per program. Returns whether there were errors.
@@ -82,18 +87,36 @@ export function createProgram(session: Session, rootFiles: readonly string[]): T
   const applicationFiles = findApplicationFiles(program, app.rootDir, resolveModule);
   const isApplicationFile = (file: ts.SourceFile): boolean => applicationFiles.has(file);
 
+  const files = new WeakMap<ts.Node, ts.SourceFile>();
+  const fileOf = (node: ts.Node): ts.SourceFile => {
+    const below: ts.Node[] = [];
+    let at = node;
+    for (; !ts.isSourceFile(at) && !files.has(at); at = at.parent) below.push(at);
+    const file = ts.isSourceFile(at) ? at : (files.get(at) ?? bug("the loop stops at a node with a file"));
+    for (const inner of below) files.set(inner, file);
+    return file;
+  };
+  const checker = program.getTypeChecker();
+  const symbols = new Map<ts.Node, ts.Symbol | undefined>();
+  const symbolOf = (node: ts.Node): ts.Symbol | undefined => {
+    if (!symbols.has(node)) symbols.set(node, checker.getSymbolAtLocation(node));
+    return symbols.get(node);
+  };
+
   let hadErrors: boolean | undefined;
   const result: TsProgram = {
     program,
-    checker: program.getTypeChecker(),
+    checker,
     sourceFile: (path) => program.getSourceFile(path),
     resolveModule,
     isApplicationFile,
     fileId,
     spanOf(node) {
-      const file = node.getSourceFile();
+      const file = fileOf(node);
       return Span.of(fileId(file), node.getStart(file), node.end);
     },
+    fileOf,
+    symbolOf,
     reportTsDiagnostics: () => (hadErrors ??= reportAll(session, program, isApplicationFile, fileId)),
   };
   session.provide(TS_PROGRAM, result);

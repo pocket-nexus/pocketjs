@@ -181,22 +181,24 @@ function finish(program: HirProgram, uses: ProgramUses, names: StaticNames, isNo
 /** What calls bind to each non-escaping parameter, also through parameters that are passed on. */
 function bindingsOfParams(uses: ProgramUses, names: StaticNames, isStatic: IsStatic): ReadonlyMap<LocalId, readonly DefId[]> {
   const bindings = new Map<LocalId, Set<DefId>>();
-  const passed: { readonly from: LocalId; readonly to: LocalId }[] = [];
-  const add = (param: LocalId, def: DefId): boolean => {
+  /** The parameters each parameter is passed on to. */
+  const passedTo = new Map<LocalId, Set<LocalId>>();
+  const added: { readonly param: LocalId; readonly def: DefId }[] = [];
+  const add = (param: LocalId, def: DefId): void => {
     const known = bindings.get(param) ?? new Set();
     bindings.set(param, known);
-    return known.size !== known.add(def).size;
+    if (known.has(def)) return;
+    known.add(def);
+    added.push({ param, def });
   };
   for (const site of uses.names) {
     const to = boundParam(names, isStatic, site);
     const target = names.target(site.expr, isStatic);
     if (to === null || target === null) continue;
-    if (target.kind === "param") passed.push({ from: target.param, to });
+    if (target.kind === "param") passedTo.set(target.param, (passedTo.get(target.param) ?? new Set()).add(to));
     else add(to, target.def);
   }
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const { from, to } of passed) for (const def of [...(bindings.get(from) ?? [])]) if (add(to, def)) changed = true;
-  }
+  // The loop visits what it adds: each binding of each parameter is passed on once.
+  for (const { param, def } of added) for (const to of passedTo.get(param) ?? []) add(to, def);
   return new Map([...bindings].sort(([a], [b]) => a - b).map(([param, defs]) => [param, [...defs].sort((a, b) => a - b)]));
 }

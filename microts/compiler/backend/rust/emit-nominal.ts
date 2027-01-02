@@ -1,18 +1,19 @@
 // The declarations of structs, enums, unions, newtypes and sums with their traits. Every
 // type and field is public: the methods of `App` are, and their signatures name them.
 
-import { bug } from "../../support/assert.ts";
+import { bug, unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { LiteralValue } from "../../types/keys.ts";
 import { expectKind } from "../../types/ty.ts";
-import type { AssocItem, Attr, Block, Expr, FieldDef, Item, Pattern, Type } from "./ast.ts";
+import type { AssocItem, Attr, Block, Expr, Item, Pattern, Type } from "./ast.ts";
 import { arm, binary, block, call, field, fieldPat, init, lit, macroCall, match, method, pat, path, ref, stmt, structLit, tuple, ty as rust } from "./build.ts";
 import { attr, constItem, data, derive, enumItem, fieldDef, fn, fnParam, implTrait, macroItem, self, struct, tupleField, variant } from "./build-item.ts";
 import { canonical } from "./emit-canon.ts";
 import type { EmitContext } from "./emit-context.ts";
-import { textExpr } from "./emit-const.ts";
-import { boxOf, nominalName, valueType } from "./emit-types.ts";
+import { linkItems } from "./emit-links.ts";
+import { fieldType, nominalName, valueType } from "./emit-types.ts";
 import { RUNTIME } from "./runtime-abi.ts";
+import { displayItem, lentType, literal, pushedUtf8, utf8Buffer } from "./text-forms.ts";
 
 const PUB = { vis: "pub" } as const;
 const SELF = path("self");
@@ -22,9 +23,12 @@ const OUT = path("out");
 /** Declares every type on record, those the declarations name in turn included, in table order. */
 export function nominalItems(cx: EmitContext): readonly Item[] {
   const items = new Map<TyId, readonly Item[]>();
-  // The iteration visits the types that are added while it runs.
+  const links: Item[] = [];
+  // Each iteration visits what is added while it runs.
   for (const id of cx.nominal) items.set(id, declare(cx, id));
-  return inTableOrder(cx).flatMap((id) => items.get(id) ?? []);
+  for (const group of cx.linked) links.push(...linkItems(cx, group));
+  for (const id of cx.nominal) if (!items.has(id)) bug("the links of a group name a type that no value has", { pass: "emit-rust" });
+  return [...inTableOrder(cx).flatMap((id) => items.get(id) ?? []), ...links];
 }
 
 function inTableOrder(cx: EmitContext): readonly TyId[] {
@@ -56,8 +60,31 @@ function declare(cx: EmitContext, id: TyId): readonly Item[] {
       return sumItems(cx, id);
     case "tuple":
       return wideTupleItems(cx, id);
-    default:
+    case "error":
+    case "never":
+    case "unit":
+    case "null":
+    case "bool":
+    case "int":
+    case "usize":
+    case "float":
+    case "str":
+    case "array":
+    case "fixed":
+    case "option":
+    case "cap":
+    case "fn":
+    case "cell":
+    case "view":
+    case "noderef":
+    case "task":
+    case "param":
+    case "unitref":
+    case "instance":
+    case "unitdata":
       return bug(`a type of the kind "${ty.kind}" has no declaration`, { pass: "emit-rust" });
+    default:
+      return unreachable(ty, "type");
   }
 }
 
@@ -70,15 +97,14 @@ function derives(cx: EmitContext, id: TyId): readonly Attr[] {
 // ---------------------------------------------------------------- the methods of the runtime traits
 
 const jsEq = (body: Expr): AssocItem => fn("js_eq", [fnParam("other", rust.ref(rust.self))], block([], body), { self: self.ref, ret: rust.bool });
+/** The comparison of an aggregate with parts: one place is one object, which equals itself whatever it holds. */
+const sameOr = (equalParts: Expr): Expr => binary(call(RUNTIME.samePlace, SELF, OTHER), "||", equalParts);
+const equalParts = (terms: readonly Expr[]): Expr => (terms.length === 0 ? lit.bool(true) : sameOr(conjunction(terms)));
 const jsDefault = (body: Expr): AssocItem => fn("js_default", [], block([], body), { ret: rust.self });
 const defaultValue = call(`${RUNTIME.jsDefault}::js_default`);
 const equal = (left: Expr, right: Expr): Expr => call(RUNTIME.equals, left, right);
 
-function writer(cx: EmitContext, name: string, body: Block): AssocItem {
-  cx.prelude.add("String");
-  return fn(name, [fnParam("out", rust.refMut(rust.path("String")))], body, { self: self.ref });
-}
-const canon = (cx: EmitContext, body: Block): AssocItem => writer(cx, "canon", body);
+const canon = (body: Block): AssocItem => fn("canon", [fnParam("out", rust.refMut(utf8Buffer))], body, { self: self.ref });
 
 const conjunction = (terms: readonly Expr[]): Expr => (terms.length === 0 ? lit.bool(true) : terms.reduce((all, term) => binary(all, "&&", term)));
 
@@ -112,10 +138,10 @@ class EnumDecl {
 
   private literals(): Item {
     const { values, variants } = this;
-    const nameOf = match(SELF, values.map((value, i) => arm(pat.path(`Self::${variants[i] ?? ""}`), textExpr(String(value)))));
+    const nameOf = match(SELF, values.map((value, i) => arm(pat.path(`Self::${variants[i] ?? ""}`), literal(String(value), "lent"))));
     const items: AssocItem[] = [
       constItem("FIRST", rust.self, path(`Self::${variants[0] ?? ""}`)),
-      fn("name", [], block([], nameOf), { self: self.value, ret: rust.ref(rust.str, "static") }),
+      fn("name", [], block([], nameOf), { self: self.value, ret: lentType("static") }),
     ];
     const texts = values.map((value) => typeof value === "string");
     if (texts.includes(false)) items.push(fn("is_string", [], block([], this.isString(texts)), { self: self.value, ret: rust.bool }));
@@ -126,7 +152,7 @@ class EnumDecl {
     if (!texts.includes(true)) return lit.bool(false);
     const strings = this.variants.filter((_, i) => texts[i]).map((name) => pat.path(`Self::${name}`));
     const [only] = strings;
-    return macroCall("matches", SELF, { kind: "pat", pat: strings.length === 1 && only !== undefined ? only : pat.or(...strings), guard: null });
+    return macroCall("matches", SELF, { kind: "pat", pat: strings.length === 1 && only !== undefined ? only : pat.or(strings), guard: null });
   }
 }
 
@@ -144,27 +170,21 @@ function structItems(cx: EmitContext, id: TyId): readonly Item[] {
   const name = nominalName(cx, id);
   const names = fields.map((part) => cx.names.field(shape, part.name));
   const own = names.map((part) => field(SELF, part));
-  const items: Item[] = [struct(name, data.named(...fields.map((part, i) => storedField(cx, part, names[i] ?? ""))), { ...PUB, attrs: derives(cx, id) })];
+  const items: Item[] = [struct(name, data.named(fields.map((part, i) => fieldDef(names[i] ?? "", fieldType(cx, id, part), PUB))), { ...PUB, attrs: derives(cx, id) })];
   const implement = (trait: string, item: AssocItem) => void items.push(implTrait(trait, rust.path(name), [item]));
-  if (cx.needs.has("eq", id)) implement(RUNTIME.jsEq, jsEq(conjunction(names.map((part, i) => equal(ref(own[i] ?? SELF), ref(field(OTHER, part)))))));
+  if (cx.needs.has("eq", id)) implement(RUNTIME.jsEq, jsEq(equalParts(names.map((part, i) => equal(ref(own[i] ?? SELF), ref(field(OTHER, part)))))));
   if (cx.needs.has("default", id)) implement(RUNTIME.jsDefault, jsDefault(structLit("Self", names.map((part) => init(part, defaultValue)))));
   if (cx.needs.has("canon", id)) {
     // A private name is no property of the instance.
     const entries = fields.reduce<Expr>(
-      (to, part, i) => (cx.types.isPrivate(shape, part.name) ? to : method(to, "field", textExpr(part.name), canonical(cx, part.ty, ref(own[i] ?? SELF), cx.boxedField(part)))),
+      (to, part, i) => (cx.types.isPrivate(shape, part.name) ? to : method(to, "field", literal(part.name, "harness"), canonical(cx, part.ty, ref(own[i] ?? SELF), cx.links.storage(id, part).kind !== "plain"))),
       call(`${RUNTIME.objectWriter}::new`),
     );
     const className = cx.types.className(shape);
-    const head = className === null ? [] : [stmt(method(OUT, "push_str", lit.str(className)))];
-    implement(RUNTIME.canon, canon(cx, block([...head, stmt(method(entries, "finish", OUT))])));
+    const head = className === null ? [] : [stmt(pushedUtf8(OUT, className))];
+    implement(RUNTIME.canon, canon(block([...head, stmt(method(entries, "finish", OUT))])));
   }
   return items;
-}
-
-/** A field of a struct, or of a variant of a sum, whose fields have no visibility of their own. */
-function storedField(cx: EmitContext, part: { readonly ty: TyId; readonly boxed: boolean }, name: string, options: typeof PUB | Record<never, never> = PUB): FieldDef {
-  const stored = valueType(cx, part.ty);
-  return fieldDef(name, cx.boxedField(part) ? boxOf(cx, stored) : stored, options);
 }
 
 function newtypeItems(cx: EmitContext, id: TyId): readonly Item[] {
@@ -172,17 +192,11 @@ function newtypeItems(cx: EmitContext, id: TyId): readonly Item[] {
   const name = nominalName(cx, id);
   const own = ref(field(SELF, 0));
   const items: Item[] = [struct(name, data.tuple(tupleField(valueType(cx, base), PUB)), { ...PUB, attrs: derives(cx, id) })];
-  const implement = (trait: string, ...methods: readonly AssocItem[]) => void items.push(implTrait(trait, rust.path(name), methods));
+  const implement = (trait: string, item: AssocItem) => void items.push(implTrait(trait, rust.path(name), [item]));
   if (cx.needs.has("eq", id)) implement(RUNTIME.jsEq, jsEq(equal(own, ref(field(OTHER, 0)))));
   if (cx.needs.has("default", id)) implement(RUNTIME.jsDefault, jsDefault(call("Self", defaultValue)));
-  if (cx.needs.has("display", id)) {
-    implement(
-      RUNTIME.jsDisplay,
-      writer(cx, "fmt_js", block([stmt(call(`${RUNTIME.jsDisplay}::fmt_js`, own, OUT))])),
-      fn("reserve_hint", [], block([], call(`${RUNTIME.jsDisplay}::reserve_hint`, own)), { self: self.ref, ret: rust.usize }),
-    );
-  }
-  if (cx.needs.has("canon", id)) implement(RUNTIME.canon, canon(cx, block([stmt(call(`${RUNTIME.canon}::canon`, canonical(cx, base, own), OUT))])));
+  if (cx.needs.has("display", id)) items.push(displayItem(rust.path(name), { as: own }));
+  if (cx.needs.has("canon", id)) implement(RUNTIME.canon, canon(block([stmt(call(`${RUNTIME.canon}::canon`, canonical(cx, base, own), OUT))])));
   return items;
 }
 
@@ -193,14 +207,12 @@ function wideTupleItems(cx: EmitContext, id: TyId): readonly Item[] {
   const own = elems.map((_, i) => ref(field(SELF, i)));
   const items: Item[] = [struct(name, data.tuple(...elems.map((elem) => tupleField(valueType(cx, elem), PUB))), { ...PUB, attrs: derives(cx, id) })];
   const implement = (trait: string, item: AssocItem) => void items.push(implTrait(trait, rust.path(name), [item]));
-  const comma = stmt(method(OUT, "push", lit.char(",")));
-  const separated = (writes: readonly Expr[]) => writes.flatMap((write, i) => (i === 0 ? [stmt(write)] : [comma, stmt(write)]));
-  if (cx.needs.has("eq", id)) implement(RUNTIME.jsEq, jsEq(conjunction(own.map((elem, i) => equal(elem, ref(field(OTHER, i)))))));
+  if (cx.needs.has("eq", id)) implement(RUNTIME.jsEq, jsEq(equalParts(own.map((elem, i) => equal(elem, ref(field(OTHER, i)))))));
   if (cx.needs.has("default", id)) implement(RUNTIME.jsDefault, jsDefault(call("Self", ...elems.map(() => defaultValue))));
-  if (cx.needs.has("display", id)) implement(RUNTIME.jsDisplay, writer(cx, "fmt_js", block(separated(own.map((elem) => call(`${RUNTIME.jsDisplay}::fmt_element`, elem, OUT))))));
+  if (cx.needs.has("display", id)) items.push(displayItem(rust.path(name), { joined: own }));
   if (cx.needs.has("canon", id)) {
-    const writes = separated(elems.map((elem, i) => call(`${RUNTIME.canon}::canon`, canonical(cx, elem, own[i] ?? SELF), OUT)));
-    implement(RUNTIME.canon, canon(cx, block([stmt(method(OUT, "push", lit.char("["))), ...writes, stmt(method(OUT, "push", lit.char("]")))])));
+    const writes = elems.flatMap((elem, i) => [pushedUtf8(OUT, i === 0 ? "[" : ","), call(`${RUNTIME.canon}::canon`, canonical(cx, elem, own[i] ?? SELF), OUT)]);
+    implement(RUNTIME.canon, canon(block([...writes, pushedUtf8(OUT, "]")].map(stmt))));
   }
   return items;
 }
@@ -222,7 +234,7 @@ function unionItems(cx: EmitContext, id: TyId): readonly Item[] {
   if (cx.needs.has("default", id)) implement(RUNTIME.jsDefault, jsDefault(call(`Self::${names[0] ?? ""}`, defaultValue)));
   if (cx.needs.has("canon", id)) {
     const write = names.map((text) => arm(payload(text, "value"), call(`${RUNTIME.canon}::canon`, path("value"), OUT)));
-    implement(RUNTIME.canon, canon(cx, block([stmt(match(SELF, write))])));
+    implement(RUNTIME.canon, canon(block([stmt(match(SELF, write))])));
   }
   return items;
 }
@@ -240,7 +252,7 @@ function sumItems(cx: EmitContext, id: TyId): readonly Item[] {
   const name = nominalName(cx, id);
   const fieldName = (owner: string, part: string) => names.fields.get(owner)?.get(part) ?? part;
   const decls = variants.map(({ name: owner, fields }) =>
-    variant(names.variants.get(owner) ?? owner, fields.length === 0 ? data.unit : data.named(...fields.map((part) => storedField(cx, part, fieldName(owner, part.name), {})))),
+    variant(names.variants.get(owner) ?? owner, fields.length === 0 ? data.unit : data.named(fields.map((part) => fieldDef(fieldName(owner, part.name), fieldType(cx, id, part))))),
   );
   const items: Item[] = [enumItem(name, decls, { ...PUB, attrs: derives(cx, id) })];
   if (!cx.needs.has("eq", id)) return items;
@@ -252,6 +264,6 @@ function sumItems(cx: EmitContext, id: TyId): readonly Item[] {
     return arm(pat.tuple(side("a"), side("b")), conjunction(fields.map((_, i) => equal(path(`a${i}`), path(`b${i}`)))));
   });
   const arms = variants.length > 1 ? [...same, arm(pat.wildcard, lit.bool(false))] : same;
-  items.push(implTrait(RUNTIME.jsEq, rust.path(name), [jsEq(match(tuple(SELF, OTHER), arms))]));
+  items.push(implTrait(RUNTIME.jsEq, rust.path(name), [jsEq(sameOr(match(tuple(SELF, OTHER), arms)))]));
   return items;
 }

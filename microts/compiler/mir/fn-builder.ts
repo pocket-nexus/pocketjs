@@ -324,6 +324,11 @@ export class FnBuilder {
     return project(this.env, place, ...projections);
   }
 
+  /** The place that the first `length` projections of a place lead to. */
+  within({ base, proj }: Place, length: number): Place {
+    return makePlace(this.env, base, proj.slice(0, length));
+  }
+
   /** `read` of a local, the most frequent operand. */
   read(local: MirLocalId, ...projections: readonly Projection[]): Operand {
     return op.read(this.local(local, ...projections));

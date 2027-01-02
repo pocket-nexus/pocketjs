@@ -108,6 +108,7 @@ function describe(type: ts.Type, env: TypeEnv): TypeForm {
   if (hasFlag(type, ts.TypeFlags.Enum)) {
     return problem("MT1044", type, `the enum ${typeText(type, env)} has a member whose value is computed`, {
       help: "give every member a literal value",
+      ...enumDeclaration(type),
     });
   }
   if (hasFlag(type, ts.TypeFlags.TypeParameter)) return typeParameterForm(type, checker);
@@ -271,11 +272,19 @@ function unionForm(type: ts.UnionType, env: TypeEnv): TypeForm {
   return member !== undefined && other === undefined ? { kind: "same", as: member } : { kind: "union", type, members, name };
 }
 
+/** The declaration of an enum, for the type of the enum and for that of one of its members. */
+function enumDeclaration(type: ts.Type): { readonly declaration?: ts.Node } {
+  const declaration = type.getSymbol()?.declarations?.[0];
+  if (declaration === undefined) return {};
+  return { declaration: ts.isEnumMember(declaration) ? declaration.parent : declaration };
+}
+
 /** The checker evaluates `0 / 0` and `1 / 0` in an enum to a literal type too. */
 function literalForm(type: ts.Type, values: readonly LiteralValue[], name: string | null, env: TypeEnv): TypeForm {
   if (values.some((value) => typeof value === "number" && !Number.isFinite(value))) {
     return problem("MT1044", type, `the enum ${typeText(type, env)} has a member whose value is not a finite number`, {
       help: "give every member a finite value",
+      ...enumDeclaration(type),
     });
   }
   return { kind: "enum", values, name };

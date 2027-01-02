@@ -70,7 +70,7 @@ function takenParts(cx: OwnershipContext, { fn, block }: Body, aliases: Aliases)
 }
 
 /** The parameters at least one part of which leaves without a copy. */
-function savedParts(cx: OwnershipContext, { fn, block }: Body, flow: Flow): ReadonlySet<MirLocalId> {
+export function savedParts(cx: OwnershipContext, { fn, block }: Body, flow: Flow): ReadonlySet<MirLocalId> {
   const saved = new Set<MirLocalId>();
   const leaves = (place: Place) => {
     const root = rootLocal(flow.aliases.resolve(place).place);

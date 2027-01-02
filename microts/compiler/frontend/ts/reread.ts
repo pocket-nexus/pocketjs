@@ -35,6 +35,10 @@ export function targetReader(cx: FnContext, place: HirExpr, repeatable: boolean)
       const value = targetReader(cx, place.value, false);
       return value && (() => hir.narrow(place.how, place.proof, value(), ty, span));
     }
+    case "coerce": {
+      const value = place.how === "newtype-unwrap" ? targetReader(cx, place.value, false) : null;
+      return value && (() => hir.coerce(place.how, value(), ty));
+    }
     case "field": {
       const object = readerOf(cx, place.object, false, "target");
       return () => hir.expr("field", { object: object(), name: place.name }, ty, span);
@@ -54,6 +58,7 @@ export function targetReader(cx: FnContext, place: HirExpr, repeatable: boolean)
       return () => hir.expr("keyedField", { object: object(), key: key() }, ty, span);
     }
     default:
+      // A variable, or a value: nothing around it holds the place.
       return placeReader(cx, place);
   }
 }
@@ -65,7 +70,7 @@ export function isSettled(cx: FnContext, expr: HirExpr): boolean {
 
 /** A binding that is never assigned, seen at any type: no code makes it another object. */
 function isFixedBinding(cx: FnContext, expr: HirExpr): boolean {
-  if (expr.kind === "narrow") return isFixedBinding(cx, expr.value);
+  if (expr.kind === "narrow" || (expr.kind === "coerce" && expr.how === "newtype-unwrap")) return isFixedBinding(cx, expr.value);
   return expr.kind === "local" && !cx.hir.localInfo(expr.local).mutable;
 }
 
@@ -78,6 +83,10 @@ function placeReader(cx: FnContext, expr: HirExpr): Reader | null {
   if (expr.kind === "narrow") {
     const value = placeReader(cx, expr.value);
     return value && (() => hir.narrow(expr.how, expr.proof, value(), ty, span));
+  }
+  if (expr.kind === "coerce" && expr.how === "newtype-unwrap") {
+    const value = placeReader(cx, expr.value);
+    return value && (() => hir.coerce(expr.how, value(), ty));
   }
   if (expr.kind === "field") {
     const object = placeReader(cx, expr.object);

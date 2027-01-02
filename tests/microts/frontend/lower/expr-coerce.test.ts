@@ -119,3 +119,19 @@ test("a readonly field with a literal value is the discriminant of a union of cl
   lowerRejected(`class C { readonly v = 1; f(): void {} } class S { readonly v = 2; f(): void {} }
   export function f(u: C | S): void {} // @error MT1032 "no common property with a literal type"`);
 });
+
+test("a part of a literal set that is a part of another set converts to it", () => {
+  const lowered = lowerSource(`type A = "x" | "y" | "z"; export function f(a: A): "x" | "no" { if (a !== "x") return "no"; return a; }`);
+  accepted(lowered);
+  expectHir(lowered.def("f"), `// CHECK: return coerce<enum-widen>(narrow<subenum,flow>(a#{{[0-9]+}}))`);
+});
+
+test("`satisfies` with an open set of keys gives the numbers of the literal their type", () => {
+  const lowered = lowerSource(`export function f(): void { const o = { a: 1, b: 2 } satisfies Record<string, f64>; const p = { a: [1] } satisfies { [key: string]: f64[] }; }`);
+  accepted(lowered);
+  expectHir(
+    lowered.def("f"),
+    `// CHECK: const o#{{[0-9]+}}: { a: f64; b: f64 } = { a: 1.0, b: 2.0 }
+     // CHECK-NEXT: const p#{{[0-9]+}}: { a: f64[] } = { a: [1.0] }`,
+  );
+});

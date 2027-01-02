@@ -1,6 +1,7 @@
 // The interpreter as a runner of the conformance suite: each case is compiled to MIR of one
-// phase and its functions are called in this process. In the phase "owned" the interpreter
-// also checks the ownership rules while the program runs.
+// phase and its functions are called in this process. In the phase "built" the interpreter
+// also compares each read with what JavaScript has there, and in the phase "owned" it checks
+// the ownership rules.
 
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -37,9 +38,9 @@ export function interpRunner({ phase = "built", stepLimit = 20_000_000, force = 
       const runner = inProcessRunner(name, (testCase) => {
         if (!isCompiled(testCase)) return skipDialect(name, testCase);
         programs ??= new HeadlessPrograms(dirname(testCase.directory), entries);
-        const compilation = programs.compile(testCase.entry, { force, stopAfter: STAGE_OF_PHASE[phase] });
+        const compilation = programs.compile(testCase.entry, { force, stopAfter: STAGE_OF_PHASE[phase], identityNotes: phase === "built" });
         const { mir, types } = compilation.products;
-        if (mir !== undefined && types !== undefined) return observeCase(testCase, mir, types, stepLimit);
+        if (mir !== undefined && types !== undefined) return observeCase(testCase, { mir, types }, stepLimit);
         return { kind: "failed", message: failureOf(compilation) ?? bug("a compilation without MIR has a reason"), observations: [] };
       });
       return runner.run(cases);
@@ -47,8 +48,13 @@ export function interpRunner({ phase = "built", stepLimit = 20_000_000, force = 
   };
 }
 
+interface CompiledCase {
+  readonly mir: MirProgram;
+  readonly types: TypeInterner;
+}
+
 /** Calls the functions of a case as the harness of the guest does. A run that exceeds the step limit is a failure of the case. */
-function observeCase(testCase: HeadlessCase, mir: MirProgram, types: TypeInterner, stepLimit: number): CaseOutcome {
+function observeCase(testCase: HeadlessCase, { mir, types }: CompiledCase, stepLimit: number): CaseOutcome {
   const observations: Observation[] = [];
   let running = INIT;
   const host: InterpHost = {
@@ -58,6 +64,7 @@ function observeCase(testCase: HeadlessCase, mir: MirProgram, types: TypeInterne
   };
   const interp = new Interpreter(mir, types, host, {
     stepLimit,
+    checkIdentity: mir.phase === "built",
     // The path is relative to the root of the application, which is the directory of the case.
     readBytes: (path) => readFileSync(resolve(testCase.directory, path)),
   });

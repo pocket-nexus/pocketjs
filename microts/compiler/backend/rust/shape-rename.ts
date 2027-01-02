@@ -6,8 +6,8 @@ import { bug } from "../../support/assert.ts";
 import type { Stmt } from "./ast.ts";
 import { block, path } from "./build.ts";
 import { mapParts, type Mapper, mapStmt, variableOf } from "./rust-walk.ts";
-import { type Access, type BodyFacts, Evaluation } from "./shape-effects.ts";
-import type { Line } from "./shape-fold.ts";
+import { type Access, type BodyFacts, carried, Evaluation } from "./shape-effects.ts";
+import type { Line } from "./shape-trace.ts";
 
 export class Renaming {
   constructor(
@@ -78,11 +78,7 @@ export class Renaming {
 
   private rename(lines: Line[], start: number, from: string, to: string): void {
     const { facts } = this;
-    const map: Mapper = (expr) => {
-      const next = variableOf(expr) === from ? path(to) : mapParts(expr, map);
-      if (next !== expr) for (const known of [facts.moves, facts.ordered, facts.plain]) if (known.has(expr)) known.add(next);
-      return next;
-    };
+    const map: Mapper = (expr) => carried(facts, expr, variableOf(expr) === from ? path(to) : mapParts(expr, map));
     for (let i = start; i < lines.length; i++) {
       const line = lines[i];
       if (line !== undefined) lines[i] = line.kind === "tail" ? { kind: "tail", expr: map(line.expr) } : { kind: "stmt", stmt: mapStmt(line.stmt, map) };

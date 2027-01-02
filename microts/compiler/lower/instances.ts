@@ -19,9 +19,13 @@
  * parameters of the inner one. The pattern of equal variables is part of the identity.
  *
  * The closure analysis bounds the nesting of bindings, so a program has finitely many
- * instances. An instance has its id from the first request on: a recursive call finds it.
+ * instances. Their number can still double with every level of a nesting: two lambdas that
+ * capture one parameter and are given to one function are two bindings in each instance of the
+ * function around them. `instance-limit.ts` has the limit. An instance has its id from the
+ * first request on: a recursive call finds it.
  */
 
+import { InstanceCounts, limitProblem } from "../analysis/instance-limit.ts";
 import type { HirBlock, HirFnDef } from "../hir/nodes.ts";
 import type { ParamSpec } from "../mir/builder.ts";
 import { op } from "../mir/construct.ts";
@@ -31,12 +35,14 @@ import { bug, unreachable } from "../support/assert.ts";
 import { type DefId, type FnId, type Id, IndexVec, type LocalId, type MirLocalId } from "../support/ids.ts";
 import { Interner } from "../support/intern.ts";
 import { type Words, wordOps } from "../types/keys.ts";
+import type { Span } from "../support/span.ts";
 import { type Arg, type BoundFn, type ParamAbi, target, type VarBinding } from "./binding.ts";
+import { BoundKey, type Slot } from "./bound-key.ts";
 import { FnCx } from "./context.ts";
 import { writtenAbi } from "./optional-params.ts";
 import { type FnForm, type ResultAbi, resultAbi } from "./result.ts";
 import type { Shared } from "./shared.ts";
-import { NotImplemented, unsupported } from "./unsupported.ts";
+import { InstanceLimit, NotImplemented, unsupported } from "./unsupported.ts";
 
 /** A MIR function with what a call of it has to pass. */
 export interface Instance {
@@ -56,15 +62,6 @@ interface Code {
   readonly result: ResultAbi;
 }
 
-/** One captured variable of a request. */
-interface Slot {
-  readonly binding: Arg;
-  /** A source variable it is captured as; gives the name and the type. */
-  readonly local: LocalId;
-  /** Some lambda writes the variable, or needs to see it written. */
-  written: boolean;
-}
-
 interface Pending {
   readonly def: HirFnDef;
   readonly code: Code;
@@ -73,6 +70,8 @@ interface Pending {
   readonly statics: readonly (BoundFn | null)[];
   /** The position of each variable of the calling function among the slots. */
   readonly slotOf: ReadonlyMap<VarBinding, number>;
+  /** The instance whose body asked for this one; null for a root and for the dispatch of a closure class. */
+  readonly from: Pending | null;
 }
 
 type InstanceId = Id<"Instance">;
@@ -81,7 +80,10 @@ export class Instances {
   private readonly keys = new Interner<Words, InstanceId>(wordOps);
   /** Grows together with `keys`. */
   private readonly codes = new IndexVec<InstanceId, Code>();
+  private readonly counts = new InstanceCounts();
   private pending: Pending[] = [];
+  /** The instance whose body is being lowered. */
+  private building: Pending | null = null;
   private readonly gaps: NotImplemented["gaps"][number][] = [];
 
   constructor(
@@ -92,23 +94,27 @@ export class Instances {
 
   /**
    * The instance a call needs. `statics` has an entry per parameter: the function the call
-   * binds to it, or null when the call passes a value.
+   * binds to it, or null when the call passes a value. `span` is the call; null where no
+   * call of the source is the reason.
    */
-  request(callee: BoundFn, statics: readonly (BoundFn | null)[], form: FnForm): Instance {
+  request(callee: BoundFn, statics: readonly (BoundFn | null)[], form: FnForm, span: Span | null = null): Instance {
     const def = this.source(callee.def);
-    const slots: Slot[] = [];
-    const slotOf = new Map<VarBinding, number>();
-    const collect = (fn: BoundFn) => this.collect(fn, slots, slotOf);
+    const bound = new BoundKey((lambda, local) => this.writes(lambda, local));
+    const { slots, slotOf } = bound;
+    const numbers = [callee, ...statics].map((fn) => (fn === null ? -1 : bound.enter(fn)));
     // A function whose result is a value has one form.
     const actual: FnForm = this.shared.alias.result(def.id).kind === "place" ? form : "value";
     const key: Words = [
       actual === "direct" ? 1 : 0,
-      ...collect(callee),
-      ...statics.flatMap((fn) => (fn === null ? [0] : [1, ...collect(fn)])),
+      ...bound.words(),
+      ...numbers,
       ...slots.map(({ binding }) => (binding.kind === "optional" ? 1 : 0)),
     ];
     const id = this.keys.intern(key);
-    if (!this.codes.has(id)) this.codes.push(this.create({ def, callee, statics, slots, slotOf }, actual));
+    if (!this.codes.has(id)) {
+      this.count(callee, statics, span ?? def.span);
+      this.codes.push(this.create({ def, callee, statics, slots, slotOf, from: this.building }, actual));
+    }
     const code = this.codes.get(id);
     const leading = slots.map(({ binding }, i) => ({ arg: binding, abi: code.leading[i] ?? bug("a captured variable without a parameter") }));
     return { fn: code.fn, leading, params: code.params, result: code.result };
@@ -147,21 +153,17 @@ export class Instances {
     return def;
   }
 
-  /** Enters the variables of a function into the slots and returns the function as words. */
-  private collect(fn: BoundFn, slots: Slot[], slotOf: Map<VarBinding, number>): Words {
-    if (fn.kind === "function") return [0, fn.def];
-    const captures = fn.captures.flatMap(({ local, binding }) => {
-      if (binding.kind === "static") return [1, ...this.collect(binding.fn, slots, slotOf)];
-      let index = slotOf.get(binding);
-      if (index === undefined) {
-        index = slots.push({ binding, local, written: false }) - 1;
-        slotOf.set(binding, index);
-      }
-      const slot = slots[index] ?? bug("a captured variable without a slot");
-      slot.written ||= this.writes(fn.def, local);
-      return [0, index];
-    });
-    return [1, fn.def, fn.captures.length, ...captures];
+  /** Counts a new instance, and stops the lowering at the first one above the limit. */
+  private count(callee: BoundFn, statics: readonly (BoundFn | null)[], span: Span): void {
+    const { nameOf, sourceOf } = this.shared;
+    if (this.counts.add(sourceOf(callee.def))) return;
+    const chain: string[] = [];
+    for (let at = this.building; at !== null; at = at.from) chain.unshift(nameOf(at.def.id));
+    const isBound = statics.some((fn) => fn !== null) || (callee.kind === "lambda" && callee.captures.some(({ binding }) => binding.kind === "static"));
+    const help = isBound
+      ? "every function given to a parameter makes an instance of its own; one that is stored in an object or an array is called through its closure class and makes none"
+      : "every list of type arguments makes an instance of its own: call the function with fewer different ones";
+    throw new InstanceLimit(limitProblem(nameOf(callee.def), span, chain, help));
   }
 
   /** Whether the code of a lambda reaches a captured variable through a "mut" parameter. */
@@ -209,16 +211,22 @@ export class Instances {
 
   // Bodies
 
-  private build({ def, code, slots, slotOf, callee, statics }: Pending): void {
+  private build(pending: Pending): void {
+    const { def, code, slots, slotOf, callee, statics } = pending;
     const f = this.shared.b.fnBuilder(code.fn);
     const cx = new FnCx(this.shared, f, code.result);
     const params = new ParamReader(f);
     // The slots come first. The order of the parameters is that of `create`.
     const variables = slots.map((_, i) => params.take(code.leading[i] ?? bug("a slot without a convention")));
+    // A function that two lambdas capture stays one object.
+    const copies = new Map<BoundFn, BoundFn>();
     const inside = (fn: BoundFn): BoundFn => {
       if (fn.kind === "function") return fn;
-      const captures = fn.captures.map(({ local, binding }) => ({ local, binding: rebound(binding) }));
-      return { ...fn, captures };
+      const known = copies.get(fn);
+      if (known !== undefined) return known;
+      const copy: BoundFn = { ...fn, captures: fn.captures.map(({ local, binding }) => ({ local, binding: rebound(binding) })) };
+      copies.set(fn, copy);
+      return copy;
     };
     const rebound = (binding: VarBinding): VarBinding =>
       binding.kind === "static" ? { kind: "static", fn: inside(binding.fn) } : (variables[slotOf.get(binding) ?? -1] ?? bug("a captured variable without a parameter"));
@@ -229,7 +237,9 @@ export class Instances {
       cx.bindOwn(local, fn !== null ? { kind: "static", fn: inside(fn) } : params.take(code.params[i] ?? bug("a parameter without a convention")));
     }
     // The other functions are lowered too, so that every construct that is missing is reported.
+    this.building = pending;
     this.attempt(f, () => f.define(() => this.lowerBody(cx, def.body)));
+    this.building = null;
   }
 
   private attempt(f: FnBuilder, build: () => void): void {

@@ -59,9 +59,10 @@ export function makePlace(env: PlaceEnv, base: PlaceBase, proj: readonly Project
   return { base, proj: [...proj], ty: placeType(env, base, proj) };
 }
 
-/** The place with projections appended; the argument is not changed. */
+/** The place with projections appended; the argument is not changed. The result starts at the object of the same note. */
 export function project(env: PlaceEnv, place: Place, ...projections: readonly Projection[]): Place {
-  return makePlace(env, place.base, [...place.proj, ...projections]);
+  const below = makePlace(env, place.base, [...place.proj, ...projections]);
+  return place.of === undefined ? below : { ...below, of: place.of };
 }
 
 export function operandType(operand: Operand): TyId {

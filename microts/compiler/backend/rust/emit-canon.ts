@@ -2,6 +2,7 @@
 // crate). An option of either absent value is an `Option<T>`, and `null` is `()` like
 // `undefined`: the value does not say which of the two it is, so the writer does.
 
+import { unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { Expr, Type } from "./ast.ts";
 import { call, path, ref, ty as rust } from "./build.ts";
@@ -38,8 +39,31 @@ function writerOf(cx: EmitContext, id: TyId): Type | null {
       const elems = ty.elems.map((elem) => writerOf(cx, elem));
       return elems.every((elem) => elem === null) ? null : rust.tuple(...elems.map((elem) => elem ?? item("Own")));
     }
-    default:
+    case "error":
+    case "never":
+    case "unit":
+    case "bool":
+    case "int":
+    case "usize":
+    case "float":
+    case "str":
+    case "enum":
+    case "newtype":
+    case "object":
+    case "union":
+    case "fn":
+    case "cell":
+    case "view":
+    case "noderef":
+    case "task":
+    case "param":
+    case "sum":
+    case "unitref":
+    case "instance":
+    case "unitdata":
       return null;
+    default:
+      return unreachable(ty, "type");
   }
 }
 

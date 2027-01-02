@@ -68,6 +68,7 @@ export function plainForm(cx: FormContext, draft: HirExprDraft, source: HirExpr)
     case "intrinsic":
       return cx.issue({ ...draft, typeArgs: [] });
     default:
+      // No type argument and no absent value decides the form of another node.
       return cx.issue(draft);
   }
 }

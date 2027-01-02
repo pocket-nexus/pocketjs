@@ -7,7 +7,10 @@
 
 import { unreachable } from "../../support/assert.ts";
 import type { Block, Cond, Expr, Pattern, Stmt } from "./ast.ts";
-import { mapBlock, mapParts, type Mapper, variableOf } from "./rust-walk.ts";
+import { methodEffect } from "./rust-methods.ts";
+import { variableOf } from "./rust-walk.ts";
+import { bindingModes } from "./shape-binds.ts";
+import { isTextCopy } from "./text-forms.ts";
 
 /** What the emitter knows of a body and the syntax does not show. */
 export interface BodyFacts {
@@ -17,12 +20,14 @@ export interface BodyFacts {
   readonly ordered: WeakSet<Expr>;
   /** Calls that give a value and do nothing else: they do not stop the program, report to the host or write. */
   readonly plain: WeakSet<Expr>;
+  /** Calls that change the length of a `Vec`, which has methods of its own for it. A buffer with a capacity is none. */
+  readonly onVec: WeakSet<Expr>;
   readonly variables: Set<string>;
   /** Those without a name in the source. */
   readonly temporaries: Set<string>;
   /** The variables that are declared with `mut`. */
   readonly mutable: Set<string>;
-  /** The variables of a string or an array type that hold a reference to the stored value, `&String` or `&Vec<T>`, where others hold a slice. */
+  /** The variables of a text or an array type that hold a reference to the stored value, `&Text` or `&Vec<T>`, where others hold a `Str` or a slice. */
   readonly stored: Set<string>;
   /** The variables that hold a shared reference. */
   readonly shared: Set<string>;
@@ -30,6 +35,12 @@ export interface BodyFacts {
   readonly exclusive: Set<string>;
   /** What the reference locals point into: see `recordOrigins`. A parameter points to nothing the body can name. */
   readonly origins: Map<string, readonly Access[]>;
+}
+
+/** What is known of an expression holds for the one that replaces it. */
+export function carried(facts: BodyFacts, from: Expr, to: Expr): Expr {
+  if (from !== to) for (const known of [facts.moves, facts.ordered, facts.plain, facts.onVec]) if (known.has(from)) known.add(to);
+  return to;
 }
 
 export type Use =
@@ -65,22 +76,40 @@ export interface Effects {
   readonly nested: readonly (Block | Expr)[];
 }
 
-/** Where a variable stands in an expression. */
-export interface Position {
-  /** What happens before the variable is evaluated. */
-  readonly before: Effects;
+/** What an evaluation does, in order. */
+export type Step =
+  | { readonly kind: "access"; readonly access: Access }
+  | { readonly kind: "calls" | "stops" | "stores" | "leaks" | "jumps" }
+  | { readonly kind: "nested"; readonly part: Block | Expr }
+  /** Around the steps of a place that begins with a variable another expression can stand for. */
+  | { readonly kind: "enter"; readonly hole: Hole }
+  | { readonly kind: "leave" };
+
+/** Where a variable that is used once stands in an expression. */
+export interface Hole {
+  readonly name: string;
+  /** The longest place that begins with the variable, and where it stands. */
+  readonly place: Expr;
+  readonly at: At;
   readonly use: Use;
-  /** The variable is the root of a longer place, or the receiver of a method. */
+  /** The variable is the root of a longer place. */
   readonly projected: boolean;
+}
+
+/** What an evaluation reads a statement with whose variables are replaced one by one. */
+export interface Filling {
+  /** How often the body names each variable. */
+  readonly uses: ReadonlyMap<string, number>;
+  /** What stands for a variable. The syntax tree still has the variable. */
+  readonly filled: ReadonlyMap<string, Expr>;
+}
+
+/** The position of an expression. */
+export interface At {
+  readonly use: Use;
   /** The expression is the whole value of the statement. */
   readonly whole: boolean;
   /** Rust takes the type of a literal from the position. */
-  readonly typed: boolean;
-}
-
-interface At {
-  readonly use: Use;
-  readonly whole: boolean;
   readonly typed: boolean;
 }
 
@@ -90,33 +119,48 @@ const WHOLE: At = { use: "copy", whole: true, typed: true };
 const LENT: At = { use: "shared", whole: false, typed: false };
 const WRITTEN: At = { use: "exclusive", whole: false, typed: false };
 
-/** The methods of the output that write their receiver. Every other one takes it by value or shared. */
-const WRITING: ReadonlySet<string> = new Set(["iter_mut", "as_deref_mut", "push", "pop", "clear", "reverse", "log", "random"]);
-/** The methods that take their receiver by value. */
-const TAKING: ReadonlySet<string> = new Set(["into_iter", "enumerate", "copied", "rev", "map", "collect", "flatten", "unwrap_or", "unwrap_or_default"]);
-/** Methods of the runtime crate's host trait report to the host; the others cannot stop the program. */
-const REPORTING: ReadonlySet<string> = new Set(["log", "random", "now"]);
-
-/** Collects the effects of statements. `target` is a variable whose position is wanted. */
+/** Collects the effects of statements. */
 export class Evaluation {
-  private accesses: Access[] = [];
-  private calls = false;
-  private stops = false;
-  private stores = false;
-  private leaks = false;
-  private jumps = false;
-  private nested: (Block | Expr)[] = [];
+  private list: Step[] = [];
   /** Above zero inside the right side of `&&` and `||`, which may not run. */
   private conditional = 0;
-  position: Position | null = null;
 
   constructor(
     private readonly facts: BodyFacts,
-    private readonly target: string | null = null,
+    private readonly filling: Filling | null = null,
   ) {}
 
+  steps(): readonly Step[] {
+    return this.list;
+  }
+
   effects(): Effects {
-    return { accesses: [...this.accesses], calls: this.calls, stops: this.stops, stores: this.stores, leaks: this.leaks, jumps: this.jumps, nested: [...this.nested] };
+    const accesses: Access[] = [];
+    const nested: (Block | Expr)[] = [];
+    const seen = { calls: false, stops: false, stores: false, leaks: false, jumps: false };
+    for (const step of this.list) {
+      switch (step.kind) {
+        case "access":
+          accesses.push(step.access);
+          break;
+        case "nested":
+          nested.push(step.part);
+          break;
+        case "calls":
+        case "stops":
+        case "stores":
+        case "leaks":
+        case "jumps":
+          seen[step.kind] = true;
+          break;
+        case "enter":
+        case "leave":
+          break;
+        default:
+          unreachable(step, "step");
+      }
+    }
+    return { accesses, nested, ...seen };
   }
 
   /** The parts of a statement that run once and first. Its blocks are recorded and not entered. */
@@ -127,7 +171,7 @@ export class Evaluation {
         return;
       case "letElse":
         this.matched(stmt.pat, stmt.init, VALUE);
-        this.nested.push(stmt.orElse);
+        this.nest(stmt.orElse);
         return;
       case "expr":
         return this.visit(stmt.expr, WHOLE);
@@ -146,22 +190,45 @@ export class Evaluation {
 
   /** Everything a block does, in any order. */
   inside(part: Block | Expr): void {
+    const outer = this.list;
+    this.list = [];
     if (part.kind !== "block") this.tail(part);
     else {
       for (const stmt of part.stmts) this.head(stmt);
       if (part.tail !== null) this.tail(part.tail);
     }
-    const inner = this.nested;
-    this.nested = [];
-    for (const each of inner) this.inside(each);
+    const own = this.list;
+    this.list = outer;
+    for (const step of own) if (step.kind !== "nested") outer.push(step);
+    for (const step of own) if (step.kind === "nested") this.inside(step.part);
   }
 
-  private visit(expr: Expr, at: At): void {
+  private nest(...parts: readonly (Block | Expr)[]): void {
+    for (const part of parts) this.list.push({ kind: "nested", part });
+  }
+
+  private note(kind: "calls" | "stops" | "stores" | "leaks" | "jumps"): void {
+    this.list.push({ kind });
+  }
+
+  /** What stands at a variable that is replaced. */
+  seen(expr: Expr): Expr {
+    let value = expr;
+    for (let name = variableOf(value); name !== null; name = variableOf(value)) {
+      const filled = this.filling?.filled.get(name);
+      if (filled === undefined) break;
+      value = filled;
+    }
+    return value;
+  }
+
+  visit(expr: Expr, at: At): void {
     switch (expr.kind) {
       case "lit":
+      case "text":
         return;
       case "continue":
-        this.jumps = true;
+        this.note("jumps");
         return;
       case "path":
       case "field":
@@ -171,7 +238,7 @@ export class Evaluation {
       case "unary":
         return expr.op === "*" ? this.place(expr, at) : this.visit(expr.expr, VALUE);
       case "ref":
-        return this.visit(expr.expr, expr.mutable ? WRITTEN : LENT);
+        return this.visit(expr.expr, { ...(expr.mutable ? WRITTEN : LENT), typed: at.typed });
       case "cast":
       case "try":
         return this.visit(expr.expr, VALUE);
@@ -188,7 +255,7 @@ export class Evaluation {
         return this.written(expr.place);
       case "call": {
         for (const arg of expr.args) this.visit(arg, { ...VALUE, typed: typesOperands(expr.callee) ?? at.typed });
-        if (!this.facts.plain.has(expr) && !isConstructor(expr.callee)) this.calls = true;
+        if (!this.facts.plain.has(expr) && !isConstructor(expr.callee)) this.note("calls");
         return;
       }
       case "methodCall":
@@ -224,26 +291,26 @@ export class Evaluation {
       case "while":
       case "closure":
         // The condition of a loop runs more than once.
-        if (expr.kind === "while") this.nested.push(...(expr.cond.kind === "letCond" ? [expr.cond.expr] : [expr.cond]));
-        this.nested.push(expr.kind === "unsafe" ? expr.block : expr.kind === "block" ? expr : expr.body);
+        if (expr.kind === "while") this.nest(...(expr.cond.kind === "letCond" ? [expr.cond.expr] : [expr.cond]));
+        this.nest(expr.kind === "unsafe" ? expr.block : expr.kind === "block" ? expr : expr.body);
         return;
       case "if":
         this.cond(expr.cond);
-        this.nested.push(expr.then);
-        if (expr.orElse !== null) this.nested.push(expr.orElse);
+        this.nest(expr.then);
+        if (expr.orElse !== null) this.nest(expr.orElse);
         return;
       case "match":
         this.arms(expr.scrutinee, expr.arms.map((arm) => arm.pat));
-        for (const { guard, body } of expr.arms) this.nested.push(...(guard === null ? [body] : [guard, body]));
+        for (const { guard, body } of expr.arms) this.nest(...(guard === null ? [body] : [guard, body]));
         return;
       case "for":
         this.visit(expr.iter, VALUE);
-        this.nested.push(expr.body);
+        this.nest(expr.body);
         return;
       case "break":
       case "return":
         if (expr.value !== null) this.visit(expr.value, { ...WHOLE, typed: expr.kind === "return" });
-        this.jumps = true;
+        this.note("jumps");
         return;
       default:
         return unreachable(expr, "expression");
@@ -263,7 +330,7 @@ export class Evaluation {
 
   private arms(scrutinee: Expr, patterns: readonly Pattern[]): void {
     const modes = new Set(patterns.flatMap(bindingModes));
-    const isLent = scrutinee.kind === "ref";
+    const isLent = this.seen(scrutinee).kind === "ref";
     // A pattern without names reads which variant it is, and holds nothing.
     this.visit(scrutinee, modes.has("exclusive") ? WRITTEN : modes.has("move") && !isLent ? { ...VALUE, use: "move" } : modes.size === 0 ? VALUE : LENT);
   }
@@ -273,47 +340,91 @@ export class Evaluation {
    * receiver that is written. An element is not found without borrowing its array.
    */
   private method({ receiver, name, args }: Extract<Expr, { readonly kind: "methodCall" }>): void {
-    const writes = WRITING.has(name);
-    this.visit(receiver, { ...VALUE, use: TAKING.has(name) ? "copy" : writes && isElement(receiver) ? "exclusive" : "shared" });
+    const effect = methodEffect(name);
+    const writes = effect.receiver === "exclusive";
+    const given = this.seen(receiver);
+    // A reference that takes the place of a variable is not written in front of a method.
+    const object = given !== receiver && given.kind === "ref" ? given.expr : receiver;
+    this.visit(object, { ...VALUE, use: effect.receiver === "value" ? "copy" : writes && this.parts(object).layers.some(({ kind }) => kind === "index") ? "exclusive" : "shared" });
     for (const arg of args) this.visit(arg, VALUE);
-    if (writes) this.written(receiver);
-    if (REPORTING.has(name)) this.calls = true;
+    if (writes) this.written(object);
+    if (effect.calls) this.note("calls");
   }
 
   private lookedUp(indices: readonly Expr[]): void {
     for (const index of indices) {
       this.visit(index, VALUE);
-      this.stops = true;
+      this.note("stops");
     }
   }
 
   /** The place is found before it changes. */
   private written(place: Expr): void {
     const { variables, shared, exclusive } = this.facts;
-    const root = rootOf(place);
+    const root = variableOf(this.parts(place).root);
     this.visit(place, WRITTEN);
-    this.stores = true;
-    if (root === null || !variables.has(root) || shared.has(root) || exclusive.has(root)) this.leaks = true;
+    this.note("stores");
+    if (root === null || !variables.has(root) || shared.has(root) || exclusive.has(root)) this.note("leaks");
+  }
+
+  /**
+   * The fields, elements and references a place follows, from the outside in, and what it
+   * begins with. To follow a reference that takes the place of a variable is to name the
+   * place it was taken of.
+   */
+  private parts(place: Expr): { readonly layers: readonly Layer[]; readonly root: Expr } {
+    const layers: Layer[] = [];
+    for (let root = place; ; ) {
+      if (root.kind === "field" || root.kind === "tupleField" || root.kind === "index") {
+        layers.push(root);
+        root = root.object;
+        continue;
+      }
+      if (root.kind === "unary" && root.op === "*") {
+        layers.push(root);
+        root = root.expr;
+        continue;
+      }
+      const value = this.seen(root);
+      const outside = layers.at(-1);
+      if (value === root) return { layers, root };
+      if (value.kind !== "ref" || outside === undefined) root = value;
+      else {
+        root = value.expr;
+        if (outside.kind === "unary") {
+          layers.pop();
+          carried(this.facts, outside, root);
+        }
+      }
+    }
   }
 
   /** A place: its index operands are evaluated, then it is used. */
   private place(expr: Expr, at: At): void {
+    const { layers, root } = this.parts(expr);
+    const projected = layers.length > 0;
+    if (!projected && root !== expr) return this.visit(root, at);
     const path: (string | number)[] = [];
-    let root = expr;
     const indices: Expr[] = [];
-    for (;;) {
-      if (root.kind === "field" || root.kind === "tupleField") {
-        path.unshift(root.kind === "field" ? root.name : root.index);
-        root = root.object;
-      } else if (root.kind === "index") {
-        // What is below an element is not told apart.
-        path.length = 0;
-        indices.unshift(root.index);
-        root = root.object;
-      } else if (root.kind === "unary" && root.op === "*") root = root.expr;
-      else break;
+    for (const layer of layers) {
+      switch (layer.kind) {
+        case "field":
+          path.unshift(layer.name);
+          break;
+        case "tupleField":
+          path.unshift(layer.index);
+          break;
+        case "index":
+          // What is below an element is not told apart.
+          path.length = 0;
+          indices.unshift(layer.index);
+          break;
+        case "unary":
+          break;
+        default:
+          unreachable(layer, "projection");
+      }
     }
-    const projected = root !== expr;
     const name = variableOf(root);
     if (name === null) {
       // A path of more segments is a constant. Any other root is a value the place is a part of.
@@ -322,55 +433,31 @@ export class Evaluation {
       return;
     }
     const use = at.use !== "copy" ? at.use : this.facts.moves.has(expr) ? "move" : !projected && this.facts.exclusive.has(name) ? "exclusive" : "copy";
-    if (name === this.target && this.conditional === 0) this.position ??= { before: this.effects(), use, projected, whole: at.whole && !projected, typed: at.typed && !projected };
+    const isHole = this.conditional === 0 && this.filling?.uses.get(name) === 1;
+    if (isHole) this.list.push({ kind: "enter", hole: { name, place: expr, at, use, projected } });
     const access: Access = { path: [name, ...path], use };
     // The array is borrowed before the index is evaluated.
-    if (indices.length > 0) this.accesses.push(use === "exclusive" ? access : { ...access, use: "shared" });
+    if (indices.length > 0) this.list.push({ kind: "access", access: use === "exclusive" ? access : { ...access, use: "shared" } });
     this.lookedUp(indices);
-    this.accesses.push(access, ...(this.facts.origins.get(name) ?? []).map((origin): Access => ({ ...origin, via: name })));
+    this.list.push({ kind: "access", access });
+    for (const origin of this.facts.origins.get(name) ?? []) this.list.push({ kind: "access", access: { ...origin, via: name } });
+    if (isHole) this.list.push({ kind: "leave" });
   }
 }
 
-/** The functions of the prelude that make a value. */
+type Layer = Extract<Expr, { readonly kind: "field" | "tupleField" | "index" | "unary" }>;
+
+/** The functions of the prelude that make a value: those of a text are nodes or a copy. */
 const CONSTRUCTORS: Readonly<Record<string, ReadonlySet<string>>> = {
-  String: new Set(["new", "from"]),
   Vec: new Set(["new", "with_capacity"]),
-  Box: new Set(["new"]),
 };
 
 function isConstructor(callee: Expr): boolean {
   if (callee.kind !== "path") return false;
+  if (isTextCopy(callee)) return true;
   const [type, name, ...more] = callee.path.segments;
   if (type === undefined || name === undefined) return type?.name === "Some";
   return more.length === 0 && (CONSTRUCTORS[type.name]?.has(name.name) ?? false);
-}
-
-/** The variable a place is a part of. */
-function rootOf(place: Expr): string | null {
-  switch (place.kind) {
-    case "field":
-    case "tupleField":
-    case "index":
-      return rootOf(place.object);
-    case "unary":
-      return place.op === "*" ? rootOf(place.expr) : null;
-    default:
-      return variableOf(place);
-  }
-}
-
-function isElement(place: Expr): boolean {
-  switch (place.kind) {
-    case "index":
-      return true;
-    case "field":
-    case "tupleField":
-      return isElement(place.object);
-    case "unary":
-      return isElement(place.expr);
-    default:
-      return false;
-  }
 }
 
 /**
@@ -380,99 +467,14 @@ function isElement(place: Expr): boolean {
  */
 export function typesOperands(callee: Expr): boolean | null {
   if (callee.kind !== "path") return false;
-  const [first, ...rest] = callee.path.segments;
-  if (rest.length === 0) return first?.name === "Some" ? null : true;
-  if (first?.name === "Box") return null;
+  if (isTextCopy(callee)) return true;
+  const [first, second, ...rest] = callee.path.segments;
+  if (second === undefined) return first?.name === "Some" ? null : true;
+  if (first?.name === "microts" && rest.length > 0 && (second.name === "Link" || second.name === "Nest")) return null;
   return first?.name !== "microts" && first?.name !== "core";
 }
 
-/**
- * Records what each local that holds a reference points into: the places its value is made
- * from, as long as it is used. For the result of a call these are all places the call is
- * lent.
- */
-export function recordOrigins(body: Block, facts: BodyFacts): void {
-  const record = (names: readonly string[], expr: Expr) => {
-    const held = names.filter((name) => facts.shared.has(name) || facts.exclusive.has(name));
-    if (held.length === 0) return;
-    const evaluation = new Evaluation(facts);
-    evaluation.inside(expr);
-    const { accesses } = evaluation.effects();
-    for (const name of held) {
-      const use = facts.exclusive.has(name) ? "exclusive" : "shared";
-      facts.origins.set(name, [...(facts.origins.get(name) ?? []), ...accesses.map(({ path }): Access => ({ path, use }))]);
-    }
-  };
-  const inExpr: Mapper = (expr) => {
-    if (expr.kind === "block") return mapBlock({ ...expr, stmts: expr.stmts.map(inStmt) }, inExpr);
-    if ((expr.kind === "if" || expr.kind === "while") && expr.cond.kind === "letCond") record(boundNames(expr.cond.pat), expr.cond.expr);
-    if (expr.kind === "match") for (const { pat } of expr.arms) record(boundNames(pat), expr.scrutinee);
-    if (expr.kind === "for") record(boundNames(expr.pat), expr.iter);
-    if (expr.kind === "assign") record([variableOf(expr.place) ?? ""], expr.value);
-    return mapParts(expr, inExpr);
-  };
-  const inStmt = (stmt: Stmt): Stmt => {
-    if (stmt.kind === "let" && stmt.init !== null) record(boundNames(stmt.pat), stmt.init);
-    if (stmt.kind === "letElse") record(boundNames(stmt.pat), stmt.init);
-    return stmt;
-  };
-  inExpr(body);
-}
-
-function boundNames(pattern: Pattern): readonly string[] {
-  switch (pattern.kind) {
-    case "ident":
-      return pattern.sub === null ? [pattern.name] : [pattern.name, ...boundNames(pattern.sub)];
-    case "tupleStruct":
-    case "tuple":
-    case "slice":
-      return pattern.elems.flatMap(boundNames);
-    case "struct":
-      return pattern.fields.flatMap((field) => boundNames(field.pat));
-    case "ref":
-      return boundNames(pattern.inner);
-    case "or":
-      return pattern.alts.flatMap(boundNames);
-    case "wildcard":
-    case "rest":
-    case "const":
-    case "range":
-    case "path":
-      return [];
-    default:
-      return unreachable(pattern, "pattern");
-  }
-}
-
-type BindingMode = "shared" | "exclusive" | "move";
-
-/** How the names of a pattern hold what they are bound to, as far as the pattern says it. */
-function bindingModes(pattern: Pattern): readonly BindingMode[] {
-  switch (pattern.kind) {
-    case "ident":
-      return [pattern.byRef ? (pattern.mutable ? "exclusive" : "shared") : "move", ...(pattern.sub === null ? [] : bindingModes(pattern.sub))];
-    case "tupleStruct":
-    case "tuple":
-    case "slice":
-      return pattern.elems.flatMap(bindingModes);
-    case "struct":
-      return pattern.fields.flatMap((field) => bindingModes(field.pat));
-    case "ref":
-      return bindingModes(pattern.inner);
-    case "or":
-      return pattern.alts.flatMap(bindingModes);
-    case "wildcard":
-    case "rest":
-    case "const":
-    case "range":
-    case "path":
-      return [];
-    default:
-      return unreachable(pattern, "pattern");
-  }
-}
-
-const isRead = (use: Use): boolean => use === "copy" || use === "shared";
+export const isRead = (use: Use): boolean => use === "copy" || use === "shared";
 
 /**
  * Whether two accesses have one result in either order. Of two uses of one reference, the
@@ -496,4 +498,27 @@ export function commute(a: Effects, b: Effects): boolean {
   if ((a.calls && (b.calls || b.stores)) || (b.calls && a.stores)) return false;
   if ((a.stops && (b.calls || b.leaks)) || (b.stops && (a.calls || a.leaks))) return false;
   return a.accesses.every((x) => b.accesses.every((y) => independent(x, y)));
+}
+
+/** Whether an evaluation can change places with one step of another one: `commute`, step by step. */
+export function passesStep(own: Effects, step: Step): boolean {
+  if (step.kind === "enter" || step.kind === "leave") return true;
+  if (own.jumps || own.nested.length > 0) return false;
+  switch (step.kind) {
+    case "access":
+      return own.accesses.every((access) => independent(access, step.access));
+    case "calls":
+      return !own.calls && !own.stores && !own.stops;
+    case "stops":
+      return !own.calls && !own.leaks;
+    case "stores":
+      return !own.calls;
+    case "leaks":
+      return !own.stops;
+    case "jumps":
+    case "nested":
+      return false;
+    default:
+      return unreachable(step, "step");
+  }
 }

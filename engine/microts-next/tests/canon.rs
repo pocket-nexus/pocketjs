@@ -6,6 +6,7 @@ mod support;
 use microts::canon::{
     self, Boxed, Canon, List, Nil, Null, ObjectWriter, Own, Undefined, by, to_string,
 };
+use microts::link::{Holds, Link, Lists};
 use microts::{String, Vec, heapless, seq, text, val};
 use support::{Item, Row, check};
 
@@ -172,7 +173,7 @@ fn literals_tuples_and_containers() {
         to_string(&(Level::High, Side::Left, 1i32, 0.1f32)),
         r#"[2,"left",1,0.10000000149011612]"#
     );
-    assert_eq!(to_string(&[Some(Box::new(1i32)), None]), "[1,undefined]");
+    assert_eq!(to_string(&[Some(1i32), None]), "[1,undefined]");
     let nested = Nested {
         z: false,
         y: Some(1),
@@ -182,13 +183,30 @@ fn literals_tuples_and_containers() {
         "[{y:1,z:false},undefined]"
     );
     assert_eq!(to_string(&[Some(&"a"), None]), r#"["a",undefined]"#);
-    assert_eq!(to_string(&Box::<[&i32]>::from([&1, &2])), "[1,2]");
+    assert_eq!(to_string(&vec![&1i32, &2]), "[1,2]");
     assert_eq!(to_string(&seq::cap_from::<i32, 4>(vec![1, 2])), "[1,2]");
     assert_eq!(to_string(&text::cap_from::<4>("a\"")), r#""a\"""#);
     assert_eq!(to_string(&heapless::Vec::<&str, 2>::new()), "[]");
     let mut out = String::new();
     canon::string(&mut out, "\u{1}\n");
     assert_eq!(out, r#""\u0001\n""#);
+}
+
+/// The lists of a type that holds nothing of its own type.
+struct NoLinks;
+impl Lists for NoLinks {
+    fn new() -> Self {
+        NoLinks
+    }
+    fn advance(&mut self) -> bool {
+        false
+    }
+}
+impl Holds<i32> for NoLinks {
+    fn hollow() -> i32 {
+        0
+    }
+    fn open(_: &mut i32, _: &mut Self) {}
 }
 
 #[test]
@@ -203,7 +221,7 @@ fn a_writer_says_which_absent_value_an_option_holds() {
     );
     assert_eq!(
         to_string(&by::<(Null<Boxed<Own>>, Own), _>(&(
-            Some(Box::new(2i32)),
+            Some(Link::<i32, NoLinks>::new(2)),
             true
         ))),
         "[2,true]"

@@ -4,11 +4,12 @@
 import type { CapId, CellId, EnumId, FnId, NewtypeId, ShapeId, StaticId, SumId, TyId, UnionId, UnitId } from "../../support/ids.ts";
 import { bug } from "../../support/assert.ts";
 import type { HostExport, MirProgram } from "../../mir/nodes.ts";
+import type { LinkGroup } from "./link-groups.ts";
 import { camelCase, NameScope, screamingCase, snakeCase } from "./names.ts";
 
 /** What generated code refers to by a bare name, in the namespace of types. */
 const TYPE_NAMES: readonly string[] = [
-  "App", "H", "Box", "Option", "Some", "None", "Ok", "Err", "Result", "String", "Vec",
+  "App", "H", "Option", "Some", "None", "Ok", "Err", "Result", "String", "Vec",
   "Clone", "Copy", "PartialEq", "Drop", "Fn", "FnMut", "FnOnce", "Iterator", "IntoIterator",
 ];
 
@@ -33,6 +34,7 @@ export class ProgramNames {
   private readonly statics = new Map<StaticId, string>();
   private readonly methods = new Map<HostExport, string>();
   private readonly tuples = new Map<TyId, string>();
+  private readonly linkGroups = new Map<LinkGroup, string>();
   private readonly typeScope = new NameScope(TYPE_NAMES, "camel");
 
   constructor(program: MirProgram) {
@@ -61,13 +63,13 @@ export class ProgramNames {
       const fields = new NameScope();
       for (const cell of cells) this.cells.set(cell, fields.unique(snakeCase(program.cells.get(cell).name)));
     }
-    // `host` is the field of `App` that holds the host, and the parameter that lends it.
-    const caps = new NameScope(["host"]);
-    for (const { id, name, kind } of program.caps) this.caps.set(id, kind.kind === "host" ? "host" : caps.unique(snakeCase(name)));
-    const fns = new NameScope();
-    for (const { id, name } of program.fns) this.fns.set(id, fns.unique(snakeCase(name)));
-    const statics = new NameScope();
-    for (const { id, name } of program.statics) this.statics.set(id, statics.unique(screamingCase(name)));
+    // One scope for what a body names without a path: the parameter that lends a capability
+    // would hide a function or a static with its name. `host` is the field of `App` that holds
+    // the host, and the parameter that lends it.
+    const values = new NameScope(["host"]);
+    for (const { id, name } of program.fns) this.fns.set(id, values.unique(snakeCase(name)));
+    for (const { id, name } of program.statics) this.statics.set(id, values.unique(screamingCase(name)));
+    for (const { id, name, kind } of program.caps) this.caps.set(id, kind.kind === "host" ? "host" : values.unique(snakeCase(name)));
     const methods = new NameScope(["new", "unmount"]);
     for (const item of program.exports) if (item.kind === "fn") this.methods.set(item, methods.unique(snakeCase(item.name)));
   }
@@ -100,6 +102,12 @@ export class ProgramNames {
     if (name === undefined) this.tuples.set(id, (name = this.typeScope.unique(`Tuple${length}`)));
     return name;
   }
+  /** The struct with the lists of a group of types that hold each other, named when it is first mentioned. `owner` is a type of the group. */
+  links(group: LinkGroup, owner: string): string {
+    let name = this.linkGroups.get(group);
+    if (name === undefined) this.linkGroups.set(group, (name = this.typeScope.unique(`${owner}Links`)));
+    return name;
+  }
   /** The struct that holds the cells of one instance. */
   storage(unit: UnitId): string {
     return known(this.storages.get(unit), "unit", unit);
@@ -116,6 +124,9 @@ export class ProgramNames {
   }
   static(id: StaticId): string {
     return known(this.statics.get(id), "static", id);
+  }
+  allStatics(): Iterable<string> {
+    return this.statics.values();
   }
   /** The method of `App` for an exported function. */
   method(item: HostExport): string {

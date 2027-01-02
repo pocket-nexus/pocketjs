@@ -1,4 +1,4 @@
-import { assert, unreachable } from "../../support/assert.ts";
+import { assert, bug, unreachable } from "../../support/assert.ts";
 import type { FieldPattern, Pattern } from "./ast.ts";
 import { concat, type Doc, group, join, line, list, nest } from "./doc.ts";
 import { exprDoc } from "./print-expr.ts";
@@ -21,6 +21,8 @@ export function patternDoc(pat: Pattern): Doc {
     }
     case "const":
       return exprDoc(pat.value);
+    case "text":
+      return bug("the pattern of a text reaches the printer without its form in Rust", { pass: "emit-rust" });
     case "range": {
       assert(pat.lo !== null || pat.hi !== null, "a range pattern has a bound");
       assert(!pat.inclusive || pat.hi !== null, "an inclusive range has an upper bound");

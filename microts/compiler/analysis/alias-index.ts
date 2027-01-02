@@ -98,7 +98,15 @@ export function mayEqual(a: Index, b: Index): boolean {
 
 /** The index `a` allows each position that `b` allows. An equal term is not enough: each other term of `a` is a statement too. */
 export function includes(a: Index, b: Index): boolean {
-  return a.every((t) => b.some((u) => u.base === t.base && t.lo <= u.lo && u.hi <= t.hi));
+  if (a.length > b.length) return false;
+  // Both are in the order of the bases: a position can have a term for each counter of a long function.
+  let at = 0;
+  for (const t of a) {
+    while ((b[at]?.base ?? Infinity) < t.base) at++;
+    const u = b[at];
+    if (u === undefined || u.base !== t.base || u.lo < t.lo || u.hi > t.hi) return false;
+  }
+  return true;
 }
 
 export function sameTerms(a: Index, b: Index): boolean {
@@ -122,25 +130,31 @@ export function shiftTerm({ base, lo, hi }: Term, by: number): Term {
   return { base, lo: lo + by, hi: hi + by };
 }
 
-/** The index moved by a constant towards the end of the array. */
-export function shifted(index: Index, by: number): Index {
-  return by === 0 ? index : index.map((t) => shiftTerm(t, t.base === END ? -by : by));
-}
-
 /** What holds for both indices. */
 export function hull(a: Index, b: Index): Index {
-  return a.flatMap((t) => {
-    const u = termOf(b, t.base);
-    return u === undefined ? [] : [{ base: t.base, lo: Math.min(t.lo, u.lo), hi: Math.max(t.hi, u.hi) }];
-  });
+  return merged(a, b, (t, u) => ({ base: t.base, lo: Math.min(t.lo, u.lo), hi: Math.max(t.hi, u.hi) }));
 }
 
 /** `hull`, with a bound that moved since `old` taken to infinity, so that a loop reaches a fixpoint. */
 export function widened(old: Index, next: Index): Index {
-  return hull(old, next).map((t) => {
-    const before = termOf(old, t.base) ?? t;
-    return { base: t.base, lo: t.lo < before.lo ? -Infinity : t.lo, hi: t.hi > before.hi ? Infinity : t.hi };
-  });
+  return merged(old, next, (t, u) => ({ base: t.base, lo: u.lo < t.lo ? -Infinity : t.lo, hi: u.hi > t.hi ? Infinity : t.hi }));
+}
+
+/** One term for each base that both indices have. The first index when that changes nothing. */
+function merged(a: Index, b: Index, both: (a: Term, b: Term) => Term): Index {
+  if (a === b) return a;
+  const out: Term[] = [];
+  let isSame = true;
+  let at = 0;
+  for (const t of a) {
+    while ((b[at]?.base ?? Infinity) < t.base) at++;
+    const u = b[at];
+    const next = u?.base === t.base ? both(t, u) : null;
+    const isOwn = next !== null && next.lo === t.lo && next.hi === t.hi;
+    if (next !== null) out.push(isOwn ? t : next);
+    isSame &&= isOwn;
+  }
+  return isSame ? a : out;
 }
 
 /**
@@ -151,7 +165,7 @@ export function afterAssignment(index: Index, local: LocalId, value: Index): Ind
   const own = termOf(index, local);
   const step = termOf(value, local);
   if (step !== undefined && isExact(step)) return own === undefined ? index : withTerm(index, local, shiftTerm(own, -step.lo));
-  const rest = withTerm(index, local, null);
+  const rest = own === undefined ? index : withTerm(index, local, null);
   const shared = value.find((t) => t.base !== END && isExact(t) && termOf(rest, t.base) !== undefined);
   const at = shared === undefined ? undefined : termOf(rest, shared.base);
   return shared === undefined || at === undefined ? rest : withTerm(rest, local, { base: local, lo: at.lo - shared.lo, hi: at.hi - shared.lo });

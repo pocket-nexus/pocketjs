@@ -8,6 +8,7 @@ import type { DefId, LocalId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { StaticTarget } from "./closure-facts.ts";
 import { isWithin, type NameExpr, type NameSite, type ProgramUses } from "./closures-uses.ts";
+import { isHostCallable } from "./host-exports.ts";
 
 /**
  * What can be static: a lambda definition or a module-level binding (numbered by its
@@ -99,6 +100,7 @@ export class StaticNames {
         return this.params.has(expr.local) ? { kind: "param", param: expr.local } : this.binding(subject);
       }
       default:
+        // The value of any other expression is not followed: it is a closure at run time.
         return null;
     }
   }
@@ -123,33 +125,31 @@ export class StaticNames {
    */
   freeVariables(isStatic: (subject: Subject) => boolean): ReadonlyMap<DefId, ReadonlySet<LocalId>> {
     const free = new Map<DefId, Set<LocalId>>();
-    const named = new Map<DefId, Set<DefId>>();
+    /** The lambdas that name each lambda. */
+    const namedBy = new Map<DefId, Set<DefId>>();
     for (const def of this.program.defs) {
       if (!isLambda(def)) continue;
       free.set(def.id, new Set());
-      named.set(def.id, new Set());
+      namedBy.set(def.id, new Set());
     }
-    const addLocal = (fn: DefId, local: LocalId): boolean => {
+    const added: { readonly fn: DefId; readonly local: LocalId }[] = [];
+    const addLocal = (fn: DefId, local: LocalId): void => {
       const set = free.get(fn);
-      if (set === undefined || set.has(local) || this.program.locals.get(local).owner === fn) return false;
+      if (set === undefined || set.has(local) || this.program.locals.get(local).owner === fn) return;
       set.add(local);
-      return true;
+      added.push({ fn, local });
     };
     for (const { expr, fn } of this.uses.names) {
       const target = this.callee(expr, isStatic);
       if (target === null) {
         if (expr.kind === "local") addLocal(fn, expr.local);
       } else if (target.kind === "param") addLocal(fn, target.param);
-      else if (target.kind === "lambda") named.get(fn)?.add(target.def);
+      else if (target.kind === "lambda") namedBy.get(target.def)?.add(fn);
     }
     // A local of a function nested in `def` is never free in it: only that function and
     // those it contains name the local, and the set of its owner leaves it out.
-    for (let changed = true; changed; ) {
-      changed = false;
-      for (const [def, others] of named) {
-        for (const other of others) for (const local of free.get(other) ?? []) if (addLocal(def, local)) changed = true;
-      }
-    }
+    // The loop visits what it adds: each variable of each lambda is passed on once.
+    for (const { fn, local } of added) for (const other of namedBy.get(fn) ?? []) addLocal(other, local);
     return new Map([...free].map(([def, locals]) => [def, new Set([...locals].sort((a, b) => a - b))]));
   }
 
@@ -182,15 +182,18 @@ export class StaticNames {
     return inits;
   }
 
-  /** Functions called by the host or by the runtime of a dialect. */
+  /**
+   * Functions called by the host or by the runtime of a dialect. An export the host cannot
+   * call has its calls in the program.
+   */
   private calledFromOutside(inits: ReadonlyMap<Subject, NameExpr>): ReadonlySet<DefId> {
     const out = new Set<DefId>(this.uses.components);
     for (const def of this.program.defs) if (def.kind === "fn" && def.role === "sfc-setup") out.add(def.id);
     if (this.program.entry.kind === "app") return out;
-    for (const def of this.program.modules.get(this.program.entry.module).exports.values()) {
-      out.add(def);
-      const target = this.program.defs.get(def).kind === "global" ? follow(def, inits, (init) => this.ofName(init)) : null;
-      if (target !== null && target.kind !== "param") out.add(target.def);
+    for (const exported of this.program.modules.get(this.program.entry.module).exports.values()) {
+      const target = this.program.defs.get(exported).kind === "global" ? follow(exported, inits, (init) => this.ofName(init)) : null;
+      const def = this.program.defs.get(target === null || target.kind === "param" ? exported : target.def);
+      if (def.kind === "fn" && isHostCallable(this.program, this.types, def)) out.add(def.id);
     }
     return out;
   }

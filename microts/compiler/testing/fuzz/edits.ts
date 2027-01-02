@@ -59,11 +59,7 @@ export function applyEdits(program: Program, edits: readonly Edit[]): Program {
         return unreachable(part, "part");
     }
   };
-  const left = program.stmts.flatMap(ofStmt);
-  const starts = left.map((node) => print(node));
-  // The guest and the interpreter call each case function, so one that is removed is not called.
-  const cases = program.cases.filter((name) => starts.some((start) => start.startsWith(`export function ${name}(`)));
-  return { ...program, stmts: left, cases, simplest: new Map([...program.simplest].map(([ty, node]) => [ty, { ...node, parts: node.parts.map(ofPart) }])) };
+  return { ...program, stmts: program.stmts.flatMap(ofStmt), simplest: new Map([...program.simplest].map(([ty, node]) => [ty, { ...node, parts: node.parts.map(ofPart) }])) };
 }
 
 /** The nodes below the parts, each before the nodes inside it. */

@@ -20,7 +20,7 @@ import { accessesOf } from "./access.ts";
 import { Aliases } from "./alias.ts";
 import { type Body, bodyOf, localPlace, newLocal, type OwnershipContext } from "./context.ts";
 import { Edits, statements, Substitution } from "./edit.ts";
-import type { Specialiser } from "./specialise.ts";
+import type { Copy, Specialiser } from "./specialise.ts";
 
 /** A part of a parameter, in terms of the parameter. */
 export interface ParamPart {
@@ -40,11 +40,6 @@ interface Projected {
   /** In the order of the parameters. */
   readonly split: readonly SplitParam[];
   readonly fn: FnId;
-}
-
-interface Copy {
-  readonly fn: MirFn;
-  readonly callee: FnId;
 }
 
 /** A parameter of a copy that goes, while the copy is edited. */
@@ -167,9 +162,9 @@ export class Projector {
   }
 
   /** The specialised function. Its parameters for the parts stand where the parameter was, in the order of `parts`. */
-  request(callee: FnId, param: number): Projected | null {
+  request(callee: FnId, param: number, from: FnId): Projected | null {
     const copies: Copy[] = [];
-    const result = this.make(callee, [param], copies);
+    const result = this.make(callee, [param], from, copies);
     this.specialiser.finish(copies);
     return result;
   }
@@ -179,7 +174,7 @@ export class Projector {
    * are edited, so a function can need itself. All parameters one call needs split are split
    * in one function: nothing is known about a copy before it is finished.
    */
-  private make(callee: FnId, params: readonly number[], copies: Copy[]): Projected | null {
+  private make(callee: FnId, params: readonly number[], from: FnId, copies: Copy[]): Projected | null {
     const known = this.made.find((other) => other.callee === callee && other.split.length === params.length && other.split.every(({ param }, i) => param === params[i]));
     if (known !== undefined) return known;
     const split = params.flatMap((param): SplitParam[] => {
@@ -188,7 +183,7 @@ export class Projector {
     });
     if (split.length < params.length) return null;
     const { cx } = this;
-    const fn = this.specialiser.copy(callee, "parts");
+    const fn = this.specialiser.copy(callee, "parts", from);
     const projected: Projected = { callee, split, fn: fn.id };
     this.made.push(projected);
     copies.push({ fn, callee });
@@ -216,7 +211,8 @@ export class Projector {
       }),
     );
     fn.params = fn.params.flatMap((param) => wholes.find(({ local }) => local === param)?.locals ?? [param]);
-    const lent = wholes.filter(({ local }) => cx.isLentValue(callee, local)).flatMap(({ locals }) => locals);
+    const original = cx.program.fns.get(callee);
+    const lent = wholes.filter(({ local }) => cx.isLentValue(callee, local) || original.locals.get(local).binding === "value").flatMap(({ locals }) => locals);
     if (lent.length > 0) cx.setLent(fn.id, lent.filter((local) => fn.locals.get(local).binding === "ref"));
     return projected;
   }
@@ -241,7 +237,7 @@ export class Projector {
     if (value?.kind !== "call" || (stmt.kind !== "let" && stmt.kind !== "assign" && stmt.kind !== "eval")) return;
     const needed = value.args.flatMap((arg, at) => (arg.kind !== "const" && !isCovered(arg.place, wholes) ? [at] : []));
     if (needed.length === 0) return;
-    const projected = this.make(value.fn, needed, copies) ?? this.cx.fail("a parameter has parts that its callee does not have", fn, stmt);
+    const projected = this.make(value.fn, needed, fn.id, copies) ?? this.cx.fail("a parameter has parts that its callee does not have", fn, stmt);
     stmt.value = rv.call(projected.fn, withParts(value.args, projected.split));
   }
 }

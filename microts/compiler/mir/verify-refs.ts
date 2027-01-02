@@ -206,6 +206,7 @@ function labelOf(stmt: MirStmt): LabelId | null {
     case "sortBy":
     case "return":
     case "trap":
+    case "note":
       return null;
     default:
       return unreachable(stmt, "statement");

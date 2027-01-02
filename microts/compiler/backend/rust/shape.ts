@@ -13,11 +13,16 @@ import type { AssignOp, BinaryOp, Block, Cond, Expr, IfExpr, Stmt } from "./ast.
 import { assign, block, ifElse, letCond, whileLoop } from "./build.ts";
 import { isBlockLike } from "./precedence.ts";
 import { forEachExpr, mapParts, type Mapper, mapStmt, variableOf } from "./rust-walk.ts";
-import { type BodyFacts, commute, type Effects, Evaluation, recordOrigins } from "./shape-effects.ts";
-import { Folding, type Line } from "./shape-fold.ts";
+import { type BodyFacts, commute, type Effects, Evaluation } from "./shape-effects.ts";
+import { Folding } from "./shape-fold.ts";
 import { withoutUnusedMut, withoutUnusedParts } from "./shape-pattern.ts";
-import { polished } from "./shape-polish.ts";
+import { withGrowth } from "./shape-grow.ts";
+import { recordOrigins } from "./shape-origins.ts";
+import { samePlace } from "./shape-place.ts";
+import { polish } from "./shape-polish.ts";
 import { mentions, Renaming } from "./shape-rename.ts";
+import { withKnownTexts } from "./shape-text.ts";
+import type { Line } from "./shape-trace.ts";
 import { testOf, Values } from "./shape-value.ts";
 
 /** Afterwards `facts.mutable` has the variables that are written in the result. */
@@ -29,8 +34,10 @@ export function shapeBody(body: Block, facts: BodyFacts, returnsRef: boolean): B
   });
   const used = withoutUnusedParts(body, uses);
   recordOrigins(used, facts);
-  const shaped = polished(new Shape(facts, uses, returnsRef).block(used, true, true));
-  return withoutUnusedMut(shaped.kind === "block" ? shaped : block([], shaped), facts);
+  const shape = new Shape(facts, uses, returnsRef);
+  const polished = polish(facts)(shape.block(used, true, true));
+  const shaped = polished.kind === "block" ? polished : block([], polished);
+  return withoutUnusedMut(withGrowth(withKnownTexts(shaped, facts), facts, shape.finished), facts);
 }
 
 class Shape {
@@ -104,7 +111,7 @@ class Shape {
 
   // ---------------------------------------------------------------- statements in their last form
 
-  private readonly finished: Mapper = (expr) => {
+  readonly finished: Mapper = (expr) => {
     switch (expr.kind) {
       case "if":
         return this.branches(expr);
@@ -112,6 +119,7 @@ class Shape {
         return this.loop(expr);
       case "assign":
         return this.compound(expr);
+      // Every other expression has its last form already.
       default:
         return expr;
     }
@@ -187,25 +195,3 @@ function isEmpty(branch: Block | Expr): boolean {
 // ---------------------------------------------------------------- compound assignment
 
 const COMPOUND: Partial<Record<BinaryOp, AssignOp>> = { "+": "+=", "-": "-=", "*": "*=", "/": "/=", "%": "%=", "&": "&=", "|": "|=", "^": "^=" };
-
-/** One place, written without an evaluation that could differ between two times. */
-function samePlace(a: Expr, b: Expr): boolean {
-  switch (a.kind) {
-    case "path":
-      return b.kind === "path" && variableOf(a) !== null && variableOf(a) === variableOf(b);
-    case "field":
-      return b.kind === "field" && a.name === b.name && samePlace(a.object, b.object);
-    case "tupleField":
-      return b.kind === "tupleField" && a.index === b.index && samePlace(a.object, b.object);
-    case "index":
-      return b.kind === "index" && samePlace(a.object, b.object) && samePlace(a.index, b.index);
-    case "unary":
-      return a.op === "*" && b.kind === "unary" && b.op === "*" && samePlace(a.expr, b.expr);
-    case "cast":
-      return b.kind === "cast" && a.ty === b.ty && samePlace(a.expr, b.expr);
-    case "lit":
-      return b.kind === "lit" && a.lit.kind === "int" && b.lit.kind === "int" && a.lit.value === b.lit.value;
-    default:
-      return false;
-  }
-}

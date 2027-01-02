@@ -7,8 +7,8 @@ import type { RtOp } from "./rtops.ts";
 
 /**
  * What a statement does at a place.
- * - "read": the operand modes `read` and `copy`, and the scrutinee of a `match` that
- *   binds nothing. Before the phase "owned" an operand carries no mode, so the argument
+ * - "read": the operand modes `read` and `copy`, the scrutinee of a `match` that binds
+ *   nothing, and the place of a `note`. Before the phase "owned" an operand carries no mode, so the argument
  *   for a `mut` parameter and the source of a `forEach` with a "mut" item are reads too:
  *   the callee and the item say that the place is written.
  * - "bind": "value" locals take parts of the place. Each part is copied or moved, as its
@@ -109,6 +109,7 @@ export function forEachNestedBlock(stmt: MirStmt, fn: (block: MirBlock) => void)
     case "continue":
     case "return":
     case "trap":
+    case "note":
       return;
     default:
       return unreachable(stmt, "statement");
@@ -148,6 +149,7 @@ export function forEachDeclaredLocal(stmt: MirStmt, fn: (local: MirLocalId) => v
     case "continue":
     case "return":
     case "trap":
+    case "note":
       return;
     default:
       return unreachable(stmt, "statement");
@@ -173,6 +175,7 @@ export function rvalueOf(stmt: MirStmt): Rvalue | null {
     case "continue":
     case "return":
     case "trap":
+    case "note":
       return null;
     default:
       return unreachable(stmt, "statement");
@@ -319,6 +322,8 @@ function visitNode(node: Rvalue | MirStmt, v: Visitor): void {
     case "return":
       if (node.value !== null) visitOperand(node.value, v);
       return;
+    case "note":
+      return visitPlace(node.place, "read", v);
     case "trap":
       if (node.message !== null) visitOperand(node.message, v);
       return;

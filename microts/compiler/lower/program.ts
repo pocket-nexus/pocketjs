@@ -18,6 +18,7 @@
 import type { AliasFacts } from "../analysis/alias-facts.ts";
 import type { ClosureFacts } from "../analysis/closure-facts.ts";
 import { computeEffects } from "../analysis/effects.ts";
+import { isHostCallable, isHostData } from "../analysis/host-exports.ts";
 import { instanceName, type Monomorphic } from "../analysis/instantiate.ts";
 import type { HirFnDef, HirProgram } from "../hir/nodes.ts";
 import { MirBuilder } from "../mir/builder.ts";
@@ -27,7 +28,7 @@ import { assertMirValid } from "../mir/verify.ts";
 import { usedRtOps } from "../mir/visit.ts";
 import { bug, unreachable } from "../support/assert.ts";
 import type { Diagnostics } from "../support/diag.ts";
-import type { DefId, FnId, TyId } from "../support/ids.ts";
+import type { DefId, FnId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import { type BoundFn, target } from "./binding.ts";
 import { ClosureValues } from "./closures.ts";
@@ -35,31 +36,42 @@ import { FnCx } from "./context.ts";
 import { Instances } from "./instances.ts";
 import { callFn, passedTo } from "./invoke.ts";
 import { ModuleState } from "./module.ts";
+import { Notes } from "./notes.ts";
 import type { FunctionWrites } from "./place-writes.ts";
 import { settleMutability } from "./settle.ts";
 import type { Shared } from "./shared.ts";
 import { lowerBody, returned } from "./stmt.ts";
 import { TypeLowering } from "./types.ts";
-import { NotImplemented, unsupported } from "./unsupported.ts";
+import { LoweringError, unsupported, within } from "./unsupported.ts";
 
 export interface LowerInput {
   readonly mono: Monomorphic;
   readonly types: TypeInterner;
   readonly closures: ClosureFacts;
   readonly alias: AliasFacts;
+  /**
+   * Writes the notes that the identity check of the interpreter compares: see `NotedObject`
+   * in mir/nodes.ts. For tests. Default: off.
+   */
+  readonly notes?: boolean;
 }
 
 /** The program in MIR, with the capabilities of every function, accepted by the verifier. */
 export function lowerToMir(input: LowerInput): MirProgram {
-  return complete(prepare(input));
+  const run = () => complete(prepare(input));
+  // What belongs to no definition is at the first one of the entry module.
+  const { program } = input.mono;
+  const { init, items } = program.modules.get(program.entry.module);
+  const first = init ?? items[0];
+  return first === undefined ? run() : within(program.defs.get(first).span, run);
 }
 
-/** As `lowerToMir`. Null for a program with a construct the lowering has no code for, which is reported. */
+/** As `lowerToMir`. Null for a program the lowering rejects, which is reported. */
 export function tryLowerToMir(input: LowerInput, diagnostics: Diagnostics): MirProgram | null {
   try {
     return lowerToMir(input);
   } catch (error) {
-    if (!(error instanceof NotImplemented)) throw error;
+    if (!(error instanceof LoweringError)) throw error;
     error.report(diagnostics);
     return null;
   }
@@ -83,7 +95,7 @@ export function complete(shared: Shared): MirProgram {
 }
 
 /** The tables of a lowering before the first body: the types of every location, the units and the cells. */
-export function prepare({ mono, types, closures, alias }: LowerInput): Shared {
+export function prepare({ mono, types, closures, alias, notes = false }: LowerInput): Shared {
   const { program } = mono;
   const b = new MirBuilder(types, program.dialect);
   const tys = new TypeLowering(b, program, closures);
@@ -94,7 +106,8 @@ export function prepare({ mono, types, closures, alias }: LowerInput): Shared {
   });
   const nameOf = (def: DefId) => displayName(mono, types, def);
   // `Instances` and `ClosureValues` refer to the tables they are part of.
-  const tables = { program, types, closures, alias, b, tys, state, functionWrites: new Map<DefId, FunctionWrites>(), nameOf };
+  const sourceOf = (def: DefId) => mono.origins.get(def).def;
+  const tables = { program, types, closures, alias, b, tys, state, notes: notes ? new Notes() : null, functionWrites: new Map<DefId, FunctionWrites>(), nameOf, sourceOf };
   const shared: Shared = {
     ...tables,
     get instances() {
@@ -135,21 +148,20 @@ function addExports(shared: Shared): void {
     default:
       return unreachable(entry, "program entry");
   }
-  const isData = (ty: TyId) => [...types.reachable(ty)].every((part) => types.get(part).kind !== "fn");
   for (const [name, id] of modules.get(entry.module).exports) {
     const bound = closures.staticGlobal(id);
     if (bound?.kind === "param") return bug(`the module-level binding "${name}" stands for a parameter`);
     const def = program.defs.get(bound === null ? id : bound.def);
     switch (def.kind) {
       case "fn": {
-        if (![...def.params.map(({ local }) => program.locals.get(local).ty), def.ret].every(isData)) break;
+        if (!isHostCallable(program, types, def)) break;
         // A binding for a lambda of a module has no captures: no function is around it.
         const callee: BoundFn = def.role === "lambda" ? { kind: "lambda", def: def.id, captures: [] } : { kind: "function", def: def.id };
         b.addExport({ kind: "fn", name, fn: exportedFn(shared, def, callee) });
         break;
       }
       case "global":
-        if (isData(def.ty)) b.addExport({ kind: "state", name, cell: state.cellOf(def.id), writable: def.mutable });
+        if (isHostData(types, def.ty)) b.addExport({ kind: "state", name, cell: state.cellOf(def.id), writable: def.mutable });
         break;
       case "externFn":
       case "externGlobal":

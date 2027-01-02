@@ -78,3 +78,9 @@ export function case_u8_accumulate(): u8 {
   for (let i: i32 = 0; i < 3; i++) sum += 92;
   return sum;
 }
+
+// @differs: the sum wraps before it is compared, the guest compares 4000000000; native value 5
+export function case_i32_maximum_of_sum(): i32 {
+  const half: i32 = 2000000000;
+  return Math.max(5, half + half) ^ 0;
+}

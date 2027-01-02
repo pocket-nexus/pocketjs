@@ -5,7 +5,7 @@
 import { base, dep, type FnBuilder, MirBuilder, op, proj, rv, via } from "../../../microts/compiler/mir/builder.ts";
 import type { CloneReason, MirBinaryOp, MirConst, MirProgram, MirUnaryOp, TrapReason } from "../../../microts/compiler/mir/nodes.ts";
 import { makePlace } from "../../../microts/compiler/mir/place.ts";
-import { type DefId, type FnId, idOf, type MirLocalId, type ModuleId } from "../../../microts/compiler/support/ids.ts";
+import { type DefId, type FnId, idOf, type MirLocalId, type ModuleId, type NoteId } from "../../../microts/compiler/support/ids.ts";
 import { type FileId, Span } from "../../../microts/compiler/support/span.ts";
 import { TypeInterner } from "../../../microts/compiler/types/interner.ts";
 import { field, literals, optional, variant } from "../types/helpers.ts";
@@ -87,6 +87,14 @@ class Coverage {
     f.scope(() => f.ret(f.unit()));
     for (const reason of TRAP_REASONS) f.trap(reason);
     f.trap("throw", f.str("no value"));
+
+    const note = idOf<NoteId>(3);
+    const held = f.local(xs);
+    for (const shared of [false, true]) f.push({ kind: "note", id: note, shared, place: held, span: f.span });
+    const marked = { ...held, of: { note, depth: 0 } };
+    for (const makes of [{ kind: "array" }, { kind: "deep" }, { kind: "same", note }, { kind: "content", note }] as const) {
+      f.eval({ kind: "use", value: op.read(marked), makes });
+    }
 
     const some = f.let(t.option(t.i32), null, "some");
     f.match(f.local(some), [

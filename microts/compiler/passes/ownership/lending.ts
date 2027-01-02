@@ -6,7 +6,7 @@
 import type { MirLocalId } from "../../support/ids.ts";
 import { liveLocals, type LocalLiveness, withSources } from "../../mir/dataflow-live.ts";
 import type { MirBlock, MirStmt } from "../../mir/nodes.ts";
-import { bindsOf, forEachNestedBlock, forEachStmt } from "../../mir/visit.ts";
+import { bindsOf, forEachNestedBlock, forEachStmt, lateBindingOf } from "../../mir/visit.ts";
 import type { Access } from "./access.ts";
 import type { Aliases, Storage } from "./alias.ts";
 import { type Body, isDowncast, localPlace, type OwnershipContext } from "./context.ts";
@@ -24,6 +24,12 @@ export class Lending {
   private readonly loans = new Map<MirLocalId, Loan[]>();
   /** The items of the loops and sorts around each statement that borrow their array. */
   private readonly inside = new Map<MirStmt, readonly MirLocalId[]>();
+  /**
+   * The references that are bound several times and have one region for all of it: another
+   * reference, derived from them, is in use across a later binding. What they named before
+   * stays borrowed as long as they are in use.
+   */
+  private readonly keptGoing = new Set<MirLocalId>();
   /** For the locals with a loan. */
   private readonly live: LocalLiveness;
   private allLive: LocalLiveness | null = null;
@@ -56,6 +62,14 @@ export class Lending {
     });
     this.enclose(block, [], iterated);
     this.live = liveLocals(fn, block, { iterates: (loop) => iterated.get(loop) ?? null, tracks: (local) => this.loans.has(local), work: cx.work });
+    forEachStmt(block, (stmt) => {
+      const bound = lateBindingOf(stmt);
+      if (bound === null || this.keptGoing.has(bound.local)) return;
+      const isDerived = (local: MirLocalId) => local !== bound.local && (this.loans.get(local) ?? []).some(({ storage }) => storage.via.includes(bound.local));
+      const across = this.live.within(stmt);
+      cx.work.count(1);
+      if ([...across].some(isDerived)) this.keptGoing.add(bound.local);
+    });
   }
 
   private enclose(block: MirBlock, items: readonly MirLocalId[], iterated: ReadonlyMap<MirStmt, MirLocalId>): void {
@@ -116,7 +130,7 @@ export class Lending {
 
   /** The loans of the references that can be in use at the statement. */
   private of(live: Iterable<MirLocalId>, stmt: MirStmt): readonly Loan[] {
-    return [...live].flatMap((local) => this.loans.get(local) ?? []).filter(({ storage }) => this.aliases.reaches(storage, stmt));
+    return [...live].flatMap((local) => this.loans.get(local) ?? []).filter(({ local, storage }) => this.keptGoing.has(local) || this.aliases.reaches(storage, stmt));
   }
 
   private inUseAt(stmt: MirStmt): ReadonlySet<MirLocalId> {

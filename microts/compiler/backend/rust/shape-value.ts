@@ -2,10 +2,12 @@
 // assign it, and reads it behind; in Rust the `if` is the value of the declaration.
 
 import type { BinaryOp, Block, Cond, Expr, IfExpr, Stmt } from "./ast.ts";
-import { binary, block, breakLoop, lit, matches, method, not } from "./build.ts";
+import { binary, block, breakLoop, lit, matches, not } from "./build.ts";
 import { isBlockLike } from "./precedence.ts";
+import { method, type RustMethod } from "./rust-methods.ts";
 import { isPath, mapBlock, mapParts, type Mapper, variableOf } from "./rust-walk.ts";
 import type { BodyFacts } from "./shape-effects.ts";
+import { ownedLiteral } from "./text-forms.ts";
 
 export class Values {
   /** How many assignments the value that was last built took the place of. */
@@ -48,6 +50,7 @@ export class Values {
         }
         return { ...expr, arms };
       }
+      // Every other expression gives no value to the variable, and is no branch unless it leaves.
       default:
         return leaves(expr) ? expr : null;
     }
@@ -136,6 +139,7 @@ export class Values {
         if (isOrdered) this.facts.ordered.add(result);
         return result;
       }
+      // Every other condition has no opposite of its own.
       default:
         return not(expr);
     }
@@ -146,7 +150,7 @@ export class Values {
 export function testOf(cond: Cond): Expr | null {
   if (cond.kind !== "letCond") return cond;
   const { pat, expr } = cond;
-  const option = (name: string) => method(expr.kind === "ref" || (expr.kind === "unary" && expr.op === "*") ? expr.expr : expr, name);
+  const option = (name: RustMethod) => method(expr.kind === "ref" || (expr.kind === "unary" && expr.op === "*") ? expr.expr : expr, name);
   if (pat.kind === "path" && pat.path.segments.length === 1) return option("is_none");
   if (pat.kind === "tupleStruct" && pat.elems.every((elem) => elem.kind === "wildcard")) {
     return pat.path.segments.length === 1 ? option("is_some") : matches(expr, pat);
@@ -177,7 +181,7 @@ export function present({ cond, then, orElse }: IfExpr): Expr | null {
   if (variableOf(given) !== part.name) return null;
   const value = cond.expr.kind === "unary" && cond.expr.op === "*" ? cond.expr.expr : cond.expr;
   if (variableOf(other) === "None") return method(value, "flatten");
-  if (other.kind === "call" && (isPath(other.callee, "String", "new") || isPath(other.callee, "Vec", "new"))) return method(value, "unwrap_or_default");
+  if (ownedLiteral(other) === "" || (other.kind === "call" && isPath(other.callee, "Vec", "new"))) return method(value, "unwrap_or_default");
   return isNumber(other) ? method(value, "unwrap_or", other) : null;
 }
 

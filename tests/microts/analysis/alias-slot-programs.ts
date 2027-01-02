@@ -82,6 +82,8 @@ class Generator {
   private position(ring: string): string {
     const slots = [`${ring}.h`, `${ring}.h`, `${ring}.h`, `${ring}.in.h`, `${ring}.n`, `gh${this.id}`, ...this.numbers];
     const at = this.pick(slots);
+    // `k` and `j` are constant or count the rounds of a loop.
+    if (!/^[kj]/.test(at) && this.chance(0.15)) return this.pick([`${at}++`, `${at}--`, `++${at}`, `--${at}`, `${at} += 1`, `${at} = ${this.int(3)}`]);
     return this.chance(0.7) ? at : this.pick([`${at} - 1`, `${at} + 1`, String(this.int(4)), `(${at} + 1) % 4`]);
   }
 

@@ -8,7 +8,7 @@
  */
 
 import type { Operand, Place, Projection } from "../mir/nodes.ts";
-import type { DefId, EnumId, LocalId, TyId } from "../support/ids.ts";
+import type { DefId, EnumId, LocalId, NoteId, TyId } from "../support/ids.ts";
 
 /** One step below a place: a projection of MIR, or one that a test at run time selects. */
 export type TargetStep =
@@ -16,7 +16,9 @@ export type TargetStep =
   /** `key` is a constant or an unprojected local of the enum type `def`, whose variants name properties. */
   | { readonly kind: "key"; readonly key: Operand; readonly def: EnumId }
   /** A property that several members of a union declare at one type. `members` are their variants. */
-  | { readonly kind: "member"; readonly name: string; readonly members: readonly string[] };
+  | { readonly kind: "member"; readonly name: string; readonly members: readonly string[] }
+  /** Selects nothing: the object after the steps before this one is that of a note (notes.ts). */
+  | { readonly kind: "noted"; readonly note: NoteId };
 
 /**
  * One storage location. `steps` is empty for a place of MIR. MIR has no projection for a

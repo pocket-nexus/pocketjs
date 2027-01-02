@@ -68,6 +68,8 @@ function importedNames(clause: ts.ImportClause): readonly ts.Identifier[] {
 /** The import aliases that the statements refer to where a value is meant. */
 function valuesUsed(program: ProgramContext, statements: readonly ts.Statement[]): ReadonlySet<ts.Symbol> {
   const { checker } = program;
+  // A reference to an alias has the name of the alias. The symbol of every other name is not asked for.
+  const names = new Set(statements.flatMap((node) => (ts.isImportDeclaration(node) && node.importClause !== undefined ? importedNames(node.importClause).map(({ text }) => text) : [])));
   const used = new Set<ts.Symbol>();
   const add = (symbol: ts.Symbol | undefined): void => {
     if (symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0 && isValue(program, symbol)) used.add(symbol);
@@ -81,7 +83,8 @@ function valuesUsed(program: ProgramContext, statements: readonly ts.Statement[]
       return;
     }
     if (ts.isIdentifier(node)) {
-      add(ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node));
+      if (!names.has(node.text)) return;
+      add(ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node ? checker.getShorthandAssignmentValueSymbol(node.parent) : program.program.symbolOf(node));
       return;
     }
     ts.forEachChild(node, visit);

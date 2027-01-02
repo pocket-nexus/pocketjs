@@ -1,7 +1,8 @@
 // Runs a generated program as JavaScript in this process, in the form of `guest-form.ts`:
-// five functions stop a program that leaves the language (an array with a hole) or has no
+// its functions stop a program that leaves the language (an array with a hole) or has no
 // end, and trap where native code is documented to trap and JavaScript goes on.
 
+import { fileURLToPath } from "node:url";
 import { PASSED_PER_STEP } from "../../mir/interp-steps.ts";
 import { canon, CanonError } from "../canon.ts";
 import { formatObservation } from "../observation.ts";
@@ -9,7 +10,7 @@ import type { Job } from "./job.ts";
 
 /** Why a program is not one the runners are compared on. */
 export type Exclusion =
-  /** The run does not end within its ticks, or takes all memory or the whole stack. */
+  /** The run does not end within its limits, or takes all memory or the whole stack. */
   | "no end"
   | "hole"
   /** A result contains itself. */
@@ -30,8 +31,13 @@ class Excluded extends Error {
  * in every other runner, so `cases` is what the others call.
  */
 export type GuestOutcome = {
-  /** What the run took, in the unit of the limit. */
+  /**
+   * Operations that ran, and elements and code units that were made. The steps of the
+   * interpreter (mir/interp-steps.ts) count the same, in the statements of the compiler.
+   */
   readonly ticks: number;
+  /** The most calls that were active at a time. */
+  readonly depth: number;
   /** The case functions that were called, the one that ended the run included. Empty: the module did not initialise. */
   readonly cases: readonly string[];
 } & (
@@ -39,26 +45,23 @@ export type GuestOutcome = {
   | { readonly kind: "excluded"; readonly reason: Exclusion }
 );
 
-/**
- * Runs of loop and function bodies, and elements and code units that are made. The steps of
- * the interpreter (mir/interp-steps.ts) count the same operations, and the statements too.
- */
-const MOST_TICKS = 250_000;
+/** Runs of loop and function bodies. A program with an end that is worth a comparison has fewer. */
+const MOST_BODIES = 250_000;
+/** The interpreter takes some seconds for a run with this many. */
+const MOST_TICKS = 4_000_000;
+
+/** The implementation of the standard library on the guest. Its types are those of the framework and are not checked here. */
+const std: unknown = require(fileURLToPath(new URL("../../../../framework/src/std-microts.ts", import.meta.url)));
 
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 
-export interface GuestMode {
-  /** `x!` has no effect, as in JavaScript. */
-  readonly unchecked?: boolean;
-}
-
 /** Throws a SyntaxError for a script that does not parse, which is a defect of the generator or a program that imports values. */
-export function runGuest({ guest, cases }: Pick<Job, "guest" | "cases">, { unchecked = false }: GuestMode = {}): GuestOutcome {
+export function runGuest({ guest, cases }: Pick<Job, "guest" | "cases">): GuestOutcome {
   const script = transpiler.transformSync(guest);
   const lines: string[] = [];
   const called: string[] = [];
   const running = (): string => called.at(-1) ?? "init";
-  const { ticks, functions: helpers } = createRuntime(unchecked);
+  const { measure, functions: helpers } = createRuntime();
   const log = (...args: readonly unknown[]): void => void lines.push(formatObservation({ kind: "log", fn: running(), text: args.map(String).join(" ") }));
   try {
     const load: unknown = new Function(...Object.keys(helpers), "console", `"use strict";\n${script}\nreturn [${cases.join(", ")}];`);
@@ -69,12 +72,12 @@ export function runGuest({ guest, cases }: Pick<Job, "guest" | "cases">, { unche
       const result: unknown = typeof fn === "function" ? fn() : undefined;
       lines.push(formatObservation({ kind: "result", fn: running(), text: canon(result) }));
     }
-    return { kind: "observed", lines, isTrap: false, message: null, ticks: ticks(), cases: called };
+    return { kind: "observed", lines, isTrap: false, message: null, ...measure(), cases: called };
   } catch (error) {
     if (error instanceof SyntaxError) throw error;
     const reason = exclusionOf(error);
-    if (reason !== null) return { kind: "excluded", reason, ticks: ticks(), cases: called };
-    return { kind: "observed", lines: [...lines, `trap ${running()}`], isTrap: true, message: error instanceof Error ? error.message : String(error), ticks: ticks(), cases: called };
+    if (reason !== null) return { kind: "excluded", reason, ...measure(), cases: called };
+    return { kind: "observed", lines: [...lines, `trap ${running()}`], isTrap: true, message: error instanceof Error ? error.message : String(error), ...measure(), cases: called };
   }
 }
 
@@ -87,36 +90,62 @@ function exclusionOf(error: unknown): Exclusion | null {
   return isExhausted ? "no end" : null;
 }
 
-function createRuntime(unchecked: boolean) {
+function createRuntime() {
+  let bodies = 0;
   let ticks = 0;
+  let active = 0;
+  let depth = 0;
   const spend = (count: number): void => {
     ticks += count;
     if (ticks > MOST_TICKS) throw new Excluded("no end");
   };
+  const tick = (count: number): void => {
+    if (++bodies > MOST_BODIES) throw new Excluded("no end");
+    spend(count);
+  };
+  const some = <T>(value: T): T => {
+    if (value === undefined || value === null) throw new Error("the value is absent");
+    return value;
+  };
+  const passed = <T>(value: T): T => {
+    if (Array.isArray(value)) spend(value.length / PASSED_PER_STEP);
+    return value;
+  };
   const functions = {
-    $tick: (): void => spend(1),
+    $std: std,
+    $tick: tick,
+    $enter(count: number): void {
+      tick(count);
+      depth = Math.max(depth, ++active);
+    },
+    $leave<T>(value: T): T {
+      active--;
+      return value;
+    },
     $made<T>(value: T): T {
       if (typeof value === "string") spend(value.length);
       else if (Array.isArray(value)) {
-        spend(value.length);
+        // The compiler makes some of these arrays by one `push` for each element, and a push goes through the elements before it.
+        spend(value.length + value.length ** 2 / (2 * PASSED_PER_STEP));
         for (let i = 0; i < value.length; i++) if (!(i in value)) throw new Excluded("hole");
       }
       return value;
     },
-    $passed<T>(value: T): T {
-      if (Array.isArray(value)) spend(value.length / PASSED_PER_STEP);
-      return value;
-    },
-    $some<T>(value: T): T {
-      if (value === undefined && !unchecked) throw new Error("the value is absent");
-      return value;
-    },
-    $set<T>(array: T[], index: number, value: T): T {
-      if (index < 0 || index > array.length) throw new Error("the index is outside the array");
-      functions.$passed(array);
-      array[index] = value;
-      return value;
+    $passed: passed,
+    $some: some,
+    $at<K extends PropertyKey, T>(object: Record<K, T>, key: K, isAsserted = false): { v: T } {
+      return {
+        get v() {
+          const value = object[key];
+          return isAsserted ? some(value) : value;
+        },
+        set v(value) {
+          if (Array.isArray(object) && typeof key === "number" && (key < 0 || key > object.length)) throw new Error("the index is outside the array");
+          passed(object);
+          object[key] = value;
+        },
+      };
     },
   };
-  return { functions, ticks: (): number => Math.ceil(ticks) };
+  return { functions, measure: () => ({ ticks: Math.ceil(ticks), depth }) };
 }

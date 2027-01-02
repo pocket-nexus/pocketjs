@@ -31,7 +31,7 @@ export interface InitFacts {
   readonly uninitialised: readonly LocalUse[];
   /**
    * Assignments to a whole local that may hold a value already; any other one initialises
-   * it. For a reference local, the bindings on a path that has passed another one.
+   * it. For a reference local, the bindings that can end another one.
    */
   readonly overwrites: readonly LocalUse[];
   /** The `sortBy` statements whose body can end without a value in the result. */
@@ -134,6 +134,7 @@ class InitAnalysis {
         return state;
       }
       case "eval":
+      case "note":
         return state;
       case "if":
         return join(this.block(stmt.then, state), stmt.else === null ? state : this.block(stmt.else, state));

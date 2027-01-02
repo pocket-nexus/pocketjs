@@ -35,13 +35,14 @@ type Constant = string | number | bigint | boolean | undefined | typeof NULL;
 const NULL = Symbol("null");
 
 /**
- * Null for an expression that is no constant. A present value of an option has no literal
- * of its own: it is a literal under a `some` coercion.
+ * Null for an expression that is no constant. A present value of an option and a value of a
+ * newtype have no literal of their own: it is a literal under a `some` or `newtype-wrap`
+ * coercion.
  */
 function constantOf(expr: HirExpr): Constant | null {
   if (expr.kind === "enumLit") return expr.variant;
   if (expr.kind === "literal") return literalValue(expr.value);
-  return expr.kind === "coerce" && expr.how === "some" ? constantOf(expr.value) : null;
+  return expr.kind === "coerce" && (expr.how === "some" || expr.how === "newtype-wrap") ? constantOf(expr.value) : null;
 }
 
 function literalValue(literal: HirLiteral): Constant {
@@ -73,11 +74,14 @@ function valueCount(cx: VerifyContext, id: TyId): number | null {
       return 1;
     case "enum":
       return cx.types.enumDef(ty.def).variants.length;
+    case "newtype":
+      return valueCount(cx, cx.types.newtype(ty.def).base);
     case "option": {
       const inner = valueCount(cx, ty.inner);
       return inner === null ? null : inner + 1;
     }
     default:
+      // Without a count the clauses need a `default`, so a kind that is missing here is reported and not accepted.
       return null;
   }
 }

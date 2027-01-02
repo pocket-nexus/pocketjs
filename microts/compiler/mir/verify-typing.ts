@@ -94,6 +94,7 @@ function checkStatement(cx: VerifyContext, fn: MirFn, stmt: MirStmt): void {
     case "block":
     case "break":
     case "continue":
+    case "note":
       return;
     default:
       return unreachable(stmt, "statement");

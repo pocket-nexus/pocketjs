@@ -121,7 +121,7 @@ pub fn pad_end(text: &str, length: i32, filler: &str) -> String {
 pub fn repeat(text: &str, count: i32) -> String {
     match usize::try_from(count) {
         Ok(count) => text.repeat(count),
-        Err(_) => panic!("repeat() count must not be negative"),
+        Err(_) => crate::trap::throw("repeat() count must not be negative"),
     }
 }
 

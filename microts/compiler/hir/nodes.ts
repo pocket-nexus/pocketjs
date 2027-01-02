@@ -666,7 +666,8 @@ export type HirAssignOp = "set" | HirArithOp | HirLogicalOp | "concat";
 /**
  * An assignment. `place` is a place expression: a `local`, a `global`, a `vue.refValue`,
  * a `vue.reactiveValue`, or a `field`, `keyedField`, `tupleField`, `index` or `narrow` of a
- * place. A bare `local` or `global` target must be mutable; a path below a `const` binding
+ * place. A `coerce` by `newtype-unwrap` of a place is that place at the type of the base: its
+ * parts can be assigned, and not the whole of it. A bare `local` or `global` target must be mutable; a path below a `const` binding
  * is assignable. `i++` as a statement is `assign(i, add, 1)`; a postfix update whose old
  * value is used is a `seq`.
  *

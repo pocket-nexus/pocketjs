@@ -49,6 +49,7 @@ const run = (first: boolean): i32[] => {
 | `MT7031` | the argument, receiver or assignment target that can name two objects |
 | `MT7032` | the write through either name; for a parameter, the call with the argument |
 | `MT7033` | the first use of the place at the type the test gave it, after the write |
+| `MT7044` | the call that asks for an instance above the limit |
 
 ## `MT7010`: a stored closure and other code use a variable that is assigned
 

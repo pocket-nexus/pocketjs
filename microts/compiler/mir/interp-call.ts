@@ -4,7 +4,7 @@ import { bug, unreachable } from "../support/assert.ts";
 import type { FnId, LabelId } from "../support/ids.ts";
 import { Frame, laterWave, localName, type Machine } from "./interp-machine.ts";
 import { describeLocation, type Location, Slot, slotLocation, type UnitInstance } from "./interp-memory.ts";
-import { isPrefix, type Loan } from "./interp-ownership.ts";
+import { isPrefix, type Loan, type Site } from "./interp-ownership.ts";
 import { UNIT, type Value } from "./interp-value.ts";
 import type { CapKind, MirBlock, MirFn, Operand, RetRef } from "./nodes.ts";
 
@@ -14,47 +14,60 @@ export type Result = { readonly kind: "value"; readonly value: Value } | { reado
 /** How control leaves a block. Null: at its end. */
 export type Completion = null | { readonly kind: "break" | "continue"; readonly label: LabelId } | { readonly kind: "return"; readonly result: Result };
 
-/** Runs the statements of a body. */
-export interface BodyRunner {
-  run(frame: Frame, block: MirBlock): Completion;
+/** A call whose callee runs. */
+export interface Call {
+  /** The frame and the body of the callee. */
+  readonly frame: Frame;
+  readonly body: MirBlock;
+  /** The references of the calling frame before the arguments. */
+  readonly height: number;
+  /** The statement that makes the call; null for a call from outside. */
+  readonly caller: Site | null;
 }
 
 export const valueResult = (value: Value): Result => ({ kind: "value", value });
 
 export class Calls {
-  constructor(
-    private readonly machine: Machine,
-    private readonly body: BodyRunner,
-  ) {}
+  constructor(private readonly machine: Machine) {}
 
-  call(frame: Frame, id: FnId, args: readonly Operand[]): Result {
+  /** Passes the arguments and enters the callee. */
+  start(frame: Frame, id: FnId, args: readonly Operand[]): Call {
     const { machine } = this;
     const fn = machine.program.fns.get(id);
     if (args.length !== fn.params.length) return bug(`"${fn.name}" has ${fn.params.length} parameters, not ${args.length}`);
     const height = frame.loans.length;
     const passed = args.map((arg, i) => this.pass(frame, fn, i, arg));
     this.enterCapabilities(fn);
-    for (const at of passed) machine.ownership?.use(at.via, at);
-    const result = this.run(fn, passed);
+    const { ownership } = machine;
+    if (ownership !== null) for (const at of passed) ownership.use(at.via, at);
+    return this.enter(fn, passed, height);
+  }
+
+  /** Starts a function on values that come from outside the program. */
+  startWithValues(id: FnId, args: readonly Value[]): Call {
+    const fn = this.machine.program.fns.get(id);
+    if (args.length !== fn.params.length) return bug(`"${fn.name}" has ${fn.params.length} parameters, not ${args.length}`);
+    return this.enter(fn, args.map((value, i) => slotLocation(new Slot("local", `the argument ${i} of "${fn.name}"`, value))), 0);
+  }
+
+  /** Leaves the callee and gives its result to the calling frame. */
+  end(frame: Frame, call: Call, completion: Completion): Result {
+    const { machine } = this;
+    const result = this.leave(call, completion);
     // A returned reference lives on the references among the arguments, which then stay until the scope of the caller ends.
-    if (result.kind === "value") machine.closeScope(frame, height);
+    if (result.kind === "value") machine.closeScope(frame, call.height);
     else if (result.at.via !== null) machine.keep(frame, result.at.via);
     return result;
   }
 
-  /** Runs a function on values that come from outside the program. */
-  callWithValues(id: FnId, args: readonly Value[]): Value {
-    const fn = this.machine.program.fns.get(id);
-    if (args.length !== fn.params.length) return bug(`"${fn.name}" has ${fn.params.length} parameters, not ${args.length}`);
-    const result = this.run(fn, args.map((value, i) => slotLocation(new Slot("local", `the argument ${i} of "${fn.name}"`, value))));
-    return result.kind === "value" ? result.value : this.machine.load(result.at);
-  }
-
   private pass(frame: Frame, fn: MirFn, index: number, arg: Operand): Location {
     const param = fn.params[index] ?? bug(`"${fn.name}" has no parameter ${index}`);
-    const { binding } = fn.locals.get(param);
+    const { binding, ty, optional } = fn.locals.get(param);
     if (binding === "value") return slotLocation(new Slot("local", localName(fn, param), this.machine.value(frame, arg)));
-    return this.machine.referent(frame, arg, binding === "mut");
+    if (optional === true && arg.kind === "const") return this.machine.temporary(this.machine.value(frame, arg), binding === "mut");
+    const lent = this.machine.referent(frame, arg, binding === "mut");
+    const at: Location = optional === true && arg.kind !== "const" && arg.place.ty !== ty ? { ...lent, wraps: true } : lent;
+    return this.machine.identity?.named(at, true) ?? at;
   }
 
   /** In the output the callee receives each of its capabilities as a reference beside the arguments. */
@@ -70,18 +83,28 @@ export class Calls {
     return kind.kind === "unit" ? this.machine.instancesOf(kind.unit) : [];
   }
 
-  private run(fn: MirFn, args: readonly Location[]): Result {
+  private enter(fn: MirFn, args: readonly Location[], height: number): Call {
     if (fn.role === "extern") return laterWave(`the extern function "${fn.name}"`, "extern module");
     if (fn.async) return laterWave(`the async function "${fn.name}" in the phase ${this.machine.program.phase}`, "task");
     const body = fn.body ?? bug(`the function "${fn.name}" has no body`);
     const caller = this.machine.enter();
     const frame = new Frame(fn);
-    // The lists have one length: `call` and `callWithValues` test it.
-    for (const [i, param] of fn.params.entries()) frame.locals[param] = args[i];
-    const result = this.resultOf(fn, this.body.run(frame, body));
+    this.machine.enterFrame(frame);
+    // The lists have one length: `start` and `startWithValues` test it.
+    fn.params.forEach((param, i) => {
+      frame.locals[param] = args[i];
+    });
+    return { frame, body, height, caller };
+  }
+
+  /** The result of a callee that has run. */
+  leave({ frame, caller }: Call, completion: Completion): Result {
+    const { fn } = frame;
+    const result = this.resultOf(fn, completion);
     this.machine.closeScope(frame, 0);
     const given: Result = result.kind === "value" || fn.retRef === null ? result : { kind: "reference", at: this.returned(fn, fn.retRef, frame, result.at) };
     this.machine.leave(caller);
+    this.machine.leaveFrame(frame);
     return given;
   }
 

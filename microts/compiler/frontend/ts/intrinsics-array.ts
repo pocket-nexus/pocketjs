@@ -9,7 +9,7 @@ import { coerceTo } from "./coerce.ts";
 import { check, lowerExpr, synth } from "./dispatch.ts";
 import { identity } from "./exprs-equality.ts";
 import { toSpread, undeterminedElements } from "./exprs-array.ts";
-import { accessedName, isError, isNamedAccess, isTextType, presentType, queryOf, skipParens } from "./exprs-kit.ts";
+import { accessedName, isError, isNamedAccess, isSequenceType, isTextType, presentType, queryOf, skipParens } from "./exprs-kit.ts";
 import type { Handler, LibraryCall } from "./intrinsics-kit.ts";
 import { constraintOf } from "./members.ts";
 import { builtinOf } from "./intrinsics-convert.ts";
@@ -142,8 +142,7 @@ function concat(call: LibraryCall, xs: HirExpr, elem: TyId): HirExpr {
 }
 
 function isArrayType({ cx }: LibraryCall, node: ts.Expression): boolean {
-  const type = cx.tsType(node);
-  return cx.checker.isArrayType(type) || cx.checker.isTupleType(type);
+  return isSequenceType(cx.checker, cx.tsType(node));
 }
 
 function flat(call: LibraryCall, xs: HirExpr, elem: TyId): HirExpr {

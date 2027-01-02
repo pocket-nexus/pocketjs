@@ -18,7 +18,7 @@ mod window;
 
 use alloc::{borrow::ToOwned, string::String, vec, vec::Vec};
 
-pub use buf::{Capacity, SeqBuf, cap_from, capacity_exceeded, from_cap};
+pub use buf::{Capacity, Items, SeqBuf, cap_from, capacity_exceeded, from_cap};
 pub use sort::sort_by;
 pub use window::{
     copy_range, copy_range_within, copy_rect, copy_rect_within, fill_range, fill_rect,
@@ -177,14 +177,59 @@ pub fn remove_range<B: SeqBuf>(target: &mut B, start: i32, delete_count: i32) ->
 
 /// `xs.splice(start, deleteCount, ...items)`: [`remove_range`] with `items` inserted in the
 /// place of the range. The result is the removed elements.
-pub fn splice<B: SeqBuf>(
+pub fn splice<B: SeqBuf, I: Items<B::Item>>(
     target: &mut B,
     start: i32,
     delete_count: i32,
-    items: impl IntoIterator<Item = B::Item>,
+    items: I,
 ) -> Vec<B::Item> {
     let (start, count) = splice_range(target.size(), start, delete_count);
-    target.replace_range(start, count, items.into_iter().collect())
+    let items = items.into_iter();
+    target.expect_room(count, items.len());
+    let removed = target.take_range(start, count);
+    target.put_all(start, items);
+    removed
+}
+
+/// [`remove_range`] where nothing reads the result: the elements are dropped in place.
+pub fn drop_range<B: SeqBuf>(target: &mut B, start: i32, delete_count: i32) {
+    let (start, count) = splice_range(target.size(), start, delete_count);
+    target.drop_range(start, count);
+}
+
+/// [`drop_range`] of one element: `xs.splice(start, 1)`.
+pub fn drop_at<B: SeqBuf>(target: &mut B, start: i32) {
+    let start = from_end(start, target.size());
+    if start < target.size() {
+        target.take(start);
+    }
+}
+
+/// [`splice()`] where nothing reads the result.
+pub fn replace_range<B: SeqBuf, I: Items<B::Item>>(
+    target: &mut B,
+    start: i32,
+    delete_count: i32,
+    items: I,
+) {
+    let (start, count) = splice_range(target.size(), start, delete_count);
+    let items = items.into_iter();
+    target.expect_room(count, items.len());
+    target.drop_range(start, count);
+    target.put_all(start, items);
+}
+
+/// [`replace_range`] that removes nothing and inserts one element: `xs.splice(start, 0, value)`.
+pub fn put_at<B: SeqBuf>(target: &mut B, start: i32, value: B::Item) {
+    let start = from_end(start, target.size());
+    target.put(start, value);
+}
+
+/// Adds `items` behind the last element: `xs.splice(xs.length, 0, ...items)`.
+pub fn append<B: SeqBuf, I: Items<B::Item>>(target: &mut B, items: I) {
+    let items = items.into_iter();
+    target.expect_room(0, items.len());
+    target.put_all_last(items);
 }
 
 /// Removes every element and keeps the storage.

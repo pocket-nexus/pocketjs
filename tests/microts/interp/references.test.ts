@@ -5,7 +5,7 @@ import { op, proj, rv } from "../../../microts/compiler/mir/builder.ts";
 import type { TyId } from "../../../microts/compiler/support/ids.ts";
 import { field } from "../types/helpers.ts";
 import { Kit } from "../mir/verify-kit.ts";
-import { bugOf, expectTrap, Run, runValid } from "./run.ts";
+import { bugOf, COPIES_SHOW, expectTrap, Run, runValid } from "./run.ts";
 
 const ints = (k: Kit): TyId => k.t.array(k.t.i32);
 
@@ -59,7 +59,7 @@ describe("a reference local names a place", () => {
       f.eval(rv.rt("seq.unshift", [f.read(xs), f.i32(7)], k.t.unit));
       f.ret(f.read(first));
     }, { ret: k.t.i32 });
-    expect(runValid(program, k.t).call("f")).toBe("7");
+    expect(runValid(program, k.t, COPIES_SHOW).call("f")).toBe("7");
   });
 
   test("a reference through a reference, into nested values", () => {
@@ -116,7 +116,7 @@ describe("parameters", () => {
       f.eval(rv.call(bump, [f.read(xs, proj.index(f.read(i)))]));
       f.ret(f.read(xs));
     }, { params: [k.t.i32], ret: ints(k) });
-    const run = runValid(program, k.t);
+    const run = runValid(program, k.t, COPIES_SHOW);
     expect([run.call("f", "0"), run.call("f", "1")]).toEqual(["[2,2]", "[1,3]"]);
   });
 

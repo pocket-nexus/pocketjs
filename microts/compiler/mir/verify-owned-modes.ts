@@ -3,6 +3,7 @@
 
 import { unreachable } from "../support/assert.ts";
 import type { MirFn, MirStmt, Operand, Rvalue } from "./nodes.ts";
+import { noteLeft } from "./notes.ts";
 import type { OwnedContext } from "./verify-owned-report.ts";
 import { type OwnedNames, passedOperands } from "./verify-owned-names.ts";
 import { bindsOf, forEachPlace, forEachStmt, rvalueOf } from "./walk.ts";
@@ -77,6 +78,8 @@ function operandsOf(cx: OwnedContext, fn: MirFn, stmt: MirStmt): readonly (reado
     case "break":
     case "continue":
       return [];
+    case "note":
+      return noteLeft();
     default:
       return unreachable(stmt, "statement");
   }

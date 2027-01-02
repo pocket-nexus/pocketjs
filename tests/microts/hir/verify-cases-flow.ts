@@ -68,16 +68,29 @@ const scopeRules: readonly RuleCase[] = [
     "a local of a switch is read after it",
     (f, k) => {
       const x = f.local("x", k.t.i32, "let", true);
-      // The clauses share the block that declares the local.
-      switchOn(f, k, [
-        clause(f, [k.i32(1)], true, () => f.add(k.b.let(x, k.i32(1), SPAN))),
-        clause(f, [], false, () => assign(f, k, x)),
-      ]);
+      const use = (): void => {
+        f.add(k.b.let(x, k.i32(1), SPAN));
+        assign(f, k, x);
+      };
+      switchOn(f, k, [clause(f, [k.i32(1)], false, use)]);
     },
     (f, k) => {
       const x = f.local("x", k.t.i32, "let");
       switchOn(f, k, [clause(f, [k.i32(1)], false, () => f.add(k.b.let(x, k.i32(1), SPAN)))]);
       f.do(k.local(x));
+    },
+  ),
+  bodyCase(
+    "local-scope",
+    "a local of a clause is used in the next one",
+    (f, k) => {
+      const x = f.local("x", k.t.i32, "let", true);
+      f.add(k.b.let(x, k.i32(0), SPAN));
+      switchOn(f, k, [clause(f, [k.i32(1)], true, () => assign(f, k, x)), clause(f, [], false, () => assign(f, k, x))]);
+    },
+    (f, k) => {
+      const x = f.local("x", k.t.i32, "let", true);
+      switchOn(f, k, [clause(f, [k.i32(1)], true, () => f.add(k.b.let(x, k.i32(1), SPAN))), clause(f, [], false, () => assign(f, k, x))]);
     },
   ),
   bodyCase(

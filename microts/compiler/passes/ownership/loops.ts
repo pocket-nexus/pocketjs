@@ -4,9 +4,11 @@
 import { unreachable } from "../../support/assert.ts";
 import { op, rv } from "../../mir/construct.ts";
 import type { MirStmt, Operand, Rvalue } from "../../mir/nodes.ts";
+import type { MirLocalId } from "../../support/ids.ts";
 import { project } from "../../mir/place.ts";
+import { forEachPlace, forEachStmt } from "../../mir/visit.ts";
 import { type Body, localPlace, newLocal, type OwnershipContext } from "./context.ts";
-import { type Edits, letValue } from "./edit.ts";
+import { Edits, letValue } from "./edit.ts";
 
 /**
  * A loop over positions, which names the element anew in each turn. The body of the loop
@@ -23,7 +25,10 @@ export function loopOverPositions(cx: OwnershipContext, { fn }: Pick<Body, "fn">
   const at = op.read(localPlace(fn, position));
 
   const element = project(cx.env(fn), source.place, { kind: "index", index: at });
-  const declared: MirStmt[] = [{ kind: "let", local: item, value: elementValue(cx, { fn }, loop, element), span }];
+  const named: MirStmt = { kind: "let", local: item, value: elementValue(cx, { fn }, loop, element), span };
+  // The array can be inside a payload, which the length has looked at, and the position is below the length.
+  cx.setPresent(named);
+  const declared: MirStmt[] = [named];
   if (index !== null) {
     const { ty: wanted } = fn.locals.get(index);
     declared.push({ kind: "let", local: index, value: wanted === usize ? rv.use(at) : rv.cast(at, wanted), span });
@@ -43,6 +48,19 @@ function elementValue(cx: OwnershipContext, { fn }: Pick<Body, "fn">, loop: Extr
     default:
       return unreachable(binding, "binding");
   }
+}
+
+/** The names of elements that a loop over positions has given and nothing uses. */
+export function dropUnusedElements(cx: OwnershipContext, { fn, block }: Body): void {
+  const used = new Set<MirLocalId>();
+  const named: MirStmt[] = [];
+  forEachStmt(block, (stmt) => {
+    if (cx.isPresent(stmt)) named.push(stmt);
+    forEachPlace(stmt, fn, ({ base }) => void (base.kind === "local" && used.add(base.local)));
+  });
+  const edits = new Edits();
+  for (const stmt of named) if (stmt.kind === "let" && stmt.value?.kind === "ref" && !used.has(stmt.local)) edits.replace(stmt, []);
+  edits.apply(block);
 }
 
 /** The array is outside the storage while it is sorted. The body of a sort does not touch it there. */

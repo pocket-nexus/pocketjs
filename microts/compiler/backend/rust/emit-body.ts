@@ -4,14 +4,14 @@
 
 import { unreachable } from "../../support/assert.ts";
 import type { LabelId } from "../../support/ids.ts";
-import type { MirBlock, MirConst, MirStmt, Operand, Rvalue } from "../../mir/nodes.ts";
-import { rtOpInfo } from "../../mir/rtops.ts";
+import type { MirBlock, MirStmt, Operand, Rvalue } from "../../mir/nodes.ts";
+import { noteLeft } from "../../mir/notes.ts";
+import { type RtOp, rtOpInfo } from "../../mir/rtops.ts";
 import { coversEveryValue } from "../../mir/verify-match.ts";
 import { bindsOf, forEachStmt, lateBindingOf } from "../../mir/walk.ts";
 import type { Block, Expr, MatchArm, Stmt } from "./ast.ts";
 import {
-  arm, assign, block, breakLoop, call, cast, closure, continueLoop, discard, forLoop, ifElse, letCond, letElse, letStmt, loop, match,
-  method, pat, path, range, ret, stmt as statement,
+  arm, assign, block, breakLoop, call, cast, closure, continueLoop, discard, forLoop, ifElse, letCond, letElse, letStmt, loop, match, pat, path, range, ret, stmt as statement,
 } from "./build.ts";
 import { Patterns } from "./emit-pattern.ts";
 import { Operands } from "./emit-place.ts";
@@ -19,7 +19,9 @@ import { Rvalues } from "./emit-rvalue.ts";
 import type { FnScope } from "./emit-scope.ts";
 import { boundType, returnType } from "./emit-types.ts";
 import { RUNTIME, trapCall } from "./runtime-abi.ts";
+import { method } from "./rust-methods.ts";
 import { shapeBody } from "./shape.ts";
+import { hostArgument } from "./text-forms.ts";
 
 type Of<K extends MirStmt["kind"]> = Extract<MirStmt, { readonly kind: K }>;
 
@@ -33,6 +35,9 @@ interface Target {
 
 /** Where a block stands: the end of a block "last" is the end of the function. */
 type Position = "inner" | "last";
+
+/** Operations that can stop, whose operands do not say the capacity of the buffer or the type of an element that is null. */
+const TYPED_BY_RESULT: ReadonlySet<RtOp> = new Set<RtOp>(["text.toCap", "seq.toCap", "seq.filled"]);
 
 export class Body {
   private readonly operands: Operands;
@@ -89,6 +94,8 @@ export class Body {
       case "continue":
       case "trap":
         return { stmts: this.stmt(stmt), tail: null };
+      case "note":
+        return noteLeft();
       default:
         return unreachable(stmt, "statement");
     }
@@ -149,7 +156,9 @@ export class Body {
       case "return":
         return [statement(ret(this.returned(stmt.value)))];
       case "trap":
-        return [statement(trapCall(stmt.reason, stmt.message && operands.lent(stmt.message)))];
+        return [statement(trapCall(stmt.reason, stmt.message && hostArgument(operands.lent(stmt.message))))];
+      case "note":
+        return noteLeft();
       default:
         return unreachable(stmt, "statement");
     }
@@ -173,7 +182,8 @@ export class Body {
       case "call":
         return [discard(this.rvalues.expr(value))];
       case "rt":
-        return rtOpInfo(value.op).pure || value.op === "host.random" ? ignored(this.rvalues.expr(value)) : [discard(this.rvalues.expr(value))];
+        if (rtOpInfo(value.op).pure || value.op === "host.random" || TYPED_BY_RESULT.has(value.op)) return ignored(this.rvalues.expr(value));
+        return [discard(this.rvalues.expr(value, true))];
       case "use":
         if (value.value.kind === "const") return [];
         // To drop a value that is bitwise copyable does nothing.
@@ -213,9 +223,9 @@ export class Body {
     const covers = (arms: Of<"match">["arms"]) => coversEveryValue({ arms, scrutinee: stmt.scrutinee }, { types: cx.types, nominal: cx.program.types });
     const specific = stmt.arms.filter(({ pattern }) => pattern.kind !== "default");
     // rustc warns about a default no value reaches.
-    const arms = withoutRepeatedTexts(specific.length < stmt.arms.length && covers(specific) ? specific : stmt.arms);
+    const arms = specific.length < stmt.arms.length && covers(specific) ? specific : stmt.arms;
     const patterns = new Patterns(scope, this.operands, stmt.scrutinee, bindsOf(stmt));
-    const bodyOf = ({ pattern, binds, body }: (typeof arms)[number]) => this.block(body, position, patterns.unboxed(pattern, binds));
+    const bodyOf = ({ pattern, binds, body }: (typeof arms)[number]) => this.block(body, position, patterns.opened(pattern, binds));
 
     const [first, second] = arms;
     const binding = first !== undefined && (first.pattern.kind === "some" || first.pattern.kind === "variant");
@@ -242,7 +252,7 @@ export class Body {
     const certain = coversEveryValue({ arms: [{ pattern, binds, body: { stmts: [] } }], scrutinee: place }, { types: cx.types, nominal: cx.program.types });
     const target = patterns.pattern(pattern, binds);
     const bound = certain ? letStmt(target, patterns.scrutinee()) : letElse(target, patterns.scrutinee(), block([], trapCall(trap, null)));
-    return [bound, ...patterns.unboxed(pattern, binds)];
+    return [bound, ...patterns.opened(pattern, binds)];
   }
 
   // ---------------------------------------------------------------- loops
@@ -343,22 +353,6 @@ export class Body {
     target.named = true;
     return this.scope.label(label);
   }
-}
-
-/** Texts that differ in halves of surrogate pairs alone are one text of the output, and the first arm takes it. */
-function withoutRepeatedTexts(arms: Of<"match">["arms"]): Of<"match">["arms"] {
-  const texts = new Set<string>();
-  const isFirst = (value: MirConst): boolean => {
-    if (value.kind !== "str") return true;
-    const text = value.value.toWellFormed();
-    return !texts.has(text) && texts.add(text).size > 0;
-  };
-  return arms.flatMap((each) => {
-    const { pattern } = each;
-    if (pattern.kind !== "const") return [each];
-    const values = pattern.values.filter(isFirst);
-    return values.length === 0 ? [] : [{ ...each, pattern: { ...pattern, values } }];
-  });
 }
 
 /** A block of a value alone is that value. */

@@ -3,7 +3,7 @@
 import { unreachable } from "../../support/assert.ts";
 import { callOf, callsYielding } from "./calls.ts";
 import type { Context, Variable } from "./context.ts";
-import { bool } from "./exprs.ts";
+import { bool } from "./scalars.ts";
 import { type Expr, expr, type Stmt, stmt } from "./tree.ts";
 import { costOf, I32, isAggregate, isSame, type Step, text, type Ty } from "./types.ts";
 

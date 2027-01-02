@@ -4,7 +4,8 @@ import { unreachable } from "../support/assert.ts";
 import { type Change, LAST_INDEX, REMOVE_FIRST, REMOVE_LAST } from "./alias-edits.ts";
 import { isNotNegative } from "./alias-index.ts";
 import type { EditOp } from "./alias-ops.ts";
-import { type Path, type PathSpace, SOME_ELEMENT } from "./alias-paths.ts";
+import type { PathSpace } from "./alias-path-space.ts";
+import { type Path, SOME_ELEMENT } from "./alias-paths.ts";
 import { elementIndex } from "./alias-resolve.ts";
 import type { State } from "./alias-state.ts";
 
@@ -18,8 +19,16 @@ export function removedElement(paths: PathSpace, state: State, { edit, result }:
       return paths.step(array, { kind: "elem", index: REMOVE_FIRST.at });
     case "remove":
       return paths.step(array, edit.range ? SOME_ELEMENT : { kind: "elem", index: elementIndex(paths, state, array, edit.at) });
-    default:
+    case "append":
+    case "insert":
+    case "clear":
+    case "truncate":
+    case "reverse":
+    case "permute":
+      // Their result is no element of the array.
       return null;
+    default:
+      return unreachable(edit, "edit");
   }
 }
 

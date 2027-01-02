@@ -194,15 +194,15 @@ export const pathCases: readonly OwnershipCase[] = [
   let _2: str = rt text.format(read _1) : str
   return read _2`),
     after: `fn @f(_0: bool) -> str role=function caps=[%main shared] {
-  let mut _4:made: str
+  let mut _3:made: str
   let _1: &str
   match ${M}.cell(pick) exhaustive {
-    some (_3:payload: &Item) => {
-      _1 = ref _3.name
+    some (_4:payload: &Item) => {
+      _1 = ref _4.name
     }
     none => {
-      _4 = "none"
-      _1 = ref _4
+      _3 = "none"
+      _1 = ref _3
     }
   }
   let _2: str = rt text.format(&_1) : str
@@ -273,7 +273,7 @@ export const pathCases: readonly OwnershipCase[] = [
     clones: ["f borrowed-source"],
   },
   {
-    name: "a value that is given away stays a value",
+    name: "a value that is given away is copied where it leaves",
     source: both(`  let _1: str
   if read _0 {
     _1 = read ${M}.cell(current).name
@@ -283,16 +283,17 @@ export const pathCases: readonly OwnershipCase[] = [
   eval rt seq.push(read ${M}.cell(current).tags, read _1) : unit
   return "done"`),
     after: `fn @f(_0: bool) -> str role=function caps=[%main exclusive, %other shared] {
-  let mut _1: str
+  let _1: &str
   if copy _0 {
-    _1 = clone[borrowed-source](&${M}.cell(current).name)
+    _1 = ref ${M}.cell(current).name
   } else {
-    _1 = clone[borrowed-source](&${O}.cell(label))
+    _1 = ref ${O}.cell(label)
   }
-  eval rt seq.push(&mut ${M}.cell(current).tags, move _1) : unit
+  let _2:value: str = clone[borrowed-source](&_1)
+  eval rt seq.push(&mut ${M}.cell(current).tags, move _2) : unit
   return "done"
 }`,
-    clones: ["f borrowed-source", "f borrowed-source"],
+    clones: ["f borrowed-source"],
   },
   {
     name: "a value that is changed stays a value",

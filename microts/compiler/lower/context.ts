@@ -241,6 +241,15 @@ export class FnCx {
     return local !== null && this.fixed.has(local);
   }
 
+  /**
+   * Whether the place is a local that has one object as long as it lives: a value that is
+   * never assigned, or a reference local that an alias of the source declared.
+   */
+  holdsObject(place: Place): boolean {
+    const local = wholeLocal(place);
+    return local !== null && (this.fixed.has(local) || this.origins.has(local));
+  }
+
   // Aliases
 
   /**

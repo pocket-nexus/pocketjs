@@ -2,8 +2,9 @@
 // microcontroller would object to is searched for in the syntax tree the emitter builds.
 
 import { describe, expect, test } from "bun:test";
-import { block, call, closure, ifElse, letMut, letStmt, lit, loop, method, path, stmt } from "../../../microts/compiler/backend/rust/build.ts";
+import { assign, block, call, closure, forLoop, ifElse, letMut, letStmt, lit, loop, method, pat, path, ref, stmt, tuple } from "../../../microts/compiler/backend/rust/build.ts";
 import { fn } from "../../../microts/compiler/backend/rust/build-item.ts";
+import { copiedText } from "../../../microts/compiler/backend/rust/text-forms.ts";
 import type { Block, Item } from "../../../microts/compiler/backend/rust/ast.ts";
 import { emitModule, type EmittedModule } from "../../../microts/compiler/backend/rust/emit.ts";
 import { STAGE_OF_PHASE } from "../../../microts/compiler/driver/stages-mir.ts";
@@ -12,7 +13,7 @@ import { forEachRvalue } from "../../../microts/compiler/mir/walk.ts";
 import { failureOf, HeadlessPrograms } from "../../../microts/compiler/testing/headless.ts";
 import type { TypeInterner } from "../../../microts/compiler/types/interner.ts";
 import { CORE, headlessCases } from "../conformance/corpus.ts";
-import { bodiesOf, type Body, clonesIn, closureValues, detours, forbidden, lateValues, looseLoops, renames } from "./rules.ts";
+import { bodiesOf, type Body, builtToBeAdded, clonesIn, closureValues, COPIES, detours, forbidden, lateValues, looseLoops, renames } from "./rules.ts";
 
 interface Output {
   readonly mir: MirProgram;
@@ -69,16 +70,18 @@ describe.each(cases.map(({ name }) => name))("%s", (name) => {
       renames: broken(output, (body) => renames(body, isTemporary)),
       late: broken(output, lateValues),
       detours: broken(output, detours),
-    }).toEqual({ forbidden: [], closures: [], loops: [], renames: [], late: [], detours: [] });
+      added: broken(output, builtToBeAdded),
+    }).toEqual({ forbidden: [], closures: [], loops: [], renames: [], late: [], detours: [], added: [] });
   });
 
   test("clones what the program clones and nothing else", () => {
     const { mir, types, rust, bodies } = outputOf(name);
     const allowed = new Map(Array.from(mir.fns, (fn) => [rust.context.names.fn(fn.id), clonesOf(fn, types)] as const));
     const extra = bodies.filter((body) => {
+      if (COPIES.has(body.trait ?? "")) return false;
       const { values, texts } = allowed.get(body.name) ?? { values: 0, texts: 0 };
       const found = clonesIn(body);
-      return found.values > values || found.texts > texts;
+      return found.values > values || found.texts > texts || found.values + found.texts + found.elements > values + texts;
     });
     expect(extra.map((body) => body.name)).toEqual([]);
   });
@@ -99,6 +102,10 @@ describe("the rules find what they are for", () => {
     expect(looseLoops(body(stmt(loop(block([stmt(ifElse(path("done"), exit)), stmt(call("work"))])))))).not.toEqual([]);
     expect(renames(body(letStmt("t_1", path("a"))), isTemporary)).not.toEqual([]);
     expect(renames(body(letMut("a", lit.int(1)), letStmt("t_1", path("a"))), isTemporary)).toEqual([]);
-    expect(clonesIn(body(stmt(method(path("a"), "clone")), stmt(call("String::from", path("b")))))).toEqual({ values: 1, texts: 1 });
+    const text = call("microts::text::format", tuple(ref(path("a")), lit.str("b")));
+    expect(builtToBeAdded(body(stmt(assign(path("a"), text)), stmt(call("microts::text::append", path("s"), tuple(ref(text))))))).toHaveLength(2);
+    expect(builtToBeAdded(body(stmt(call("microts::seq::splice", path("a"))), stmt(forLoop(pat.bind("x"), method(path("a"), "iter"), block([stmt(method(path("b"), "push", path("x")))])))))).toHaveLength(2);
+    expect(clonesIn(body(stmt(method(path("a"), "clone")), stmt(copiedText(path("b")))))).toEqual({ values: 1, texts: 1, elements: 0 });
+    expect(clonesIn(body(stmt(method(method(path("a"), "iter"), "cloned"))))).toEqual({ values: 0, texts: 0, elements: 1 });
   });
 });

@@ -25,6 +25,7 @@ export function storageType(types: TypeInterner, id: TyId): TyId {
     case "newtype":
       return storageType(types, types.newtype(ty.def).base);
     default:
+      // A value of any other type is stored at its own type.
       return id;
   }
 }

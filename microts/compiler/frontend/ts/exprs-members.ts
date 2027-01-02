@@ -225,13 +225,16 @@ function unknownKey(cx: FnContext, at: ts.Node): Selector {
 }
 
 /**
- * The one property a key names: a literal, or a name whose type no code can make untrue. Null
+ * The one property a key names: a literal, also a number with a sign, or a name whose type no code can make untrue. Null
  * for any other expression: a variable that is assigned is read, whatever the checker takes it for.
  */
 export function constantName(cx: FnContext, node: ts.Expression): string | null {
   const key = skipParens(node);
   if (ts.isStringLiteralLike(key)) return key.text;
-  if (ts.isNumericLiteral(key)) return String(Number(key.text));
+  // `-1` is a literal as well: the checker names a property by it.
+  const isSigned = ts.isPrefixUnaryExpression(key) && ts.isNumericLiteral(key.operand) && (key.operator === ts.SyntaxKind.MinusToken || key.operator === ts.SyntaxKind.PlusToken);
+  const number = ts.isNumericLiteral(key) || isSigned ? constantOf(key) : null;
+  if (number !== null) return String(number.value);
   // The object of any other access has to be evaluated.
   if (!ts.isIdentifier(key) && !(ts.isPropertyAccessExpression(key) && hasNamedOwner(key))) return null;
   const value = literalValueOf(cx.tsType(key), cx.checker);

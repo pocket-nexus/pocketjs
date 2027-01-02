@@ -110,6 +110,7 @@ export function checkLabels(cx: VerifyContext, fn: MirFn, body: MirBlock): void 
       case "unwrap":
       case "return":
       case "trap":
+      case "note":
         return;
       default:
         return unreachable(stmt, "statement");

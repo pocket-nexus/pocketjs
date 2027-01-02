@@ -56,6 +56,7 @@ export function callbackShape({ op: name }: HirIntrinsicExpr): CallbackShape {
     case "arr.generate":
       return { elements: [], array: null };
     default:
+      // `(item, index, array)`, as every other callback of an array has it.
       return { elements: [0], array: 2 };
   }
 }
@@ -220,6 +221,7 @@ class ReachedCode {
       case "solid.text":
         return;
       default:
+        // The parts of another core expression are visited on their own. What an operation of a dialect runs is not known.
         if (!isCoreExpr(expr)) this.opaque = true;
     }
   }
@@ -314,6 +316,7 @@ class ReachedCode {
         if (expr.how === "variant") return this.below(expr.value, proj.variant(variantOfMember(this.cx, this.cx.ty(expr.value), this.cx.ty(expr))));
         return expr.how === "some" ? this.below(expr.value, proj.some) : this.meaning(expr.value);
       case "coerce":
+        return expr.how === "newtype-unwrap" && this.cx.shared.types.get(this.cx.ty(expr.value)).kind === "newtype" ? this.below(expr.value, proj.inner) : this.meaning(expr.value);
       case "seq":
         return this.meaning(expr.value);
       case "assign":

@@ -84,6 +84,7 @@ export function valuesOfType(types: TypeInterner, id: TyId): Values {
     case "cap":
       return valuesOfType(types, ty.inner);
     default:
+      // Numbers, texts and objects: no test of one value leaves a smaller type of them.
       return PRESENT;
   }
 }

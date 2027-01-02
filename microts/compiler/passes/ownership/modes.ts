@@ -107,7 +107,7 @@ class Chooser {
     switch (role) {
       case "copy": {
         const copied = op.copy(place);
-        const isHeld = this.isShutOut(place, beside) || (beside.consumes && this.leavesBefore(stmt, place, index));
+        const isHeld = this.isShutOut(stmt, place, beside) || (beside.consumes && this.leavesBefore(stmt, place, index));
         return isHeld ? { kind: "value", value: rv.use(copied) } : { kind: "operand", operand: copied };
       }
       case "inspect":
@@ -125,17 +125,16 @@ class Chooser {
   }
 
   /** An exclusive reference of the statement is in use when the operand is read. */
-  private isShutOut(place: Place, { consumes, written, handed }: Beside): boolean {
+  private isShutOut(stmt: MirStmt, place: Place, { consumes, written, handed }: Beside): boolean {
     const { aliases } = this.flow;
-    const read = aliases.resolve(place);
-    const { base } = read.place;
-    const isExclusive = read.via.some((local) => this.flow.body.fn.locals.get(local).binding === "mut");
-    if (handed.some(({ cap, mode }) => (mode === "exclusive" || isExclusive) && base.kind === "cap" && base.cap === cap)) return true;
+    const read = aliases.at(place, stmt);
+    const isExclusive = read.some(({ via }) => via.some((local) => this.flow.body.fn.locals.get(local).binding === "mut"));
+    if (handed.some(({ cap, mode }) => (mode === "exclusive" || isExclusive) && read.some(({ place: { base } }) => base.kind === "cap" && base.cap === cap))) return true;
     // A value that leaves its place ends the references to what is around it.
-    if (read.via.length > 0 && consumes) return true;
+    if (read.some(({ via }) => via.length > 0) && consumes) return true;
     if (written.length === 0) return false;
     const selecting = indexLocals(place).map((local) => aliases.resolve(localPlace(this.flow.body.fn, local)));
-    return written.some((other) => [read, ...selecting].some((each) => this.flow.clash(other, each)));
+    return written.some((other) => [...read, ...selecting].some((each) => this.flow.clash(other, each)));
   }
 
   /**
@@ -147,12 +146,11 @@ class Chooser {
    */
   private leavesBefore(stmt: MirStmt, place: Place, index: number): boolean {
     const { flow } = this;
-    const copied = flow.aliases.resolve(place);
-    return flow.accessesNear(stmt, copied).some(({ use }) => {
+    return flow.aliases.at(place, stmt).some((copied) => flow.accessesNear(stmt, copied).some(({ use }) => {
       if (use?.role !== "consume" || use.operand.kind === "const" || !flow.overlap(flow.aliases.resolve(use.operand.place), copied)) return false;
       const given = flow.give(use.operand.place, { kind: "after", stmt }, { index: use.index });
       return given !== null && (given.how === "take" || use.index < index || place.proj.some(isDowncast));
-    });
+    }));
   }
 
   /** Rust evaluates the value of an assignment first. These locals select the target by what they hold before it. */

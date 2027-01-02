@@ -1,6 +1,6 @@
 import { assert, unreachable } from "../../support/assert.ts";
 import type { Bound, Expr, GenericArg, GenericArgs, GenericParam, Generics, Path, Type, WherePredicate } from "./ast.ts";
-import { concat, type Doc, hardline, join, list, nest } from "./doc.ts";
+import { concat, type Doc, hardline, join, list, nest, sequence } from "./doc.ts";
 import { isIdent, isPathSegment } from "./names.ts";
 import { exprDoc } from "./print-expr.ts";
 
@@ -42,7 +42,7 @@ export function pathDoc(path: Path, position: PathPosition): Doc {
     parts.push(segment.name);
     if (segment.args !== null) parts.push(genericArgsDoc(segment.args, position));
   });
-  return concat(...parts);
+  return sequence(parts);
 }
 
 function genericArgsDoc(args: GenericArgs, position: PathPosition): Doc {

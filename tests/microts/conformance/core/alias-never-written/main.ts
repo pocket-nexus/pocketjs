@@ -245,3 +245,12 @@ export function case_module_constant_replaced(): i32[] {
   table.rows = [];
   return [before, firstRow.x, table.rows.length];
 }
+
+type Row = i32[] & { readonly __newtype?: "Row" };
+
+export function case_newtype_over_array(): string {
+  const plain: i32[] = [1];
+  plain.push(2);
+  const row: Row = plain;
+  return `${plain.length} ${row.length} ${row[1]!}`;
+}

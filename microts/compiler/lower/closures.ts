@@ -31,7 +31,7 @@ import { writtenAbi } from "./optional-params.ts";
 import type { Shared } from "./shared.ts";
 import { returned } from "./stmt.ts";
 import { refOf, valueOf } from "./targets.ts";
-import { unsupported } from "./unsupported.ts";
+import { unsupported, within } from "./unsupported.ts";
 
 /** How a value of a class is called. */
 interface ClassAbi {
@@ -140,7 +140,7 @@ export class ClosureValues {
   }
 
   private build(cls: ClosureId): void {
-    const { b, closures } = this.shared;
+    const { b, closures, program } = this.shared;
     const { members } = closures.classes.get(cls);
     const abi = this.abi(cls);
     const f = b.fnBuilder(this.dispatch(cls));
@@ -154,8 +154,7 @@ export class ClosureValues {
       const arms = members.map((member) => ({
         pattern: { kind: "variant" as const, name: this.shared.tys.variantOf(cls, member.def) },
         body: () => {
-          const result = this.callMember(cx, cls, member, self, args);
-          f.ret(returned(cx, result));
+          within(program.defs.get(member.def).span, () => f.ret(returned(cx, this.callMember(cx, cls, member, self, args))));
         },
       }));
       f.match(self, arms, { exhaustive: true });

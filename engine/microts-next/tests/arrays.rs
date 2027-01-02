@@ -79,6 +79,7 @@ fn arrays_equal_the_guest() {
             }),
             _ => {
                 let (mut vec, mut cap) = (items(), seq::cap_from::<i32, 16>(items()));
+                discarded(row, &items);
                 let result = mutate(&mut vec, row);
                 assert_eq!(mutate(&mut cap, row), result);
                 assert_eq!(cap[..], vec[..]);
@@ -178,13 +179,54 @@ fn mutate<B: seq::SeqBuf<Item = i32> + std::ops::DerefMut<Target = [i32]>>(
     }
 }
 
+/// The forms of `splice` for a statement that drops the removed elements leave the array of
+/// the same row behind.
+fn discarded(row: &Row, items: &dyn Fn() -> Vec<i32>) {
+    let int = |index| row.arg::<i32>(index);
+    let added: Vec<i32> = match row.op.as_str() {
+        "seq.removeRange" => Vec::new(),
+        "seq.splice" => row.arg(3),
+        _ => return,
+    };
+    let (start, count) = (int(1), int(2));
+    let mut expected = items();
+    seq::splice(&mut expected, start, count, added.clone());
+    fn check<B: seq::SeqBuf<Item = i32> + std::ops::Deref<Target = [i32]>>(
+        mut target: B,
+        expected: &[i32],
+        run: impl FnOnce(&mut B),
+    ) {
+        run(&mut target);
+        assert_eq!(target[..], *expected);
+    }
+    macro_rules! both {
+        ($run:expr) => {
+            check(items(), &expected, $run);
+            check(seq::cap_from::<i32, 16>(items()), &expected, $run);
+        };
+    }
+    both!(|xs| seq::replace_range(xs, start, count, added.clone()));
+    if added.is_empty() {
+        both!(|xs| seq::drop_range(xs, start, count));
+    }
+    if added.is_empty() && count == 1 {
+        both!(|xs| seq::drop_at(xs, start));
+    }
+    if let ([value], 0) = (&added[..], count) {
+        both!(|xs| seq::put_at(xs, start, *value));
+    }
+    if start >= items().len() as i32 {
+        both!(|xs| seq::append(xs, added.clone()));
+    }
+}
+
 type Overflow = (&'static str, fn(&mut Cap<3>), [i32; 3]);
 
 /// The guest applies a capacity as `value.slice(0, limit)` after the operation in a release
 /// build and throws in a development build.
 #[test]
 fn a_full_buffer_keeps_the_first_elements_or_traps() {
-    let cases: [Overflow; 9] = [
+    let cases: [Overflow; 14] = [
         ("push", |xs| seq::push(xs, 9), [1, 2, 3]),
         ("unshift", |xs| seq::unshift(xs, 9), [9, 1, 2]),
         ("insert inside", |xs| seq::insert(xs, 1, 9), [1, 9, 2]),
@@ -214,6 +256,19 @@ fn a_full_buffer_keeps_the_first_elements_or_traps() {
             |xs| assert_eq!(seq::splice(xs, 0, 3, vec![6, 7, 8, 9]), [1, 2, 3]),
             [6, 7, 8],
         ),
+        ("one item inside", |xs| seq::put_at(xs, -1, 8), [1, 2, 8]),
+        ("one item at the end", |xs| seq::put_at(xs, 9, 8), [1, 2, 3]),
+        ("items at the end", |xs| seq::append(xs, [8, 9]), [1, 2, 3]),
+        (
+            "items in the place of one",
+            |xs| seq::replace_range(xs, 1, 1, [7, 8]),
+            [1, 7, 8],
+        ),
+        (
+            "more items than fit",
+            |xs| seq::replace_range(xs, 0, 1, [6, 7, 8, 9]),
+            [6, 7, 8],
+        ),
     ];
     for (name, run, kept) in cases {
         let mut items: Cap<3> = seq::cap_from(vec![1, 2, 3]);
@@ -238,6 +293,24 @@ fn a_full_buffer_keeps_the_first_elements_or_traps() {
         items.len()
     });
     assert!(none.is_err() || none.is_ok_and(|len| len == 0));
+}
+
+/// The elements an operation takes out are dropped, and the others are not.
+#[test]
+fn removed_elements_are_dropped_once() {
+    use std::rc::Rc;
+    let counted = Rc::new(());
+    let all = || -> Vec<Rc<()>> { (0..5).map(|_| counted.clone()).collect() };
+    let mut items = all();
+    seq::drop_range(&mut items, 1, 2);
+    assert_eq!(Rc::strong_count(&counted), 4);
+    seq::drop_at(&mut items, -1);
+    assert_eq!(Rc::strong_count(&counted), 3);
+    seq::replace_range(&mut items, 0, 1, [counted.clone(), counted.clone()]);
+    assert_eq!((items.len(), Rc::strong_count(&counted)), (3, 4));
+    let mut cap = seq::cap_from::<_, 8>(all());
+    seq::drop_range(&mut cap, 1, 3);
+    assert_eq!((cap.len(), Rc::strong_count(&counted)), (2, 6));
 }
 
 #[test]

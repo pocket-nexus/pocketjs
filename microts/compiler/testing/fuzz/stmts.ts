@@ -5,15 +5,19 @@ import { bug, unreachable } from "../../support/assert.ts";
 import { callOf, callValue } from "./calls.ts";
 import { type Context, MOST_NESTING } from "./context.ts";
 import { callback, comparator } from "./derive.ts";
-import { anyArray, bool, fresh, int, lambda, named, value } from "./exprs.ts";
+import { fresh, lambda, named, value } from "./exprs.ts";
+import { bounded, changeByLibrary, rounded } from "./library.ts";
+import { orderedStatement } from "./order.ts";
 import { assign, elementAt, index, place, type Place, present, signedIndex } from "./places.ts";
 import type { StmtKind } from "./profiles.ts";
+import { anyArray, bool, int, str } from "./scalars.ts";
 import { showOf } from "./show.ts";
+import { stateStatement } from "./state.ts";
 import { type Block, block, type Expr, expr, exprs, item, list, print, type Stmt, stmt } from "./tree.ts";
-import { I32, isAggregate, text, type Ty, UNIT } from "./types.ts";
+import { F64, genericName, I32, isAggregate, isOpen, STR, text, type Ty, UNIT } from "./types.ts";
 
 const MOST_DEPTH = 5;
-const COMPOUND: readonly StmtKind[] = ["if", "ifPresent", "ifMember", "switch", "forOf", "forIndex", "while", "forEach", "block", "closure"];
+const COMPOUND: readonly StmtKind[] = ["if", "ifPresent", "ifMember", "switch", "forOf", "forIndex", "while", "forEach", "block", "closure", "state"];
 
 /** About `count` statements. Their declarations stay in scope. */
 export function statements(cx: Context, count: number): Stmt[] {
@@ -53,6 +57,10 @@ function statement(cx: Context, kind: StmtKind): Stmt[] | null {
       return store(cx);
     case "swap":
       return swap(cx);
+    case "spread":
+      return spread(cx);
+    case "bounded":
+      return bounded(cx);
     case "arrayOp":
       return arrayOp(cx);
     case "call": {
@@ -94,7 +102,7 @@ function statement(cx: Context, kind: StmtKind): Stmt[] | null {
       return fill(cx);
     case "log": {
       const shown = place(cx, cx.poolType());
-      return shown === null || shown.ty.kind === "fn" || (shown.ty.kind === "option" && shown.path === null) ? null : [stmt("console.log(", showOf(cx, shown.ty, shown.expr), ");")];
+      return shown === null || shown.ty.kind === "fn" || isOpen(shown.ty) || (shown.ty.kind === "option" && shown.path === null) ? null : [stmt("console.log(", showOf(cx, shown.ty, shown.expr), ");")];
     }
     case "block":
       return [stmt(nestedBlock(cx, choices.between(2, 3)))];
@@ -113,6 +121,10 @@ function statement(cx: Context, kind: StmtKind): Stmt[] | null {
       cx.declare(name, I32, { assignable: true, isIndex: true });
       return [stmt(`let ${name}: i32 = ${start};`)];
     }
+    case "order":
+      return orderedStatement(cx);
+    case "state":
+      return stateStatement(cx);
     default:
       return unreachable(kind, "production");
   }
@@ -133,6 +145,8 @@ export function prefixOf(ty: Ty): string {
   switch (ty.kind) {
     case "i32":
       return "n";
+    case "f64":
+      return "x";
     case "bool":
       return "b";
     case "str":
@@ -148,7 +162,8 @@ export function prefixOf(ty: Ty): string {
     case "record":
     case "class":
     case "union":
-      return ty.name.toLowerCase();
+    case "var":
+      return genericName(ty.name).toLowerCase();
     case "member":
       return ty.union.toLowerCase();
     case "unit":
@@ -160,9 +175,16 @@ export function prefixOf(ty: Ty): string {
 
 function writeScalar(cx: Context): Stmt[] | null {
   const { choices } = cx;
+  if (choices.chance(cx.profile.scalarPercent / 2)) {
+    // A text that is appended to, and a float.
+    const ty = choices.pick([STR, F64]);
+    const found = place(cx, ty, true);
+    if (found !== null) return found.element === null && choices.chance(60) ? [stmt(found.expr, " += ", value(cx, ty, 1), ";")] : [assign(found, value(cx, ty, 1))];
+  }
   const target = place(cx, I32, true);
   // A scalar local has one name; a field or an element is the interesting target.
   if (target === null || (target.variable !== null && choices.chance(70))) return null;
+  if (choices.chance(cx.profile.libraryPercent / 2)) return [assign(target, rounded(cx, 1))];
   if (target.element !== null) return [assign(target, int(cx, 1))];
   switch (choices.below(4)) {
     case 0:
@@ -199,6 +221,24 @@ function swap(cx: Context): Stmt[] | null {
   if (first === null || second === null) return null;
   const name = cx.name("t");
   return [stmt(`const ${name}: ${text(ty)} = `, first.expr, ";"), assign(first, second.expr), assign(second, expr(text(ty), name))];
+}
+
+/**
+ * A loop stores one object in the first elements of an array. The first of them gets another
+ * object, so a write of the object then shows in the elements behind it alone.
+ */
+function spread(cx: Context): Stmt[] | null {
+  const { choices, universe } = cx;
+  const arrays = cx.pool.flatMap(([ty, weight]) => (ty.kind === "array" && universe.fields(ty.elem).some((field) => field.ty.kind === "i32") ? [[ty, weight] as const] : []));
+  if (arrays.length === 0) return null;
+  const ty = choices.weighted(arrays);
+  const [array, source] = [place(cx, ty), place(cx, ty.elem)];
+  if (array?.path == null || source?.path == null || cx.isPinned(`${array.path}[0]`)) return null;
+  const i = cx.name("i");
+  const out = [stmt(`for (let ${i}: i32 = 0; ${i} < ${choices.between(2, 3)}; ${i}++) `, block([assign(elementAt(array.expr, array.path, ty.elem, expr("i32", i)), source.expr)]))];
+  const field = universe.fields(ty.elem).find((one) => one.ty.kind === "i32");
+  if (field !== undefined && choices.chance(60)) out.push(assign(elementAt(array.expr, array.path, ty.elem, expr("i32", "0")), fresh(cx, ty.elem, 1)), stmt(source.expr, `.${field.name} = ${choices.between(1, 9)};`));
+  return out;
 }
 
 /** A swap of two elements, the last element in the slot of a removed one, or a rotation. */
@@ -239,10 +279,11 @@ function arrayOp(cx: Context): Stmt[] | null {
     ["unshift", 2],
     ["remove", 2],
     ["insert", 2],
-    ["sort", 2],
+    ["sort", 4],
     ["reverse", 2],
     ["fill", 1],
     ["clear", 1],
+    ["library", 4 + Math.round(cx.profile.libraryPercent / 8)],
   ]);
   switch (kind) {
     case "push":
@@ -263,6 +304,8 @@ function arrayOp(cx: Context): Stmt[] | null {
       return [stmt(array, ".fill(", added(), ");")];
     case "clear":
       return choices.chance(50) ? [stmt(array, ".splice(0);")] : [stmt(array, ".reverse();")];
+    case "library":
+      return [changeByLibrary(cx, found, added)];
     default:
       return [stmt(array, `.${kind}();`)];
   }
@@ -286,7 +329,7 @@ function ifPresent(cx: Context): Stmt[] | null {
     const initial = value(cx, ty, 0);
     return [
       stmt(`const ${name}: ${text(ty)} = `, initial, ";"),
-      stmt(`if (${name} !== undefined) `, cx.nested(() => {
+      stmt(`if (${name} !== ${ty.absent}) `, cx.nested(() => {
         const variable = cx.declare(name, ty);
         cx.narrow(variable.expr, name, ty.inner, variable);
         return block(statements(cx, count));
@@ -296,7 +339,7 @@ function ifPresent(cx: Context): Stmt[] | null {
   const found = narrowable(cx, ty);
   if (found === null) return null;
   return [
-    stmt("if (", found.expr, " !== undefined) ", cx.nested(() => {
+    stmt("if (", found.expr, ` !== ${ty.absent}) `, cx.nested(() => {
       cx.narrow(found.expr, found.path, ty.inner, found.variable);
       return block(statements(cx, count));
     })),
@@ -334,6 +377,14 @@ function switchMember(cx: Context): Stmt[] | null {
 
 function forOf(cx: Context): Stmt[] | null {
   const { choices } = cx;
+  if (choices.chance(cx.profile.libraryPercent / 3)) {
+    const source = str(cx, 1);
+    return cx.inLoop(() => {
+      const name = cx.name("s");
+      cx.declare(name, STR);
+      return [stmt(`for (const ${name} of `, source, ") ", block(statements(cx, choices.between(1, 3))))];
+    });
+  }
   const found = anyArray(cx);
   if (found === null || found.ty.kind !== "array") return null;
   const { elem } = found.ty;

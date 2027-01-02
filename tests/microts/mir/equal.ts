@@ -11,6 +11,7 @@ import type {
   DepStep,
   DepVia,
   HostExport,
+  Makes,
   MatchBind,
   MatchPattern,
   MirBlock,
@@ -51,6 +52,11 @@ function all<T>(a: Iterable<T>, b: Iterable<T>, same: Same<T>): boolean {
 
 function nullable<T>(a: T | null, b: T | null, same: Same<T>): boolean {
   return a === null || b === null ? a === b : same(a, b);
+}
+
+function makes(a: Makes | undefined, b: Makes | undefined): boolean {
+  const note = (made: Makes | undefined) => (made?.kind === "same" || made?.kind === "content" ? made.note : null);
+  return a?.kind === b?.kind && note(a) === note(b);
 }
 
 class Positions<I extends AnyId> {
@@ -396,6 +402,8 @@ class Comparison {
         return b.kind === a.kind && nullable(a.value, b.value, this.operand);
       case "trap":
         return b.kind === a.kind && a.reason === b.reason && nullable(a.message, b.message, this.operand);
+      case "note":
+        return b.kind === a.kind && a.id === b.id && a.shared === b.shared && this.place(a.place, b.place);
       default:
         return unreachable(a, "statement");
     }
@@ -423,7 +431,7 @@ class Comparison {
   private readonly rvalue = (a: Rvalue, b: Rvalue): boolean => {
     switch (a.kind) {
       case "use":
-        return b.kind === a.kind && this.operand(a.value, b.value);
+        return b.kind === a.kind && this.operand(a.value, b.value) && makes(a.makes, b.makes);
       case "unary":
         return b.kind === a.kind && a.op === b.op && this.operand(a.value, b.value);
       case "binary":
@@ -431,7 +439,10 @@ class Comparison {
       case "cast":
         return b.kind === a.kind && this.ty(a.to, b.to) && this.operand(a.value, b.value);
       case "aggregate":
-        return b.kind === a.kind && this.ty(a.ty, b.ty) && this.how(a.how, b.how) && all(a.fields, b.fields, (x, y) => x.name === y.name && this.operand(x.value, y.value));
+        return (
+          b.kind === a.kind && this.ty(a.ty, b.ty) && this.how(a.how, b.how) && makes(a.makes, b.makes) &&
+          all(a.fields, b.fields, (x, y) => x.name === y.name && this.operand(x.value, y.value))
+        );
       case "array":
         return b.kind === a.kind && this.ty(a.elem, b.elem) && all(a.items, b.items, this.operand);
       case "call":
@@ -439,7 +450,7 @@ class Comparison {
       case "rt":
         return (
           b.kind === a.kind && a.op === b.op && all(a.tyArgs, b.tyArgs, this.ty) && all(a.statics, b.statics, (x, y) => this.rtStatic(x, y)) &&
-          all(a.args, b.args, this.operand) && this.ty(a.ty, b.ty)
+          all(a.args, b.args, this.operand) && this.ty(a.ty, b.ty) && makes(a.makes, b.makes)
         );
       case "await":
         return b.kind === a.kind && this.wait(a.wait, b.wait);
@@ -516,7 +527,10 @@ class Comparison {
   };
 
   private place(a: Place, b: Place): boolean {
-    return this.base(a.base, b.base) && all(a.proj, b.proj, (x, y) => this.step(x, y)) && this.ty(a.ty, b.ty);
+    return (
+      this.base(a.base, b.base) && all(a.proj, b.proj, (x, y) => this.step(x, y)) && this.ty(a.ty, b.ty) &&
+      a.of?.note === b.of?.note && a.of?.depth === b.of?.depth
+    );
   }
 
   private base(a: PlaceBase, b: PlaceBase): boolean {

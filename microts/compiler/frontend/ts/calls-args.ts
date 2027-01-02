@@ -6,7 +6,7 @@ import { absentValue, canBe } from "./absence.ts";
 import { coerceTo } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
 import { check, synth } from "./dispatch.ts";
-import { isError, isInert } from "./exprs-kit.ts";
+import { atSequence, isError, isInert } from "./exprs-kit.ts";
 import { readElement } from "./members.ts";
 import { readerOf, runsCode } from "./reread.ts";
 
@@ -57,7 +57,7 @@ export function slotsOf(cx: FnContext, args: readonly ts.Expression[], { params,
       slots.push({ param: restAt, part: "spread", node: arg.expression, value: null, before: [] });
       continue;
     }
-    const tuple = synth(cx, arg.expression);
+    const tuple = atSequence(cx, synth(cx, arg.expression));
     if (isError(cx, tuple)) return null;
     const ty = types.get(tuple.ty);
     const length = ty.kind === "fixed" ? ty.len : ty.kind === "tuple" ? ty.elems.length : null;
@@ -73,6 +73,8 @@ export function slotsOf(cx: FnContext, args: readonly ts.Expression[], { params,
     for (let position = 0; position < length; position++) add(arg.expression, readElement(cx, read(), position, arg), position === 0 ? stmts : []);
   }
   const extra = slots.find(({ param }) => param >= params.length);
+  // The type of the rest parameter was reported.
+  if (extra !== undefined && params.at(-1) === types.error) return null;
   // A function that is called with more arguments than it has parameters is an error of the checker.
   if (extra !== undefined) {
     cx.unsupported(at, "a call with more arguments than the function has parameters");

@@ -5,6 +5,7 @@
 import { IdMap, IndexVec, type MirLocalId } from "../support/ids.ts";
 import { assert, unreachable } from "../support/assert.ts";
 import type { MatchBind, MirFn, MirLocal, MirStmt, Place } from "../mir/nodes.ts";
+import { noteLeft } from "../mir/notes.ts";
 import { forEachDeclaredLocal, forEachStmt, mapPlaces, rewriteBlock } from "../mir/visit.ts";
 
 /** The function with a dense table of the locals it declares. The body of `fn` becomes its body and is not usable with `fn` any more. */
@@ -68,6 +69,8 @@ function renameDeclared(stmt: MirStmt, rename: Rename): MirStmt {
     case "return":
     case "trap":
       return stmt;
+    case "note":
+      return noteLeft();
     default:
       return unreachable(stmt, "statement");
   }

@@ -7,6 +7,7 @@ import { BitSet } from "../support/bitset.ts";
 import { IdMap, type LabelId, type MirLocalId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { MirBlock, MirFn, MirProgram, MirStmt, Rvalue } from "../mir/nodes.ts";
+import { noteLeft } from "../mir/notes.ts";
 import { definiteInit } from "../mir/verify.ts";
 import { forEachNestedBlock, forEachPlace, forEachStmt, lateBindingOf, rewriteBlock } from "../mir/visit.ts";
 import { rootLocal, StorageModel, wholeLocal } from "./simplify-storage.ts";
@@ -126,6 +127,8 @@ class DeadRemover {
       case "return":
       case "trap":
         return [stmt];
+      case "note":
+        return noteLeft();
       default:
         return unreachable(stmt, "statement");
     }

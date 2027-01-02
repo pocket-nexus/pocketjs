@@ -85,10 +85,9 @@ fn @f() -> i32 role=function {
   _0.n = 0i32
 }
 fn @f() -> i32 role=function caps=[%main exclusive] labels=1 {
-  let _1:length: usize = rt seq.length(&${M}.cell(items)) : usize
-  for 'l0 _2:position: usize in range(0usize, copy _1) {
-  let _0: &Item = ref ${M}.cell(items)[copy _2]
-  eval call @bump.in_items(copy _2)
+  let _0:length: usize = rt seq.length(&${M}.cell(items)) : usize
+  for 'l0 _1:position: usize in range(0usize, copy _0) {
+  eval call @bump.in_items(copy _1)
   }
   return copy ${M}.cell(count)
 }

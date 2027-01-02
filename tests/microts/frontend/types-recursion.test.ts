@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { MAX_INSTANCES, MAX_NESTING } from "../../../microts/compiler/frontend/ts/types.ts";
 import { type DefId, idOf } from "../../../microts/compiler/support/ids.ts";
 import { printTy } from "../../../microts/compiler/types/print.ts";
 import { type TypesFixture, typesFixture } from "./types-fixture.ts";
@@ -135,5 +136,28 @@ describe("rejected recursion", () => {
     expect(f.diagnostics().map((text) => text.slice(0, 18))).toEqual(["MT1042 | Grow<i32>"]);
     f.lower("fns");
     expect(f.diagnostics()).toEqual(["MT1042 | Fns<i32>"]);
+  });
+});
+
+describe("the bounds of the lowering", () => {
+  const rejected = (source: string): readonly string[] => {
+    const f = typesFixture(source);
+    f.lower("value");
+    return f.diagnostics().map((text) => text.slice(0, 6));
+  };
+
+  test("arrays nest up to the bound", () => {
+    const nested = (depth: number): string => `declare const value: i32${"[]".repeat(depth)};`;
+    expect(rejected(nested(MAX_NESTING - 1))).toEqual([]);
+    expect(rejected(nested(MAX_NESTING))).toEqual(["MT1042"]);
+  });
+
+  test("a chain of instances that ends is not counted", () => {
+    const length = MAX_INSTANCES + 10;
+    expect(
+      rejected(`
+        interface Count<D extends readonly i32[]> { size: D["length"]; next: D extends [i32, ...infer Rest extends i32[]] ? Count<Rest> : null }
+        declare const value: Count<[${Array.from({ length }, () => "i32").join(", ")}]>;`),
+    ).toEqual([]);
   });
 });

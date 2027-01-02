@@ -12,8 +12,9 @@
  * of the captures. Sums are made on demand: a class no value and no location of the output
  * refers to has none.
  *
- * Distinct HIR types have distinct lowered types. A class holds functions of one type
- * only, so the type a lowered type came from can be recovered.
+ * A newtype over a type with functions has the form of its base: the form of the base differs
+ * between locations, and the definition of a newtype, which its name identifies, has one base.
+ * The conversions to and from such a newtype change nothing.
  */
 
 import type { ClassTree, ClosureFacts, ClosureLocation, LambdaCapture } from "../analysis/closure-facts.ts";
@@ -26,7 +27,7 @@ import type { ClosureId, DefId, LocalId, ShapeId, SumId, TyId } from "../support
 import { TypeFacts, OWNED_REPR } from "../types/facts.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import { expectKind } from "../types/ty.ts";
-import { unsupported } from "./unsupported.ts";
+import { unsupported, within } from "./unsupported.ts";
 
 const NONE: ClassTree = { kind: "none" };
 
@@ -79,21 +80,21 @@ export class TypeLowering {
 
   /** A local, a parameter or a captured variable. */
   local(id: LocalId): TyId {
-    const { ty, name, owner } = this.program.locals.get(id);
-    return this.at(ty, { kind: "local", local: id }, () => this.scopeHint(owner) + pascalCase(name));
+    const { ty, name, owner, span } = this.program.locals.get(id);
+    return within(span, () => this.at(ty, { kind: "local", local: id }, () => this.scopeHint(owner) + pascalCase(name)));
   }
 
   /** The value a function returns. */
   result(def: DefId): TyId {
     const target = this.program.defs.get(def);
     if (target.kind !== "fn" && target.kind !== "externFn") return bug(`${target.name} is not a function`);
-    return this.at(target.ret, { kind: "result", fn: def }, () => `${this.scopeHint(def)}Result`);
+    return within(target.span, () => this.at(target.ret, { kind: "result", fn: def }, () => `${this.scopeHint(def)}Result`));
   }
 
   global(def: DefId): TyId {
     const target = this.program.defs.get(def);
     if (target.kind !== "global" && target.kind !== "externGlobal") return bug(`${target.name} is not a module-level binding`);
-    return this.at(target.ty, { kind: "global", def }, () => pascalCase(target.name));
+    return within(target.span, () => this.at(target.ty, { kind: "global", def }, () => pascalCase(target.name)));
   }
 
   /** The value of an expression. A static function value has no type: nothing exists at run time. */
@@ -278,8 +279,7 @@ export class TypeLowering {
         return t.unionOf(t.internUnion(discriminant, members, names[0]));
       }
       case "newtype":
-        // The definition of a newtype is interned by its name: a lowered base would need a second definition of one name.
-        return unsupported("a newtype over a type with functions");
+        return this.map(t.newtype(ty.def).base, classes, hint);
       case "cell":
         return unsupported("a reactive reference as a value");
       case "error":

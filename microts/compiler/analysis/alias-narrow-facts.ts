@@ -17,7 +17,12 @@ export type Facts = ReadonlyMap<Place, Values>;
 const NOTHING: Facts = new Map();
 const TRUE = only([true]);
 const FALSE = only([false]);
-/** How many functions a test may be spread over. */
+/**
+ * How many functions a test may be spread over: a predicate that calls a predicate that calls
+ * another one. A call below the last one gives no fact, so after a write a test through it
+ * does not narrow again, and the use at the narrowed type is rejected. Each level reads the
+ * bodies of the functions below it once per call, and a predicate that calls itself ends here.
+ */
 const DEPTH = 3;
 
 /**
@@ -91,6 +96,7 @@ export function sourcesOf(context: Context, places: Places, expr: HirExpr): read
     case "assign":
       return expr.op === "set" ? from(expr.value) : expr.op === "coalesce" ? [...from(expr.place, PRESENT), ...from(expr.value)] : [];
     default: {
+      // Every other expression is a place itself or makes a new value.
       const place = places.of(expr);
       return place === null ? [] : [{ place, keep: valuesOfType(context.types, expr.ty) }];
     }
@@ -164,6 +170,7 @@ class Reader {
       case "call":
         return this.ofPredicate(expr.id, expr.args, values);
       default:
+        // The value says nothing about a place. No fact is always true.
         return NOTHING;
     }
   }
@@ -302,6 +309,7 @@ function constantOf(types: TypeInterner, expr: HirExpr): { readonly atom: Atom }
     case "coerce":
       return keepsValue(expr.how) ? constantOf(types, expr.value) : null;
     default:
+      // Not a constant of the source. The test it is in gives no fact.
       return null;
   }
 }

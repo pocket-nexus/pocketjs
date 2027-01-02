@@ -30,7 +30,7 @@ function answer(request: Request): Response {
     case "judge": {
       const job = jobs[request.index];
       if (job === undefined) throw new Error(`no job ${request.index}`);
-      return { kind: "judged", verdict: judge(batch, request.index, job, stage, new Set(request.force), { enter, seeded }) };
+      return { kind: "judged", verdict: judge(batch, request.index, job, stage, new Set(request.force), { enter, seeded, isEndless: request.isEndless }) };
     }
     default:
       return unreachable(request, "request");
@@ -45,5 +45,11 @@ for await (const line of createInterface({ input: process.stdin })) {
 /** The line has left the process when this returns, so it is read also when the next step does not end. */
 function send(response: Response): void {
   const bytes = new TextEncoder().encode(`${JSON.stringify(response)}\n`);
-  for (let sent = 0; sent < bytes.length; ) sent += writeSync(1, bytes, sent);
+  try {
+    for (let sent = 0; sent < bytes.length; ) sent += writeSync(1, bytes, sent);
+  } catch (error) {
+    // The process that asked has ended, and nothing reads the answer.
+    if (error instanceof Error && "code" in error && error.code === "EPIPE") process.exit(0);
+    throw error;
+  }
 }

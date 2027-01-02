@@ -290,3 +290,21 @@ interface Sprite extends Named { frame: i32 }
     expect(main('named.name = "b";', "return named.name;")).toEqual([]);
   });
 });
+
+describe("a newtype over an array is the array at another type", () => {
+  const types = 'interface P { n: i32 } type Row = P[] & { readonly __newtype?: "Row" };';
+  const row = "const row: Row = [{ n: 1 }, { n: 2 }];";
+
+  test("a local of the base type is a name for it", () => {
+    const a = analyse(`${types} export function main(): i32 { ${row} const plain: P[] = row; plain.push({ n: 3 }); const first = row[0]!; first.n = 5; return row.length + plain.length; }`);
+    expect(a.errors).toEqual([]);
+    expect(a.local("plain")).toBe("alias mut");
+    expect(a.local("first")).toBe("alias mut");
+  });
+
+  test("a value of the newtype made from the base is a second object", () => {
+    const a = analyse(`${types} export function main(): i32 { const plain: P[] = [{ n: 1 }]; const row: Row = plain; row.pop(); return plain.length; }`);
+    expect(a.errors).toHaveLength(1);
+    expect(a.errors[0]).toStartWith("MT7030");
+  });
+});

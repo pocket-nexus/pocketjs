@@ -112,6 +112,10 @@ function typeOf(fn: FnEntity, all: readonly Source[], source: Source, position: 
         return types.option(value.ty);
       }
       const ty = written ?? getterType(fn) ?? cx.lowerType(cx.tsType(node), node);
+      if (node.dotDotDotToken !== undefined && types.get(ty).kind === "param") {
+        cx.unsupported(node, `a rest parameter of the type \`${cx.program.typeText(ty)}\``, `each call would make a tuple type of its own: write the type of an array, such as \`...${node.name.getText()}: readonly T[]\``);
+        return types.error;
+      }
       // Callers that see only the expected type never leave the argument out.
       return isOptional(node) && ty !== expected ? types.option(ty) : ty;
     }

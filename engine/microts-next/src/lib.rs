@@ -10,9 +10,9 @@
 //!
 //! | MicroTS | Rust |
 //! |---|---|
-//! | `string` | `String`, lent as `&str` |
+//! | `string` | [`Text`], lent as [`Str`] |
 //! | `T[]` | `Vec<T>`, lent as `&[T]` |
-//! | `Cap<T[], N>`, `Cap<string, N>` | `heapless::Vec<T, N>`, `heapless::String<N>` |
+//! | `Cap<T[], N>`, `Cap<string, N>` | `heapless::Vec<T, N>`, [`Cap<N>`](Cap) |
 //! | `[T, T, T]` | `[T; 3]` |
 //! | `T \| undefined` | `Option<T>` |
 //! | `void` | `()` |
@@ -25,8 +25,8 @@
 //! fields implements [`val::JsEnum`], and [`js_enum!`] derives those three traits and
 //! [`text::JsDisplay`] from it. A newtype forwards the traits to the value it holds.
 //!
-//! Generated code names this crate and `core` only: [`vec!`], [`Box`], [`String`] and [`Vec`]
-//! are exported again here.
+//! Generated code names this crate and `core` only: [`vec!`], [`String`] and [`Vec`] are
+//! exported again here.
 //!
 //! # Panics
 //!
@@ -53,19 +53,25 @@ extern crate alloc;
 #[cfg(feature = "canon")]
 pub mod canon;
 pub mod coll;
+mod forms;
 pub mod host;
 mod index;
 pub mod json;
+pub mod link;
 pub mod math;
 pub mod num;
 pub mod seq;
+pub mod stack;
 pub mod text;
 pub mod trap;
+pub mod txt;
 pub mod val;
 
-pub use alloc::{boxed::Box, string::String, vec, vec::Vec};
+pub use alloc::{string::String, vec, vec::Vec};
+pub use forms::{Cap, Str, Text, from_utf8, lend, lend_cap, lit, utf8};
 pub use heapless;
 pub use host::Host;
+pub use link::{Link, Nest};
 
 mod sealed {
     /// Implemented by the types the numeric and buffer traits of this crate accept.

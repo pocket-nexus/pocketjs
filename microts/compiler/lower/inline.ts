@@ -16,6 +16,7 @@ import { type Arg, type BoundFn, type Target, target } from "./binding.ts";
 import type { FnCx } from "./context.ts";
 import { lowerEffect, lowerExpr, lowerInto } from "./expr.ts";
 import { callFn, passedTo } from "./invoke.ts";
+import { hold } from "./notes.ts";
 import { lowerPlace } from "./place.ts";
 import { canWrite } from "./place-writes.ts";
 import { lowerScope, lowerStmt } from "./stmt.ts";
@@ -32,7 +33,7 @@ export type Callback =
 export function lowerCallback(cx: FnCx, expr: HirIntrinsicExpr, index: number): Callback {
   const { closures, program } = cx.shared;
   const callee = closures.callback(expr.id, index);
-  const value = () => lowerPlace(cx, expr.args[index] ?? bug(`the intrinsic "${expr.op}" has no argument ${index}`));
+  const value = () => hold(cx, lowerPlace(cx, expr.args[index] ?? bug(`the intrinsic "${expr.op}" has no argument ${index}`)));
   const params = arity(cx, expr.args[index]);
   switch (callee.kind) {
     case "inline": {
@@ -108,7 +109,7 @@ function bindParam(cx: FnCx, def: HirFnDef, param: LocalId, arg: Arg): void {
   const isName = cx.shared.alias.local(param).kind === "alias";
   const changes = (at: Target): boolean => canWrite(cx, { block: def.body, own: param }, at);
   const isKept = isName || named === null || !changes(named.kind === "optional" ? named.payload : named);
-  if (isKept && !isAssigned(cx, def, param)) return cx.bind(param, arg);
+  if (isKept && !isAssigned(cx, def, param)) return cx.bind(param, named === null ? arg : hold(cx, named));
   cx.declare(param, rv.use(valueOf(cx, arg)));
 }
 

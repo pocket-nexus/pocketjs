@@ -55,7 +55,7 @@ export function randomBlocks(seed: number, count: number): Block[] {
       () => method(sub(), "f"),
       () => pick([macroCall, macroBraces])("m", sub()),
       () => structLit("S", [init("x", sub())], maybe()),
-      () => pick([tuple, array])(sub(), sub()),
+      () => pick([tuple, (...elems: readonly Expr[]) => array(elems)])(sub(), sub()),
       () => range(maybe(), maybe()),
       () => rangeInclusive(maybe(), sub()),
       () => body(depth - 1, label()),

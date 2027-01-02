@@ -28,6 +28,7 @@ import { plainPlace, type Target, target } from "./binding.ts";
 import type { FnCx } from "./context.ts";
 import { lowerEffect, lowerExpr } from "./expr.ts";
 import { anyElement } from "./intrinsics-args.ts";
+import { hold } from "./notes.ts";
 import { lengthOf, lowerObject } from "./place.ts";
 import { not } from "./place-option.ts";
 import { canWrite } from "./place-writes.ts";
@@ -117,7 +118,7 @@ function forOf(cx: FnCx, stmt: HirForOfStmt, names: readonly string[]): void {
   if (elem === undefined ? array.kind === "tuple" : elem === types.never) return;
   const place = plainPlace(source);
   if (place !== null && !canWrite(cx, { block: stmt.body, own: stmt.binder, holdsElements: true }, source)) return overElements(cx, stmt, names, op.read(place));
-  overPositions(cx, stmt, names, source);
+  overPositions(cx, stmt, names, hold(cx, source));
 }
 
 /** A loop over an array the body leaves as it is. */
@@ -175,7 +176,7 @@ function overPositions(cx: FnCx, { binder, body }: HirForOfStmt, names: readonly
     const element = projectTarget(cx, source, proj.index(index));
     const place = plainPlace(element);
     if (closures.isPromoted(binder)) f.assign(cx.shared.state.promoted(f, binder), rv.use(readTarget(cx, element)));
-    else if (aliasing.kind === "alias") cx.bind(binder, place === null ? element : cx.alias(place, aliasing.written, name));
+    else if (aliasing.kind === "alias") cx.bind(binder, place === null ? hold(cx, element) : cx.alias(place, aliasing.written, name));
     else cx.declare(binder, rv.use(readTarget(cx, element)));
     round(cx, body, names, label);
   });

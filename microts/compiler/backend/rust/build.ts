@@ -231,8 +231,8 @@ export const unit: Expr = { kind: "tuple", elems: [] };
 export const neg = (expr: Expr): Expr => ({ kind: "unary", op: "-", expr });
 export const not = (expr: Expr): Expr => ({ kind: "unary", op: "!", expr });
 export const deref = (expr: Expr): Expr => ({ kind: "unary", op: "*", expr });
-export const ref = (expr: Expr): Expr => ({ kind: "ref", mutable: false, expr });
-export const refMut = (expr: Expr): Expr => ({ kind: "ref", mutable: true, expr });
+export const ref = (expr: Expr): Expr => ({ kind: "ref", mutable: false, expr, gives: "value" });
+export const refMut = (expr: Expr): Expr => ({ kind: "ref", mutable: true, expr, gives: "value" });
 export const cast = (expr: Expr, type: Type): Expr => ({ kind: "cast", expr, ty: type });
 export const tryOp = (expr: Expr): Expr => ({ kind: "try", expr });
 
@@ -292,7 +292,7 @@ export function macroBraces(name: PathLike, ...args: readonly (Expr | MacroArg)[
   return macro(name, "brace", args);
 }
 /** `name![…]`. */
-export function macroBrackets(name: PathLike, ...args: readonly (Expr | MacroArg)[]): MacroCall {
+export function macroBrackets(name: PathLike, args: readonly (Expr | MacroArg)[]): MacroCall {
   return macro(name, "bracket", args);
 }
 /** `alloc::vec![…]`. */
@@ -316,7 +316,7 @@ export function structLit(type: PathLike, fields: readonly FieldInit[], base: Ex
   return { kind: "struct", path: toPath(type), fields, base };
 }
 export const tuple = (...elems: readonly Expr[]): Expr => ({ kind: "tuple", elems });
-export const array = (...elems: readonly Expr[]): Expr => ({ kind: "array", elems });
+export const array = (elems: readonly Expr[]): Expr => ({ kind: "array", elems });
 export const repeat = (value: Expr, len: Expr): Expr => ({ kind: "repeat", value, len });
 export const range = (lo: Expr | null, hi: Expr | null): Expr => ({ kind: "range", lo, hi, inclusive: false });
 export const rangeInclusive = (lo: Expr | null, hi: Expr): Expr => ({ kind: "range", lo, hi, inclusive: true });
@@ -432,7 +432,7 @@ export const pat = {
   slice: (...elems: readonly Pattern[]): Pattern => ({ kind: "slice", elems }),
   ref: (inner: Pattern): Pattern => ({ kind: "ref", mutable: false, inner }),
   refMut: (inner: Pattern): Pattern => ({ kind: "ref", mutable: true, inner }),
-  or: (...alts: readonly Pattern[]): Pattern => ({ kind: "or", alts }),
+  or: (alts: readonly Pattern[]): Pattern => ({ kind: "or", alts }),
 } as const;
 
 /** A field pattern; without a pattern it binds the field's own name. */

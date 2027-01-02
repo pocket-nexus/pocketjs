@@ -40,6 +40,7 @@ export fn case_loops = @case_loops
 export fn case_places = @case_places
 export fn case_buffer = @case_buffer
 export fn case_buffer_full = @case_buffer_full
+export fn case_unused = @case_unused
 export fn case_limits = @case_limits
 export fn case_texts = @case_texts
 export fn case_lints = @case_lints
@@ -259,6 +260,17 @@ fn @case_buffer() -> (i32, i32, str) role=function caps=[%main exclusive] labels
 fn @case_buffer_full() -> unit role=function caps=[%main exclusive] {
   eval rt seq.push(&mut cap(%main).unit(singleton<main>).cell(buffer), 4u8) : unit
   eval rt seq.push(&mut cap(%main).unit(singleton<main>).cell(buffer), 5u8) : unit
+}
+
+fn @unused(_0:text: &str, _1:bytes: [u8], _2:n: i32) -> unit role=function {
+  eval rt text.toCap(&_0) : cap<str, 16>
+  eval rt seq.toCap(move _1) : cap<[u8], 4>
+  eval rt seq.filled(copy _2, none:i32?) : [i32?]
+}
+
+fn @case_unused() -> unit role=function {
+  let _0: [u8] = array<u8>[1u8]
+  eval call @unused("abcd", move _0, 3i32)
 }
 
 fn @case_limits() -> (i64, i64, u64, i32, i8, f64, f64, f64, f64, f32, f32) role=function {

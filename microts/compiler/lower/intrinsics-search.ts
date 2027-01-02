@@ -18,6 +18,7 @@ import { argAt, arrayArg, elementOf, runtimeOp, toI32 } from "./intrinsics-args.
 import { eachElement, iteratedArray, overArray, visitorOf } from "./intrinsics-loop.ts";
 import { sourceUse } from "./intrinsics-source.ts";
 import type { IntrinsicLowering } from "./intrinsics.ts";
+import { laterNote } from "./notes.ts";
 import type { PlaceUse } from "./place.ts";
 import { optionalOf, projectTarget, refOf, withTarget } from "./targets.ts";
 import { describeNode, unsupported } from "./unsupported.ts";
@@ -103,7 +104,7 @@ const at: IntrinsicLowering = (cx, expr) => {
 // ------------------------------------------------------------------------------------
 
 /** The position of the first element, in the direction of the search, that the callback accepts; -1 when there is none. */
-function search(cx: FnCx, expr: HirIntrinsicExpr, array: Target, reverse: boolean): Operand {
+function search(cx: FnCx, expr: HirIntrinsicExpr, array: Target, reverse: boolean, accept: (item: Place) => void = () => {}): Operand {
   const { f } = cx;
   const { i32 } = cx.shared.types;
   const visitor = visitorOf(cx, expr);
@@ -112,6 +113,7 @@ function search(cx: FnCx, expr: HirIntrinsicExpr, array: Target, reverse: boolea
     eachElement(cx, visitor, source, { reverse, indexed: true }, (visit) => {
       whenAccepted(cx, visit.run, () => {
         f.assign(found, rv.use(visit.index));
+        accept(visit.item);
         visit.leave();
       });
     }),
@@ -154,10 +156,12 @@ function findPlace(cx: FnCx, expr: HirIntrinsicExpr, reverse: boolean): PlaceRef
   const place = plainPlace(array);
   // The element can be at another position after the callback, or nowhere.
   if (place !== null && sourceUse(cx, expr, place).replaces) return unsupported(`the location of the result of ${describeNode(expr)} whose callback removes, moves or replaces elements`, expr.span);
-  const found = search(cx, expr, array, reverse);
+  const element = laterNote(cx);
+  const found = search(cx, expr, array, reverse, element?.set);
   const position = cx.atom(found, "at");
   const inside = cx.temp(cx.shared.types.bool, rv.binary("ge", position, cx.f.i32(0)));
-  return elementAt(cx, array, position, inside);
+  const ref = elementAt(cx, array, position, inside);
+  return element === null ? ref : element.as(ref);
 }
 
 /** `some` and `every` stop at the first element with the result `stopAt`. */

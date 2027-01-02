@@ -12,6 +12,7 @@ import { convert } from "./coerce-convert.ts";
 import { placeOfValue } from "./coerce-parts.ts";
 import type { FnCx } from "./context.ts";
 import { keepAcross, lowerExpr, lowerOperands } from "./expr.ts";
+import { making } from "./notes.ts";
 import { ifPresent } from "./place-option.ts";
 import { readTarget } from "./targets.ts";
 
@@ -118,7 +119,7 @@ function spreadArray(cx: FnCx, ty: TyId, elem: TyId, leading: readonly HirArrayP
   const result = cx.slot(ty);
   const [first, ...others] = rest;
   const startsWithCopy = leading.length === 0 && first !== undefined && cx.ty(first.value) === ty;
-  if (startsWithCopy) f.assign(result, rv.use(lowerExpr(cx, first.value)));
+  if (startsWithCopy) f.assign(result, making(cx, rv.use(lowerExpr(cx, first.value)), "array"));
   else f.assign(result, rv.array(elem, lowerOperands(cx, leading.map(valueOfPart))));
   for (const part of startsWithCopy ? others : rest) {
     const value = lowerExpr(cx, part.value);

@@ -273,15 +273,24 @@ describe("non-escaping parameters", () => {
     expect(a.names(a.facts.targets(a.facts.callee(call.id)))).toEqual(["x", "y", "z"]);
   });
 
-  test("parameters of exported functions, and of functions that are only values, hold values", () => {
+  test("the host cannot call an exported function that takes a function, so its calls are those of the program", () => {
+    const [a] = analyseModule((m) => {
+      const { k } = m;
+      const exported = m.fn("exported", { exported: true, params: [["e", m.step]], ret: k.t.i32 }, (f, e) => f.return(k.call(k.local(e), k.i32(1))));
+      m.fn("main", { ret: k.t.i32 }, (f) => f.return(k.call(k.fnRef(exported), m.increment(f, "given"))));
+    });
+    expect(param(a, "e")).toEqual({ bindings: ["given"], dynamic: false });
+    expect(a.lambda("given")).toBe("static []");
+  });
+
+  test("parameters of functions that are only values hold values", () => {
     const [a, call] = analyseModule((m) => {
       const { k } = m;
-      m.fn("exported", { exported: true, params: [["e", m.step]], ret: k.t.i32 }, (f, e) => f.return(k.call(k.local(e), k.i32(1))));
       const { def, call } = apply(m);
       m.fn("main", {}, (f) => void f.var("held", k.fnRef(def)));
       return call();
     });
-    expect([param(a, "e"), param(a, "step")]).toEqual([null, null]);
+    expect(param(a, "step")).toBeNull();
     expect(a.callee(call)).toBe("class {}");
   });
 

@@ -8,7 +8,7 @@ import type { UnionDef } from "../../types/defs.ts";
 import type { Absence } from "../../types/ty.ts";
 import { converts } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
-import { intrinsic, isInert, isOption, isTextType, presentType, toText } from "./exprs-kit.ts";
+import { atSequence, intrinsic, isInert, isOption, isTextType, presentType, toText } from "./exprs-kit.ts";
 import { enumOf, literalsOf } from "./types-literal.ts";
 
 /**
@@ -84,12 +84,13 @@ function joinParts(cx: FnContext, parts: readonly TyId[], at: ts.Node): TyId | n
 }
 
 /** `length` of a string or an array. Null for a value without one. */
-function lengthOf(cx: FnContext, value: HirExpr, at: ts.Node): HirExpr | null {
+function lengthOf(cx: FnContext, object: HirExpr, at: ts.Node): HirExpr | null {
   const { types, hir } = cx;
+  const value = atSequence(cx, object);
   const span = cx.span(at);
   const owner = constraintOf(cx, value.ty);
   const ty = types.get(owner);
-  if (isTextType(cx, owner)) return intrinsic(cx, "str.length", [ty.kind === "enum" ? hir.coerce("enum-to-str", value, types.str) : value], types.i32, span);
+  if (isTextType(cx, owner)) return intrinsic(cx, "str.length", [ty.kind === "enum" || ty.kind === "newtype" ? toText(cx, value) : value], types.i32, span);
   // The length of a tuple is a part of its type.
   if (ty.kind === "tuple") {
     const length = hir.int(BigInt(ty.elems.length), types.i32, span);
@@ -106,8 +107,9 @@ export function readElement(cx: FnContext, array: HirExpr, position: number, at:
 }
 
 /** `array[index]` for an integer index. As a target the type is that of an element. */
-export function elementOf(cx: FnContext, array: HirExpr, index: HirExpr, at: ts.Node, use: "read" | "write"): HirExpr {
+export function elementOf(cx: FnContext, object: HirExpr, index: HirExpr, at: ts.Node, use: "read" | "write"): HirExpr {
   const { types, hir, program } = cx;
+  const array = atSequence(cx, object);
   if (array.ty === types.error) return array;
   if (index.ty === types.error) return index;
   const span = cx.span(at);

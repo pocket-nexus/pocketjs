@@ -23,7 +23,7 @@ export function storageItems(cx: EmitContext): readonly Item[] {
   return Array.from(cx.program.units, (unit) => {
     checkSingleton(unit);
     const fields = unit.cells.map((cell) => fieldDef(cx.names.cell(cell), valueType(cx, cx.program.cells.get(cell).ty)));
-    return struct(cx.names.storage(unit.id), data.named(...fields), { attrs: [doc(`The state of the ${unit.kind} \`${unit.name}\`.`)] });
+    return struct(cx.names.storage(unit.id), data.named(fields), { attrs: [doc(`The state of the ${unit.kind} \`${unit.name}\`.`)] });
   });
 }
 
@@ -43,7 +43,7 @@ export function appItems(cx: EmitContext): readonly Item[] {
   const states = Array.from(program.caps).filter(({ kind }) => kind.kind !== "host");
   const fields = states.map((cap) => fieldDef(names.cap(cap.id), rust.path(names.storage(unitOf(cap)))));
   const hostParam = param.type("H", [bound.trait(RUNTIME.host)]);
-  const app = struct("App", data.named(fieldDef("host", rust.path("H"), PUB), ...fields), {
+  const app = struct("App", data.named([fieldDef("host", rust.path("H"), PUB), ...fields]), {
     ...PUB,
     attrs: [doc("The application and the host it runs on.")],
     generics: generics([hostParam]),
@@ -90,7 +90,8 @@ function method(cx: EmitContext, name: string, target: MirFn): AssocItem {
   if (target.body === null) return bug(`the exported function "${target.name}" has no body`, { pass: "emit-rust" });
   const { retRef } = target;
   const lifetime = retRef?.kind === "param" ? "a" : null;
-  const scope = new NameScope();
+  // A parameter with the name of the function would hide it from the call.
+  const scope = new NameScope([cx.names.fn(target.id)]);
   const params = target.params.map((local): FnParam & { readonly name: string } => {
     const { name: source, ty, binding } = target.locals.get(local);
     const rustName = scope.unique(snakeCase(source));

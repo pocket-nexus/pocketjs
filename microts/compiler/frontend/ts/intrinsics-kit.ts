@@ -11,7 +11,7 @@ import type { Span } from "../../support/span.ts";
 import { coerceTo, integerOf } from "./coerce.ts";
 import { FnContext } from "./context.ts";
 import { check, lowerExpr, synth } from "./dispatch.ts";
-import { intrinsic, isError, isFunctionSyntax, isNumberType, isTextType, presentType, skipParens, toText } from "./exprs-kit.ts";
+import { atSequence, intrinsic, isError, isFunctionSyntax, isNumberType, isTextType, presentType, skipParens, toText } from "./exprs-kit.ts";
 import { builtinFunction } from "./intrinsics-convert.ts";
 import { lowerLambda } from "./lambdas.ts";
 import { constraintOf } from "./members.ts";
@@ -63,7 +63,7 @@ export class LibraryCall {
   }
 
   object(): HirExpr {
-    return this.receiver?.value ?? synth(this.cx, this.objectNode);
+    return atSequence(this.cx, this.receiver?.value ?? synth(this.cx, this.objectNode));
   }
 
   /** The object as the place the operation changes. Runs inside `cx.sequence`. */

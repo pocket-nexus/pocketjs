@@ -4,7 +4,7 @@ import { unreachable } from "../../support/assert.ts";
 import type { Stage, Verdict } from "./oracle.ts";
 import { type Seeded, seededText } from "./seeded.ts";
 
-/** Two verdicts with one key are likely to have one cause. */
+/** What is printed for a verdict. Verdicts with one cause can have several texts: `causeKey` tells causes apart. */
 export function causeOf(verdict: Verdict): string {
   switch (verdict.kind) {
     case "equal":
@@ -16,17 +16,16 @@ export function causeOf(verdict: Verdict): string {
     case "ill-typed":
       return `ill-typed: ${template(verdict.errors[0]?.replace(/^line \d+: /, "") ?? "")}`;
     case "defect": {
-      const { force } = verdict;
-      const where = `${verdict.class} at ${verdict.stage}${force === undefined ? "" : ` --force ${force}`}`;
       switch (verdict.class) {
         case "different":
         case "trap":
+          return verdict.cause === undefined ? whereOf(verdict) : `${whereOf(verdict)}: ${verdict.cause}`;
         case "hang":
-          return where;
+          return whereOf(verdict);
         case "crash":
         case "rejected":
           // The message, and of a crash the place in the compiler that gave it.
-          return `${where}: ${template(verdict.detail)}`;
+          return `${whereOf(verdict)}: ${template(verdict.detail)}`;
         default:
           return unreachable(verdict.class, "class");
       }
@@ -34,6 +33,16 @@ export function causeOf(verdict: Verdict): string {
     default:
       return unreachable(verdict, "verdict");
   }
+}
+
+const whereOf = ({ class: name, stage, force }: DefectVerdict): string => `${name} at ${stage}${force === undefined ? "" : ` --force ${force}`}`;
+
+/**
+ * Two verdicts with one key are likely to have one cause: of a crash the key is the place in
+ * the compiler, because its message has names of the program.
+ */
+export function causeKey(verdict: Verdict): string {
+  return verdict.kind === "defect" && verdict.cause !== undefined ? `${whereOf(verdict)}: ${verdict.cause}` : causeOf(verdict);
 }
 
 /** A message without the names and numbers of the program it is about. */
@@ -66,6 +75,12 @@ const AREAS: Readonly<Record<Stage, string>> = { built: "front", owned: "own", n
 /** What the names of the reports of an area start with. */
 export const reportPrefix = (stage: Stage): string => `${AREAS[stage]}-fuzz-`;
 export const REPORT_PREFIXES: readonly string[] = Object.values(AREAS).map((area) => `${area}-fuzz-`);
+
+/** What the line of a report with the key of its cause starts with. */
+const CAUSE_LINE = "Cause: ";
+
+/** The key of the cause that a report names. Null: the text is no report. */
+export const causeIn = (report: string): string | null => report.split("\n").find((line) => line.startsWith(CAUSE_LINE))?.slice(CAUSE_LINE.length) ?? null;
 
 export type DefectVerdict = Extract<Verdict, { readonly kind: "defect" }>;
 
@@ -102,6 +117,8 @@ export function reportText({ class: name, source, verdict, isReduced, seed, prof
   return `# ${AREAS[verdict.stage]}-fuzz: ${name}
 
 Found by the source-level fuzzer (seed ${seed}, profile ${profile})${isReduced ? ", then reduced" : " and not reduced"}. Stage: \`${verdict.stage}\`${verdict.force === undefined ? "" : `, with the forced forms \`${verdict.force}\` and not without them`}.
+
+${CAUSE_LINE}${causeKey(verdict)}
 
 ## 1. Program
 
