@@ -7,6 +7,7 @@
 
 import type { DefId, ExprId, LocalId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
+import type { Mark } from "./alias-marks.ts";
 import type { Root } from "./alias-paths.ts";
 
 /** An integer expression as the position of an element. */
@@ -17,6 +18,10 @@ export type IndexExpr =
   | { readonly kind: "length"; readonly array: Ref; readonly offset: number }
   /** The position `offset` elements before the last one of the array it is used on. */
   | { readonly kind: "end"; readonly offset: number }
+  /** A number that is not below `value`: what a search gives, which is -1 where nothing is found. */
+  | { readonly kind: "least"; readonly value: number }
+  /** A position that counts from the end when it is negative. */
+  | { readonly kind: "eitherEnd"; readonly position: IndexExpr }
   | { readonly kind: "unknown" };
 
 export type RefStep =
@@ -26,7 +31,9 @@ export type RefStep =
   | { readonly kind: "keyed"; readonly key: IndexExpr }
   | { readonly kind: "some" }
   | { readonly kind: "variant"; readonly name: string }
-  | { readonly kind: "length" };
+  | { readonly kind: "length" }
+  /** Whether the place holds a value: what a comparison with `undefined` reads. */
+  | { readonly kind: "presence" };
 
 /** What a conversion makes of an object: a value of another type for the same source object. */
 export type Conversion =
@@ -49,7 +56,7 @@ export interface Ref {
 }
 
 /** How the second name of an object came about, for the related span of a diagnostic. */
-export type Origin = "initialised" | "assigned" | "stored" | "captured" | "passed" | "filled" | "copied" | "returned" | "chosen";
+export type Origin = "initialised" | "assigned" | "stored" | "captured" | "passed" | "filled" | "copied" | "returned" | "alternative" | "chosen";
 
 interface OpBase {
   readonly span: Span;
@@ -73,8 +80,8 @@ export interface CopyOp extends OpBase {
   readonly local: LocalId;
   readonly src: Ref;
   readonly origin: Origin;
-  /** The temporary gets one of several objects (`c ? a : b`). */
-  readonly choice: boolean;
+  /** The value is the left side of `a ?? b`, which the temporary gets where it is present. */
+  readonly hasDefault: boolean;
 }
 
 /** A variable is initialised with an object. */
@@ -114,6 +121,32 @@ export interface SetIndexOp extends OpBase {
   readonly value: IndexExpr;
 }
 
+/** What a comparison with a constant says about a variable. */
+export type Bound = { readonly kind: "least" | "most" | "not"; readonly value: number };
+
+/** The path goes on only where the integer variable has such a value. */
+export interface BoundOp extends OpBase {
+  readonly kind: "bound";
+  readonly local: LocalId;
+  readonly bound: Bound;
+}
+
+/**
+ * A variable that is assigned once gets what is at a position of an array. A position below 0
+ * has no element, so where the variable is known to hold one the position is not below 0.
+ */
+export interface ElementOp extends OpBase {
+  readonly kind: "element";
+  readonly local: LocalId;
+  readonly position: IndexExpr;
+}
+
+/** The path goes on only where the variable of an `ElementOp` holds an element. */
+export interface PresentOp extends OpBase {
+  readonly kind: "present";
+  readonly local: LocalId;
+}
+
 /** A temporary names a place while other operands are evaluated, or during a loop. */
 export interface HoldOp extends OpBase {
   readonly kind: "hold";
@@ -129,8 +162,12 @@ export type Edit =
   | { readonly kind: "shift" }
   /** Inserts `count` elements before the position; null for an unknown number. */
   | { readonly kind: "insert"; readonly at: IndexExpr; readonly count: number | null }
-  /** Removes `count` elements from the position on. `range`: the result is the array of them. */
-  | { readonly kind: "remove"; readonly at: IndexExpr; readonly count: number | null; readonly range: boolean }
+  /**
+   * Removes `count` elements from the position on and puts `inserted` others there; null for
+   * an unknown number. `range`: the result is the array of the removed elements. Otherwise it
+   * is the one element, and nothing is removed when the position is outside the array.
+   */
+  | { readonly kind: "remove"; readonly at: IndexExpr; readonly count: number | null; readonly inserted: number | null; readonly range: boolean }
   | { readonly kind: "clear" }
   | { readonly kind: "truncate" }
   | { readonly kind: "reverse" }
@@ -203,7 +240,15 @@ export interface SortingOp extends OpBase {
   readonly begins: boolean;
 }
 
-export type Op = ReadOp | FreshOp | CopyOp | BindOp | StoreOp | CaptureOp | SetIndexOp | HoldOp | EditOp | ArgOp | CallOp | ReturnOp | SortingOp;
+/** What the source knows at this point; it does nothing to an object. */
+export interface MarkOp extends OpBase {
+  readonly kind: "mark";
+  readonly mark: Mark;
+  /** The function or inline lambda whose code it is in. */
+  readonly owner: DefId;
+}
+
+export type Op = MarkOp | ReadOp | FreshOp | CopyOp | BindOp | StoreOp | CaptureOp | SetIndexOp | BoundOp | ElementOp | PresentOp | HoldOp | EditOp | ArgOp | CallOp | ReturnOp | SortingOp;
 
 export interface Block {
   readonly ops: Op[];

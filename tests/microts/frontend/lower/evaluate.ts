@@ -32,7 +32,8 @@ class Scope {
 
   find(local: LocalId): Cell {
     const cell = this.cells.get(local) ?? this.outer?.find(local);
-    if (cell === undefined) throw new Malformed(`local ${local} is used before its declaration`);
+    // JavaScript throws here. Where the lowering has moved the declaration, the guest does not.
+    if (cell === undefined) throw new Trap(`local ${local} is used before its declaration`);
     return cell;
   }
 }
@@ -50,6 +51,7 @@ const NO_VALUE: unique symbol = Symbol("no value");
 class Evaluator {
   readonly logs: string[] = [];
   private readonly globals = new Map<DefId, Cell>();
+  private readonly prototypes = new Map<string, object>();
 
   constructor(
     private readonly program: HirProgram,
@@ -65,6 +67,19 @@ class Evaluator {
     const id = this.program.modules.get(this.program.entry.module).exports.get(name);
     if (id === undefined) throw new Malformed(`there is no export ${name}`);
     return this.program.defs.get(id).kind === "fn" ? this.callable(id, null) : this.global(id).value;
+  }
+
+  /** What makes the canonical text of an object start with the name of its class. */
+  private prototypeOf(ty: TyId): object {
+    const type = this.types.get(ty);
+    const name = type.kind === "object" ? this.types.className(type.shape) : null;
+    if (name === null) return Object.prototype;
+    const known = this.prototypes.get(name);
+    if (known !== undefined) return known;
+    const made: unknown = new Function(`return class ${name} {}.prototype;`)();
+    if (typeof made !== "object" || made === null) throw new Malformed(`${name} is not the name of a class`);
+    this.prototypes.set(name, made);
+    return made;
   }
 
   private global(id: DefId): Cell {
@@ -200,6 +215,7 @@ class Evaluator {
     const { types } = this;
     switch (expr.kind) {
       case "literal":
+        if (expr.value.kind === "null") return null;
         return expr.value.kind === "unit" || expr.value.kind === "none" ? undefined : expr.value.kind === "int" ? Number(expr.value.value) : expr.value.value;
       case "enumLit":
         return types.enumDef(expr.def).variants[expr.variant];
@@ -211,7 +227,9 @@ class Evaluator {
       }
       case "unary": {
         const operand = this.eval(expr.operand, scope);
-        if (expr.op === "isSome") return operand !== undefined;
+        if (expr.op === "isSome") return operand !== undefined && operand !== null;
+        if (expr.op === "isNull") return operand === null;
+        if (expr.op === "isUndefined") return operand === undefined;
         if (expr.op === "not") return !bool(operand);
         return stored(expr.op === "neg" ? -num(operand) : ~num(operand), types.get(expr.ty));
       }
@@ -219,7 +237,7 @@ class Evaluator {
         return binary(expr.op, this.eval(expr.left, scope), this.eval(expr.right, scope), types.get(expr.left.ty));
       case "logical": {
         const left = this.eval(expr.left, scope);
-        if (expr.op === "coalesce") return left === undefined ? this.eval(expr.right, scope) : left;
+        if (expr.op === "coalesce") return left ?? this.eval(expr.right, scope);
         return bool(left) === (expr.op === "and") ? this.eval(expr.right, scope) : left;
       }
       case "cond":
@@ -249,16 +267,17 @@ class Evaluator {
       }
       case "optChain": {
         const base = this.eval(expr.base, scope);
-        if (base === undefined) return undefined;
+        if (base === undefined || base === null) return undefined;
         scope.declare(expr.binder, this.checked(base, this.program.locals.get(expr.binder).ty, "the binder of a chain"));
         return this.eval(expr.body, scope);
       }
       case "object": {
-        const made: Record<string, unknown> = {};
+        const made: Record<string, unknown> = Object.create(this.prototypeOf(expr.ty));
         for (const part of expr.parts) {
           const value = this.eval(part.value, scope);
-          if (part.kind === "field") made[part.name] = value;
-          else Object.assign(made, record(value));
+          // A private name is no property, so the canonical text does not have it.
+          if (part.kind === "field") Object.defineProperty(made, part.name, { value, writable: true, configurable: true, enumerable: !types.isPrivate(expr.shape, part.name) });
+          else Object.assign(made, this.present(record(value), part.value.ty));
         }
         return made;
       }
@@ -274,8 +293,8 @@ class Evaluator {
         return this.eval(expr.value, scope);
       case "narrow": {
         const value = this.eval(expr.value, scope);
-        // The author can be wrong, and control flow cannot.
-        if (expr.proof === "assert" && !this.conforms(value, types.get(expr.ty))) throw new Trap("a value is not what the program asserts");
+        // The author of an assertion or of a type predicate can be wrong, and control flow cannot.
+        if (expr.proof !== "flow" && !this.holds(value, types.get(expr.ty), expr.how === "map-array")) throw new Trap("a value is not what the program asserts");
         return value;
       }
       case "seq": {
@@ -286,6 +305,22 @@ class Evaluator {
       default:
         throw new Malformed(`the evaluator has no ${expr.kind}`);
     }
+  }
+
+  /** Whether a narrowed value has the type; `each`: the narrowing is one of the elements. */
+  private holds(value: unknown, ty: Ty, each: boolean): boolean {
+    return this.conforms(value, ty) && (!each || ty.kind !== "array" || arr(value).every((item) => this.conforms(item, this.types.get(ty.elem))));
+  }
+
+  /** The properties a spread copies: an optional one without a value is not there. */
+  private present(value: Record<string, unknown>, id: TyId): Record<string, unknown> {
+    const ty = this.types.get(id);
+    if (ty.kind !== "object") return value;
+    const absent = this.types.shape(ty.shape).fields.filter(({ name, optional }) => optional && value[name] === undefined);
+    if (absent.length === 0) return value;
+    const out = { ...value };
+    for (const { name } of absent) delete out[name];
+    return out;
   }
 
   private place(expr: HirExpr, scope: Scope): Place {
@@ -324,7 +359,7 @@ class Evaluator {
     const before = this.checked(place.get(), target.ty, "a target");
     if (isArithmetic(op)) return store(binary(op, before, right(), this.types.get(ty)));
     if (op === "concat") return store(str(before) + String(right()));
-    const isStored = op === "coalesce" ? before === undefined : bool(before) === (op === "and");
+    const isStored = op === "coalesce" ? before === undefined || before === null : bool(before) === (op === "and");
     return isStored ? store(right()) : before;
   }
 
@@ -342,6 +377,8 @@ class Evaluator {
     switch (ty.kind) {
       case "unit":
         return value === undefined;
+      case "null":
+        return value === null;
       case "bool":
         return typeof value === "boolean";
       case "str":
@@ -353,7 +390,7 @@ class Evaluator {
       case "cap":
         return this.conforms(value, types.get(ty.inner));
       case "option":
-        return value === undefined || this.conforms(value, types.get(ty.inner));
+        return value === (ty.absent === "null" ? null : undefined) || this.conforms(value, types.get(ty.inner));
       case "array":
         return Array.isArray(value);
       case "fixed":

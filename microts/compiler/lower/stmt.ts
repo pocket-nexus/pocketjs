@@ -2,6 +2,7 @@
 // lowered. Loops are in `stmt-loops.ts` and `switch` is in `stmt-switch.ts`.
 
 import type { HirBlock, HirExpr, HirLabeledStmt, HirLetStmt, HirReturnStmt, HirStmt } from "../hir/nodes.ts";
+import { unreachedStmts } from "../hir/verify-flow.ts";
 import { isLoopStmt } from "../hir/visit.ts";
 import { op, rv } from "../mir/construct.ts";
 import type { Operand, Rvalue } from "../mir/nodes.ts";
@@ -16,8 +17,9 @@ import { type PlaceAbi, returnPlace } from "./result.ts";
 import { lowerLoop } from "./stmt-loops.ts";
 import { lowerSwitch } from "./stmt-switch.ts";
 
-/** The body of a function or of an expanded lambda, with a `return` at its end where the source has none. */
+/** The body of a function, with a `return` at its end where the source has none. */
 export function lowerBody(cx: FnCx, body: HirBlock): void {
+  cx.leaveOut(unreachedStmts(cx.shared.types, body.stmts));
   lowerBlock(cx, body);
   if (cx.returnTarget.kind !== "function" || cx.returnTarget.result.ty !== cx.shared.types.unit) return;
   const last = body.stmts.at(-1)?.kind;
@@ -25,12 +27,23 @@ export function lowerBody(cx: FnCx, body: HirBlock): void {
 }
 
 /** The statements of a block, in the open block: the caller opens a scope where the source has one. */
-export function lowerBlock(cx: FnCx, block: HirBlock): void {
-  for (const stmt of block.stmts) lowerStmt(cx, stmt);
+export function lowerBlock(cx: FnCx, { stmts }: HirBlock): void {
+  lowerScope(cx, stmts, () => {
+    for (const stmt of stmts) lowerStmt(cx, stmt);
+  });
 }
 
+/** Lowers the statements of one scope of the source with the variables they declare. */
+export function lowerScope(cx: FnCx, stmts: readonly HirStmt[], lower: () => void): void {
+  cx.withScope(stmts.flatMap((stmt) => (stmt.kind === "let" ? [stmt.local] : [])), lower);
+}
+
+/**
+ * A statement no path leads to is left out. The checks of the program have seen it; the facts
+ * about places say nothing about code that does not run.
+ */
 export function lowerStmt(cx: FnCx, stmt: HirStmt): void {
-  lowerLabelled(cx, stmt, []);
+  if (!cx.isLeftOut(stmt)) lowerLabelled(cx, stmt, []);
 }
 
 /** `names` are the labels in front of the statement. */
@@ -45,7 +58,8 @@ function lower(cx: FnCx, stmt: HirStmt, names: readonly string[]): void {
       return lowerLet(cx, stmt);
     case "globalInit":
       // A binding that stands for a function has no storage.
-      if (cx.shared.closures.staticGlobal(stmt.def) === null) lowerInto(cx, stmt.value, cx.shared.state.global(f, stmt.def));
+      if (cx.shared.alias.modulePlace(stmt.def) !== null) lowerEffect(cx, stmt.value);
+      else if (cx.shared.closures.staticGlobal(stmt.def) === null) lowerInto(cx, stmt.value, cx.shared.state.global(f, stmt.def));
       return;
     case "expr":
       lowerEffect(cx, stmt.expr);
@@ -97,6 +111,8 @@ function lowerLet(cx: FnCx, { local, init }: HirLetStmt): void {
   // The name stands for a function: each use of it refers to the function.
   if (closures.staticLocal(local) !== null) return;
   const aliasing = alias.local(local);
+  const early = cx.earlyPlace(local);
+  if (early !== null) return init === null ? undefined : lowerInto(cx, init, early);
   if (aliasing.kind === "alias" && init !== null) {
     const ref = lowerPlace(cx, init);
     const isPlain = ref.kind === "target" && ref.steps.length === 0;
@@ -149,7 +165,7 @@ function lowerReturn(cx: FnCx, { value }: HirReturnStmt): void {
       // A value of type `never`: its evaluation does not complete.
       if (value.kind === "coerce" && value.how === "from-never") return lowerEffect(cx, value);
       const operand = lowerExpr(cx, value);
-      return f.ret(isUnit(operand) ? null : operand);
+      return f.ret(returned(cx, operand));
     }
     case "inline":
       if (value !== null) {
@@ -167,7 +183,7 @@ function returnNamed(cx: FnCx, abi: PlaceAbi, value: HirExpr): void {
   const { f } = cx;
   switch (value.kind) {
     case "literal":
-      return returnPlace(cx, abi, value.value.kind === "none" ? null : lowerPlace(cx, value));
+      return returnPlace(cx, abi, value.value.kind === "none" || value.value.kind === "null" ? null : lowerPlace(cx, value));
     case "cond":
       return f.if_(
         lowerExpr(cx, value.cond),
@@ -186,6 +202,7 @@ function returnNamed(cx: FnCx, abi: PlaceAbi, value: HirExpr): void {
   }
 }
 
-function isUnit(operand: Operand): boolean {
-  return operand.kind === "const" && operand.value.kind === "unit";
+/** What a function gives `ret` for a result. One of the type `undefined` is written without a value. */
+export function returned(cx: FnCx, operand: Operand): Operand | null {
+  return operand.kind === "const" && operand.ty === cx.shared.types.unit ? null : operand;
 }

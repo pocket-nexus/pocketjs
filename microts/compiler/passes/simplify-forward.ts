@@ -8,15 +8,18 @@
 //
 // A moved read keeps its mode. It does not pass a write to the place or to an index
 // inside it, a call, or an operation with an effect. A read that can trap stays on the
-// same path and does not pass another trap.
+// same path and does not pass another trap. In the phase "owned" a read through an exclusive
+// reference lengthens the use of the reference, so it does not pass another use of what the
+// reference borrows.
 
 import { unreachable } from "../support/assert.ts";
+import { BitSet } from "../support/bitset.ts";
 import { IdMap, type MirLocalId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { MirBlock, MirFn, MirProgram, MirStmt, Operand, Place } from "../mir/nodes.ts";
 import { isAtom } from "../mir/place.ts";
 import type { PlaceAccess } from "../mir/visit.ts";
-import { forEachNestedBlock, forEachOperand, forEachOperandInPlace, forEachPlace, forEachStmt, mapOperands, mapPlaces, mapRvalues, rvalueOf } from "../mir/visit.ts";
+import { forEachDeclaredLocal, forEachNestedBlock, forEachOperand, forEachOperandInPlace, forEachPlace, forEachStmt, lateBindingOf, mapOperands, mapPlaces, mapRvalues, rvalueOf } from "../mir/visit.ts";
 import { foldRvalue } from "./simplify-fold.ts";
 import { forEachWithin, indicesOf, isReactive, rootLocal, StorageModel, wholeLocal } from "./simplify-storage.ts";
 
@@ -35,20 +38,26 @@ class Forwarder {
   private readonly storage: StorageModel;
   /** The places rooted at each local. A count is final when the `let` of its local is visited. */
   private readonly uses = new IdMap<MirLocalId, number>();
+  /** The references that keep an exclusive one in use: the exclusive ones and what is made from them. */
+  private readonly exclusive: BitSet<MirLocalId>;
 
   constructor(
-    program: MirProgram,
+    private readonly program: MirProgram,
     private readonly fn: MirFn,
     body: MirBlock,
     private readonly types: TypeInterner,
   ) {
     this.storage = new StorageModel(program, fn, body, types);
-    forEachStmt(body, (stmt) =>
+    this.exclusive = new BitSet(fn.locals.length);
+    for (const param of fn.params) if (fn.locals.get(param).binding === "mut") this.exclusive.set(param);
+    forEachStmt(body, (stmt) => {
+      // A reference is declared before the ones that are made from it.
+      this.noteExclusive(stmt);
       forEachPlace(stmt, fn, (place) => {
         const local = rootLocal(place);
         if (local !== null) this.uses.set(local, this.usesOf(local) + 1);
-      }),
-    );
+      });
+    });
   }
 
   private usesOf(local: MirLocalId): number {
@@ -138,6 +147,7 @@ class Forwarder {
     const traps = storage.mayTrap(from);
     if (isReactive(from) || ((kind === "move" || traps) && total !== 1)) return false;
     const read = [from, ...indicesOf(from)];
+    const exclusive = this.program.phase === "owned" ? read.filter((place) => this.isExclusive(place)) : [];
     const users: MirStmt[] = [];
     let left = total;
     for (let i = at + 1; left > 0; i++) {
@@ -147,6 +157,7 @@ class Forwarder {
       if (!fits) return false;
       left -= head + nested;
       if (head > 0 && storage.conflicts(stmt, read)) return false;
+      if (exclusive.length > 0 && this.usesBeside(stmt, exclusive)) return false;
       if (traps && !(head > 0 ? this.onlyTrapIs(stmt, local) : this.isTrapFree(stmt))) return false;
       const readOnce = nested === 0 && !holdsOperand(stmt);
       if (!(left === 0 && readOnce) && storage.disturbs(stmt, read)) return false;
@@ -158,6 +169,34 @@ class Forwarder {
     return true;
   }
 
+  private isExclusive(place: Place): boolean {
+    const local = rootLocal(place);
+    return local !== null && this.exclusive.has(local);
+  }
+
+  /** A shared reference made from an exclusive one keeps that one in use. */
+  private noteExclusive(stmt: MirStmt): void {
+    const made: MirLocalId[] = [];
+    forEachDeclaredLocal(stmt, (local) => void (this.fn.locals.get(local).binding !== "value" && made.push(local)));
+    const bound = lateBindingOf(stmt);
+    if (bound !== null) made.push(bound.local);
+    if (made.length === 0) return;
+    let derived = stmt.kind === "sortBy";
+    forEachPlace(stmt, this.fn, (place) => void (derived ||= this.isExclusive(place)));
+    for (const local of made) if (derived || this.fn.locals.get(local).binding === "mut") this.exclusive.set(local);
+  }
+
+  /** The statement or one inside it uses what one of the references borrows, and not through that reference. */
+  private usesBeside(stmt: MirStmt, references: readonly Place[]): boolean {
+    let found = false;
+    forEachWithin(stmt, (inner) =>
+      forEachPlace(inner, this.fn, (place) => {
+        found ||= references.some((reference) => rootLocal(reference) !== rootLocal(place) && this.storage.mayShare(place, reference));
+      }),
+    );
+    return found;
+  }
+
   /** The uses of a local in a statement and in its nested blocks, and whether the source can take the place of each. */
   private usesWithin(stmt: MirStmt, local: MirLocalId, source: PlaceOperand): { readonly head: number; readonly nested: number; readonly fits: boolean } {
     let head = 0;
@@ -166,7 +205,7 @@ class Forwarder {
     const sourceIsAtom = source.kind !== "move" && isAtom(source);
     forEachWithin(stmt, (inner) => {
       // A reference made here would name the source, which may be written while it lives.
-      const keepsReference = inner.kind === "let" && this.fn.locals.get(inner.local).binding !== "value";
+      const keepsReference = lateBindingOf(inner) !== null || this.declaresReference(inner);
       forEachPlace(inner, this.fn, (place, access) => {
         forEachOperandInPlace(place, (operand) => {
           if (operand.kind !== "const" && rootLocal(operand.place) === local) fits &&= sourceIsAtom;
@@ -178,6 +217,13 @@ class Forwarder {
       });
     });
     return { head, nested, fits };
+  }
+
+  /** The statement makes a reference that is in use after it. Those of a match and a loop end with it. */
+  private declaresReference(stmt: MirStmt): boolean {
+    const isReference = (local: MirLocalId) => this.fn.locals.get(local).binding !== "value";
+    if (stmt.kind === "unwrap") return stmt.binds.some(({ local }) => isReference(local));
+    return stmt.kind === "let" && isReference(stmt.local);
   }
 
   /** No other place of the statement can trap, and it runs its operands once. */
@@ -206,6 +252,7 @@ function acceptsCopy(access: PlaceAccess, keepsReference: boolean): boolean {
     case "bind":
     case "move":
     case "write":
+    case "name":
     case "readWrite":
     case "borrowMut":
       return false;

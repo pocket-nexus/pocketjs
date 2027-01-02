@@ -9,13 +9,13 @@ import { coerceTo } from "./coerce.ts";
 import { check, lowerExpr, synth } from "./dispatch.ts";
 import { identity } from "./exprs-equality.ts";
 import { toSpread, undeterminedElements } from "./exprs-array.ts";
-import { accessedName, isError, isInert, isNamedAccess, isTextType, presentType, queryOf, skipParens } from "./exprs-kit.ts";
+import { accessedName, isError, isNamedAccess, isTextType, presentType, queryOf, skipParens } from "./exprs-kit.ts";
 import type { Handler, LibraryCall } from "./intrinsics-kit.ts";
 import { constraintOf } from "./members.ts";
 import { builtinOf } from "./intrinsics-convert.ts";
 import { narrowedType } from "./narrow.ts";
 import { isOpenNumber } from "./numeric.ts";
-import { readerOf, runsCode } from "./reread.ts";
+import { isSettled, readerOf, runsCode } from "./reread.ts";
 
 /** An omitted end or count: every array is shorter. */
 const TO_THE_END = 2 ** 31 - 1;
@@ -40,7 +40,7 @@ export const ARRAY_METHODS: ReadonlyMap<string, Handler> = new Map<string, Handl
   ["indexOf", read((call, xs, elem) => search(call, "arr.indexOf", xs, elem, call.cx.types.i32))],
   ["lastIndexOf", read((call, xs, elem) => search(call, "arr.lastIndexOf", xs, elem, call.cx.types.i32))],
   ["slice", read((call, xs, elem) => call.make("arr.slice", [xs, ...call.integers(0, 2)], call.cx.types.array(elem)))],
-  ["concat", read(concat)],
+  ["concat", (call) => call.cx.sequence(call.span, () => onElements(call, call.object(), concat))],
   ["join", read((call, xs, elem) => hasText(call, elem) ?? call.make("arr.join", [xs, ...(call.args.length > 0 ? [call.text(0)] : [])], call.cx.types.str))],
   ["toString", read((call, xs, elem) => hasText(call, elem) ?? call.make("arr.join", [xs], call.cx.types.str))],
   ["toReversed", read((call, xs, elem) => call.make("arr.toReversed", [xs], call.cx.types.array(elem)))],
@@ -123,14 +123,22 @@ function concat(call: LibraryCall, xs: HirExpr, elem: TyId): HirExpr {
   const { types, hir } = cx;
   const ty = types.array(elem);
   if (call.args.length === 0) return call.make("arr.slice", [xs], ty);
-  return call.args.reduce<HirExpr>((joined, arg) => {
-    const isArray = !ts.isSpreadElement(arg) && types.elementType(elem) === undefined && isArrayType(call, arg);
+  // The arrays are read when the method runs, after the code of the last argument.
+  const isHeld = call.args.slice(1).some(runsCode);
+  const held = (value: HirExpr): HirExpr => (isHeld && !isSettled(cx, value) && !isError(cx, value) ? hir.localRef(cx.temp(value, "part"), value.span) : value);
+  const array = held(xs);
+  const values = call.args.map((arg) => {
     if (ts.isSpreadElement(arg)) return call.reject("a spread argument of `concat`", "use `flat()`, or an array literal with spreads", arg);
-    const value = isArray ? lowerExpr(cx, arg, ty) : check(cx, arg, types.elementType(elem) === undefined || !isArrayType(call, arg) ? elem : ty);
-    if (isError(cx, value) || isError(cx, joined)) return isError(cx, joined) ? joined : value;
+    const isNested = types.elementType(elem) !== undefined;
+    return held(!isNested && isArrayType(call, arg) ? lowerExpr(cx, arg, ty) : check(cx, arg, isNested && isArrayType(call, arg) ? ty : elem));
+  });
+  return call.args.reduce<HirExpr>((joined, arg, i) => {
+    const value = values[i];
+    if (value === undefined || isError(cx, joined)) return joined;
+    if (isError(cx, value)) return value;
     const other = value.ty === elem ? hir.expr("array", { parts: [{ kind: "item", value }] }, ty, value.span) : types.elementType(value.ty) === elem ? value : coerceTo(cx, value, ty, arg);
     return call.make("arr.concat", [joined, other], ty);
-  }, xs);
+  }, array);
 }
 
 function isArrayType({ cx }: LibraryCall, node: ts.Expression): boolean {
@@ -190,7 +198,7 @@ function filter(call: LibraryCall, xs: HirExpr, elem: TyId): HirExpr {
   const [flow] = checker.getTypeArguments(type as ts.TypeReference);
   const left = flow === undefined ? elem : narrowedType(cx, elem, flow, node);
   const ty = types.array(left);
-  return left !== elem && narrowIsLegal(types, "map-array", kept.ty, ty) ? hir.narrow("map-array", "flow", kept, ty) : kept;
+  return left !== elem && narrowIsLegal(types, "map-array", kept.ty, ty) ? hir.narrow("map-array", cx.claims.proofAt(node), kept, ty) : kept;
 }
 
 /** The accumulator has the type that is written or known, and otherwise that of the initial value. */
@@ -239,7 +247,7 @@ function add(call: LibraryCall, op: "arr.push" | "arr.unshift", xs: HirExpr, ele
     // Every argument is evaluated before the first is added.
     const values = args.map((arg) => {
       const value = check(cx, arg, elem);
-      return isError(cx, value) || isInert(value) ? value : hir.localRef(cx.temp(value, "item"), value.span);
+      return isError(cx, value) || isSettled(cx, value) ? value : hir.localRef(cx.temp(value, "item"), value.span);
     });
     const failed = values.find((value) => isError(cx, value));
     if (failed !== undefined) return failed;
@@ -292,10 +300,10 @@ function fill(call: LibraryCall): HirExpr {
   return change((inner, xs, elem) => {
     const again = readerOf(cx, xs, !call.args.some(runsCode), "target");
     const given = inner.value(0, elem);
-    const value = isError(cx, given) || isInert(given) || inner.args.length === 1 ? given : cx.hir.localRef(cx.temp(given, "value"), given.span);
+    const value = isError(cx, given) || isSettled(cx, given) || inner.args.length === 1 ? given : cx.hir.localRef(cx.temp(given, "value"), given.span);
     const start = inner.args.length > 1 ? bound(inner, inner.integer(1), again) : inner.int(0);
     const end = inner.args.length > 2 ? bound(inner, inner.integer(2), again) : inner.int(TO_THE_END);
-    return yieldsTarget(inner, xs, () => inner.make("arr.fillRangeShared", [again(), start, end, value], types.unit));
+    return yieldsTarget(inner, again(), () => inner.make("arr.fillRangeShared", [again(), start, end, value], types.unit));
   })(call);
 }
 

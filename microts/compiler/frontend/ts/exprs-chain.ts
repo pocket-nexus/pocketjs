@@ -9,7 +9,9 @@ import type { TyId } from "../../support/ids.ts";
 import { callValue, lowerCallOn } from "./calls.ts";
 import type { FnContext } from "./context.ts";
 import { synth } from "./dispatch.ts";
-import { accessedName, chain, isNamedAccess, isOption, skipParens } from "./exprs-kit.ts";
+import { ABSENCES } from "../../types/absence.ts";
+import { chain, retested, withoutAbsences } from "./absence.ts";
+import { accessedName, isNamedAccess, isOption, skipParens } from "./exprs-kit.ts";
 import { assertPresent } from "./exprs-assert.ts";
 import { narrowObject, readMember } from "./exprs-members.ts";
 import { narrowReference } from "./narrow.ts";
@@ -44,12 +46,11 @@ function isLink(node: ts.Expression): node is Link {
 
 /** At `?.`, the rest of the chain with the value that is present. */
 function present(cx: FnContext, value: HirExpr, node: Exclude<Link, ts.NonNullExpression>, rest: Rest): HirExpr {
-  const { types, hir } = cx;
-  if (value.ty === types.error) return value;
-  if (node.questionDotToken !== undefined && isOption(cx, value.ty)) return chain(cx, value, rest, cx.span(node));
-  const ty = types.get(value.ty);
+  if (value.ty === cx.types.error) return value;
+  const tested = node.questionDotToken === undefined ? value : retested(cx, value);
+  if (node.questionDotToken !== undefined && isOption(cx, tested.ty)) return chain(cx, tested, rest, cx.span(node));
   // Behind the first `?.` the checker has found the value to be present.
-  return rest(ty.kind === "option" ? hir.narrow("some", "flow", value, ty.inner) : value);
+  return rest(withoutAbsences(cx, value, ABSENCES, "flow"));
 }
 
 /** The value behind `?.`, narrowed to the members of a union that control flow leaves for the object of `node`. */

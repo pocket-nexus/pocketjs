@@ -1,10 +1,9 @@
 // A program with every operator at every number type. The functions get their operands as
 // parameters, so nothing in the Rust output is a constant expression.
 
-const INTEGERS = ["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"] as const;
+const INTEGERS = ["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "usize"] as const;
 const FLOATS = ["f32", "f64"] as const;
-/** `usize` is wider on the test machine than in the interpreter: its samples stay below the width. */
-const TARGETS = [...INTEGERS, "usize", ...FLOATS] as const;
+const TARGETS = [...INTEGERS, ...FLOATS] as const;
 
 const ARITHMETIC = ["add", "sub", "mul", "bitAnd", "bitOr", "bitXor", "shl", "shr", "ushr"];
 const COMPARISONS = ["eq", "ne", "lt", "le", "gt", "ge"];
@@ -13,7 +12,8 @@ const FLOAT_ARITHMETIC = ["add", "sub", "mul", "div", "rem"];
 type IntegerType = (typeof INTEGERS)[number];
 
 function range(ty: IntegerType): { readonly min: bigint; readonly max: bigint } {
-  const bits = BigInt(ty.slice(1));
+  // The language gives `usize` 32 bits, and the test machine has more.
+  const bits = ty === "usize" ? 32n : BigInt(ty.slice(1));
   return ty.startsWith("i") ? { min: -(2n ** (bits - 1n)), max: 2n ** (bits - 1n) - 1n } : { min: 0n, max: 2n ** bits - 1n };
 }
 

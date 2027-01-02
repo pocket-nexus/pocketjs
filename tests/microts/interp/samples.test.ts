@@ -37,6 +37,9 @@ const RUNS: Readonly<Record<string, (run: Run) => void>> = {
     run.interp.init();
     expect(run.interp.text(run.interp.readExport("names"))).toBe('["Ada","!","hi Ada"]');
   },
+  paths(run) {
+    expect([run.call("chosen", "true", '["four"]', '["a","b"]'), run.call("chosen", "false", '["four"]', '["abc","b"]')]).toEqual(["4", "6"]);
+  },
   payloads(run) {
     run.interp.init();
     expect(run.interp.text(run.interp.callExport("describe", [run.interp.parse('{kind:"add",name:"x"}', paramType(run, "describe"))]))).toBe('"add x"');

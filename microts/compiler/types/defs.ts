@@ -23,6 +23,10 @@ import {
 } from "./keys.ts";
 
 export interface FieldDef {
+  /**
+   * In the shape of a class a name that starts with `#` is a private name. It is a field like
+   * any other for the storage, and no property: nothing that enumerates properties sees it.
+   */
   readonly name: string;
   /** For an optional field the type without `undefined`; the value's type is `option(ty)`. */
   readonly ty: TyId;
@@ -39,9 +43,11 @@ export interface ShapeDef {
   /** Every alias or interface name that denoted the shape, in first-seen order. */
   readonly names: readonly string[];
   readonly origin: readonly Span[];
-  /** Identified by `decl` instead of its structure: its fields may mention it. */
-  readonly recursive: boolean;
-  /** Present exactly when the shape is recursive. */
+  /**
+   * Present exactly when the shape is nominal: the declaration identifies it instead of its
+   * structure, so its fields may mention it. Every class is nominal. Whether a value of a
+   * shape stores another one of it is a separate question: `TypeFacts.recursive`.
+   */
   readonly decl?: ShapeDecl;
 }
 
@@ -107,6 +113,8 @@ interface ShapeEntry {
   readonly decl: ShapeDecl | undefined;
   /** Absent between `reserve` and `define`. Shares the two arrays above. */
   def: ShapeDef | undefined;
+  /** Calls `define`, when something asks for the fields before the owner of the declaration got to it. */
+  complete: (() => void) | undefined;
 }
 
 export class ShapeTable {
@@ -117,7 +125,7 @@ export class ShapeTable {
   intern(fields: readonly FieldDef[], meta: ShapeMeta): ShapeId {
     const sorted = sortFields(fields);
     const id = this.table.intern(shapeWords(sorted, this.sym), (id) => {
-      const entry: ShapeEntry = { names: [], origin: [], decl: undefined, def: undefined };
+      const entry: ShapeEntry = { names: [], origin: [], decl: undefined, def: undefined, complete: undefined };
       entry.def = makeShape(id, entry, sorted, fields);
       return entry;
     });
@@ -125,9 +133,9 @@ export class ShapeTable {
     return id;
   }
 
-  reserve({ name, span, args }: ShapeDecl): ShapeId {
-    const decl: ShapeDecl = { name, span, args: [...args] };
-    const id = this.table.intern(nominalShapeWords(decl, this.sym), () => ({ names: [], origin: [], decl, def: undefined }));
+  reserve({ kind, name, span, args }: ShapeDecl, complete: (() => void) | undefined): ShapeId {
+    const decl: ShapeDecl = { kind, name, span, args: [...args] };
+    const id = this.table.intern(nominalShapeWords(decl, this.sym), () => ({ names: [], origin: [], decl, def: undefined, complete }));
     this.annotate(id, { name, origin: span });
     return id;
   }
@@ -136,6 +144,7 @@ export class ShapeTable {
     const entry = this.table.get(id);
     if (entry.def !== undefined) bug(`shape ${describe(id, entry.names)} is already defined`);
     entry.def = makeShape(id, entry, sortFields(fields), fields);
+    entry.complete = undefined;
   }
 
   isDefined(id: ShapeId): boolean {
@@ -144,6 +153,12 @@ export class ShapeTable {
 
   get(id: ShapeId): ShapeDef {
     const entry = this.table.get(id);
+    const { complete } = entry;
+    if (entry.def === undefined && complete !== undefined) {
+      // A request for the fields from within `complete` finds the shape without them.
+      entry.complete = undefined;
+      complete();
+    }
     return entry.def ?? bug(`shape ${describe(id, entry.names)} is reserved but not defined yet`);
   }
 
@@ -256,7 +271,7 @@ function makeShape(
   declared: readonly FieldDef[],
 ): ShapeDef {
   const { names, origin, decl } = entry;
-  const def = { id, fields: sorted, declOrder: declared.map((f) => f.name), names, origin, recursive: decl !== undefined };
+  const def = { id, fields: sorted, declOrder: declared.map((f) => f.name), names, origin };
   return decl === undefined ? def : { ...def, decl };
 }
 

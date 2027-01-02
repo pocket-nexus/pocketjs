@@ -9,7 +9,7 @@ import type { Expr, Item, PatConst } from "./ast.ts";
 import { array, call, init, lit, macroCall, path, ref, repeat, structLit, tuple, ty as rust, unit } from "./build.ts";
 import { doc, staticItem } from "./build-item.ts";
 import type { EmitContext } from "./emit-context.ts";
-import { boundType, enumVariant, nominalName, sumField, valueType, variantPath } from "./emit-types.ts";
+import { boundType, enumVariant, isWideTuple, nominalName, sumField, valueType, variantPath } from "./emit-types.ts";
 import { RUNTIME } from "./runtime-abi.ts";
 
 /**
@@ -57,6 +57,12 @@ function intExpr(cx: EmitContext, value: bigint, id: TyId, form: NumberForm): Pa
 
 function intSuffix({ bits, signed }: TyOf<"int">) {
   return `${signed ? "i" : "u"}${bits}` as const;
+}
+
+/** A value of a tuple type. */
+export function tupleValue(cx: EmitContext, id: TyId, elems: readonly Expr[]): Expr {
+  if (isWideTuple(cx.types.get(id))) return call(nominalName(cx, id), ...elems);
+  return elems.length === 0 ? unit : tuple(...elems);
 }
 
 /** A constant in a pattern. */
@@ -123,7 +129,7 @@ function treeExpr(cx: EmitContext, tree: ConstTree, id: TyId, owner: string): Ex
       return structLit(nominalName(cx, id), fields.map((field, i) => init(cx.names.field(ty.shape, field.name), field.boxed ? inStatic("a boxed field") : item(i, field.ty))));
     }
     case "tuple":
-      return tuple(...ty.elems.map((elem, i) => item(i, elem)));
+      return tupleValue(cx, id, ty.elems.map((elem, i) => item(i, elem)));
     case "fixed":
       return array(...items.map((_, i) => item(i, ty.elem)));
     case "array":
@@ -176,6 +182,7 @@ class Inhabitants {
       case "never":
         return null;
       case "unit":
+      case "null":
       case "unitref":
         return unit;
       case "bool":
@@ -208,7 +215,7 @@ class Inhabitants {
       }
       case "tuple": {
         const elems = this.all(ty.elems);
-        return elems && (elems.length === 0 ? unit : tuple(...elems));
+        return elems && tupleValue(cx, id, elems);
       }
       case "object": {
         const { fields } = cx.program.types.structs.get(ty.shape);

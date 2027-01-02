@@ -12,8 +12,10 @@
 //! | string | `JSON.stringify(text)` |
 //! | enum without fields | the literal: a string as above, a number as above |
 //! | `void`, absent value | `undefined` |
+//! | `null` | `null` |
 //! | array, tuple | `[a,b]` |
 //! | object, union | `{k:v,k:v}`, keys in UTF-16 order |
+//! | instance of a class | `Name{k:v}`: the name of the class, then the object of its properties; a private name (`#x`) is not one |
 //! | key | an identifier (`[A-Za-z_$][A-Za-z0-9_$]*`) as it is, any other key as a string above |
 //!
 //! The guest holds an `f32` in a double and cannot tell the two types apart, so the text is
@@ -26,9 +28,14 @@
 //!   `?` or as `T | undefined`. An absent property and one that holds `undefined` are one
 //!   value natively.
 //! - A tuple is an array. A `heapless` value is the array or string it holds.
+//!
+//! `None` and `()` do not say whether they stand for `undefined` or for `null`, and their
+//! [`Canon`] writes `undefined`. Where a type of the source admits `null`, the generated
+//! code names a [`Writer`] and writes the value through [`by`].
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::convert::Infallible;
+use core::marker::PhantomData;
 
 use crate::text::{JsDisplay, compare};
 use crate::val::JsEnum;
@@ -48,6 +55,114 @@ pub fn to_string<T: Canon + ?Sized>(value: &T) -> String {
     let mut out = String::new();
     value.canon(&mut out);
     out
+}
+
+/// The canonical text of a `T` whose type in the source admits `null`. The writers have the
+/// structure of the type down to the last `null`: `Undefined<Null<Own>>` is the one of
+/// `T | null | undefined`.
+pub trait Writer<T: ?Sized> {
+    fn write(value: &T, out: &mut String);
+
+    /// See [`Canon::is_undefined`].
+    fn is_undefined(_: &T) -> bool {
+        false
+    }
+}
+
+/// A value whose own text is the one of its type.
+pub struct Own;
+/// `()` as `null`.
+pub struct Nil;
+/// An option whose absent value is `null`.
+pub struct Null<W>(PhantomData<W>);
+/// An option whose absent value is `undefined`.
+pub struct Undefined<W>(PhantomData<W>);
+/// The elements of an array.
+pub struct List<W>(PhantomData<W>);
+/// The value in a box.
+pub struct Boxed<W>(PhantomData<W>);
+
+/// A value with the writer of its type.
+pub struct By<'a, W, T: ?Sized> {
+    value: &'a T,
+    writer: PhantomData<W>,
+}
+
+pub fn by<W: Writer<T>, T: ?Sized>(value: &T) -> By<'_, W, T> {
+    By {
+        value,
+        writer: PhantomData,
+    }
+}
+
+impl<W: Writer<T>, T: ?Sized> Canon for By<'_, W, T> {
+    fn canon(&self, out: &mut String) {
+        W::write(self.value, out);
+    }
+    fn is_undefined(&self) -> bool {
+        W::is_undefined(self.value)
+    }
+}
+
+impl<T: Canon + ?Sized> Writer<T> for Own {
+    fn write(value: &T, out: &mut String) {
+        value.canon(out);
+    }
+    fn is_undefined(value: &T) -> bool {
+        value.is_undefined()
+    }
+}
+impl Writer<()> for Nil {
+    fn write(_: &(), out: &mut String) {
+        out.push_str("null");
+    }
+}
+impl<T, W: Writer<T>> Writer<Option<T>> for Null<W> {
+    fn write(value: &Option<T>, out: &mut String) {
+        match value {
+            Some(value) => W::write(value, out),
+            None => out.push_str("null"),
+        }
+    }
+}
+impl<T, W: Writer<T>> Writer<Option<T>> for Undefined<W> {
+    fn write(value: &Option<T>, out: &mut String) {
+        match value {
+            Some(value) => W::write(value, out),
+            None => out.push_str("undefined"),
+        }
+    }
+    fn is_undefined(value: &Option<T>) -> bool {
+        value.is_none()
+    }
+}
+impl<T, W: Writer<T>> Writer<Box<T>> for Boxed<W> {
+    fn write(value: &Box<T>, out: &mut String) {
+        W::write(value, out);
+    }
+    fn is_undefined(value: &Box<T>) -> bool {
+        W::is_undefined(value)
+    }
+}
+impl<T, W: Writer<T>> Writer<[T]> for List<W> {
+    fn write(value: &[T], out: &mut String) {
+        list(out, value.iter().map(by::<W, T>));
+    }
+}
+impl<T, W: Writer<T>> Writer<Vec<T>> for List<W> {
+    fn write(value: &Vec<T>, out: &mut String) {
+        Self::write(&value[..], out);
+    }
+}
+impl<T, W: Writer<T>, const N: usize> Writer<[T; N]> for List<W> {
+    fn write(value: &[T; N], out: &mut String) {
+        Self::write(&value[..], out);
+    }
+}
+impl<T, W: Writer<T>, const N: usize> Writer<heapless::Vec<T, N>> for List<W> {
+    fn write(value: &heapless::Vec<T, N>, out: &mut String) {
+        Self::write(&value[..], out);
+    }
 }
 
 /// Collects the properties of an object in any order and writes them sorted.
@@ -206,16 +321,21 @@ impl<T: Canon + ?Sized> Canon for Box<T> {
     }
 }
 
+/// Writes `[a,b]`.
+fn list(out: &mut String, items: impl Iterator<Item = impl Canon>) {
+    out.push('[');
+    for (index, item) in items.enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        item.canon(out);
+    }
+    out.push(']');
+}
+
 impl<T: Canon> Canon for [T] {
     fn canon(&self, out: &mut String) {
-        out.push('[');
-        for (index, item) in self.iter().enumerate() {
-            if index > 0 {
-                out.push(',');
-            }
-            item.canon(out);
-        }
-        out.push(']');
+        list(out, self.iter());
     }
 }
 impl<T: Canon> Canon for Vec<T> {
@@ -235,7 +355,7 @@ impl<T: Canon, const N: usize> Canon for heapless::Vec<T, N> {
 }
 
 macro_rules! tuples {
-    ($($first:ident $($name:ident)*;)*) => { $(
+    ($($first:ident $first_writer:ident $($name:ident $writer:ident)*;)*) => { $(
         #[allow(non_snake_case, reason = "the type parameter names the element")]
         impl<$first: Canon, $($name: Canon),*> Canon for ($first, $($name,)*) {
             fn canon(&self, out: &mut String) {
@@ -246,19 +366,28 @@ macro_rules! tuples {
                 out.push(']');
             }
         }
+        #[allow(non_snake_case, reason = "the type parameter names the element")]
+        impl<$first, $($name,)* $first_writer: Writer<$first>, $($writer: Writer<$name>),*> Writer<($first, $($name,)*)> for ($first_writer, $($writer,)*) {
+            fn write(($first, $($name,)*): &($first, $($name,)*), out: &mut String) {
+                out.push('[');
+                $first_writer::write($first, out);
+                $(out.push(','); $writer::write($name, out);)*
+                out.push(']');
+            }
+        }
     )* };
 }
 tuples! {
-    A;
-    A B;
-    A B C;
-    A B C D;
-    A B C D E;
-    A B C D E F;
-    A B C D E F G;
-    A B C D E F G H;
-    A B C D E F G H I;
-    A B C D E F G H I J;
-    A B C D E F G H I J K;
-    A B C D E F G H I J K L;
+    A WA;
+    A WA B WB;
+    A WA B WB C WC;
+    A WA B WB C WC D WD;
+    A WA B WB C WC D WD E WE;
+    A WA B WB C WC D WD E WE F WF;
+    A WA B WB C WC D WD E WE F WF G WG;
+    A WA B WB C WC D WD E WE F WF G WG H WH;
+    A WA B WB C WC D WD E WE F WF G WG H WH I WI;
+    A WA B WB C WC D WD E WE F WF G WG H WH I WI J WJ;
+    A WA B WB C WC D WD E WE F WF G WG H WH I WI J WJ K WK;
+    A WA B WB C WC D WD E WE F WF G WG H WH I WI J WJ K WK L WL;
 }

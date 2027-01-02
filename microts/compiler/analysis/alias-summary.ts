@@ -5,10 +5,12 @@
 
 import type { LocalId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
+import { MANY_ENTRIES, withoutCovered } from "./alias-cover.ts";
 import type { PlaceStep } from "./alias-facts.ts";
 import { ORIGIN, UNKNOWN } from "./alias-index.ts";
-import { type Path, mapIndices, mergePaths, relate, type Root, samePath, sameSkeleton } from "./alias-paths.ts";
-import type { Cause, Dup, State } from "./alias-state.ts";
+import { contains, type Path, mapIndices, mergePaths, PathPairs, type PathSpace, relate, type Root, samePath } from "./alias-paths.ts";
+import { type Cause, type Dup, limited, WidenedPairs } from "./alias-pairs.ts";
+import type { State } from "./alias-state.ts";
 
 export type Effect =
   /** The slot gets another value. */
@@ -41,6 +43,10 @@ export type Returned =
 
 export interface Summary {
   readonly writes: readonly SummaryWrite[];
+  /** What the function reads, itself or in a function it calls. A place it returns is none. */
+  readonly reads: readonly Path[];
+  /** The places the function passes on or returns: they have to hold their objects, whoever reads them. */
+  readonly passed: readonly Path[];
   /** Pairs that exist when the function returns. */
   readonly dups: readonly Dup[];
   readonly demands: readonly Demand[];
@@ -51,7 +57,7 @@ export interface Summary {
   readonly returned: Returned;
 }
 
-export const EMPTY_SUMMARY: Summary = { writes: [], dups: [], demands: [], filled: [], replaced: [], returned: { kind: "none" } };
+export const EMPTY_SUMMARY: Summary = { writes: [], reads: [], passed: [], dups: [], demands: [], filled: [], replaced: [], returned: { kind: "none" } };
 
 /** What a summary may say about the names of its function. */
 export interface Exports {
@@ -72,30 +78,40 @@ export function exportPath(path: Path, exports: Exports): Path {
 /** The pairs and replaced slots of the state at the end of a function. */
 export function exportState(state: State, exports: Exports): Pick<Summary, "dups" | "replaced"> {
   const dups: Dup[] = [];
+  const found = new PathPairs();
   for (const { a, b, cause } of state.dups) {
     if (!exports.isVisible(a.root) || !exports.isVisible(b.root)) continue;
     const dup: Dup = { a: exportPath(a, exports), b: exportPath(b, exports), cause, when: null };
-    if (!dups.some((other) => samePath(other.a, dup.a) && samePath(other.b, dup.b))) dups.push(dup);
+    if (found.add(dup.a, dup.b)) dups.push(dup);
   }
   return { dups, replaced: state.replaced.filter((path) => exports.isVisible(path.root)).map((path) => exportPath(path, exports)) };
 }
 
-/** A write as the caller sees it: positions in an array whose elements the function moves are unknown. */
-export function exportWrite(write: SummaryWrite, moved: readonly Path[], exports: Exports): SummaryWrite {
-  const path = mapIndices(exportPath(write.path, exports), (index, prefix) => {
+/** A path at some point of the function as the caller sees it: positions in an array whose elements the function moves are unknown. */
+export function exportAccess(path: Path, moved: readonly Path[], exports: Exports): Path {
+  return mapIndices(exportPath(path, exports), (index, prefix) => {
     const fixed = index.filter((t) => t.base >= ORIGIN);
     if (moved.some((array) => relate(array, prefix()) !== null)) return UNKNOWN;
     return fixed.length === index.length ? index : fixed;
   });
-  return { ...write, path };
 }
 
-/** One entry for writes that differ in positions only. */
-export function addWrite(writes: SummaryWrite[], write: SummaryWrite): void {
-  const at = writes.findIndex((other) => other.effect === write.effect && other.scalar === write.scalar && sameSkeleton(other.path, write.path));
-  const own = writes[at];
-  if (own === undefined) writes.push(write);
-  else writes[at] = { ...own, path: mergePaths(own.path, write.path, true) ?? own.path };
+/** The paths without those that another one of the list stands for. */
+export function readsOf(all: readonly Path[], paths: PathSpace): readonly Path[] {
+  return withoutCovered(all.map((path) => ({ path })), paths, "reads").map(({ path }) => path);
+}
+
+/** The writes without those that another one with the same effect stands for. */
+export function writesOf(all: readonly SummaryWrite[], paths: PathSpace): readonly SummaryWrite[] {
+  const byEffect = EFFECTS.flatMap((effect) => [true, false].map((scalar) => all.filter((write) => write.effect === effect && write.scalar === scalar)));
+  return byEffect.flatMap((writes) => withoutCovered(writes, paths, "writes"));
+}
+
+const EFFECTS: readonly Effect[] = ["slot", "append", "move"];
+
+/** The demands as they are, or those left when their paths are made shorter because there are many. */
+export function demandsOf(all: readonly Demand[], paths: PathSpace): readonly Demand[] {
+  return all.length < MANY_ENTRIES ? all : withoutCovered(all, paths, "writes");
 }
 
 export function addDemand(demands: Demand[], demand: Demand): void {
@@ -106,29 +122,28 @@ export function addDemand(demands: Demand[], demand: Demand): void {
  * Joins the summary of the last round into the new one where the two differ in positions
  * only, so that a recursive function reaches a fixpoint.
  */
-export function widenSummary(before: Summary, next: Summary): Summary {
-  const writes = [...before.writes];
-  for (const write of next.writes) addWrite(writes, write);
-  const dups = [...before.dups];
-  for (const dup of next.dups) {
-    const at = dups.findIndex(({ a, b }) => sameSkeleton(a, dup.a) && sameSkeleton(b, dup.b));
-    const own = dups[at];
-    if (own === undefined) dups.push(dup);
-    else dups[at] = { a: mergePaths(own.a, dup.a, true) ?? own.a, b: mergePaths(own.b, dup.b, true) ?? own.b, cause: own.cause, when: null };
-  }
-  const demands: Demand[] = [...before.demands];
-  for (const demand of next.demands) {
-    const at = demands.findIndex(({ path }) => sameSkeleton(path, demand.path));
-    const own = demands[at];
-    if (own === undefined) demands.push(demand);
-    else demands[at] = { ...own, path: mergePaths(own.path, demand.path, true) ?? own.path };
-  }
-  return { writes, dups, demands, filled: next.filled, replaced: next.replaced, returned: next.returned };
+export function widenSummary(before: Summary, next: Summary, paths: PathSpace): Summary {
+  const writes = writesOf([...before.writes, ...next.writes], paths);
+  const reads = readsOf([...before.reads, ...next.reads], paths);
+  const passed = readsOf([...before.passed, ...next.passed], paths);
+  const pairs = new WidenedPairs(before.dups);
+  for (const dup of next.dups) pairs.add(dup);
+  const demands = withoutCovered([...before.demands, ...next.demands], paths, "writes");
+  // A slot is replaced on every path only when each round has found that.
+  const replaced = next.replaced.filter((path) => before.replaced.some((slot) => contains(slot, path)));
+  return { writes, reads, passed, dups: limited(pairs.pairs, paths), demands, filled: next.filled, replaced, returned: widerReturn(before.returned, next.returned) };
+}
+
+function widerReturn(before: Returned, next: Returned): Returned {
+  if (before.kind !== "place" || next.kind !== "place") return next;
+  return { ...next, path: mergePaths(before.path, next.path, true) ?? next.path };
 }
 
 export function sameSummary(a: Summary, b: Summary): boolean {
   return (
     sameLists(a.writes, b.writes, (x, y) => x.effect === y.effect && x.scalar === y.scalar && samePath(x.path, y.path)) &&
+    sameLists(a.reads, b.reads, samePath) &&
+    sameLists(a.passed, b.passed, samePath) &&
     sameLists(a.dups, b.dups, (x, y) => samePath(x.a, y.a) && samePath(x.b, y.b)) &&
     sameLists(a.demands, b.demands, (x, y) => samePath(x.path, y.path)) &&
     sameLists(a.filled, b.filled, (x, y) => x === y) &&

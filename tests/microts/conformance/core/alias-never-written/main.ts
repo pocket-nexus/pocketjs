@@ -236,3 +236,12 @@ export function case_union_members(): i32 {
   for (const item of items) if (item.kind !== "key") sum += count(item) + item.count;
   return sum;
 }
+
+const table: { rows: Point[] } = { rows: units().map(({ at }) => at) };
+const firstRow = table.rows[0]!;
+
+export function case_module_constant_replaced(): i32[] {
+  const before = table.rows[0]!.x + firstRow.x;
+  table.rows = [];
+  return [before, firstRow.x, table.rows.length];
+}

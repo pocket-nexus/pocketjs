@@ -100,7 +100,7 @@ function declareMember(cx: FnContext, cls: ClassEntity, member: ts.ClassElement)
 
 function memberProblem(member: ts.ClassElement, name: ts.PropertyName): Problem | null {
   const at = name;
-  if (ts.isPrivateIdentifier(name)) return { at, what: "a class member with a `#` name", help: "use the modifier `private`" };
+  if (ts.isStringLiteralLike(name) && name.text.startsWith("#")) return { at, what: "a class member whose quoted name starts with `#`", help: "in a class such a name is that of a private member; write it without quotes, or use another name" };
   const decorator = decoratorProblem(member);
   if (decorator !== null) return decorator;
   if (hasModifier(member, ts.SyntaxKind.AccessorKeyword)) return { at, what: "an `accessor` field", help: "write a field, or a getter and a setter" };

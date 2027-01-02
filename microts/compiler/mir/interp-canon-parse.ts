@@ -4,6 +4,7 @@
 import { bug, unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import type { LiteralValue } from "../types/keys.ts";
+import { expectKind } from "../types/ty.ts";
 import { convertNumber, intSpec, roundFloat } from "./interp-num.ts";
 import { isIdentifierUnit, literalText } from "./interp-canon.ts";
 import type { ValueTypes } from "./interp-types.ts";
@@ -14,12 +15,13 @@ export class CanonParseError extends Error {
   override readonly name = "CanonParseError";
 }
 
-/** A text by its syntax alone. A word is a number, `true`, `false` or `undefined`. */
+/** A text by its syntax alone. A word is a number, `true`, `false`, `undefined` or `null`. */
 type Node =
   | { readonly kind: "word"; readonly text: string }
   | { readonly kind: "string"; readonly value: string }
   | { readonly kind: "list"; readonly items: readonly Node[] }
-  | { readonly kind: "object"; readonly fields: ReadonlyMap<string, Node> };
+  /** `name` is that of the class, null for an object without one. */
+  | { readonly kind: "object"; readonly name: string | null; readonly fields: ReadonlyMap<string, Node> };
 
 const ABSENT: Node = { kind: "word", text: "undefined" };
 
@@ -46,12 +48,21 @@ class Reader {
       case "[":
         return { kind: "list", items: this.items("]", () => this.node()) };
       case "{":
-        return { kind: "object", fields: new Map(this.items("}", () => this.field())) };
+        return this.object(null);
       case '"':
         return { kind: "string", value: this.string() };
       default:
-        return { kind: "word", text: this.word((char) => char !== "," && char !== "]" && char !== "}") };
+        return this.wordOrInstance();
     }
+  }
+
+  private object(name: string | null): Node {
+    return { kind: "object", name, fields: new Map(this.items("}", () => this.field())) };
+  }
+
+  private wordOrInstance(): Node {
+    const text = this.word((char) => char !== "," && char !== "]" && char !== "}" && char !== "{");
+    return this.text[this.at] === "{" ? this.object(text) : { kind: "word", text };
   }
 
   private items<T>(close: string, item: () => T): T[] {
@@ -101,6 +112,8 @@ class Conversion {
     switch (ty.kind) {
       case "unit":
         return isWord(node, "undefined") ? UNIT : misfit(node, "undefined");
+      case "null":
+        return isWord(node, "null") ? UNIT : misfit(node, "null");
       case "bool":
         return isWord(node, "true") ? true : isWord(node, "false") ? false : misfit(node, "a bool");
       case "int":
@@ -121,7 +134,7 @@ class Conversion {
       case "newtype":
         return { kind: "newtype", value: this.value(node, this.types.interner.newtype(ty.def).base) };
       case "option":
-        return isWord(node, "undefined") ? NONE : some(this.value(node, ty.inner));
+        return isWord(node, ty.absent) ? NONE : some(this.value(node, ty.inner));
       case "array":
         return this.list(node, () => ty.elem);
       case "fixed":
@@ -165,11 +178,14 @@ class Conversion {
     return seq(node.items.map((item, i) => this.value(item, elem(i))));
   }
 
-  /** A property that the text leaves out is `undefined`, which a required field of another type rejects. */
+  /** A property that the text leaves out, or a private name, which it never has, is `undefined`, which a required field of another type rejects. */
   private struct(node: Node, ty: TyId): Value {
-    if (node.kind !== "object") return misfit(node, "an object");
+    const { interner } = this.types;
+    const { shape } = expectKind(this.types.get(ty), "object");
+    const className = interner.className(shape);
+    if (node.kind !== "object" || node.name !== className) return misfit(node, className === null ? "an object" : `an instance of ${className}`);
     const layout = this.types.structFields(ty);
-    for (const name of node.fields.keys()) if (!layout.some((field) => field.name === name)) fail(`the type has no field "${name}"`);
+    for (const name of node.fields.keys()) if (interner.isPrivate(shape, name) || !layout.some((field) => field.name === name)) fail(`the type has no field "${name}"`);
     return { kind: "struct", fields: new Map(layout.map((field) => [field.name, this.value(node.fields.get(field.name) ?? ABSENT, field.ty)])) };
   }
 }
@@ -206,7 +222,7 @@ function describe(node: Node): string {
     case "list":
       return `a list of ${node.items.length}`;
     case "object":
-      return "an object";
+      return node.name === null ? "an object" : `an instance of ${node.name}`;
     default:
       return unreachable(node, "canonical text");
   }

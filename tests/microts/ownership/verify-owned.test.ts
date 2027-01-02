@@ -4,9 +4,8 @@
 import { describe, expect, test } from "bun:test";
 import { verifyMir } from "../../../microts/compiler/mir/verify.ts";
 import { assertOwned, OWNED_RULES, type OwnedRule, verifyOwned } from "../../../microts/compiler/mir/verify-owned.ts";
-import { computeEffects } from "../../../microts/compiler/analysis/effects.ts";
 import { assert } from "../../../microts/compiler/support/assert.ts";
-import { parse, type Parsed } from "../passes/kit.ts";
+import { f, ownedProgram as program } from "./owned-kit.ts";
 import { MAIN as M } from "./state.ts";
 
 interface RuleCase {
@@ -17,37 +16,6 @@ interface RuleCase {
   /** A part of the message. */
   readonly says: string;
 }
-
-const HEADER = `mir phase=owned dialect=solid
-struct Item { name: str, n: i32 }
-cap %main unit main
-unit main {
-  kind module
-  storage singleton
-  cap %main
-  cells items, current, pick
-  setup @main.setup
-  dispose @main.dispose
-}
-cell items: [Item] unit main kind plain
-cell current: Item unit main kind plain
-cell pick: Item? unit main kind plain
-entry init=@init
-fn @init() -> unit role=entry {}
-fn @main.setup() -> unitref<main> role=unit-setup {
-  trap unreachable
-}
-fn @main.dispose(_0: unitref<main>) -> unit role=unit-dispose {}
-fn @use(_0: Item) -> unit role=function {}
-fn @look(_0: &Item) -> unit role=function {}
-fn @change(_0: &mut Item) -> unit role=function {}
-fn @both(_0: &mut Item, _1: &Item) -> unit role=function {}
-fn @two(_0: &mut str, _1: &mut i32) -> unit role=function {}
-fn @touch(_0: str) -> unit role=function {
-  ${M}.cell(current).name = move _0
-}`;
-
-const f = (params: string, ...lines: readonly string[]) => `fn @f(${params}) -> unit role=function {\n${lines.join("\n")}\n}`;
 
 const RULES: readonly RuleCase[] = [
   {
@@ -135,6 +103,13 @@ const RULES: readonly RuleCase[] = [
     says: "borrows from a capability the statement hands over",
   },
   {
+    rule: "owned-outlives",
+    name: "a value outlives the references that are bound to it",
+    valid: f("_0: bool", "let _1: Item", "let _2: &Item", "if copy _0 {", '_1 = make struct Item { name = "x", n = 1i32 }', "_2 = ref _1", "} else {", `_2 = ref ${M}.cell(current)`, "}", "eval call @look(&_2)"),
+    invalid: f("_0: bool", "let _2: &Item", "if copy _0 {", 'let _1: Item = make struct Item { name = "x", n = 1i32 }', "_2 = ref _1", "} else {", `_2 = ref ${M}.cell(current)`, "}", "eval call @look(&_2)"),
+    says: "the reference _2 names a part of _1, which is out of scope here",
+  },
+  {
     rule: "owned-operands",
     name: "two operands are apart when one is exclusive",
     valid: f("mut _0: Item", "eval call @two(&mut _0.name, &mut _0.n)"),
@@ -219,21 +194,6 @@ const RULES: readonly RuleCase[] = [
     says: "made from an exclusive one",
   },
 ];
-
-/** Functions some of the cases call besides those of the header. */
-const MORE = `fn @item.change(_0: &mut Item) -> unit role=function {
-  ${M}.cell(items)[0i32].n = 1i32
-}
-fn @step(_0: &mut i32) -> str role=function {
-  _0 = 1i32
-  return "x"
-}`;
-
-function program(text: string): Parsed {
-  const parsed = parse(`${HEADER}\n${MORE}\n${text}`);
-  computeEffects(parsed.program);
-  return parsed;
-}
 
 describe("the rules of the phase owned", () => {
   test("every rule has a case", () => {

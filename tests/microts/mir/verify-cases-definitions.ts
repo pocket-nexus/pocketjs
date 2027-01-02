@@ -387,7 +387,7 @@ function exported(k: Kit, writable: boolean) {
 
 /** `Node { value: i32, next?: Node, all: Node[] }` with the named fields boxed. */
 function list(k: Kit, boxed: readonly string[]) {
-  const shape = k.t.reserveShape({ name: "Node", span: NO_SPAN, args: [] });
+  const shape = k.t.reserveShape({ kind: "type", name: "Node", span: NO_SPAN, args: [] });
   const self = k.t.object(shape);
   k.t.defineShape(shape, [field("value", k.t.i32), optional("next", self), field("all", k.t.array(self))]);
   k.b.addStructOf(shape, "Node", new Set(boxed));

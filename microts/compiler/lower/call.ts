@@ -9,7 +9,7 @@ import type { Operand } from "../mir/nodes.ts";
 import { bug, unreachable } from "../support/assert.ts";
 import { type Arg, type BoundFn, operandValue, type ParamAbi, type PlaceRef } from "./binding.ts";
 import type { FnCx } from "./context.ts";
-import { keepAcross, lowerExpr } from "./expr.ts";
+import { hasEffect, keepAcross, lowerExpr } from "./expr.ts";
 import type { Instance } from "./instances.ts";
 import { callFn, passedTo } from "./invoke.ts";
 import { placeholder } from "./optional-params.ts";
@@ -67,7 +67,7 @@ function callBound(cx: FnCx, expr: HirCallExpr, fn: BoundFn): CallResult {
   });
   if (result.kind === "value") return { kind: "value", operand: callFn(cx, instance.fn, passedTo(instance, args)) };
   if (result.root.kind === "global") {
-    return { kind: "place", ref: placeOfCall(cx, result, globalTarget(cx, result.root.def), callFn(cx, instance.fn, passedTo(instance, args))) };
+    return { kind: "place", ref: placeOfCall(cx, result, globalTarget(cx, result.root.def), callFn(cx, instance.fn, passedTo(instance, args)), cx.ty(expr)) };
   }
   const { index } = result.root;
   // The place outlives the call, so a new value at the root gets its local before it.
@@ -78,7 +78,7 @@ function callBound(cx: FnCx, expr: HirCallExpr, fn: BoundFn): CallResult {
     const byValue = instances.request(fn, statics, "value");
     return { kind: "value", operand: callFn(cx, byValue.fn, passed(byValue)) };
   }
-  return { kind: "place", ref: placeOfCall(cx, result, at, callFn(cx, instance.fn, passed(instance))) };
+  return { kind: "place", ref: placeOfCall(cx, result, at, callFn(cx, instance.fn, passed(instance)), cx.ty(expr)) };
 }
 
 /** Whether the callee gets a place. A parameter of option type is a flag and a place. */
@@ -90,7 +90,7 @@ function isLocated(abi: ParamAbi): boolean {
 function rootOf(cx: FnCx, abi: ParamAbi | undefined, arg: Arg): PlaceRef {
   if (abi?.kind !== "optional") return refOf(cx, arg);
   const isOmitted = arg.kind === "operand" && arg.operand.kind === "const" && arg.operand.value.kind === "none";
-  if (isOmitted) return { kind: "optional", present: cx.f.bool(false), payload: placeholder(cx, abi.payload), stored: true };
+  if (isOmitted) return { kind: "optional", ty: abi.ty, present: cx.f.bool(false), payload: placeholder(cx, abi.payload), stored: true };
   return optionalOf(cx, refOf(cx, arg));
 }
 
@@ -108,6 +108,9 @@ function lowerArgs(cx: FnCx, exprs: readonly HirExpr[], formOf: (index: number) 
     if (form === "static") return null;
     // A literal names nothing. An omitted argument stays recognisable as absent.
     if (form === "place") return expr.kind === "literal" ? operandValue(lowerExpr(cx, expr)) : lowerPlace(cx, expr);
-    return operandValue(keepAcross(cx, lowerExpr(cx, expr), exprs.slice(i + 1)));
+    const later = exprs.slice(i + 1);
+    // The callee reads the object in its place, with what the later arguments write to it.
+    const isNamed = cx.shared.tys.isAggregate(cx.ty(expr)) && cx.shared.alias.hold(expr.id) === "place" && later.some((other) => hasEffect(cx, other));
+    return isNamed ? lowerPlace(cx, expr) : operandValue(keepAcross(cx, lowerExpr(cx, expr), later));
   });
 }

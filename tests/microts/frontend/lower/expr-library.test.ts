@@ -98,5 +98,39 @@ test("a member without an intrinsic is named, with what to write instead", () =>
     const h = Math.max(n, x); // @error MT2007 "the arguments are i32 and f64"
     const i = a.reduce((p, q) => p + q); // @error MT2001 "without an initial value"
   }`);
-  expectHir(diagnostics.map(({ help }) => help ?? "-").join("\n"), `// CHECK: forEach\n// CHECK-NEXT: \`includes\`\n// CHECK-NEXT: \`toFixed\`\n// CHECK-NEXT: -\n// CHECK-NEXT: f64(\n// CHECK-NEXT: \`f64(…)\`\n// CHECK-NEXT: second argument`);
+  expectHir(diagnostics.map(({ help }) => help ?? "-").join("\n"), `// CHECK: forEach\n// CHECK-NEXT: \`includes\`\n// CHECK-NEXT: \`toFixed\`\n// CHECK-NEXT: count the bits\n// CHECK-NEXT: f64(\n// CHECK-NEXT: \`f64(…)\`\n// CHECK-NEXT: second argument`);
+});
+
+test("the help for a name without an intrinsic says what to write in its place", () => {
+  const { diagnostics } = lowerRejected(`export function f(n: i32, x: f64, b: boolean, u: i32 | undefined): void {
+    const a = Math.log1p(x); // @error MT2001 "\`Math.log1p\`"
+    const c = Math.sinh(x); // @error MT2001 "\`Math.sinh\`"
+    const d = Object.is(n, 2); // @error MT2001 "\`Object.is\`"
+    const e = Number.isSafeInteger(x); // @error MT2001 "\`Number.isSafeInteger\`"
+    const g = new Date().getTime(); // @error MT2001 "getTime"
+    const h = /a+/.test("caat"); // @error MT2001 "/a+/.test"
+    const i = +b; // @error MT2001 "\`+\` before a value of type boolean"
+    const j = "hello".slice(1, u); // @error MT2007 "i32 | undefined"
+    const k = Math.imul(x, 7919); // @error MT2012 "integers"
+    const l = n * 0.5; // @error MT2006 "0.5"
+    const m = n === x; // @error MT2007 "i32 and f64"
+  }`);
+  expectHir(
+    diagnostics.map(({ help }) => help ?? "-").join("\n"),
+    `// CHECK: write \`Math.log(1 + x)\`
+     // CHECK-NEXT: write \`(Math.exp(x) - Math.exp(-x)) / 2\`
+     // CHECK-NEXT: compare with \`===\`
+     // CHECK-NEXT: use \`Number.isInteger\`
+     // CHECK-NEXT: use \`Date.now()\`
+     // CHECK-NEXT: \`includes\`
+     // CHECK-NEXT: \`Number(…)\`
+     // CHECK-NEXT: \`u ?? …\`
+     // CHECK-NEXT: convert the arguments: \`i32(…)\`
+     // CHECK-NEXT: \`f64(…)\`
+     // CHECK-NEXT: \`f64(…)\``,
+  );
+});
+
+test("the text of a boolean is an intrinsic", () => {
+  accepted(lowerSource(`export function f(b: boolean): string { return b.toString(); }`));
 });

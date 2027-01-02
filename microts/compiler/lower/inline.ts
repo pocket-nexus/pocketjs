@@ -6,6 +6,7 @@
 // leaves a labelled block. Every other callback is a call.
 
 import type { HirExpr, HirFnDef, HirIntrinsicExpr, HirStmt } from "../hir/nodes.ts";
+import { unreachedStmts } from "../hir/verify-flow.ts";
 import { walkFn, walkStmt } from "../hir/visit.ts";
 import { rv } from "../mir/construct.ts";
 import type { Place } from "../mir/nodes.ts";
@@ -17,7 +18,7 @@ import { lowerEffect, lowerExpr, lowerInto } from "./expr.ts";
 import { callFn, passedTo } from "./invoke.ts";
 import { lowerPlace } from "./place.ts";
 import { canWrite } from "./place-writes.ts";
-import { lowerStmt } from "./stmt.ts";
+import { lowerScope, lowerStmt } from "./stmt.ts";
 import { valueOf } from "./targets.ts";
 
 /** What an intrinsic calls at a callback position. */
@@ -80,15 +81,18 @@ export function expandInline(cx: FnCx, def: HirFnDef, args: readonly Arg[], into
   const { f } = cx;
   const last = def.body.stmts.at(-1);
   const before = last?.kind === "return" ? def.body.stmts.slice(0, -1) : def.body.stmts;
+  cx.leaveOut(unreachedStmts(cx.shared.types, def.body.stmts));
   f.scope(() => {
     for (const [i, { local }] of def.params.entries()) bindParam(cx, def, local, args[i] ?? bug("an inline lambda has more parameters than arguments"));
     const body = (label: LabelId | null): void =>
       // Without an inner `return` nothing jumps to the label.
       cx.withReturn({ kind: "inline", into, label: label ?? f.newLabel() }, () => {
-        for (const stmt of before) lowerStmt(cx, stmt);
-        if (last?.kind !== "return" || last.value === null) return;
-        const { value } = last;
-        f.withSpan(last.span, () => (into === null ? lowerEffect(cx, value) : lowerInto(cx, value, into)));
+        lowerScope(cx, before, () => {
+          for (const stmt of before) lowerStmt(cx, stmt);
+          if (last?.kind !== "return" || last.value === null || cx.isLeftOut(last)) return;
+          const { value } = last;
+          f.withSpan(last.span, () => (into === null ? lowerEffect(cx, value) : lowerInto(cx, value, into)));
+        });
       });
     if (before.some(returns)) f.block(body);
     else body(null);

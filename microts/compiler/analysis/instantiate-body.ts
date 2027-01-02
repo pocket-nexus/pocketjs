@@ -7,7 +7,8 @@ import { Substitution } from "../types/substitute.ts";
 import { type HirCallee, HirCloner, type HirExprDraft } from "../hir/clone.ts";
 import type { HirExpr, HirFnDef, HirLocal, HirOptChainExpr, HirProgram, HirStmt } from "../hir/nodes.ts";
 import type { TypeQuery } from "../hir/verify-types.ts";
-import { absent, after, concreteForm, displayed, type FormContext, type FormProblem } from "./instantiate-forms.ts";
+import { absent, after, belowOuter } from "./instantiate-absence.ts";
+import { concreteForm, displayed, type FormContext, type FormProblem, plainForm } from "./instantiate-forms.ts";
 
 /** One function definition of the result. */
 export interface Instance {
@@ -97,9 +98,7 @@ export class InstanceCloner extends HirCloner implements FormContext {
   // Forms
 
   protected override node(draft: HirExprDraft, source: HirExpr): HirExpr {
-    if (this.instance.mapping.size > 0) return concreteForm(this, draft, source);
-    // The function is not generic: its nodes are in the form its types ask for.
-    return this.issue(draft.kind === "intrinsic" ? { ...draft, typeArgs: [] } : draft);
+    return this.instance.mapping.size > 0 ? concreteForm(this, draft, source) : plainForm(this, draft, source);
   }
 
   protected override stmt(stmt: HirStmt): HirStmt {
@@ -109,26 +108,40 @@ export class InstanceCloner extends HirCloner implements FormContext {
   }
 
   protected override optChain(expr: HirOptChainExpr): HirExpr {
-    if (this.instance.mapping.size === 0) return super.optChain(expr);
-    const { kind, span } = expr;
-    const ty = this.ty(expr.ty);
+    const { span } = expr;
     const base = this.expr(expr.base);
-    // The base is an option of `undefined`: the rest of the chain is never evaluated.
-    if (base.ty === this.types.unit) return after(this, [base], absent(this, ty, span));
-
     const declared = this.host.program.locals.get(expr.binder);
-    const present = this.query.optionInner(base.ty);
-    if (present === null || present === this.ty(declared.ty)) return this.issue({ kind, ty, span, base, binder: this.local(expr.binder), body: this.expr(expr.body) });
+    const held = this.ty(declared.ty);
+    // The base holds nothing but absent values: the rest of the chain is never evaluated.
+    if (held === this.types.never || this.query.presentPart(base.ty) === this.types.never && !this.query.is(base.ty, "option")) return after(this, [base], absent(this, this.ty(expr.ty), span));
+    return belowOuter(this, base, held, (last) => this.lastLink(expr, last, declared, held), span);
+  }
 
+  /** The chain over the one option of `base` whose inner type is that of the binder. */
+  private lastLink({ kind, span, binder: original, body: rest }: HirOptChainExpr, base: HirExpr, declared: HirLocal, held: TyId): HirExpr {
+    const present = this.query.as(base.ty, "option")?.inner ?? held;
+    if (present === held) {
+      const binder = this.local(original);
+      const body = this.expr(rest);
+      return this.issue({ kind, ty: this.chained(body.ty), span, base, binder, body });
+    }
     // The binder has the type `T` for an argument that contains `undefined`, and the value
     // of a chain that goes on is present: the binder is a local initialised from it.
-    const binder = this.host.addLocal({ ...withoutId(declared), ty: present, owner: this.instance.id });
+    const binder = this.binder(present, declared.span, declared.name);
     const local = this.addLocal(this.instance, declared, "temp");
     const value = this.issue({ kind: "local", ty: present, span, local: binder });
-    const init = concreteForm(this, { kind: "coerce", ty: this.ty(declared.ty), span, how: "some", value }, expr);
-    const rest = this.expr(expr.body);
-    const body = this.issue({ kind: "seq", ty: rest.ty, span, stmts: [{ kind: "let", local, init, span }], value: rest });
-    return this.issue({ kind, ty, span, base, binder, body });
+    const init = concreteForm(this, { kind: "coerce", ty: held, span, how: "some", value }, rest);
+    const last = this.expr(rest);
+    const body = this.issue({ kind: "seq", ty: last.ty, span, stmts: [{ kind: "let", local, init, span }], value: last });
+    return this.issue({ kind, ty: this.chained(body.ty), span, base, binder, body });
+  }
+
+  private chained(body: TyId): TyId {
+    return body === this.types.error ? body : this.types.option(body);
+  }
+
+  binder(ty: TyId, span: Span, name = "present"): LocalId {
+    return this.host.addLocal({ name, ty, mutable: false, owner: this.instance.id, origin: "binder", span });
   }
 
   override issue(draft: HirExprDraft): HirExpr {
@@ -150,8 +163,4 @@ export class InstanceCloner extends HirCloner implements FormContext {
 export function enclosing(instance: Instance, def: DefId): Instance {
   for (let at: Instance | null = instance; at !== null; at = at.parent) if (at.source.id === def) return at;
   return bug(`${instance.source.name} is not nested in definition ${def}`);
-}
-
-function withoutId({ name, ty, mutable, owner, origin, span }: HirLocal): Omit<HirLocal, "id"> {
-  return { name, ty, mutable, owner, origin, span };
 }

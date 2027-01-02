@@ -7,7 +7,7 @@ import { bug } from "../support/assert.ts";
 import type { LocalId, TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import { type CallbackArg, callWith } from "./alias-build-calls.ts";
-import { consume, copyElements, copyOf, elementOf, indexValue, initialise, lowerExpr, lowerWhile, mayWrite } from "./alias-build-exprs.ts";
+import { consume, copyElements, copyOf, elementOf, held, indexValue, initialise, lowerExpr, lowerWhile, mayWrite, positionNow } from "./alias-build-exprs.ts";
 import type { Builder, Elements } from "./alias-build.ts";
 import type { Edit, IndexExpr, Ref } from "./alias-ops.ts";
 
@@ -27,7 +27,7 @@ export function lowerIntrinsic(b: Builder, expr: HirIntrinsicExpr): Ref | null {
     case "arr.at": {
       const array = lowerWhile(b, arg(0), [arg(1)]);
       consume(b, arg(1));
-      const element: Ref = { ...elementOf(array, fromEnd(indexValue(b, arg(1)))), exprs: [expr.id], lifted: isLifted(b, expr) };
+      const element: Ref = { ...elementOf(array, fromEitherEnd(b, arg(1), indexValue(b, arg(1)))), exprs: [expr.id], lifted: isLifted(b, expr) };
       if (b.holdsObjects(expr.ty)) return element;
       b.emit({ kind: "read", span, place: element });
       return null;
@@ -53,9 +53,10 @@ export function lowerIntrinsic(b: Builder, expr: HirIntrinsicExpr): Ref | null {
       const out = b.fresh(expr.ty, span);
       const array = lowerWhile(b, arg(0), args.slice(1));
       consume(b, arg(1));
+      const at = positionNow(b, arg(1), arg(2));
       const value = lowerExpr(b, arg(2));
       copyElements(b, out, array, elementType(b, expr.ty), span, "copied");
-      if (value !== null) initialise(b, out, { kind: "elem", index: indexValue(b, arg(1)) }, value, span);
+      if (value !== null) initialise(b, out, { kind: "elem", index: at }, value, span);
       return out;
     }
     case "val.copy":
@@ -83,9 +84,9 @@ export function lowerIntrinsic(b: Builder, expr: HirIntrinsicExpr): Ref | null {
     case "arr.shift":
       return remove(b, expr, { kind: "shift" });
     case "arr.removeAt":
-      return remove(b, expr, { kind: "remove", at: positionOf(b, arg(1), args), count: 1, range: false });
+      return remove(b, expr, { kind: "remove", at: positionOf(b, arg(1), args), count: 1, inserted: 0, range: false });
     case "arr.removeRange":
-      return remove(b, expr, { kind: "remove", at: fromEnd(positionOf(b, arg(1), args)), count: constant(arg(2)), range: true });
+      return remove(b, expr, { kind: "remove", at: fromEitherEnd(b, arg(1), positionOf(b, arg(1), args)), count: counted(arg(2)), inserted: 0, range: true });
     case "arr.splice":
       return splice(b, expr, arg(3));
     case "arr.clear":
@@ -133,14 +134,18 @@ export function lowerIntrinsic(b: Builder, expr: HirIntrinsicExpr): Ref | null {
       const out = b.fresh(expr.ty, span);
       const elements = b.iterate(arg(0), span, true);
       copyElements(b, out, elements.array, elementType(b, expr.ty), span, "copied");
-      if (args[1] !== undefined) b.loop(() => void runCallback(b, expr, 1, comparatorArgs(b, expr, elements.array)));
+      // The comparison runs on the elements of the result, which are those the array had before
+      // the first one: what a comparator writes is a write to an object both arrays hold.
+      if (args[1] !== undefined) b.loop(() => void runCallback(b, expr, 1, comparatorArgs(b, expr, out)));
+      b.emit({ kind: "edit", span, array: out, edit: { kind: "permute" }, result: null });
       return out;
     }
     default: {
       // Numbers, strings, and arrays that are only read. A result that is an array is new.
+      // The operation runs after all operands and reads the objects that were named then.
       const operands = args.map((other, i) => {
         const ref = lowerExpr(b, other);
-        return ref !== null && args.slice(i + 1).some(mayWrite) ? copyOf(b, ref, other.ty, other.span) : ref;
+        return ref !== null && args.slice(i + 1).some(mayWrite) ? held(b, ref, other.ty, other.span) : ref;
       });
       for (const place of operands) if (place !== null) b.emit({ kind: "read", span, place });
       return b.holdsObjects(expr.ty) ? b.fresh(expr.ty, span) : null;
@@ -162,9 +167,16 @@ function constant(expr: HirExpr): number | null {
   return expr.kind === "literal" && expr.value.kind === "int" ? Number(expr.value.value) : null;
 }
 
-/** A negative constant counts from the end of the array. */
-function fromEnd(index: IndexExpr): IndexExpr {
-  return index.kind === "affine" && index.base === null && index.offset < 0 ? { kind: "end", offset: -1 - index.offset } : index;
+/** The number of elements a range has; none where the constant is negative. */
+function counted(expr: HirExpr): number | null {
+  const count = constant(expr);
+  return count === null ? null : Math.max(0, count);
+}
+
+/** A position that counts from the end of the array when it is negative. */
+function fromEitherEnd(b: Builder, expr: HirExpr, position: IndexExpr): IndexExpr {
+  const ty = b.types.get(expr.ty);
+  return ty.kind === "int" && !ty.signed ? position : { kind: "eitherEnd", position };
 }
 
 /** The position an argument gives; unknown when another argument can change what it is made of. */
@@ -200,7 +212,7 @@ function remove(b: Builder, expr: HirIntrinsicExpr, edit: Edit): Ref | null {
   const result = b.holdsObjects(expr.ty) ? b.temporary(expr.ty) : null;
   b.emit({ kind: "edit", span: expr.span, array, edit, result });
   if (result === null) return null;
-  return { ...b.local(result), lifted: isLifted(b, expr) };
+  return b.local(result);
 }
 
 /** `xs.splice(start, count, ...items)`; the items are an array. */
@@ -209,11 +221,11 @@ function splice(b: Builder, expr: HirIntrinsicExpr, items: HirExpr): Ref | null 
   const array = target(b, expr, items);
   const src = lowerExpr(b, items);
   const [, start = bug("splice has no start"), count = bug("splice has no count")] = args;
-  const at = fromEnd(positionOf(b, start, args));
+  const at = fromEitherEnd(b, start, positionOf(b, start, args));
   const held = src === null ? null : copyOf(b, src, items.ty, items.span, "stored");
   const result = b.temporary(expr.ty);
-  b.emit({ kind: "edit", span, array, edit: { kind: "remove", at, count: constant(count), range: true }, result });
-  b.emit({ kind: "edit", span, array, edit: { kind: "insert", at, count: items.kind === "array" && items.parts.every((part) => part.kind === "item") ? items.parts.length : null }, result: null });
+  const inserted = items.kind === "array" && items.parts.every((part) => part.kind === "item") ? items.parts.length : null;
+  b.emit({ kind: "edit", span, array, edit: { kind: "remove", at, count: counted(count), inserted, range: true }, result });
   if (held !== null && b.holdsObjects(elementType(b, items.ty))) b.emit({ kind: "store", span, dst: elementOf(array), src: elementOf(held), origin: "stored", scalar: false, fill: false, init: true });
   return b.local(result);
 }
@@ -291,10 +303,18 @@ function elementArgs(b: Builder, expr: HirIntrinsicExpr, elements: Elements): re
   ];
 }
 
+/**
+ * The two elements of a comparison. Their positions are not known and differ, which is
+ * `p` and `p + 1` for a `p` without a value: an element is never compared with itself. The
+ * order of the two says nothing, since a comparator cannot use the array.
+ */
 function comparatorArgs(b: Builder, expr: HirIntrinsicExpr, array: Ref): readonly CallbackArg[] {
   const elem = elementType(b, (expr.args[0] ?? bug("a sort has no array")).ty);
-  const side: CallbackArg = { ref: b.holdsObjects(elem) ? elementOf(array) : null, ty: elem };
-  return [side, side];
+  if (!b.holdsObjects(elem)) return [{ ref: null, ty: elem }, { ref: null, ty: elem }];
+  const position = b.temporary(b.types.i32);
+  b.setIndex(position, SOMEWHERE, expr.span);
+  const side = (offset: number): CallbackArg => ({ ref: elementOf(array, { kind: "affine", base: position, offset }), ty: elem });
+  return [side(0), side(1)];
 }
 
 /** Runs the callback once. Gives what it returns, or null when that holds no object. */
@@ -310,7 +330,7 @@ function runCallback(b: Builder, expr: HirIntrinsicExpr, position: number, args:
   bindParams(b, def, given, accumulator, expr.span);
   const result = b.holdsObjects(fn.ret) ? b.temporary(fn.ret) : null;
   b.inlined(def, result);
-  return result === null ? null : { ...b.local(result), lifted: b.types.get(fn.ret).kind === "option" };
+  return result === null ? null : b.local(result);
 }
 
 function bindParams(b: Builder, def: HirFnDef, args: readonly CallbackArg[], accumulator: LocalId | null, span: Span): void {
@@ -370,7 +390,7 @@ function find(b: Builder, expr: HirIntrinsicExpr, backwards: boolean): Ref | nul
     },
     backwards,
   );
-  return b.holdsObjects(expr.ty) ? { ...b.local(found), lifted: isLifted(b, expr), exprs: [expr.id] } : null;
+  return b.holdsObjects(expr.ty) ? { ...b.local(found), exprs: [expr.id] } : null;
 }
 
 /** The accumulator is a variable: it starts with the initial value and gets what each round returns. */
@@ -385,10 +405,11 @@ function reduce(b: Builder, expr: HirIntrinsicExpr, backwards: boolean): Ref | n
   const array = args[0] ?? bug(`${expr.op} has no array`);
   const elements = b.iterate(array, span, backwards);
   const start = lowerExpr(b, initial);
-  const set = (src: Ref | null, at: Span): void => b.emit(src === null ? { kind: "fresh", span: at, local: accumulator } : { kind: "copy", span: at, local: accumulator, src, origin: "initialised", choice: false });
+  const set = (src: Ref | null, at: Span): void => b.emit(src === null ? { kind: "fresh", span: at, local: accumulator } : { kind: "copy", span: at, local: accumulator, src, origin: "initialised", hasDefault: false });
   set(start, initial.span);
   b.loop(() => {
     elements.test();
+    if (!objects && param !== undefined) b.emit({ kind: "fresh", span, local: param });
     const own: CallbackArg = { ref: objects ? { ...b.local(accumulator), lifted: false } : null, ty: expr.ty };
     const next = runCallback(b, expr, 1, [own, ...elementArgs(b, expr, elements)], param ?? null);
     if (objects) set(next, span);

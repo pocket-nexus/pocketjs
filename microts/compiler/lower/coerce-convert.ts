@@ -108,7 +108,7 @@ export function convertBy(cx: FnCx, how: HirCoerceKind, value: Operand, to: TyId
       f.trap("unreachable");
       return op.read(cx.slot(to));
     case "to-view":
-      return unsupported("a value as a view: the wave of the views adds it");
+      return unsupported("a value as a view");
     default:
       return unreachable(how, "conversion");
   }

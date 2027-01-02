@@ -1,13 +1,16 @@
 // The alias analysis against JavaScript. Random programs (`alias-programs.ts`) are analysed;
 // those it accepts run twice, as JavaScript and with every name an independent value or a
 // place as the facts say (`alias-machine.ts`), and give the same numbers. This file lowers
-// eight modules of twenty programs each, so it takes several seconds.
+// eight modules of twenty programs each, and five with records that contain records of their
+// own type (`alias-tree-programs.ts`), so it takes several seconds.
 
 import { expect, test } from "bun:test";
 import { lowerSource } from "../frontend/lower/kit.ts";
 import { analyseLowered } from "./alias-kit.ts";
-import { Machine, Stopped } from "./alias-machine.ts";
-import { randomModule } from "./alias-programs.ts";
+import { Machine } from "./alias-machine.ts";
+import { Stopped } from "./alias-machine-values.ts";
+import { type RandomModule, randomModule } from "./alias-programs.ts";
+import { randomTreeModule } from "./alias-tree-programs.ts";
 
 const PROGRAMS = 20;
 
@@ -19,8 +22,8 @@ interface Outcome {
   readonly different: readonly string[];
 }
 
-function compare(seed: number): Outcome {
-  const { source, cases } = randomModule(seed, PROGRAMS);
+function compare(seed: number, make: (seed: number, count: number) => RandomModule): Outcome {
+  const { source, cases } = make(seed, PROGRAMS);
   const lowered = lowerSource(source);
   const result = analyseLowered(lowered);
   if (result === null) throw new Error(`module ${seed} is rejected before the alias analysis`);
@@ -56,11 +59,15 @@ function outcome(run: () => unknown): string {
   }
 }
 
-test("an accepted program gives the results of JavaScript", () => {
-  const outcomes = Array.from({ length: 8 }, (_, seed) => compare(seed + 1));
+function expectEqual(count: number, make: (seed: number, count: number) => RandomModule, least: number): void {
+  const outcomes = Array.from({ length: count }, (_, seed) => compare(seed + 1, make));
   expect(outcomes.flatMap(({ different }) => different).join("\n\n")).toBe("");
   // Neither answer is given to nearly all programs, so both are tested.
-  const total = (count: (outcome: Outcome) => number): number => outcomes.reduce((sum, one) => sum + count(one), 0);
-  expect(total(({ equal }) => equal)).toBeGreaterThan(40);
-  expect(total(({ rejected }) => rejected)).toBeGreaterThan(40);
-}, 60_000);
+  const total = (number: (outcome: Outcome) => number): number => outcomes.reduce((sum, one) => sum + number(one), 0);
+  expect(total(({ equal }) => equal)).toBeGreaterThan(least);
+  expect(total(({ rejected }) => rejected)).toBeGreaterThan(least);
+}
+
+test("an accepted program gives the results of JavaScript", () => expectEqual(8, randomModule, 40), 60_000);
+
+test("so does a program over records that contain records of their own type", () => expectEqual(5, randomTreeModule, 15), 60_000);

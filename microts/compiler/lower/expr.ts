@@ -15,7 +15,7 @@
  */
 
 import { INTRINSICS } from "../hir/intrinsics.ts";
-import { type HirExpr, isCoreExpr, isTaskExpr, isViewExpr } from "../hir/nodes.ts";
+import { type HirExpr, isCoreExpr } from "../hir/nodes.ts";
 import { type HirVisitor, walkExpr } from "../hir/visit.ts";
 import { op, rv } from "../mir/construct.ts";
 import { samePlace } from "../mir/dataflow-places.ts";
@@ -97,16 +97,10 @@ export function lowerExpr(cx: FnCx, expr: HirExpr): Operand {
     case "error":
       return bug("a rejected program is lowered");
     case "await":
-      return unsupported(`${describeNode(expr)}: the wave of the tasks adds it`);
+      return unsupported(describeNode(expr), expr.span);
     default:
-      return isCoreExpr(expr) ? unreachable(expr, "expression") : unsupported(`${describeNode(expr)}: ${waveOf(expr)}`);
+      return isCoreExpr(expr) ? unreachable(expr, "expression") : unsupported(describeNode(expr), expr.span);
   }
-}
-
-/** The wave that lowers the operations of a dialect. */
-function waveOf(expr: HirExpr): string {
-  if (isTaskExpr(expr)) return "the wave of the tasks adds it";
-  return isViewExpr(expr) ? "the wave of the views adds it" : "the wave of the reactive dialects adds it";
 }
 
 /**
@@ -157,7 +151,13 @@ export function lowerEffect(cx: FnCx, expr: HirExpr): void {
  * expression can change is kept in a temporary.
  */
 export function lowerOperands(cx: FnCx, exprs: readonly HirExpr[]): readonly Operand[] {
-  return exprs.map((expr, i) => keepAcross(cx, lowerExpr(cx, expr), exprs.slice(i + 1)));
+  // Nothing behind the last expression with an effect changes a value, and the first expression is behind none.
+  let last = exprs.length - 1;
+  while (last > 0 && !hasEffect(cx, exprs[last] ?? bug("an operand is missing"))) last--;
+  return exprs.map((expr, i) => {
+    const value = lowerExpr(cx, expr);
+    return i < last ? keepAcross(cx, value, exprs.slice(i + 1, last + 1)) : value;
+  });
 }
 
 /**
@@ -166,21 +166,21 @@ export function lowerOperands(cx: FnCx, exprs: readonly HirExpr[]): readonly Ope
  * new one in its place, and the temporary holds the old one.
  */
 export function keepAcross(cx: FnCx, value: Operand, later: readonly HirExpr[]): Operand {
-  if (value.kind === "const" || !isChangedBy(cx, target(value.place), later)) return value;
+  if (value.kind === "const" || cx.isUnnamed(value.place) || !isChangedBy(cx, target(value.place), later)) return value;
   return cx.shared.tys.isAggregate(value.place.ty) ? cx.temp(value.place.ty, rv.use(value)) : cx.keep(value);
 }
 
 /** Whether evaluating the expressions can change what a location holds. */
 export function isChangedBy(cx: FnCx, at: Target, later: readonly HirExpr[]): boolean {
-  return later.some(hasEffect) && canWrite(cx, { exprs: later }, at);
+  return later.some((expr) => hasEffect(cx, expr)) && canWrite(cx, { exprs: later }, at);
 }
 
-/** Whether the evaluation of an expression can change a variable or an object. */
-export function hasEffect(expr: HirExpr): boolean {
+/** Whether the evaluation of an expression can change a variable or an object. A read that takes the object out of its place does. */
+export function hasEffect({ shared }: FnCx, expr: HirExpr): boolean {
   let found = false;
   const visitor: HirVisitor = {
     enterExpr(at) {
-      found ||= at.kind === "call" || at.kind === "assign" || at.kind === "await" || !isCoreExpr(at) || (at.kind === "intrinsic" && (INTRINSICS[at.op].effect !== "pure" || INTRINSICS[at.op].callbacks.length > 0));
+      found ||= shared.alias.read(at.id) !== "read" || at.kind === "call" || at.kind === "assign" || at.kind === "await" || !isCoreExpr(at) || (at.kind === "intrinsic" && (INTRINSICS[at.op].effect !== "pure" || INTRINSICS[at.op].callbacks.length > 0));
       return !found;
     },
     enterStmt: () => !found,
@@ -209,14 +209,14 @@ export function readPlace(cx: FnCx, expr: HirExpr): Operand {
 export function readRef(cx: FnCx, from: PlaceRef, expr: HirExpr): Operand {
   if (cx.shared.alias.read(expr.id) !== "take") return valueOf(cx, from);
   if (from.kind === "target") return takeFrom(cx, from);
-  const ty = cx.shared.types.option(from.payload.ty);
+  const { ty } = from;
   const value = cx.slot(ty);
   ifPresent(cx, from, (payload) => cx.f.assign(value, rv.some(ty, takeFrom(cx, payload))), () => cx.f.assign(value, rv.use(op.none(ty))));
   return op.read(value);
 }
 
 /** Takes the object out of a location. A type without a default value has nothing to leave there, so it is read. */
-function takeFrom(cx: FnCx, from: Target): Operand {
+export function takeFrom(cx: FnCx, from: Target): Operand {
   const { facts } = cx.shared.tys;
   if (facts.copy(from.ty) || !facts.defaultable(from.ty)) return readTarget(cx, from);
   const value = cx.slot(from.ty);

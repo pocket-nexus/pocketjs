@@ -111,3 +111,12 @@ export function case_fresh_operands(): i32[][] {
   const reversed = (long: boolean): i32[] => (long ? [1, 2, 3] : [4, 5]).reverse();
   return [reversed(true), reversed(false)];
 }
+
+const larger = (a: Box, b: Box): Box => (a.count > b.count ? a : b);
+
+// Neither of the two objects is used after the write.
+export function case_returned_choice(): i32 {
+  const a = box(1);
+  const b = box(2);
+  return (larger(a, b).count += 10);
+}

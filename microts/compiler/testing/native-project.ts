@@ -18,7 +18,10 @@ import { assert } from "../support/assert.ts";
 export interface NativeCaseUnit {
   /** The case name. */
   readonly name: string;
-  /** The text of one Rust module; it may refer to the runtime crate as `microts`. */
+  /**
+   * The text of one Rust module; it may refer to the runtime crate as `microts`. A warning
+   * of rustc in it is an error unless the module allows the lint.
+   */
   readonly rustModule: string;
   /** Runs the module initialisers and evaluates to the module state. Default: `()`. */
   readonly setup?: string;
@@ -140,7 +143,8 @@ function caseFile({ rustModule, setup = "()", entries, probes = [] }: NativeCase
 ${reads.join("")}    }
 `;
   });
-  return `${rustModule.trimEnd()}
+  return `#![deny(warnings)]
+${rustModule.trimEnd()}
 
 #[allow(warnings)]
 pub(crate) fn conformance_run(reporter: &mut crate::harness::Reporter) {

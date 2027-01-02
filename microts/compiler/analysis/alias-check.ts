@@ -29,8 +29,9 @@ export interface Verdict {
 }
 
 /** `isEntered`: the host calls the function, and nothing checks what it does with its arguments afterwards. */
-export function judge(fn: FnInfo, { log, writes, issues }: Sink, isEntered: boolean): Verdict {
-  const demotions: Demotion[] = [];
+/** `isLent`: the argument is a value of the callee that stands for the caller's place. It can be a value of its own instead. */
+export function judge(fn: FnInfo, { log, writes, issues, overlapped }: Sink, isEntered: boolean, isLent: (local: LocalId) => boolean): Verdict {
+  const demotions: Demotion[] = [...overlapped];
   const demands: Demand[] = [];
   const violations: Violation[] = issues.map((issue) => ({ kind: "issue", issue }));
   const reassigned = new Set<LocalId>();
@@ -38,7 +39,7 @@ export function judge(fn: FnInfo, { log, writes, issues }: Sink, isEntered: bool
     const { path, position } = write;
     for (const local of write.ended) {
       if (!log.alias(local, position)) continue;
-      if (!isArgument(fn, local)) demotions.push({ local, write });
+      if (!isArgument(fn, local) || isLent(local)) demotions.push({ local, write });
       else violations.push({ kind: "held", write, ...heldPlace(fn, local, path) });
     }
     const { root, steps } = path;
@@ -49,12 +50,13 @@ export function judge(fn: FnInfo, { log, writes, issues }: Sink, isEntered: bool
       continue;
     }
     for (const stale of write.stale) {
-      const future = log.slot(stale.other, position, true);
+      const future = log.slot(stale.other, position, "sharing");
       // A value that is one of several objects can be the caller's object or another one: no
       // caller can rely on the write, so it is rejected here.
       const isRejected = future === "read" || (future === "caller" && (stale.cause.origin === "chosen" || (isEntered && isArgumentRoot(stale.other.root))));
       if (isRejected) violations.push({ kind: "stale", write, stale });
-      else if (future === "caller") addDemand(demands, { path: stale.other, span: write.span, cause: stale.cause });
+      // The caller sees the slot where it is when the function returns. What was there at the entry has no other place.
+      else if (future === "caller") for (const path of log.atReturn(stale.other, position)) addDemand(demands, { path, span: write.span, cause: stale.cause });
     }
   }
   return { demotions, demands, violations };

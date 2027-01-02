@@ -1,0 +1,73 @@
+// Results that are lent from the state, and tuples with more elements than `core`
+// implements its traits for.
+mir phase=owned dialect=solid
+
+cap %main unit main
+unit main {
+  kind module
+  storage singleton
+  cap %main
+  cells wide, names, title
+  setup @main.setup
+  dispose @main.dispose
+}
+cell wide: (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f64, str, i32?null) unit main kind plain
+cell names: [str?null] unit main kind plain
+cell title: str?null unit main kind plain
+
+export state wide = wide
+export fn case_wide = @case_wide
+export fn case_wide_same = @case_wide_same
+export fn case_wide_default = @case_wide_default
+export fn case_names = @case_names
+export fn case_title = @case_title
+export fn case_first = @case_first
+
+entry init=@init
+fn @init() -> unit role=entry caps=[%main exclusive] {
+  eval call @main.setup()
+}
+fn @main.setup() -> unitref<main> role=unit-setup caps=[%main exclusive] {
+  cap(%main).unit(singleton<main>).cell(wide) = make tuple (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f64, str, i32?null) { 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32, 10i32, 11i32, 1.5f64, "x", none:i32?null }
+  let _0: str?null = make some str?null { "a" }
+  cap(%main).unit(singleton<main>).cell(names) = array<str?null>[move _0, none:str?null]
+  cap(%main).unit(singleton<main>).cell(title) = none:str?null
+  return singleton<main>
+}
+fn @main.dispose(_0:self: unitref<main>) -> unit role=unit-dispose {}
+
+// OBSERVED: result case_wide [1,2,3,4,5,6,7,8,9,10,11,1.5,"x",null]
+fn @case_wide() -> (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f64, str, i32?null) role=function retref=cap(%main) caps=[%main shared] {
+  return &cap(%main).unit(singleton<main>).cell(wide)
+}
+
+// OBSERVED: result case_wide_same [true,false]
+fn @case_wide_same() -> [bool] role=function caps=[%main shared] {
+  let mut _0:other: (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f64, str, i32?null) = clone[borrowed-source](&cap(%main).unit(singleton<main>).cell(wide))
+  let _1:before: bool = rt val.equals(&cap(%main).unit(singleton<main>).cell(wide), &_0) : bool
+  _0.13 = make some i32?null { 0i32 }
+  let _2:after: bool = rt val.equals(&cap(%main).unit(singleton<main>).cell(wide), &_0) : bool
+  let _3: [bool] = array<bool>[copy _1, copy _2]
+  return move _3
+}
+
+// OBSERVED: result case_wide_default [0,0,0,0,0,0,0,0,0,0,0,0,"",null]
+fn @case_wide_default() -> (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f64, str, i32?null) role=function {
+  let _0: (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f64, str, i32?null) = rt val.default() : (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f64, str, i32?null)
+  return move _0
+}
+
+// OBSERVED: result case_names ["a",null]
+fn @case_names() -> [str?null] role=function retref=cap(%main) caps=[%main shared] {
+  return &cap(%main).unit(singleton<main>).cell(names)
+}
+
+// OBSERVED: result case_title null
+fn @case_title() -> str?null role=function retref=cap(%main) caps=[%main shared] {
+  return &cap(%main).unit(singleton<main>).cell(title)
+}
+
+// OBSERVED: result case_first "a"
+fn @case_first() -> str?null role=function retref=cap(%main) caps=[%main shared] {
+  return &cap(%main).unit(singleton<main>).cell(names)[0i32]
+}

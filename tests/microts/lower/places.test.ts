@@ -116,11 +116,11 @@ describe("conventions", () => {
       const find = fn("find", [{ name: "xs", ty: rows }, { name: "i", ty: t.i32 }], abi, (cx, xs, i) => {
         const size = cx.temp(t.i32, rv.rt("seq.length", [op.read(xs)], t.i32));
         const inside = cx.temp(t.bool, rv.binary("lt", op.read(i), size));
-        returnPlace(cx, abi, { kind: "optional", present: inside, payload: projectTarget(cx, target(xs), proj.index(op.read(i))), stored: false });
+        returnPlace(cx, abi, { kind: "optional", ty: t.option(rowOf(shared, rows)), present: inside, payload: projectTarget(cx, target(xs), proj.index(op.read(i))), stored: false });
       });
       fn("read", [{ name: "xs", ty: rows }, { name: "i", ty: t.i32 }], { kind: "value", ty: t.option(rowOf(shared, rows)) }, (cx, xs, i) => {
         const found = callFn(cx, find, [{ abi: { kind: "value", ty: rows }, arg: target(xs) }, { abi: { kind: "value", ty: t.i32 }, arg: target(i) }]);
-        cx.f.ret(valueOf(cx, placeOfCall(cx, abi, target(xs), found)));
+        cx.f.ret(valueOf(cx, placeOfCall(cx, abi, target(xs), found, t.option(rowOf(shared, rows)))));
       });
     });
     expect(call("read", "[{v:4},{v:5}]", "1")).toBe("{v:5}");
@@ -138,7 +138,7 @@ describe("conventions", () => {
       fn("write", [{ name: "s", ty: side }, { name: "v", ty: t.i32 }], { kind: "value", ty: t.unit }, (cx, s, v) => {
         const root = target(shared.state.global(cx.f, names.def("board")));
         const key = callFn(cx, pick, [{ abi: { kind: "value", ty: board }, arg: root }, { abi: { kind: "value", ty: side }, arg: target(s) }]);
-        const item = placeOfCall(cx, abi, root, key);
+        const item = placeOfCall(cx, abi, root, key, tys.result(names.def("side")));
         if (item.kind !== "target") throw new Error("the place is present");
         withTarget(cx, projectTarget(cx, item, proj.field("n")), (at) => cx.f.assign(at, rv.use(op.read(v))));
         cx.f.ret();
@@ -159,7 +159,7 @@ describe("conventions", () => {
       const at = fn("at", params, abi, (cx, g, i, j) => returnPlace(cx, abi, projectTarget(cx, target(g), proj.index(op.read(i)), proj.index(op.read(j)))));
       fn("set", params, { kind: "value", ty: grid }, (cx, g, i, j) => {
         const passed = [g, i, j].map((from) => ({ abi: { kind: "value" as const, ty: from.ty }, arg: target(from) }));
-        const item = placeOfCall(cx, abi, target(g), callFn(cx, at, passed));
+        const item = placeOfCall(cx, abi, target(g), callFn(cx, at, passed), tys.result(names.def("cell")));
         if (item.kind !== "target") throw new Error("the place is present");
         cx.f.assign(projectTarget(cx, item, proj.field("n")).base, rv.use(cx.f.i32(7)));
         cx.f.ret(op.read(g));
@@ -174,7 +174,7 @@ describe("conventions", () => {
       const { types: t, tys } = shared;
       const rows = tys.local(firstParam(shared, names.def("keep")));
       const row = rowOf(shared, rows);
-      const abi: ParamAbi = { kind: "optional", mode: "mut", flag: "value", payload: row };
+      const abi: ParamAbi = { kind: "optional", mode: "mut", flag: "value", ty: t.option(row), payload: row };
       const bump = shared.b.addFn(
         { name: "bump", role: "function", params: [{ name: "pPresent", ty: t.bool }, { name: "p", ty: row, binding: "mut" }], ret: t.bool },
         (f, present, p) => {
@@ -191,7 +191,7 @@ describe("conventions", () => {
       };
       const int = { kind: "value", ty: t.i32 } as const;
       fn("alias", [{ name: "xs", ty: rows }, { name: "has", ty: t.bool }], int, (cx, xs, has) =>
-        run(cx, target(xs), { kind: "optional", present: op.read(has), payload: projectTarget(cx, target(xs), proj.index(cx.f.i32(0))), stored: false }),
+        run(cx, target(xs), { kind: "optional", ty: t.option(row), present: op.read(has), payload: projectTarget(cx, target(xs), proj.index(cx.f.i32(0))), stored: false }),
       );
       fn("omitted", [{ name: "xs", ty: rows }], int, (cx, xs) => run(cx, target(xs), operandValue(op.none(t.option(row)))));
     });
@@ -206,7 +206,7 @@ describe("conventions", () => {
       const option = tys.result(names.def("row"));
       const row = t.get(option);
       if (row.kind !== "option") throw new Error("the result is an option");
-      const abi: ParamAbi = { kind: "optional", mode: "value", flag: "value", payload: row.inner };
+      const abi: ParamAbi = { kind: "optional", mode: "value", flag: "value", ty: option, payload: row.inner };
       const has = shared.b.addFn({ name: "has", role: "function", params: [{ name: "pPresent", ty: t.bool }, { name: "p", ty: row.inner }], ret: t.bool }, (f, present) => f.ret(f.read(present)));
       fn("run", [], { kind: "value", ty: t.bool }, (cx) => cx.f.ret(callFn(cx, has, [{ abi, arg: operandValue(op.none(option)) }])));
     });

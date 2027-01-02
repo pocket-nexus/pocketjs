@@ -3,8 +3,8 @@
 import { bug, unreachable } from "../support/assert.ts";
 import type { LocalId } from "../support/ids.ts";
 import type { PlaceStep } from "./alias-facts.ts";
-import { END, type Index, indexOf, ORIGIN, shiftTerm, term, termOf, UNKNOWN } from "./alias-index.ts";
-import type { IndexExpr, Ref, RefStep } from "./alias-ops.ts";
+import { atLeast, END, fromEitherEnd, type Index, indexOf, ORIGIN, shiftTerm, term, termOf, UNKNOWN } from "./alias-index.ts";
+import type { Conversion, IndexExpr, Ref, RefStep } from "./alias-ops.ts";
 import { isSameSlot, type Path, type PathSpace, rootPath } from "./alias-paths.ts";
 import type { Alias, State } from "./alias-state.ts";
 
@@ -14,20 +14,24 @@ export interface Resolved {
   readonly steps: readonly PlaceStep[] | null;
   /** The steps lead to the payload of an option, as `Ref.lifted` and `Alias.lifted`. */
   readonly lifted: boolean;
+  /** That of the `Ref`; "other" for an option of an option whose inner option is no storage either. */
+  readonly conversion: Conversion;
   /** The binding aliases the place goes through, the last one first. */
   readonly chain: readonly LocalId[];
 }
 
 export function resolve(paths: PathSpace, state: State, ref: Ref): Resolved {
-  const alias = ref.root.kind === "local" ? state.aliases.get(ref.root.local) : undefined;
+  const place = ref.root.kind === "global" ? paths.modulePlace(ref.root.def) : null;
+  const alias = place !== null ? resolve(paths, state, place) : ref.root.kind === "local" ? state.aliases.get(ref.root.local) : undefined;
   let path = alias === undefined ? rootPath(ref.root) : alias.path;
   for (const step of ref.steps) path = addStep(paths, state, path, step);
   const own = ref.steps.flatMap((step) => placeStep(step) ?? []);
   const isComplete = ref.steps.every((step) => placeStep(step) !== null);
   const root = ref.root.kind === "local" && alias !== undefined ? [ref.root.local] : [];
   const steps = alias === undefined ? own : stepsBelow(alias, own);
-  const lifted = ref.lifted || (ref.steps.length === 0 && (alias?.lifted ?? false));
-  return { path, steps: isComplete ? steps : null, lifted, chain: [...root, ...(alias?.chain ?? [])] };
+  const isAliasLifted = ref.steps.length === 0 && (alias?.lifted ?? false);
+  const conversion = ref.lifted && isAliasLifted ? "other" : ref.conversion;
+  return { path, steps: isComplete ? steps : null, lifted: ref.lifted || isAliasLifted, conversion, chain: [...root, ...(alias?.chain ?? [])] };
 }
 
 /** The steps of a place that starts at an alias. */
@@ -35,18 +39,19 @@ export function stepsBelow({ steps, lifted }: Alias, own: readonly PlaceStep[]):
   return steps === null ? null : [...steps, ...(lifted && own[0]?.kind === "some" ? own.slice(1) : own)];
 }
 
-function addStep(paths: PathSpace, state: State, path: Path, step: RefStep): Path {
+export function addStep(paths: PathSpace, state: State, path: Path, step: RefStep): Path {
   switch (step.kind) {
     case "field":
       return paths.step(path, { kind: "field", name: step.name });
     case "tupleField":
-      return paths.step(path, { kind: "elem", index: [term(ORIGIN, step.index)] });
+      return paths.step(path, { kind: "tupleField", index: step.index });
     case "elem":
       return paths.step(path, { kind: "elem", index: elementIndex(paths, state, path, step.index) });
     case "keyed":
       return paths.step(path, { kind: "keyed", key: elementIndex(paths, state, path, step.key) });
     case "length":
-      return paths.step(path, { kind: "length" });
+    case "presence":
+      return paths.step(path, { kind: step.kind });
     case "some":
     case "variant":
       // The payload is stored in the option or the union.
@@ -68,6 +73,7 @@ function placeStep(step: RefStep): PlaceStep | null {
     case "keyed":
       return { kind: "keyed" };
     case "length":
+    case "presence":
       return null;
     default:
       return unreachable(step, "step");
@@ -88,6 +94,10 @@ export function elementIndex(paths: PathSpace, state: State, array: Path, index:
       return atEnd(resolve(paths, state, index.array).path, index.offset);
     case "end":
       return [term(END, index.offset)];
+    case "least":
+      return atLeast(index.value);
+    case "eitherEnd":
+      return fromEitherEnd(elementIndex(paths, state, array, index.position));
     case "unknown":
       return UNKNOWN;
     default:
@@ -97,7 +107,7 @@ export function elementIndex(paths: PathSpace, state: State, array: Path, index:
 
 /** The value of an integer expression that is not relative to an array. */
 export function valueOf(state: State, index: IndexExpr): Index {
-  return index.kind === "affine" ? intValue(state, index.base, index.offset) : UNKNOWN;
+  return index.kind === "affine" ? intValue(state, index.base, index.offset) : index.kind === "least" ? atLeast(index.value) : UNKNOWN;
 }
 
 function intValue(state: State, base: LocalId | null, offset: number): Index {

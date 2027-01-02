@@ -6,7 +6,8 @@ import { isInteger } from "../../types/ty.ts";
 import type { LiteralValue } from "../../types/keys.ts";
 import type { FnContext } from "./context.ts";
 import { lowerWide } from "./exprs.ts";
-import { chain, intrinsic, isInert, negate } from "./exprs-kit.ts";
+import { chain, withEitherAbsence } from "./absence.ts";
+import { intrinsic, isInert, negate, presentType } from "./exprs-kit.ts";
 import { type Reader, readerOf } from "./reread.ts";
 
 /** The condition of an `if`, a loop, `?:` or `!`: a `bool`, for a value of any type its truthiness. */
@@ -37,9 +38,10 @@ export function truthiness(cx: FnContext, value: HirExpr, at: ts.Node): HirExpr 
     case "never":
       return hir.coerce("from-never", value, types.bool);
     case "unit":
+    case "null":
       return constant(false);
     case "option": {
-      if (isAlwaysTrue(cx, ty.inner)) return hir.unary("isSome", value, span);
+      if (isAlwaysTrue(cx, presentType(cx, value.ty))) return hir.unary("isSome", withEitherAbsence(cx, value), span);
       const tested = chain(cx, value, (present) => truthiness(cx, present, at), span);
       return tested.ty === types.error ? tested : hir.expr("logical", { op: "coalesce", left: tested, right: hir.bool(false, span) }, types.bool, span);
     }

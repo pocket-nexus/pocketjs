@@ -3,15 +3,19 @@
 import { bug, unreachable } from "../support/assert.ts";
 import type { LocalId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
-import { applyCall, passArgument } from "./alias-calls.ts";
+import { applyCall } from "./alias-call-effects.ts";
+import { passArgument } from "./alias-calls.ts";
 import type { CallWrite, Context, FnInfo, Sink, Stale, WriteRecord } from "./alias-context.ts";
-import { type Change, LAST_INDEX, movesElements } from "./alias-edits.ts";
+import { changeOf, removedElement } from "./alias-edit-places.ts";
+import { type Change, movesElements } from "./alias-edits.ts";
 import type { Event } from "./alias-events.ts";
-import { END, isExact, termOf, UNKNOWN } from "./alias-index.ts";
+import { END, isExact, term, termOf, UNKNOWN, withTerm } from "./alias-index.ts";
 import type { EditOp, Op, Ref, StoreOp } from "./alias-ops.ts";
 import { contains, isExactPath, isSameSlot, isStrict, mapIndices, type Path, type PathSpace, relate, type Root, rootPath, SOME_ELEMENT } from "./alias-paths.ts";
-import { elementIndex, resolve, type Resolved, valueOf } from "./alias-resolve.ts";
-import type { Cause, Share, State } from "./alias-state.ts";
+import { resolve, type Resolved, valueOf } from "./alias-resolve.ts";
+import type { SharedNames } from "./alias-sharing.ts";
+import type { Cause, Share } from "./alias-pairs.ts";
+import type { State } from "./alias-state.ts";
 import { type Effect, type Returned, sameSteps } from "./alias-summary.ts";
 
 export class Transfer {
@@ -36,10 +40,15 @@ export class Transfer {
     this.block = block;
     this.index = index;
     switch (op.kind) {
+      case "mark":
+        return;
       case "read":
         return this.readPlace(state, op.place, op.span);
       case "fresh":
-        return this.begin(state, op.local);
+        this.begin(state, op.local);
+        // A variable that begins has a new value: what was relative to it in the round before is not relative to it now.
+        if (this.context.isPosition(op.local)) this.setIndex(state, op.local, UNKNOWN, null);
+        return;
       case "copy": {
         const slot = this.slotOf(op.local);
         state.aliases.delete(op.local);
@@ -59,8 +68,15 @@ export class Transfer {
         const moved = length !== undefined && value.kind === "affine" ? { ...length, offset: length.offset + value.offset } : (length ?? null);
         return this.setIndex(state, local, valueOf(state, value), moved);
       }
+      case "bound":
+        return state.bound(op.local, op.bound);
+      case "element":
+        return state.setElement(op.local, valueOf(state, op.position));
+      case "present":
+        return state.hasElement(op.local);
       case "hold": {
-        if (!this.context.isAlias(op.local)) {
+        // A converted object is a new value, also where its parts are used: a loop over `xs as S[]` runs over another array.
+        if (!this.context.isAlias(op.local) || op.place.conversion === "narrower" || op.place.conversion === "other") {
           this.begin(state, op.local);
           return this.assign(state, this.slotOf(op.local), op.place, { span: op.span, origin: "initialised", local: op.local, width: false, inside: null });
         }
@@ -92,6 +108,11 @@ export class Transfer {
     this.sink?.log.add(this.block, event);
   }
 
+  /** The temporary of an argument is a name of the caller's place. */
+  passed(local: LocalId): void {
+    this.sink?.passed.add(local);
+  }
+
   get issues(): Sink["issues"] | null {
     return this.sink?.issues ?? null;
   }
@@ -105,20 +126,25 @@ export class Transfer {
     const resolved = this.resolve(state, ref);
     const [alias] = resolved.chain;
     if (alias !== undefined) this.log({ kind: "use", local: alias });
-    this.checkSorting(state, resolved, ref.root, span);
+    if (ref.root.kind !== "local" || !state.sorting.includes(ref.root.local)) this.checkSorting(state, resolved, span);
     return resolved;
   }
 
   private readPlace(state: State, ref: Ref, span: Span): void {
-    this.log({ kind: "read", path: this.name(state, ref, span).path });
+    this.log({ kind: "read", path: this.name(state, ref, span).path, isPart: ref.steps.at(-1)?.kind === "presence" });
   }
 
-  /** While a comparator runs, the elements of its array are reached through its parameters. */
-  private checkSorting(state: State, { path, chain }: Resolved, root: Root, span: Span): void {
+  /**
+   * While a comparator runs, the elements of its array are reached through its parameters, and
+   * the array is not used in any other way: in the output they are on their way, and no element
+   * can be added. Whose code uses the array has no influence, so the places a callee uses are
+   * checked at its call.
+   */
+  checkSorting(state: State, { path, chain }: { readonly path: Path; readonly chain: readonly LocalId[] }, span: Span): void {
     if (this.sink === null) return;
     for (const held of state.sorting) {
       const array = state.aliases.get(held);
-      if (array === undefined || chain.includes(held) || (root.kind === "local" && root.local === held) || relate(array.path, path) === null) continue;
+      if (array === undefined || chain.includes(held) || relate(array.path, path) === null) continue;
       this.sink.issues.push({ kind: "sorting", span, array: array.path, sort: this.sortOf(held) });
     }
   }
@@ -151,12 +177,15 @@ export class Transfer {
       return state.moved.some((other) => relate(other, array) !== null) ? UNKNOWN : termOf(index, END) === undefined ? index : index.filter((t) => t.base !== END);
     });
     const cause: Cause = { span: this.fn.def.span, origin: "passed", local: null, width: false, inside: null };
-    return [...shares, { at: { steps: [], deep: false }, other: { ...old, root: this.paths.roots.old(path.root) }, cause, when: null }];
+    return [...shares, { at: { steps: [], deep: false }, other: { ...old, root: this.paths.roots.old(path.root) }, inner: null, cause, when: null }];
   }
 
-  /** The root when the place is a whole temporary, whose value moves to its one use. */
-  temporaryOf({ path }: Resolved): Root | null {
-    return path.root.kind === "local" && path.steps.length === 0 && !path.deep && this.paths.isTemporary(path.root.local) ? path.root : null;
+  /**
+   * The root when the place is a whole temporary, whose value moves to its one use. A temporary
+   * that is held stays: a loop names its array once and uses it in every round.
+   */
+  temporaryOf({ path, chain }: Resolved): Root | null {
+    return !chain.some((local) => this.fn.held.has(local)) && path.root.kind === "local" && path.steps.length === 0 && !path.deep && this.paths.isTemporary(path.root.local) ? path.root : null;
   }
 
   // New values
@@ -174,9 +203,10 @@ export class Transfer {
   assign(state: State, slot: Path, src: Ref, made: Cause, afterRead?: () => void): void {
     const source = this.name(state, src, made.span);
     const temporary = this.temporaryOf(source);
+    const change = afterRead ?? ((): void => {});
     const cause: Cause = { ...made, width: src.conversion === "narrower" };
     if (temporary !== null) {
-      afterRead?.();
+      change();
       this.replace(state, slot);
       if (cause.width) state.dups = state.dups.map((dup) => (dup.a.root === temporary || dup.b.root === temporary ? { ...dup, cause: { ...dup.cause, width: true } } : dup));
       state.rename(temporary, slot);
@@ -184,18 +214,23 @@ export class Transfer {
       return;
     }
     this.readValue(src, source);
-    afterRead?.();
+    const shares = this.namesOf(state, source.path);
+    const [from = null, ...others] = state.follow([{ path: source.path, when: null }, ...shares.map(({ other, when }) => ({ path: other, when }))], "before", change);
     const isGone = (path: Path): boolean => isExactPath(slot) && contains(slot, path);
-    const shares = this.namesOf(state, source.path).filter(({ other }) => !isGone(other));
     this.replace(state, slot);
-    if (!isGone(source.path)) state.addDup(slot, source.path, cause);
-    state.addShares(slot, shares, (own) => ({ ...cause, width: cause.width || own.width }));
+    if (from !== null && !isGone(from.path)) state.addDup(slot, from.path, cause);
+    const causeOf = (own: Cause): Cause => ({ ...cause, width: cause.width || own.width });
+    shares.forEach((share, i) => {
+      const other = others[i] ?? null;
+      if (other !== null && !isGone(other.path)) state.addShares(slot, [{ ...share, other: other.path, when: other.when }], causeOf);
+    });
+    state.addInner(slot, shares, causeOf);
   }
 
   private readValue(src: Ref, { path, chain }: Resolved): void {
     if (this.sink === null) return;
-    this.log({ kind: "read", path });
-    if (src.exprs.length > 0) this.sink.reads.push({ exprs: src.exprs, path, chain, position: this.sink.log.next(this.block) });
+    this.log({ kind: "read", path, isPart: false });
+    if (src.exprs.length > 0) this.sink.reads.push({ exprs: src.exprs, path, chain, position: this.sink.log.next(this.block), append: null });
   }
 
   replace(state: State, slot: Path): void {
@@ -206,7 +241,7 @@ export class Transfer {
   private bind(state: State, local: LocalId, src: Ref, span: Span): void {
     const source = this.resolve(state, src);
     this.log({ kind: "bind", local });
-    if (this.temporaryOf(source) === null && src.conversion === "none" && this.context.isAlias(local)) {
+    if (this.temporaryOf(source) === null && source.conversion === "none" && this.context.isAlias(local)) {
       this.name(state, src, span);
       this.sink?.aliases.add(local);
       state.aliases.set(local, source);
@@ -226,7 +261,7 @@ export class Transfer {
   private store(state: State, op: StoreOp): void {
     const target = this.isWholeVariable(op.dst) ? { path: rootPath(op.dst.root), steps: null, chain: [] } : this.name(state, op.dst, op.span);
     const { array, slot } = appended(target.path);
-    if (op.src !== null && isSameSlot(this.resolve(state, op.src).path, slot)) {
+    if (op.src !== null && array === null && isSameSlot(this.resolve(state, op.src).path, slot)) {
       for (const local of target.chain) this.sink?.rewritten.add(local);
       return this.readPlace(state, op.src, op.span);
     }
@@ -235,13 +270,40 @@ export class Transfer {
       if (array !== null) {
         this.recordWrite(state, { path: array, effect: "append", scalar: false, span: op.span, chain: target.chain, call: null, fills: false });
         this.change(state, array, { kind: "append" });
-      } else this.recordWrite(state, { path: slot, effect: "slot", scalar: op.scalar, span: op.span, chain: target.chain, call: null, fills: op.fill });
+        return;
+      }
+      const made = { effect: "slot", span: op.span, chain: target.chain, call: null } as const;
+      this.recordWrite(state, { ...made, path: slot, scalar: op.scalar, fills: op.fill });
+      // At the length it appends, which every other name of the array shows.
+      const grown = grownBy(slot);
+      if (grown !== null && this.paths.isArray(grown)) this.recordWrite(state, { ...made, path: this.paths.step(grown, { kind: "length" }), scalar: true, fills: false });
     };
     if (op.src === null) {
       write();
       this.replace(state, slot);
-    } else this.assign(state, slot, op.src, { span: op.span, origin: op.origin, local: null, width: false, inside: null }, write);
-    if (array === null && !op.init) this.mayAppend(state, slot);
+    } else if (!op.init && array === null) this.storeInside(state, op.src, slot, { span: op.span, origin: op.origin, local: null, width: false, inside: null }, target.chain, write);
+    else this.assign(state, slot, op.src, { span: op.span, origin: op.origin, local: null, width: false, inside: null }, write);
+    if (array === null && !op.init && this.mayAppend(state, slot)) this.readToReplace(op.src);
+  }
+
+  /**
+   * `node.next = node`: the write changes the object that the slot gets. In the output the
+   * slot has the value from before the write, so the slot inside its new value is old from
+   * here on. The pair of the two names exists after the write only, and no later write shows
+   * this one.
+   */
+  private storeInside(state: State, src: Ref, slot: Path, cause: Cause, chain: readonly LocalId[], write: () => void): void {
+    const { sink, paths } = this;
+    const source = this.resolve(state, src);
+    const names = sink === null || this.temporaryOf(source) !== null ? [] : [source.path, ...this.namesOf(state, source.path).map(({ other }) => other)];
+    this.assign(state, slot, src, cause, write);
+    const stale = names.flatMap((name): Stale[] => {
+      const inside = relate(name, slot)?.above ?? null;
+      if (inside === null || !isStrict(inside)) return [];
+      const other = paths.extend(slot, inside);
+      return paths.exists(other) ? [{ other, cause }] : [];
+    });
+    if (sink !== null && stale.length > 0) sink.writes.push({ position: sink.log.next(this.block), path: slot, effect: "slot", change: ANY_ORDER, scalar: false, span: cause.span, chain, stale, ended: [], call: null });
   }
 
   /** A write to the variable itself does not go through what it names. */
@@ -249,15 +311,22 @@ export class Transfer {
     return root.kind === "local" && steps.length === 0;
   }
 
-  /** A write at the length of an array appends. */
-  private mayAppend(state: State, slot: Path): void {
+  /** A write at the length of an array appends. False where the position cannot be the length. */
+  private mayAppend(state: State, slot: Path): boolean {
+    const array = grownBy(slot);
     const last = slot.steps.at(-1);
-    if (last?.kind !== "elem") return;
-    const end = termOf(last.index, END);
-    if (end !== undefined && end.lo >= 0) return;
-    const array: Path = { root: slot.root, steps: slot.steps.slice(0, -1), deep: false };
+    if (array === null || last?.kind !== "elem") return false;
     state.mayAppend(array, last.index);
     this.log({ kind: "change", array, change: { kind: "grow", most: 1 } });
+    return true;
+  }
+
+  /** The append of the store is the last event; the read of the stored value is the last read. */
+  private readToReplace(src: Ref | null): void {
+    const read = this.sink?.reads.at(-1);
+    if (this.sink === null || read === undefined || src === null || read.exprs !== src.exprs) return;
+    const { block, event } = this.sink.log.next(this.block);
+    read.append = { block, event: event - 1 };
   }
 
   change(state: State, array: Path, change: Change): void {
@@ -266,28 +335,41 @@ export class Transfer {
   }
 
   /** Records a write with the names it makes stale and the aliases it ends. Comes before the change of the state. */
-  recordWrite(state: State, write: { readonly path: Path; readonly effect: Effect; readonly scalar: boolean; readonly span: Span; readonly chain: readonly LocalId[]; readonly call: CallWrite | null; readonly fills: boolean; readonly change?: Change }): void {
+  recordWrite(state: State, write: { readonly path: Path; readonly effect: Effect; readonly scalar: boolean; readonly span: Span; readonly chain: readonly LocalId[]; readonly call: CallWrite | null; readonly fills: boolean; readonly change?: Change }): WriteRecord | null {
     const { sink } = this;
-    if (sink === null) return;
-    const { path, effect, scalar, span, chain, call } = write;
+    if (sink === null) return null;
+    const { path, effect, scalar, span, chain, call, change = ANY_ORDER } = write;
     const record: WriteRecord = {
       position: sink.log.next(this.block),
       path,
       effect,
+      change,
       scalar,
       span,
       chain,
       stale: this.staleAfter(state, path, effect),
       // A write through a name is below the object it names, so it leaves the name its place. A path that is deep does not tell.
-      ended: scalar || effect === "append" || write.fills ? [] : endedBy(state, path, effect, write.change ?? { kind: "permute" }).filter((local) => !chain.includes(local) && (call === null || !call.temporaries.has(local))),
+      ended: scalar || effect === "append" ? [] : endedBy(state, path, effect, change, write.fills).filter((local) => !chain.includes(local) && (call === null || !call.temporaries.has(local))),
       call,
     };
     sink.writes.push(record);
+    const object = effect === "slot" && !path.deep ? objectOf(path) : path;
+    if (object !== null) this.log({ kind: "into", path: object });
+    return record;
+  }
+
+  /** Records that an argument the callee only reads cannot be the caller's place, because the callee writes a part of it that it reads. */
+  recordOverlap(argument: LocalId, write: WriteRecord): void {
+    this.sink?.overlapped.push({ local: argument, write });
+  }
+
+  recordShared(names: SharedNames | null): void {
+    if (names !== null) this.sink?.shared.push(names);
   }
 
   /** Records that a callee writes an object through one name and that `stale` are others of the caller. */
   recordDemand(stale: readonly Stale[], call: CallWrite, span: Span, path: Path): void {
-    this.sink?.writes.push({ position: this.sink.log.next(this.block), path, effect: "slot", scalar: false, span, chain: [], stale, ended: [], call });
+    this.sink?.writes.push({ position: this.sink.log.next(this.block), path, effect: "slot", change: ANY_ORDER, scalar: false, span, chain: [], stale, ended: [], call });
   }
 
   /** The other names of the object that a write changes: the one around the slot, or the array. */
@@ -296,7 +378,9 @@ export class Transfer {
     for (const { a, b, cause } of state.dups) {
       for (const [own, other] of [[a, b], [b, a]] as const) {
         const above = relate(own, path)?.above ?? null;
-        if (above !== null && (effect !== "slot" || isStrict(above))) out.push({ other: this.paths.extend(other, above), cause });
+        if (above === null || (effect === "slot" && !isStrict(above))) continue;
+        const slot = this.paths.extend(other, above);
+        if (this.paths.exists(slot)) out.push({ other: slot, cause });
       }
     }
     return out;
@@ -304,53 +388,24 @@ export class Transfer {
 
   private edit(state: State, op: EditOp): void {
     const { path: array, chain } = this.name(state, op.array, op.span);
-    const change = this.changeOf(state, op, array);
-    const removed = this.removedElement(state, op, array);
-    if (removed !== null && op.result !== null && this.fn.live.after(this.block, this.index).has(op.result)) this.log({ kind: "read", path: removed });
+    const change = changeOf(this.paths, state, op, array);
+    const removed = removedElement(this.paths, state, op, array);
+    if (removed !== null && op.result !== null && this.fn.live.after(this.block, this.index).has(op.result)) this.log({ kind: "read", path: removed, isPart: false });
     this.recordWrite(state, { path: array, effect: change.kind === "append" ? "append" : "move", scalar: false, span: op.span, chain, call: null, fills: false, change });
-    const names = removed === null ? [] : this.namesOf(state, removed);
-    this.change(state, array, change);
+    const isGone = (path: Path): boolean => removed !== null && isSameSlot(path, removed);
+    const all = removed === null ? [] : this.namesOf(state, removed);
+    const names = all.filter(({ other }) => !isGone(other));
+    const others = state.follow(names.map(({ other, when }) => ({ path: other, when })), "before", () => this.change(state, array, change));
     if (op.result === null) return;
     this.begin(state, op.result);
     const slot = this.slotOf(op.result);
-    const isRange = op.edit.kind === "remove" && op.edit.range;
-    const gone = (path: Path): boolean => removed !== null && isSameSlot(path, removed);
-    state.addShares(isRange ? this.paths.step(slot, SOME_ELEMENT) : slot, names.filter(({ other }) => !gone(other)), ({ width }) => ({ span: op.span, origin: "copied", local: null, width, inside: null }));
-  }
-
-  /** The slot whose object the operation takes out of the array. */
-  private removedElement(state: State, { edit, result }: EditOp, array: Path): Path | null {
-    if (result === null) return null;
-    switch (edit.kind) {
-      case "pop":
-        return this.paths.step(array, { kind: "elem", index: LAST_INDEX });
-      case "shift":
-        return this.paths.step(array, { kind: "elem", index: valueOf(state, { kind: "affine", base: null, offset: 0 }) });
-      case "remove":
-        return this.paths.step(array, edit.range ? SOME_ELEMENT : { kind: "elem", index: elementIndex(this.paths, state, array, edit.at) });
-      default:
-        return null;
-    }
-  }
-
-  private changeOf(state: State, { edit }: EditOp, array: Path): Change {
-    switch (edit.kind) {
-      case "append":
-      case "clear":
-      case "truncate":
-      case "reverse":
-      case "permute":
-        return edit;
-      case "pop":
-        return { kind: "remove", at: LAST_INDEX, count: 1 };
-      case "shift":
-        return { kind: "remove", at: valueOf(state, { kind: "affine", base: null, offset: 0 }), count: 1 };
-      case "insert":
-      case "remove":
-        return { kind: edit.kind, at: elementIndex(this.paths, state, array, edit.at), count: edit.count };
-      default:
-        return unreachable(edit, "edit");
-    }
+    const target = op.edit.kind === "remove" && op.edit.range ? this.paths.step(slot, SOME_ELEMENT) : slot;
+    const causeOf = ({ width }: Cause): Cause => ({ span: op.span, origin: "copied", local: null, width, inside: null });
+    names.forEach((share, i) => {
+      const other = others[i] ?? null;
+      if (other !== null) state.addShares(target, [{ ...share, other: other.path, when: other.when }], causeOf);
+    });
+    state.addInner(target, all, causeOf);
   }
 
   // Results
@@ -359,10 +414,11 @@ export class Transfer {
     if (src === null) return;
     const { def } = this.fn;
     const source = this.resolve(state, src);
-    const place = this.returnedPlace(source, src);
+    const place = this.returnedPlace(source);
     if (place !== null && !this.context.isPinned(def.id) && (this.returned.kind === "none" || (this.returned.kind === "place" && this.returned.path.root === place.path.root && sameSteps(this.returned.steps, place.steps)))) {
       this.sawPlace = true;
-      this.readPlace(state, src, span);
+      // The caller uses the place after the call; where it is the caller's, the caller checks the use.
+      this.log({ kind: "pass", path: this.name(state, src, span).path });
       this.returned = { kind: "place", path: this.returned.kind === "place" ? widerPlace(this.returned.path, place.path) : place.path, steps: place.steps };
       return;
     }
@@ -370,15 +426,18 @@ export class Transfer {
     this.assign(state, rootPath(this.paths.roots.ret(def.id)), src, { span, origin: "returned", local: null, width: false, inside: null });
   }
 
-  private returnedPlace({ path, steps, lifted }: Resolved, src: Ref): { readonly path: Path; readonly steps: NonNullable<Resolved["steps"]> } | null {
+  private returnedPlace({ path, steps, lifted, conversion }: Resolved): { readonly path: Path; readonly steps: NonNullable<Resolved["steps"]> } | null {
     const { def, detached } = this.fn;
     const { root } = path;
     const isNamed = root.kind === "global" || (root.kind === "local" && def.params.some(({ local }) => local === root.local) && !detached.has(root.local));
-    if (!isNamed || steps === null || path.deep || src.conversion !== "none" || def.async) return null;
+    if (!isNamed || steps === null || path.deep || conversion !== "none" || def.async) return null;
     const isOption = this.context.types.get(def.ret).kind === "option";
     return { path, steps: isOption && !lifted ? [...steps, { kind: "some" }] : steps };
   }
 }
+
+/** A callee's summary does not say how it moves elements. */
+const ANY_ORDER: Change = { kind: "permute" };
 
 /** One path for the places of two `return`s. */
 function widerPlace(a: Path, b: Path): Path {
@@ -389,23 +448,44 @@ function widerPlace(a: Path, b: Path): Path {
   });
 }
 
+/** The object that has the slot; null for a whole variable. */
+function objectOf(slot: Path): Path | null {
+  return slot.steps.length === 0 ? null : { root: slot.root, steps: slot.steps.slice(0, -1), deep: false };
+}
+
 /** The array a write at the length appends to, and the slot the element then has. */
 function appended(path: Path): { readonly array: Path | null; readonly slot: Path } {
   const last = path.steps.at(-1);
   const end = last?.kind === "elem" && !path.deep ? termOf(last.index, END) : undefined;
   if (end === undefined || !isExact(end) || end.lo !== -1) return { array: null, slot: path };
   const array: Path = { root: path.root, steps: path.steps.slice(0, -1), deep: false };
-  return { array, slot: { ...array, steps: [...array.steps, { kind: "elem", index: LAST_INDEX }] } };
+  return { array, slot: { ...array, steps: [...array.steps, { kind: "elem", index: withTerm(last?.kind === "elem" ? last.index : UNKNOWN, END, term(END, 0)) }] } };
 }
 
 /** The binding aliases that name the slot or something below it, or an element that moves. */
-function endedBy(state: State, path: Path, effect: Effect, change: Change): readonly LocalId[] {
+function endedBy(state: State, path: Path, effect: Effect, change: Change, fills: boolean): readonly LocalId[] {
   const out: LocalId[] = [];
   for (const [local, alias] of state.aliases) {
-    const below = relate(path, alias.path)?.above ?? null;
-    if (below === null) continue;
-    const [step] = below.steps;
-    if (effect === "slot" || (step === undefined ? below.deep : step.kind === "elem" && movesElements(change, step.index))) out.push(local);
+    // `place ??= value` gives an absent place a value. A name of the place was absent and has to
+    // stay so; whether an element is there was decided when its name was made.
+    if (fills && alias.lifted && isSameSlot(path, alias.path)) continue;
+    if (endsPlace(path, effect, change, alias.path)) out.push(local);
   }
   return out;
+}
+
+/** Whether the write replaces, removes or moves the slot `place`, or one around it. */
+export function endsPlace(path: Path, effect: Effect, change: Change, place: Path): boolean {
+  const below = relate(path, place)?.above ?? null;
+  if (below === null || effect === "append") return false;
+  const [step] = below.steps;
+  return effect === "slot" || (step === undefined ? below.deep : step.kind === "elem" && movesElements(change, step.index));
+}
+
+/** The array that a write of the element makes longer when its position is the length; null where it cannot be the length. */
+function grownBy(slot: Path): Path | null {
+  const last = slot.steps.at(-1);
+  if (last?.kind !== "elem" || slot.deep) return null;
+  const end = termOf(last.index, END);
+  return end !== undefined && end.lo >= 0 ? null : { root: slot.root, steps: slot.steps.slice(0, -1), deep: false };
 }

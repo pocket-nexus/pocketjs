@@ -91,3 +91,27 @@ test("the order in an application file wins over the order in a library", () => 
     { files },
   );
 });
+
+test("a mapped type over a union has the order of the object or of the set its keys come from", () => {
+  const source = `
+    interface User { id: i32; name: string; age: i32 }
+    declare const picked: Pick<User, "age" | "id">; declare const counts: Record<"odd" | "even", i32>;
+    declare const both: Pick<User, "name" | "id"> & { extra: i32 }; declare const own: { [K in "b" | "a"]: K };
+  `;
+  // Another file makes the same literal types first, in the other order.
+  const other = `export type Other = "age" | "id"; export type Names = "name" | "id"; export type Kind = "even" | "none"; export type Ab = "a" | "c";`;
+  for (const first of ["", 'import type { Other } from "./first.ts"; declare const unused: Other;']) {
+    const f = typesFixture(first + source, { files: { "first.ts": other } });
+    const shown = ["picked", "counts", "both", "own"].map((name) => f.show(name, { expand: true }));
+    expect(shown).toEqual(["{ id: i32; age: i32 }", "{ odd: i32; even: i32 }", "{ id: i32; name: string; extra: i32 }", '{ b: "b"; a: "a" }']);
+  }
+});
+
+test("a union that only a library writes has the order of the library", () => {
+  const files = {
+    "node_modules/lib/shapes.d.ts": `export interface Dot { kind: "dot"; x: number } export interface Line { kind: "line"; y: number }`,
+    "node_modules/lib/index.d.ts": `import type { Dot, Line } from "./shapes.d.ts"; export interface Scene { item: Line | Dot }`,
+  };
+  const f = typesFixture(`import type { Scene } from "./node_modules/lib/index.d.ts"; declare const scene: Scene; const item = scene.item;`, { files });
+  expect(variants(f, "item")).toEqual(["line", "dot"]);
+});

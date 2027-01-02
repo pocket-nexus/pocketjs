@@ -47,6 +47,13 @@ export interface InterpOptions {
 const DEFAULT_STEP_LIMIT = 20_000_000;
 const DEFAULT_DEPTH_LIMIT = 1000;
 
+/**
+ * The references a declaration keeps until its scope ends: its own, and for a local that is
+ * bound in an inner scope also those it was derived from, which are in use as long as it is.
+ * Empty before the binding.
+ */
+export type HeldLoans = Loan[];
+
 /** One activation of a function. */
 export class Frame {
   /**
@@ -55,7 +62,9 @@ export class Frame {
    */
   readonly locals: (Location | undefined)[] = [];
   /** The references of the open scopes, innermost last. */
-  readonly loans: Loan[] = [];
+  readonly loans: HeldLoans[] = [];
+  /** What each reference local that was declared without a value will hold once it is bound. */
+  readonly unbound = new Map<MirLocalId, HeldLoans>();
 
   constructor(readonly fn: MirFn) {}
 }
@@ -214,21 +223,48 @@ export class Machine {
     frame.locals[local] = this.reference(frame, at, binding === "mut");
   }
 
+  /** Declares a reference local that a later statement binds. Until then a use of it finds nothing. */
+  declareUnbound(frame: Frame, local: MirLocalId): void {
+    const held: HeldLoans = [];
+    frame.locals[local] = undefined;
+    frame.loans.push(held);
+    frame.unbound.set(local, held);
+  }
+
+  /** Gives a reference local that was declared without a value the location it names. The reference lasts as long as the scope of the declaration. */
+  bindRef(frame: Frame, local: MirLocalId, at: Location): void {
+    const held = frame.unbound.get(local) ?? bug(`${localName(frame.fn, local)} is bound twice, or was declared with a value`);
+    frame.unbound.delete(local);
+    const named = this.lentLocation(at, false);
+    frame.locals[local] = named;
+    for (let loan = named.via; loan !== null; loan = loan.parent) hold(held, loan);
+  }
+
   /** The location as it is seen through a new reference. */
   reference(frame: Frame, at: Location, mutable: boolean): Location {
+    const lent = this.lentLocation(at, mutable);
+    if (lent.via !== null) this.keep(frame, lent.via);
+    return lent;
+  }
+
+  /** Keeps the reference until the innermost open scope ends. */
+  keep(frame: Frame, loan: Loan): void {
+    const held: HeldLoans = [];
+    hold(held, loan);
+    frame.loans.push(held);
+  }
+
+  private lentLocation(at: Location, mutable: boolean): Location {
     if (mutable) this.assertWritable(at);
     // The place has to exist when the reference is made.
     if (at.root instanceof Slot) readAt(at);
-    const via = this.ownership?.lend(at, mutable) ?? null;
-    if (via !== null) frame.loans.push(via);
-    return { ...at, writable: mutable, via };
+    return { ...at, writable: mutable, via: this.ownership?.lend(at, mutable) ?? null };
   }
 
   /** Ends the references declared since the frame had `height` of them. */
   closeScope(frame: Frame, height: number): void {
     while (frame.loans.length > height) {
-      const loan = frame.loans.pop();
-      if (loan !== undefined) this.ownership?.release(loan);
+      for (const loan of frame.loans.pop() ?? []) this.ownership?.release(loan);
     }
   }
 
@@ -377,6 +413,11 @@ export class Machine {
   discipline(): Ownership {
     return this.ownership ?? bug(`a form of the phase owned in the phase ${this.program.phase}`);
   }
+}
+
+function hold(held: HeldLoans, loan: Loan): void {
+  loan.scopes += 1;
+  held.push(loan);
 }
 
 export function localName(fn: MirFn, local: MirLocalId): string {

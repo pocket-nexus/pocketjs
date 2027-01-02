@@ -57,6 +57,12 @@ export function parseMir(text: string, { file = idOf<FileId>(0) }: ParseMirOptio
   return program === null || errors.any ? { errors: errors.sorted() } : { program, types };
 }
 
+/** The phase the first line of a text states. Null when it states none; `parseMir` reports why. */
+export function phaseOf(text: string): MirPhase | null {
+  const header = new Errors(text, idOf<FileId>(0)).recover(() => readHeader(new Cursor(text, lex(text).tokens, idOf<FileId>(0))));
+  return header?.phase ?? null;
+}
+
 /** `line:column: message` */
 export function formatParseError({ line, column, message }: ParseError): string {
   return `${line}:${column}: ${message}`;

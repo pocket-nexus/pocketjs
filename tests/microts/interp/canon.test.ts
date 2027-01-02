@@ -3,9 +3,10 @@
 
 import { describe, expect, test } from "bun:test";
 import { CanonParseError, Interpreter } from "../../../microts/compiler/mir/interp.ts";
+import { NONE, type Value } from "../../../microts/compiler/mir/interp-value.ts";
 import type { TyId } from "../../../microts/compiler/support/ids.ts";
 import { canon } from "../../../microts/compiler/testing/canon.ts";
-import { field, literals, variant } from "../types/helpers.ts";
+import { classDecl, field, instance, literals, variant } from "../types/helpers.ts";
 import { Kit } from "../mir/verify-kit.ts";
 import { bugOf, RecordingHost } from "./run.ts";
 
@@ -19,6 +20,13 @@ const enumOf = (name: string, ...values: readonly (string | number | boolean)[])
 const level = enumOf("Level", "low", 'a "b"', "low,high");
 const code = enumOf("Code", 1, -2, 1.5);
 const point = k.b.addStructOf(t.internShape([field("y", t.f64), field("x", t.option(t.i32)), field("a b", t.str), field("\u{1f600}", t.bool), field("none", t.unit)]), "Point");
+const classOf = (ty: TyId, name: string): TyId => {
+  const def = t.get(ty);
+  return def.kind === "object" ? k.b.addStructOf(def.shape, name) : ty;
+};
+const meter = classOf(instance(t, classDecl("Meter"), [field("b", t.i32), field("#a", t.str), field("a", t.option(t.i32))]), "Meter_1");
+const nameless = classOf(instance(t, { ...classDecl("(anonymous class)", [], 1), kind: "anonymous-class" }, [field("b", t.i32)]), "Nameless");
+const plain = classOf(instance(t, classDecl("Plain", [], 2), [field("b", t.i32), field("a", t.option(t.i32))]), "Plain_1");
 const members = [variant(t, "circle", field("r", t.f64)), variant(t, "rect", field("size", t.tuple([t.i32, t.f64])))];
 for (const { tag, shape } of members) {
   enumOf(`Tag_${tag}`, tag);
@@ -58,6 +66,13 @@ describe("the text of a value", () => {
     });
   }
 
+  test("an instance has the name of its class and no private name", () => {
+    const fields = new Map<string, Value>([["b", 2], ["#a", "secret"], ["a", NONE]]);
+    expect(interp.text({ value: { kind: "struct", fields }, ty: meter })).toBe("Meter{b:2}");
+    expect(interp.text({ value: { kind: "struct", fields: new Map([["b", 2]]) }, ty: nameless })).toBe("{b:2}");
+    for (const text of ["Plain{a:1,b:2}", "Plain{b:2}"]) expect(interp.text({ value: interp.parse(text, plain), ty: plain })).toBe(text);
+  });
+
   test("-0 has the text of 0", () => expect(interp.text({ value: -0, ty: t.f64 })).toBe("0"));
 
   test("an integer of 64 bits keeps all its digits", () => {
@@ -76,6 +91,7 @@ test("a text that is not one of the type is rejected", () => {
     [t.str, "a"], [t.str, '"a'], [t.array(t.i32), "[1,]"], [t.array(t.i32), "[1"], [t.fixed(t.i32, 2), "[1]"],
     [t.cap(t.array(t.i32), 1), "[1,2]"], [level, '"none"'], [point, "{y:1}"], [point, '{"a b":"",q:1,y:1,"\u{1f600}":true}'],
     [shape, '{kind:"oval"}'],
+    [plain, "{b:2}"], [plain, "Other{b:2}"], [point, 'Point{"a b":"",y:1,"\u{1f600}":true}'], [nameless, "Nameless{b:2}"], [meter, 'Meter{"#a":"x",b:2}'],
   ];
   for (const [ty, text] of wrong) {
     let caught: unknown;

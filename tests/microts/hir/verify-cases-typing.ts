@@ -113,7 +113,8 @@ export const typingCases: readonly RuleCase[] = [
   ),
 
   exprCase("unary", "a number is negated logically", (k) => k.b.unary("not", bool(k), SPAN), (k) => k.b.unary("not", k.i32(1), SPAN)),
-  exprCase("unary", "the presence of a number is tested", (k) => k.b.expr("unary", { op: "isSome", operand: none(k) }, k.t.bool, SPAN), (k) => k.b.expr("unary", { op: "isSome", operand: k.i32(1) }, k.t.bool, SPAN)),
+  exprCase("unary", "a test of a number for `null` yields a number", (k) => k.b.unary("isNull", k.i32(1), SPAN), (k) => k.b.expr("unary", { op: "isNull", operand: k.i32(1) }, k.t.i32, SPAN)),
+  exprCase("unary", "a test of a number for `undefined` yields a number", (k) => k.b.unary("isUndefined", k.i32(1), SPAN), (k) => k.b.expr("unary", { op: "isUndefined", operand: k.i32(1) }, k.t.i32, SPAN)),
   exprCase("unary", "a presence test yields the option", (k) => k.isSome(none(k)), (k) => k.b.expr("unary", { op: "isSome", operand: none(k) }, k.t.option(k.t.i32), SPAN)),
   exprCase("unary", "the bits of a float are inverted", (k) => k.b.unary("bitNot", k.i32(1), SPAN), (k) => k.b.unary("bitNot", k.f32(1), SPAN)),
   exprCase("unary", "a string is negated", (k) => k.b.unary("neg", k.f32(1), SPAN), (k) => k.b.unary("neg", str(k), SPAN)),

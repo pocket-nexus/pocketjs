@@ -117,15 +117,3 @@ export const BOOLEAN_METHODS: ReadonlyMap<string, Handler> = new Map<string, Han
   ["toString", (call) => templateOf(call.cx, textParts(call.cx, call.object(), call.objectNode), call.node)],
   ["valueOf", (call) => call.object()],
 ]);
-
-/** `String.fromCharCode(a, b)`: the texts of the codes, one after the other. */
-export function textOfCodes(op: "str.fromCharCode" | "str.fromCodePoint"): Handler {
-  return (call) => {
-    const { cx } = call;
-    const parts = call.args.map((arg, i) => {
-      const code = call.integer(i);
-      return isError(cx, code) ? code : intrinsic(cx, op, [code], cx.types.str, cx.span(arg));
-    });
-    return templateOf(cx, parts.map((value) => ({ kind: "expr", value })), call.node);
-  };
-}

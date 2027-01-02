@@ -23,6 +23,42 @@ export const REFERENCE_CASES: readonly Case[] = [
     f.let(place.ty, rv.ref(place));
   }),
   refCase("a reference stored in a place", "a reference is stored in a place", (f, xs) => f.assign(f.local(xs), rv.ref(f.local(xs)))),
+  refCase("a reference that gets its place later before the phase owned", "the reference local _1 is declared without a place in the phase built", (f, xs) => {
+    const later = f.let(f.fn.locals.get(xs).ty, null, "later", { binding: "ref" });
+    f.assign(f.local(later), rv.ref(f.local(xs)));
+  }),
+  {
+    rule: "ref-binding",
+    name: "an exclusive reference for a local that gets its place later",
+    says: 'the local _1 with the binding "ref" is bound to an exclusive reference',
+    build: (k) =>
+      owned(k, (f, xs) => {
+        const later = f.let(f.fn.locals.get(xs).ty, null, "later", { binding: "ref" });
+        f.assign(f.local(later), rv.ref(f.local(xs), true));
+      }),
+  },
+  {
+    rule: "ref-bound-once",
+    name: "a second binding on one path",
+    says: "the reference local _1 names a place already on some path to this binding",
+    build: (k) =>
+      owned(k, (f, xs) => {
+        const later = f.let(f.fn.locals.get(xs).ty, null, "later", { binding: "ref" });
+        f.if_(f.bool(true), () => f.assign(f.local(later), rv.ref(f.local(xs))));
+        f.assign(f.local(later), rv.ref(f.local(xs)));
+      }),
+  },
+  {
+    rule: "uninitialized-local",
+    name: "a reference that one path does not bind",
+    says: "the local _1 has no value on some path to this use",
+    build: (k) =>
+      owned(k, (f, xs) => {
+        const later = f.let(f.fn.locals.get(xs).ty, null, "later", { binding: "ref" });
+        f.if_(f.bool(true), () => f.assign(f.local(later), rv.ref(f.local(xs))));
+        f.eval(rv.rt("seq.length", [op.borrow(f.local(later))], k.t.i32));
+      }),
+  },
   refCase("a reference nothing holds", "a reference is made and not bound", (f, xs) => f.eval(rv.ref(f.local(xs)))),
   refCase("a loop index that is a reference", 'the index _2 has the binding "ref"', (f, xs, k) =>
     f.forEach({ item: "x", source: f.read(xs), index: { name: "i", ty: k.t.usize } }, (_x, i) => void (f.fn.locals.get(must(i ?? undefined)).binding = "ref")),

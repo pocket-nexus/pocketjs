@@ -53,17 +53,21 @@ export function positionIn(cx: FnCx, array: Target, index: Operand): { readonly 
   return { at, inside: cx.temp(bool, rv.binary("lt", unsigned(at), unsigned(length))) };
 }
 
-/** The element at a position when `inside` holds. An element that is an absent value gives an absent location. */
+/**
+ * The element at a position when `inside` holds. An element that is `undefined` gives an
+ * absent location, as a position without an element does. An element that is `null` is there.
+ */
 function elementAt(cx: FnCx, array: Target, at: Operand, inside: Operand): OptionalTarget {
   const element = projectTarget(cx, array, proj.index(at));
-  if (cx.shared.types.get(element.ty).kind !== "option") return { kind: "optional", present: inside, payload: element, stored: false };
+  const ty = cx.shared.types.option(element.ty);
+  if (ty !== element.ty) return { kind: "optional", ty, present: inside, payload: element, stored: false };
   const present = cx.slot(cx.shared.types.bool, "present");
   cx.f.if_(
     inside,
     () => cx.f.assign(present, rv.use(optionalOf(cx, element).present)),
     () => cx.f.assign(present, rv.use(cx.f.bool(false))),
   );
-  return { kind: "optional", present: op.read(present), payload: projectTarget(cx, element, proj.some), stored: false };
+  return { kind: "optional", ty, present: op.read(present), payload: projectTarget(cx, element, proj.some), stored: false };
 }
 
 /** The value of an element at a position, absent when `inside` does not hold. */
@@ -149,7 +153,7 @@ function findPlace(cx: FnCx, expr: HirIntrinsicExpr, reverse: boolean): PlaceRef
   const array = arrayArg(cx, expr, "name");
   const place = plainPlace(array);
   // The element can be at another position after the callback, or nowhere.
-  if (place !== null && sourceUse(cx, expr, place).replaces) return unsupported(`the location of the result of ${describeNode(expr)} whose callback removes, moves or replaces elements`);
+  if (place !== null && sourceUse(cx, expr, place).replaces) return unsupported(`the location of the result of ${describeNode(expr)} whose callback removes, moves or replaces elements`, expr.span);
   const found = search(cx, expr, array, reverse);
   const position = cx.atom(found, "at");
   const inside = cx.temp(cx.shared.types.bool, rv.binary("ge", position, cx.f.i32(0)));

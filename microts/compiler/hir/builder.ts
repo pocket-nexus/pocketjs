@@ -1,6 +1,7 @@
 import { assert, bug } from "../support/assert.ts";
 import { type DefId, type EnumId, type ExprId, idOf, IndexVec, type LocalId, type ModuleId, type TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
+import { admits } from "../types/absence.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { LiteralValue } from "../types/keys.ts";
 import { expectKind } from "../types/ty.ts";
@@ -23,6 +24,7 @@ import type {
   HirLocal,
   HirModule,
   HirNarrowKind,
+  HirNarrowProof,
   HirProgram,
   HirStmt,
   HirStmtKind,
@@ -47,7 +49,7 @@ export interface HirFnSignature {
   readonly ret: TyId;
 }
 
-export interface HirFnHeader extends Pick<HirFnDef, "name" | "module" | "span" | "role" | "parent" | "async" | "exported"> {
+export interface HirFnHeader extends Pick<HirFnDef, "name" | "module" | "span" | "role" | "parent" | "async" | "exported" | "getter"> {
   /**
    * Absent when the signature mentions type parameters of the function itself: those
    * need the function's id first. `setSignature` supplies it then.
@@ -130,7 +132,7 @@ export class HirBuilder {
 
   defineFn(id: DefId, { params, body, vue }: HirFnBody): void {
     this.checkOpen();
-    const { name, module, span, role, parent, async, exported } = this.pending(id).header;
+    const { name, module, span, role, parent, async, exported, getter } = this.pending(id).header;
     const { typeParams, params: types, ret } = this.signature(id);
     assert(params.length === types.length, `${name} has ${types.length} parameters, ${params.length} were defined`);
     params.forEach((param, i) => {
@@ -139,7 +141,7 @@ export class HirBuilder {
       assert(local.ty === types[i], `parameter ${local.name} of ${name} has another type than its signature`);
     });
     assert((vue !== null) === (role === "sfc-setup"), `${name}: component macros belong to an "sfc-setup" function`);
-    const def: HirFnDef = { kind: "fn", id, name, module, span, role, parent, typeParams, params, ret, async, exported, body, vue };
+    const def: HirFnDef = { kind: "fn", id, name, module, span, role, parent, typeParams, params, ret, async, exported, ...(getter === undefined ? {} : { getter }), body, vue };
     this.defs.set(id, def);
   }
 
@@ -273,10 +275,16 @@ export class HirBuilder {
     return this.literal({ kind: "unit" }, this.types.unit, span);
   }
 
-  /** An absent value of the option type `ty`. */
+  /** `undefined` at the option type `ty`, which admits it. */
   none(ty: TyId, span: Span): HirExprOf<"literal"> {
-    expectKind(this.types.get(ty), "option");
+    assert(expectKind(this.types.get(ty), "option").absent === "undefined", "the type admits undefined");
     return this.literal({ kind: "none" }, ty, span);
+  }
+
+  /** `null` at the type `null`, or at an option that admits it. */
+  nullLit(ty: TyId, span: Span): HirExprOf<"literal"> {
+    assert(admits(this.types, ty, "null"), "the type admits null");
+    return this.literal({ kind: "null" }, ty, span);
   }
 
   /** The variant of `def` with the value `value`. */
@@ -353,7 +361,7 @@ export class HirBuilder {
   // Operators
 
   unary(op: HirUnaryOp, operand: HirExpr, span: Span): HirExprOf<"unary"> {
-    return this.expr("unary", { op, operand }, op === "isSome" ? this.types.bool : operand.ty, span);
+    return this.expr("unary", { op, operand }, op === "isSome" || op === "isNull" || op === "isUndefined" ? this.types.bool : operand.ty, span);
   }
 
   binary(op: HirBinaryOp, left: HirExpr, right: HirExpr, span: Span): HirExprOf<"binary"> {
@@ -381,7 +389,7 @@ export class HirBuilder {
     return this.expr("coerce", { how, value }, ty, value.span);
   }
 
-  narrow(how: HirNarrowKind, proof: "flow" | "assert", value: HirExpr, ty: TyId, span: Span = value.span): HirExprOf<"narrow"> {
+  narrow(how: HirNarrowKind, proof: HirNarrowProof, value: HirExpr, ty: TyId, span: Span = value.span): HirExprOf<"narrow"> {
     return this.expr("narrow", { how, proof, value }, ty, span);
   }
 

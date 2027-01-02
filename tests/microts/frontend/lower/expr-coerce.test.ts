@@ -1,5 +1,5 @@
 // Conversions a position asks for, and the assertions of the source.
-import { test } from "bun:test";
+import { expect, test } from "bun:test";
 import { accepted, expectHir, lowerRejected, lowerSource } from "./kit.ts";
 
 test("a value is converted to the type of its position", () => {
@@ -57,4 +57,65 @@ test("an assertion narrows, converts a constant, or does nothing", () => {
      // CHECK-NEXT: const g#{{[0-9]+}}: i32 | undefined = coerce<some>([[N:n#[0-9]+]])
      // CHECK-NEXT: const h#{{[0-9]+}}: i32 = [[N]]`,
   );
+});
+
+const TWO_CLASSES = `class A { constructor(public n: i32) {} f(): i32 { return 1; } }
+  class B { constructor(public n: i32) {} f(): i32 { return 2; } }`;
+
+test("an instance of a class at the type of another class is MT2016, at each conversion", () => {
+  lowerRejected(`${TWO_CLASSES}
+  interface Has { a: A }
+  class Box<T> { constructor(public v: T) {} }
+  const take = (a: A): i32 => a.f(); const call = (f: (a: A) => i32): i32 => f(new A(1)); const ofB = (b: B): i32 => b.f();
+  export function f(b: B, bs: B[], o: B | undefined, box: Box<B>): A {
+    const a: A = b; // @error MT2016 "a value of class B is stored at type A"
+    const c: A[] = [b]; // @error MT2016 "a value of class B is stored at type A"
+    const d: A[] = bs; // @error MT2016 "a value of class B is stored at type A"
+    const e: A | undefined = o; // @error MT2016 "a value of class B is stored at type A"
+    const g: Has = { a: b }; // @error MT2016 "a value of class B is stored at type A"
+    const h: Box<A> = box; // @error MT2016 "a value of class B is stored at type A"
+    const i: [A, i32] = [b, 1]; // @error MT2016 "a value of class B is stored at type A"
+    take(b); // @error MT2016 "a value of class B is stored at type A"
+    call(ofB); // @error MT2016 "a value of class A is stored at type B"
+    let j = new A(1); j = b; // @error MT2016 "a value of class B is stored at type A"
+    return b; // @error MT2016 "a value of class B is stored at type A"
+  }`);
+});
+
+test("a record at the type of a class is MT2016", () => {
+  lowerRejected(`${TWO_CLASSES}
+  interface Like { n: i32; f: () => i32 }
+  export function f(like: Like): void {
+    const a: A = { n: 1, f: () => 2 }; // @error MT2016 "an object literal is stored at type A, which is a class"
+    const b: A = like; // @error MT2016 "a value of type Like is stored at type A"
+  }`);
+});
+
+test("two classes of one name are told apart", () => {
+  const { diagnostics } = lowerSource({
+    "main.ts": `import { make } from "./other"; class A { f(): string { return "1"; } } export const a: A = make();`,
+    "other.ts": `class A { f(): string { return "2"; } } export const make = (): A => new A();`,
+  });
+  expect(diagnostics.map(({ code, message, notes }) => ({ code, message, notes }))).toEqual([
+    { code: "MT2016", message: "a value of class A is stored at type A", notes: ["A is the name of two declarations"] },
+  ]);
+});
+
+test("an instance converts to a record with some of its properties", () => {
+  const lowered = lowerSource(`${TWO_CLASSES}
+  export function f(a: A): { n: i32 } { return a; }`);
+  accepted(lowered);
+  expectHir(lowered.def("f"), `// CHECK: return coerce<widen-object>(a#{{[0-9]+}})`);
+});
+
+test("a readonly field with a literal value is the discriminant of a union of classes", () => {
+  const lowered = lowerSource(`class C { readonly kind = "c"; constructor(public r: i32) {} area(): i32 { return this.r; } }
+  class S { readonly kind = "s"; constructor(public r: i32) {} area(): i32 { return -this.r; } }
+  export function f(u: C | S): i32 { return u.kind === "c" ? u.area() : u.r; }
+  export function g(c: C): string { let k = c.kind; k = "other"; return k; }`);
+  accepted(lowered);
+  expectHir(lowered.def("f"), `// CHECK: C.area@`);
+  expectHir(lowered.def("g"), `// CHECK: let k#{{[0-9]+}}: string = coerce<enum-to-str>(`);
+  lowerRejected(`class C { readonly v = 1; f(): void {} } class S { readonly v = 2; f(): void {} }
+  export function f(u: C | S): void {} // @error MT1032 "no common property with a literal type"`);
 });

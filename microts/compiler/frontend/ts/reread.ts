@@ -58,6 +58,11 @@ export function targetReader(cx: FnContext, place: HirExpr, repeatable: boolean)
   }
 }
 
+/** A value that is the same whenever it is read: no code that runs in between makes it another one. */
+export function isSettled(cx: FnContext, expr: HirExpr): boolean {
+  return expr.kind === "literal" || expr.kind === "enumLit" || expr.kind === "fnRef" || isFixedBinding(cx, expr);
+}
+
 /** A binding that is never assigned, seen at any type: no code makes it another object. */
 function isFixedBinding(cx: FnContext, expr: HirExpr): boolean {
   if (expr.kind === "narrow") return isFixedBinding(cx, expr.value);

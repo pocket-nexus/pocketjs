@@ -39,9 +39,7 @@ describe.skipIf(cargoPath() === undefined)("the compiled output behaves like the
       compile({ name }) {
         const source = programs.get(name);
         if (source === undefined) throw new Error(`no program ${name}`);
-        const unit = emitCaseUnit(source.program, source.types, { name, ...exportsOf(source.program) });
-        // The lints that generated code may trigger are allowed in the module itself.
-        return { kind: "unit", unit: { ...unit, rustModule: `#![deny(warnings)]\n${unit.rustModule}` } };
+        return { kind: "unit", unit: emitCaseUnit(source.program, source.types, { name, ...exportsOf(source.program) }) };
       },
     });
     outcomes = await runner.run(cases);

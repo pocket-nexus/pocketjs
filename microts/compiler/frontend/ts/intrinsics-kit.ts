@@ -11,7 +11,7 @@ import type { Span } from "../../support/span.ts";
 import { coerceTo, integerOf } from "./coerce.ts";
 import { FnContext } from "./context.ts";
 import { check, lowerExpr, synth } from "./dispatch.ts";
-import { intrinsic, isError, isFunctionSyntax, isTextType, skipParens, toText } from "./exprs-kit.ts";
+import { intrinsic, isError, isFunctionSyntax, isNumberType, isTextType, presentType, skipParens, toText } from "./exprs-kit.ts";
 import { builtinFunction } from "./intrinsics-convert.ts";
 import { lowerLambda } from "./lambdas.ts";
 import { constraintOf } from "./members.ts";
@@ -19,6 +19,20 @@ import { constantOf, isOpenNumber, lowerConstant } from "./numeric.ts";
 import { asObjectPlace } from "./places.ts";
 
 export type Handler = (call: LibraryCall) => HirExpr;
+
+/** The operations that add or remove elements of their first argument. */
+const CHANGES_LENGTH: ReadonlySet<IntrinsicId> = new Set<IntrinsicId>([
+  "arr.push",
+  "arr.unshift",
+  "arr.insert",
+  "arr.pop",
+  "arr.shift",
+  "arr.removeAt",
+  "arr.removeRange",
+  "arr.splice",
+  "arr.clear",
+  "arr.truncate",
+]);
 
 export class LibraryCall {
   readonly span: Span;
@@ -65,7 +79,17 @@ export class LibraryCall {
 
   /** The operation, or the argument that was reported. */
   make(op: IntrinsicId, args: readonly HirExpr[], ty: TyId): HirExpr {
-    return args.find((arg) => isError(this.cx, arg)) ?? intrinsic(this.cx, op, args, ty, this.span);
+    const failed = args.find((arg) => isError(this.cx, arg));
+    return failed ?? this.ofFixedLength(op, args) ?? intrinsic(this.cx, op, args, ty, this.span);
+  }
+
+  /** The report for an operation that changes the length of a tuple; null for every other one. */
+  private ofFixedLength(op: IntrinsicId, [array]: readonly HirExpr[]): HirExpr | null {
+    const { program, types } = this.cx;
+    const ty = array === undefined ? null : types.get(constraintOf(this.cx, array.ty));
+    if (ty?.kind !== "fixed" || !CHANGES_LENGTH.has(op)) return null;
+    const list = program.typeText(types.array(ty.elem));
+    return this.reject("a change of the length of a tuple", `the value has ${ty.len} elements in every run: give the variable it comes from the type of an array, \`: ${list}\``, this.receiver?.node ?? this.args[0] ?? this.node);
   }
 
   reject(what: string, help?: string, at: ts.Node = this.node): HirExpr {
@@ -98,7 +122,10 @@ export class LibraryCall {
     if (isError(cx, value)) return value;
     const number = integerOf(cx, value);
     if (number !== null) return number;
-    cx.error("MT2007", node, `the argument is ${cx.program.typeText(value.ty)}, and the function takes an integer here`, { help: "convert it: `i32(…)`" });
+    const isAbsentNumber = isNumberType(cx, presentType(cx, value.ty));
+    cx.error("MT2007", node, `the argument is ${cx.program.typeText(value.ty)}, and the function takes an integer here`, {
+      help: isAbsentNumber ? `give the value it has when \`${node.getText()}\` is absent: \`${node.getText()} ?? …\`` : "convert it: `i32(…)`",
+    });
     return cx.poisoned(node);
   }
 

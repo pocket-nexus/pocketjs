@@ -369,3 +369,188 @@ export function case_kept_by_method(): i32[] {
   scene.step();
   return [x, scene.points[0]!.x];
 }
+
+const partOf = (unit: Unit): Point => unit.at;
+
+export function case_stored_getter(): Unit {
+  const parts: ((unit: Unit) => Point)[] = [partOf, (unit) => ({ x: unit.at.y, y: 0 })];
+  const unit: Unit = { name: "a", at: { x: 1, y: 1 } };
+  const x = parts[0]!(unit).x;
+  const made = parts[1]!(unit);
+  unit.at.x = x + made.x + 5;
+  return unit;
+}
+
+export function case_written_by_comparator(): i32[] {
+  const list = units();
+  const sorted = list.toSorted((a, b) => {
+    a.at.y = 5;
+    b.at.y = 5;
+    return b.at.x - a.at.x;
+  });
+  return sorted.map(({ at }) => at.x * 10 + at.y);
+}
+
+interface Group {
+  points: Point[];
+}
+
+const group: Group = { points: [{ x: 1, y: 1 }, { x: 2, y: 2 }] };
+
+export function case_callee_reads_replaced(): i32[] {
+  const sumAndEmpty = (other: Group): i32 => {
+    const sum = other.points.reduce((total, { x }) => total + x, 0);
+    other.points = [];
+    return sum;
+  };
+  return [sumAndEmpty(group), group.points.length];
+}
+
+class Tower {
+  readonly points: Point[] = [{ x: 1, y: 1 }, { x: 2, y: 2 }];
+
+  private raise(point: Point, by: i32, count: i32): void {
+    point.y += by + count * 100;
+  }
+
+  raiseAll(): void {
+    for (const point of this.points) this.raise(point, this.points[0]!.x, this.points.length);
+  }
+}
+
+// The caller reads the array, and the callee gets the numbers.
+export function case_method_reads_own_array(): Point[] {
+  const tower = new Tower();
+  tower.raiseAll();
+  return tower.points;
+}
+
+export function case_number_array(): i32[] {
+  const sum = (row: { cells: i32[] }): i32 => {
+    let total: i32 = 0;
+    for (const cell of row.cells) total += cell;
+    return total;
+  };
+  const cells: i32[] = [7];
+  const row = { cells };
+  const before = sum(row) + row.cells.length;
+  cells[0] = 1;
+  cells[1] = 2;
+  return [before, ...cells];
+}
+
+interface Tagged {
+  tags: Point[];
+  sizes: i32[];
+}
+
+const tagged: Tagged[] = [{ tags: [{ x: 1, y: 2 }], sizes: [1, 2] }];
+
+function resize(): void {
+  tagged[0]!.sizes[1] = 7;
+}
+
+/** The object is written below after its last read, so it is in its place until it is replaced. */
+export function case_written_before_replaced(): i32[] {
+  const all: Tagged[] = [tagged[0]!];
+  const first = all[0]!.sizes.length;
+  tagged[0]!.tags[0]!.x = 3;
+  tagged[0] = { tags: [{ x: 4, y: 4 }], sizes: [3, 4] };
+  const others: Tagged[] = [tagged[0]!];
+  const second = others[0]!.sizes[1]!;
+  resize();
+  tagged[0] = { tags: [], sizes: [5] };
+  return [first, second, tagged[0]!.tags.length, tagged[0]!.sizes[0]!];
+}
+
+interface Bundle {
+  list: i32[];
+}
+
+export function case_stored_read_by_callee(): i32 {
+  const sum = (bundle: Bundle): i32 => bundle.list.reduce((total, x) => total + x, 0);
+  const list: i32[] = [7];
+  list[0] = 1;
+  const bundle: Bundle = { list };
+  bundle.list.push(2);
+  return sum(bundle);
+}
+
+export function case_receiver_replaced_by_argument(): i32[] {
+  let s: i32[] = [1, 2];
+  const filled = s.fill(7);
+  s = [3];
+  return filled.concat(s);
+}
+
+interface Cell {
+  n: i32;
+  next?: Cell;
+}
+
+export function case_stored_in_itself(): i32 {
+  const cell: Cell = { n: 1, next: { n: 2 } };
+  const inner = cell.next!;
+  cell.next = { n: 3, next: inner };
+  return cell.n * 100 + cell.next.n * 10 + (cell.next.next?.n ?? 0);
+}
+
+interface Two {
+  left: Point;
+  right: Point;
+}
+
+export function case_copy_with_shared_parts(): string {
+  const point: Point = { x: 1, y: 1 };
+  const list: Point[] = [point, point];
+  const copy = list.slice();
+  const before = copy[0]!.x + copy[1]!.x;
+  point.x = 5;
+  const twos: Two[] = [{ left: { x: 1, y: 1 }, right: { x: 2, y: 2 } }];
+  const last = twos.pop()!;
+  last.left.x = 7;
+  const holder: { two: Two } = { two: last };
+  holder.two.right.x = 8;
+  return `${before} ${point.x} ${holder.two.left.x} ${holder.two.right.x}`;
+}
+
+type Value = { kind: "number"; value: i32 } | { kind: "list"; value: Point[] };
+
+export function case_member_types_differ(): i32 {
+  const point: Point = { x: 1, y: 1 };
+  const value: Value = { kind: "list", value: [point] };
+  const before = value.value.length;
+  point.x = 5;
+  return before + point.x;
+}
+
+const ranks: Point[] = [
+  { x: 2, y: 0 },
+  { x: 1, y: 0 },
+  { x: 3, y: 0 },
+];
+let comparisons: i32 = 0;
+
+const compareCounted = (a: Point, b: Point): i32 => {
+  comparisons++;
+  return a.x - b.x;
+};
+
+export function case_sorted_by_callee(): string {
+  const size = ranks.length;
+  ranks.sort((a, b) => compareCounted(a, b) * (size > 0 ? 1 : -1));
+  ranks[0]!.y = 4;
+  return `${ranks.map(({ x, y }) => `${x}:${y}`).join(" ")} ${comparisons > 0}`;
+}
+
+// The function writes one name of the object and gives the slot of the other one a new object.
+export function case_written_under_both_names(): string {
+  const set = (first: Point, holder: { point: Point }): void => {
+    first.x = 1;
+    holder.point = { x: 2, y: 0 };
+  };
+  const point: Point = { x: 0, y: 0 };
+  const holder = { point };
+  set(point, holder);
+  return `${point.x} ${holder.point.x}`;
+}

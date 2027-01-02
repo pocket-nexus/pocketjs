@@ -18,8 +18,10 @@ import { builtinOf, castTo, conversionOf, floatFor, ofNumber } from "./intrinsic
 import { type Handler, LibraryCall } from "./intrinsics-kit.ts";
 import { elementNumbers, extreme, floatPair, NUMBER_CONSTANTS, numbersOfOneType } from "./intrinsics-math.ts";
 import { lowerStandard } from "./intrinsics-std.ts";
-import { BOOLEAN_METHODS, NUMBER_ALTERNATIVES, NUMBER_METHODS, STRING_ALTERNATIVES, STRING_METHODS, textOfCodes } from "./intrinsics-string.ts";
+import { fromCharCode, fromCodePoint } from "./intrinsics-codes.ts";
+import { BOOLEAN_METHODS, NUMBER_ALTERNATIVES, NUMBER_METHODS, STRING_ALTERNATIVES, STRING_METHODS } from "./intrinsics-string.ts";
 import { constantAs, constantOf, isOpenNumber, lowerConstant } from "./numeric.ts";
+import { ALTERNATIVES } from "./library-help.ts";
 import type { Denotation } from "./resolve.ts";
 import { arrayFrom } from "./intrinsics-generate.ts";
 
@@ -113,8 +115,8 @@ const MATH: ReadonlyMap<string, Handler> = new Map<string, Handler>([
 const NUMBER: ReadonlyMap<string, Handler> = new Map<string, Handler>([["parseInt", parseInteger]]);
 
 const STRING: ReadonlyMap<string, Handler> = new Map<string, Handler>([
-  ["fromCharCode", textOfCodes("str.fromCharCode")],
-  ["fromCodePoint", textOfCodes("str.fromCodePoint")],
+  ["fromCharCode", fromCharCode],
+  ["fromCodePoint", fromCodePoint],
 ]);
 
 const ARRAY: ReadonlyMap<string, Handler> = new Map<string, Handler>([["from", arrayFrom]]);
@@ -122,23 +124,6 @@ const ARRAY: ReadonlyMap<string, Handler> = new Map<string, Handler>([["from", a
 const CONSOLE: ReadonlyMap<string, Handler> = new Map<string, Handler>((["log", "info", "warn", "error", "debug"] as const).map((name) => [name, log]));
 
 const CLOCK: ReadonlyMap<string, Handler> = new Map<string, Handler>([["now", now]]);
-
-/** What to write instead of a static function or a global one. */
-const ALTERNATIVES: ReadonlyMap<string, string> = new Map([
-  ["Object.keys", "name the properties, or keep an array of the keys"],
-  ["Object.values", "name the properties, or keep an array of the values"],
-  ["Object.entries", "name the properties, or keep an array of records"],
-  ["Object.assign", "assign each property, or write `{ ...a, ...b }`"],
-  ["Object.freeze", "declare the properties `readonly`"],
-  ["JSON.stringify", "build the text from the properties"],
-  ["JSON.parse", "read the text with `split` and `parseInt`"],
-  ["Array.isArray", "give the members of the union a property that tells them apart"],
-  ["Array.of", "write an array literal"],
-  ["eval", "write the code in a module"],
-  ["structuredClone", "use `copy` of the standard library"],
-  ["setTimeout", "use `after` of the standard library in an asynchronous function"],
-  ["setInterval", "use `frames` of the standard library in an asynchronous function"],
-]);
 
 /** A call of JavaScript's library. Null when the callee is no part of it. `receiver` is the object where it is lowered. */
 export function builtinCall(cx: FnContext, node: ts.CallExpression, callee: ts.Expression, receiver: HirExpr | null, expected: TyId | null): HirExpr | null {
@@ -148,7 +133,9 @@ export function builtinCall(cx: FnContext, node: ts.CallExpression, callee: ts.E
   const call = new LibraryCall(cx, node, node.arguments, expected, object);
   const [first] = node.arguments;
   if (builtin.kind === "member") {
-    const { methods, alternatives } = membersOf(builtin.of);
+    // `Boolean` declares `valueOf` alone, and the checker finds the other methods of a boolean in `Object`.
+    const isBoolean = builtin.of === "Object" && (cx.checker.getBaseTypeOfLiteralType(cx.tsType(call.objectNode)).flags & ts.TypeFlags.BooleanLike) !== 0;
+    const { methods, alternatives } = membersOf(isBoolean ? "Boolean" : builtin.of);
     const handler = methods.get(builtin.name);
     if (handler !== undefined) return handler(call);
     // The type of a `Map` has been reported where the value was made.

@@ -9,7 +9,7 @@ import { openCorpus } from "../frontend/lower/kit.ts";
 import { ROOT } from "../syntax/fixtures.ts";
 import { analyseLowered } from "./alias-kit.ts";
 
-const CODES: readonly string[] = ["MT7030", "MT7031", "MT7032"];
+const CODES: readonly string[] = ["MT7030", "MT7031", "MT7032", "MT7033"];
 
 test("every conformance program is accepted", () => {
   const corpus = openCorpus(join(ROOT, "tests/microts/conformance/core"));

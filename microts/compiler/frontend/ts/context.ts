@@ -21,7 +21,9 @@ import { type Construction, inferFieldType } from "./classes.ts";
 import { type ClassEntity, type DeclarationUnit, EntityTable, type FnEntity } from "./entities.ts";
 import type { DialectHooks } from "./hooks.ts";
 import type { ModuleUnit } from "./modules.ts";
+import { PredicateClaims } from "./predicates.ts";
 import { ReturnSlot } from "./returns.ts";
+import { SettledTypes } from "./settled-types.ts";
 import { TYPES } from "./tables.ts";
 import { type LowerOptions, TypeLowering, type TypeScope } from "./types.ts";
 
@@ -38,6 +40,12 @@ export class ProgramContext {
   readonly functions = new Map<ts.Node, FnEntity>();
   readonly classes = new Map<ts.ClassDeclaration, ClassEntity>();
   readonly modules = new Map<ModuleUnit, ModuleContext>();
+  /** Whether a sum is a text, by its node. */
+  readonly textSums = new Map<ts.Node, boolean>();
+  /** What control flow rests on beside the tests of the program. */
+  readonly claims: PredicateClaims;
+  /** Which narrowed types no assignment can make untrue. */
+  readonly settled: SettledTypes;
 
   /** The number of values that were dropped for a problem that has been reported. */
   poisonedCount = 0;
@@ -48,6 +56,8 @@ export class ProgramContext {
     readonly hooks: DialectHooks | null,
   ) {
     this.checker = program.checker;
+    this.claims = new PredicateClaims(program.checker);
+    this.settled = new SettledTypes(program.checker);
     this.known = session.table(WELL_KNOWN);
     this.types = session.table(TYPES);
     this.lowering = new TypeLowering(session, program, this.known, this.types, (declaration) => inferFieldType(this, declaration));
@@ -151,6 +161,10 @@ export class FnContext {
 
   get checker(): ts.TypeChecker {
     return this.program.checker;
+  }
+
+  get claims(): PredicateClaims {
+    return this.program.claims;
   }
 
   /** The context whose `this` an expression here sees; null where there is none. */

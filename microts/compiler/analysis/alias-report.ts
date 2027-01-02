@@ -5,14 +5,13 @@
 import { unreachable } from "../support/assert.ts";
 import type { DiagCode } from "../support/codes.ts";
 import type { DiagnosticLabel, Diagnostics } from "../support/diag.ts";
-import type { LocalId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { Violation } from "./alias-check.ts";
-import type { Issue, WriteRecord } from "./alias-context.ts";
-import { END, type Index, isExact, ORIGIN } from "./alias-index.ts";
-import type { Path, Root } from "./alias-paths.ts";
+import type { Issue, Stale, WriteRecord } from "./alias-context.ts";
+import { Names } from "./alias-names.ts";
+import type { Path } from "./alias-paths.ts";
 import type { Solution } from "./alias-solve.ts";
-import type { Cause } from "./alias-state.ts";
+import type { Cause } from "./alias-pairs.ts";
 
 interface Report {
   readonly code: DiagCode;
@@ -47,7 +46,7 @@ function describe(solution: Solution, names: Names, violation: Violation): Repor
   switch (violation.kind) {
     case "stale": {
       const { write, stale } = violation;
-      return describeStale(solution, names, write, stale.other, stale.cause);
+      return describeStale(solution, names, write, stale);
     }
     case "held":
       return describeHeld(names, violation.write, violation.place, violation.since);
@@ -81,45 +80,69 @@ function describeHeld(names: Names, write: WriteRecord, place: Path, since: Span
   };
 }
 
-function describeStale(solution: Solution, names: Names, write: WriteRecord, stale: Path, cause: Cause): Report {
+function describeStale(solution: Solution, names: Names, write: WriteRecord, { other: stale, cause }: Stale): Report {
   const demotion = cause.local === null ? undefined : solution.demotions.get(cause.local);
-  const written = names.of(write.effect === "slot" && write.call?.demand == null ? parent(write.path) : write.path);
-  const other = names.of(stale);
+  const refused = solution.refusedNames.find(({ name }) => cause.origin === "initialised" && spanKey(name.span) === spanKey(cause.span));
+  // Both paths lead to the slot that is written, which is a part of the object.
+  const isPart = write.effect === "slot" && write.call?.demand == null;
+  const written = names.object(isPart ? parent(write.path) : write.path);
+  const other = names.object(isPart ? parent(stale) : stale);
   const code: DiagCode = cause.width ? "MT7032" : "MT7030";
   if (demotion !== undefined && cause.local !== null && solution.context.paths.isTemporary(cause.local)) return describeHeld(names, demotion.write, demotion.write.path, cause.span);
   if (demotion !== undefined && cause.local !== null && !cause.width) {
     const name = names.local(cause.local);
-    return {
-      code,
-      primary: demotion.write.span,
-      message: `\`${name}\` names part of ${names.of(demotion.write.path)}, which is removed, moved or replaced while \`${name}\` is in use`,
-      labels: [{ span: cause.span, message: `\`${name}\` gets its place here` }, ...insideLabel(demotion.write), { span: write.span, message: "the object is written here" }],
-      help: `do this after the last use of \`${name}\`, or make \`${name}\` a copy`,
-      made: cause.span,
-    };
+    return describeLostPlace(names, name, demotion.write, cause, write, `do this after the last use of \`${name}\`, or make \`${name}\` a copy`);
+  }
+  if (refused !== undefined && !cause.width) {
+    const { name } = solution.context.program.defs.get(refused.name.def);
+    return describeLostPlace(names, name, refused.write, cause, write, `name the place where it is used, or make \`${name}\` a copy`);
   }
   const labels: DiagnosticLabel[] = [{ span: cause.span, message: origin(cause, other) }];
   if (cause.inside !== null) labels.push({ span: cause.inside, message: "the callee keeps the object here" });
-  // The names of a module are not visible at the later call, so the report is at the call that made them.
-  const root = write.path.root.kind;
-  if (write.call !== null && cause.inside !== null && (root === "global" || root === "cell")) {
+  if (cause.origin === "alternative" && !names.isNamed(write.path)) {
     return {
-      code,
-      primary: cause.span,
-      message: `the object that this call keeps is written later, while ${other} is in use`,
-      labels: [{ span: cause.inside, message: "the callee keeps the object here" }, { span: write.span, message: "this call writes it" }, ...insideLabel(write)],
-      help: COPY_HELP,
+      code: "MT7031",
+      primary: write.span,
+      message: "the object that is written here can be one of several",
+      labels: [{ span: cause.span, message: `${other} is one of them, and is in use afterwards` }, ...insideLabel(write)],
+      help: "write the object in each branch of an `if`",
       made: cause.span,
     };
   }
+  const message = (): string => {
+    if (cause.width) return `${written} is written while the object also has a name of a type with other properties`;
+    // The callee wrote through a name of its own, which the caller does not have.
+    if (write.call?.demand != null && written === other) return `the callee writes an object that ${other} names too`;
+    // The call that writes the object is the one that gets it under both names.
+    return cause.origin === "passed" && write.call !== null && cause.span.file === write.span.file && cause.span.start >= write.span.start && cause.span.end <= write.span.end ? overlap(written, other) : `${written} is written while ${other} names the same object`;
+  };
   return {
     code,
     primary: write.span,
-    message: cause.width ? `${written} is written while the object also has a name of a type with other properties` : `${written} is written while ${other} names the same object`,
+    message: message(),
     labels: [...labels, ...insideLabel(write)],
-    help: cause.width ? "make the function generic (`<T extends …>`), or use the type with all properties for both names" : cause.origin === "filled" ? FILL_HELP : COPY_HELP,
+    help: cause.width ? "make the function generic (`<T extends …>`), or use the type with all properties for both names" : cause.origin === "filled" ? FILL_HELP : defaultHelp(names, stale, cause) ?? COPY_HELP,
     made: cause.span,
   };
+}
+
+/** The name could stand for its place but for a write that gives the place another object. */
+function describeLostPlace(names: Names, name: string, lost: WriteRecord, cause: Cause, write: WriteRecord, help: string): Report {
+  return {
+    code: "MT7030",
+    primary: lost.span,
+    message: `\`${name}\` names part of ${names.of(lost.path)}, which is removed, moved or replaced while \`${name}\` is in use`,
+    labels: [{ span: cause.span, message: `\`${name}\` gets its place here` }, ...insideLabel(lost), { span: write.span, message: "the object is written here" }],
+    help,
+    made: cause.span,
+  };
+}
+
+/** `const out = into ?? []`: with the default in the parameter itself there is one name. */
+function defaultHelp(names: Names, { root, steps }: Path, cause: Cause): string | null {
+  if (root.kind !== "local" || cause.origin !== "chosen" || !names.hasDefault(root.local, cause.span)) return null;
+  const name = names.local(root.local);
+  return `give \`${name}\` its default in place and write through that name: \`${name} ??= …\``;
 }
 
 function insideLabel(write: WriteRecord): readonly DiagnosticLabel[] {
@@ -144,6 +167,8 @@ function origin({ origin: how, width }: Cause, other: string): string {
       return `${other} shares its objects from here on`;
     case "returned":
       return "the object is returned here";
+    case "alternative":
+      return "the object that is returned here can be this one";
     case "chosen":
       return "one of several objects is chosen here";
     default:
@@ -166,7 +191,7 @@ function describeIssue(names: Names, issue: Issue): Report {
       return {
         code: "MT7030",
         primary: issue.span,
-        message: `the call writes ${names.of(issue.written)} while the callee also uses ${names.of(issue.other)}, which overlaps it`,
+        message: overlap(names.object(issue.written), names.object(issue.other)),
         labels: [{ span: issue.otherSpan, message: "the second name is passed here" }, { span: issue.inside, message: "the callee writes here" }],
         help: "pass the object once, or pass a copy",
         made: null,
@@ -185,77 +210,12 @@ function describeIssue(names: Names, issue: Issue): Report {
   }
 }
 
-function parent({ root, steps, deep }: Path): Path {
-  return { root, steps: deep ? steps : steps.slice(0, -1), deep };
+function overlap(written: string, used: string): string {
+  return written === used ? `the callee writes ${written} and uses it under another name as well` : `the callee writes ${written} and also uses ${used}, which overlaps it`;
 }
 
-/** Paths in the notation of the source. */
-class Names {
-  constructor(private readonly solution: Solution) {}
-
-  local(id: LocalId): string {
-    return this.solution.context.program.locals.get(id).name;
-  }
-
-  of(path: Path): string {
-    const root = this.root(path.root);
-    if (root === null) return path.steps.length === 0 ? "a value" : `\`…${this.steps(path)}\``;
-    return `\`${root}${this.steps(path)}\``;
-  }
-
-  private root(root: Root): string | null {
-    const { program, paths } = this.solution.context;
-    switch (root.kind) {
-      case "local":
-      case "cell":
-      case "foreign":
-        return paths.isTemporary(root.local) || program.locals.get(root.local).origin === "temp" ? null : program.locals.get(root.local).name;
-      case "global":
-        return program.defs.get(root.def).name;
-      case "old":
-        return this.root(root.of);
-      case "ret":
-      case "opaque":
-        return null;
-      default:
-        return unreachable(root, "root");
-    }
-  }
-
-  private steps({ steps }: Path): string {
-    return steps
-      .map((step) => {
-        switch (step.kind) {
-          case "field":
-            return `.${step.name}`;
-          case "elem":
-            return `[${this.index(step.index)}]`;
-          case "keyed":
-            return `[${this.index(step.key)}]`;
-          case "capture":
-            return `.${this.solution.context.program.locals.get(step.local).name}`;
-          case "length":
-            return ".length";
-          default:
-            return unreachable(step, "step");
-        }
-      })
-      .join("");
-  }
-
-  private index(index: Index): string {
-    for (const t of index) {
-      if (!isExact(t)) continue;
-      if (t.base === ORIGIN) return String(t.lo);
-      if (t.base === END) continue;
-      // Every base but the two constants is the id of an integer variable.
-      const local = t.base as LocalId;
-      if (this.solution.context.paths.isTemporary(local)) continue;
-      const offset = t.lo === 0 ? "" : t.lo > 0 ? ` + ${t.lo}` : ` - ${-t.lo}`;
-      return `${this.local(local)}${offset}`;
-    }
-    return "…";
-  }
+function parent({ root, steps, deep }: Path): Path {
+  return { root, steps: deep ? steps : steps.slice(0, -1), deep };
 }
 
 function spanKey({ file, start, end }: Span): string {

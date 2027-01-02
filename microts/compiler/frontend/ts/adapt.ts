@@ -3,8 +3,10 @@ import type ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import { findCoercion } from "../../hir/verify-coerce.ts";
 import type { TyId } from "../../support/ids.ts";
+import { admits } from "../../types/absence.ts";
 import type { TypeInterner } from "../../types/interner.ts";
 import { isNumeric, type TyOf } from "../../types/ty.ts";
+import { absentValue, canBe } from "./absence.ts";
 import { coerceTo } from "./coerce.ts";
 import { FnContext } from "./context.ts";
 
@@ -57,7 +59,7 @@ function wrapper(cx: FnContext, callee: (inner: FnContext) => HirExpr, from: FnT
 function omitted(cx: FnContext, ty: TyId, at: ts.Node): HirExpr {
   const { hir, types } = cx;
   const span = cx.span(at);
-  return types.get(ty).kind === "option" ? hir.none(ty, span) : hir.expr("array", { parts: [] }, ty, span);
+  return canBe(cx, ty, "undefined") ? absentValue(cx, "undefined", ty, span) : hir.expr("array", { parts: [] }, ty, span);
 }
 
 /** Whether a function of type `from` does the work of one of type `to`. */
@@ -73,8 +75,7 @@ function adapts(types: TypeInterner, from: FnTy, to: FnTy): boolean {
   const passes = from.params.every((param, i) => {
     const given = to.params[i];
     if (given !== undefined) return converts(given, param);
-    const { kind } = types.get(param);
-    return kind === "option" || kind === "array";
+    return admits(types, param, "undefined") || types.get(param).kind === "array";
   });
   // An async function in place of a plain one starts a task that nothing waits for.
   const isAsync = from.async === to.async || (from.async && to.ret === types.unit);

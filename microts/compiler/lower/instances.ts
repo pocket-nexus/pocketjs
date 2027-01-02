@@ -36,7 +36,7 @@ import { FnCx } from "./context.ts";
 import { writtenAbi } from "./optional-params.ts";
 import { type FnForm, type ResultAbi, resultAbi } from "./result.ts";
 import type { Shared } from "./shared.ts";
-import { unsupported } from "./unsupported.ts";
+import { NotImplemented, unsupported } from "./unsupported.ts";
 
 /** A MIR function with what a call of it has to pass. */
 export interface Instance {
@@ -82,6 +82,7 @@ export class Instances {
   /** Grows together with `keys`. */
   private readonly codes = new IndexVec<InstanceId, Code>();
   private pending: Pending[] = [];
+  private readonly gaps: NotImplemented["gaps"][number][] = [];
 
   constructor(
     private readonly shared: Shared,
@@ -141,8 +142,8 @@ export class Instances {
     const def = this.shared.program.defs.get(id);
     if (def.kind === "externFn") return unsupported(`a call of the extern function "${def.name}"`);
     if (def.kind !== "fn") return bug(`"${def.name}" is not a function`);
-    if (def.async) return unsupported(`the async function "${def.name}"`);
-    if (def.role === "sfc-setup") return unsupported(`the component "${def.name}"`);
+    if (def.async) return unsupported(`the async function "${def.name}"`, def.span);
+    if (def.role === "sfc-setup") return unsupported(`the component "${def.name}"`, def.span);
     return def;
   }
 
@@ -193,7 +194,7 @@ export class Instances {
 
   private slotAbi({ binding, local, written }: Slot): ParamAbi {
     const mode = written ? "mut" : "value";
-    if (binding.kind === "optional") return { kind: "optional", mode, flag: mode, payload: binding.payload.ty };
+    if (binding.kind === "optional") return { kind: "optional", mode, flag: mode, ty: binding.ty, payload: binding.payload.ty };
     return { kind: mode, ty: this.shared.tys.local(local) };
   }
 
@@ -227,7 +228,24 @@ export class Instances {
       const fn = statics[i] ?? null;
       cx.bindOwn(local, fn !== null ? { kind: "static", fn: inside(fn) } : params.take(code.params[i] ?? bug("a parameter without a convention")));
     }
-    f.define(() => this.lowerBody(cx, def.body));
+    // The other functions are lowered too, so that every construct that is missing is reported.
+    this.attempt(f, () => f.define(() => this.lowerBody(cx, def.body)));
+  }
+
+  private attempt(f: FnBuilder, build: () => void): void {
+    try {
+      build();
+    } catch (error) {
+      if (!(error instanceof NotImplemented)) throw error;
+      this.gaps.push(...error.at(f.span).gaps);
+    }
+  }
+
+  /** Stops when a function has a construct without a lowering. */
+  assertComplete(): void {
+    // A generic function and a function with function parameters are lowered more than once.
+    const first = new Map(this.gaps.map((gap) => [`${gap.what} ${gap.span?.file}:${gap.span?.start}`, gap] as const));
+    if (first.size > 0) throw new NotImplemented([...first.values()]);
   }
 }
 
@@ -244,7 +262,7 @@ class ParamReader {
         return target(this.f.local(this.local()));
       case "optional": {
         const present = op.read(this.f.local(this.local()));
-        return { kind: "optional", present, payload: target(this.f.local(this.local())), stored: true };
+        return { kind: "optional", ty: abi.ty, present, payload: target(this.f.local(this.local())), stored: true };
       }
       case "static":
         return bug("a bound parameter has no MIR parameter");

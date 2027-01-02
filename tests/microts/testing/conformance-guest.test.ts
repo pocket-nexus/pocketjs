@@ -65,7 +65,7 @@ const suite = temporarySuite({
   "link/helper.ts": "export const present = 1;",
   "flood/main.ts": "export function case_a() { return 1; }\nexport function case_flood() { for (;;) { try { console.log('x'.repeat(1000)); } catch {} } }",
   "stderr-flood/main.ts": "export function case_a() { for (let i = 0; i < 40; i++) console.error('x'.repeat(1_000_000)); process.exit(3); }",
-  "null/main.ts": "export function case_a() { return 1; }\nexport function case_null() { return [null]; }",
+  "no-text/main.ts": "export function case_a() { return 1; }\nexport function case_bigint() { return [1n]; }",
   "probe/main.ts": 'export const f = () => 1; export const probes = ["f"];\nexport function case_a() { return 1; }',
   "syntax/main.ts": "export function case_a() { return 1 + ; }",
   "missing/main.ts": 'import { a } from "./absent.ts";\nexport function case_a() { return a; }',
@@ -171,8 +171,8 @@ describe("guest runner", () => {
   });
 
   test("invalid cases fail with the reason", () => {
-    expect(failure("null")).toBe("case_null: null has no canonical text (at value[0])");
-    expect(outcomes.get("null")).toHaveProperty("observations", [{ kind: "result", fn: "case_a", text: "1" }]);
+    expect(failure("no-text")).toBe("case_bigint: a bigint has no canonical text (at value[0])");
+    expect(outcomes.get("no-text")).toHaveProperty("observations", [{ kind: "result", fn: "case_a", text: "1" }]);
     expect(failure("probe")).toBe("probe f after case_a: a function has no canonical text (at value)");
     expect(failure("missing")).toContain("./absent.ts");
     expect(failure("link")).toContain("absent");

@@ -4,7 +4,7 @@
 // The table is total over RtOp: an operation added to mir/rtops.ts is a type error here
 // until it has a form or is listed for the wave that gives it one.
 
-import { unreachable } from "../../support/assert.ts";
+import { bug, unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { Operand, TrapReason } from "../../mir/nodes.ts";
 import { operandType } from "../../mir/place.ts";
@@ -32,6 +32,8 @@ export const RUNTIME = {
   jsEnumMacro: "microts::js_enum",
   jsDisplay: "microts::text::JsDisplay",
   canon: "microts::canon::Canon",
+  /** The module of the writers for types that admit `null`. */
+  canonItems: "microts::canon",
   objectWriter: "microts::canon::ObjectWriter",
 } as const;
 
@@ -47,6 +49,8 @@ export interface RtSite {
   value(index: number, form: NumberForm): Expr;
   /** The place of operand `index`, for a method call. */
   receiver(index: number): Expr;
+  /** The place of operand `index`, for a method that writes it. */
+  receiverMut(index: number): Expr;
   /** Operand `index`, of an option type, as an option of a reference. */
   lentOption(index: number): Expr;
   /** Two operands name one place. */
@@ -105,13 +109,23 @@ function elemOption(target: string, ints: readonly number[] = []): RtEmission {
   });
 }
 
+/** An operation that is a method of `Vec`. A buffer with a capacity has rules of its own, which `other` follows. */
+function vecMethod(name: string, other: RtEmission): RtEmission {
+  return emit((site) => {
+    const [target, ...rest] = site.args;
+    const isVec = target !== undefined && site.types.get(operandType(target)).kind === "array" && !site.boxedOption(site.ty);
+    if (!isVec) return other.kind === "emit" ? other.emit(site) : bug(`"${name}" has no other form`, { pass: "emit-rust" });
+    return method(site.receiverMut(0), name, ...rest.map((_, i) => site.arg(i + 1)));
+  });
+}
+
 /** A float as an integer: `as` truncates and saturates at the declared type, after the rounding. */
 function toInt(i32Target: string, rounding: string | null): RtEmission {
   return emit((site) => {
     const target = site.types.get(site.ty);
     if (target.kind === "int" && target.bits === 32 && target.signed) return call(`${RUNTIME.crate}::${i32Target}`, site.arg(0));
     const rounded = rounding === null ? site.value(0, "receiver") : call(`${RUNTIME.crate}::${rounding}`, site.arg(0));
-    return cast(rounded, scalarType(target));
+    return castTo(rounded, target);
   });
 }
 
@@ -214,7 +228,7 @@ export const RUNTIME_ABI: { readonly [Op in RtOp]: RtEmission } = {
   "seq.length": emit((site) => {
     const target = site.types.get(site.ty);
     if (target.kind === "usize") return method(site.receiver(0), "len");
-    return number(call("microts::seq::length", site.arg(0)), "i32", target);
+    return castTo(method(site.receiver(0), "len"), target);
   }),
   "seq.withCapacity": fn("seq::with_capacity", { ints: [0] }),
   "seq.filled": emit((site) => {
@@ -231,17 +245,17 @@ export const RUNTIME_ABI: { readonly [Op in RtOp]: RtEmission } = {
     site.need("clone", expectKind(site.types.get(site.ty), "array").elem);
     return call("microts::seq::flat", site.arg(0));
   }),
-  "seq.push": fn("seq::push"),
-  "seq.pop": elemOption("seq::pop"),
+  "seq.push": vecMethod("push", fn("seq::push")),
+  "seq.pop": vecMethod("pop", elemOption("seq::pop")),
   "seq.shift": elemOption("seq::shift"),
   "seq.unshift": fn("seq::unshift"),
   "seq.insert": fn("seq::insert", { ints: [1] }),
   "seq.removeAt": elemOption("seq::remove_at", [1]),
   "seq.removeRange": fn("seq::remove_range", { ints: [1, 2] }),
   "seq.splice": fn("seq::splice", { ints: [1, 2] }),
-  "seq.clear": fn("seq::clear"),
+  "seq.clear": vecMethod("clear", fn("seq::clear")),
   "seq.truncate": fn("seq::truncate", { ints: [1] }),
-  "seq.reverse": fn("seq::reverse"),
+  "seq.reverse": vecMethod("reverse", fn("seq::reverse")),
   "seq.swap": fn("seq::swap", { ints: [1, 2] }),
   "seq.fillRange": fn("seq::fill_range", { ints: [1, 2], elems: ["clone"] }),
   "seq.copyRange": emit((site) => copyWindow(site, "seq::copy_range", { source: 2, skip: 5 })),
@@ -276,9 +290,9 @@ export const RUNTIME_ABI: { readonly [Op in RtOp]: RtEmission } = {
 
 // ---------------------------------------------------------------- traps
 
-/** Stops the program. `message` is a string slice, or null for the text of the reason. */
+/** Stops the program. `message` is a string slice, or null for the text of the reason: a `throw` alone has one. */
 export function trapCall(reason: TrapReason, message: Expr | null): Expr {
-  return call("microts::trap::stop", path(`microts::trap::Reason::${reasonName(reason)}`), message ?? lit.str(""));
+  return message === null ? call("microts::trap::stop", path(`microts::trap::Reason::${reasonName(reason)}`)) : call("microts::trap::throw", message);
 }
 
 function reasonName(reason: TrapReason): string {
@@ -289,6 +303,8 @@ function reasonName(reason: TrapReason): string {
       return "AssertPresent";
     case "assert-variant":
       return "AssertVariant";
+    case "narrowing-mismatch":
+      return "NarrowingMismatch";
     case "index-out-of-range":
       return "IndexOutOfRange";
     case "recursion-limit":
@@ -308,6 +324,15 @@ export function scalarType(ty: Ty) {
   return expectKind(ty, "float").bits === 32 ? rust.f32 : rust.f64;
 }
 
+/**
+ * `as` between integers keeps the low bits, and from a float truncates and saturates. A
+ * `usize` counts as a 32-bit integer, whatever the target's is: the program behaves the
+ * same on every target.
+ */
+export function castTo(value: Expr, to: Ty): Expr {
+  return to.kind === "usize" ? cast(cast(value, rust.u32), rust.usize) : cast(value, scalarType(to));
+}
+
 function isI32(ty: Ty): boolean {
   return ty.kind === "int" && ty.bits === 32 && ty.signed;
 }
@@ -315,10 +340,10 @@ function isI32(ty: Ty): boolean {
 /** A number the runtime returns, in the declared type. */
 function number(value: Expr, from: "i32" | "f64", to: Ty): Expr {
   const same = from === "i32" ? isI32(to) : to.kind === "float" && to.bits === 64;
-  return same ? value : cast(value, scalarType(to));
+  return same ? value : castTo(value, to);
 }
 
-const castClosure = (to: Ty): Expr => closure([pat.bind("code")], cast(path("code"), scalarType(to)));
+const castClosure = (to: Ty): Expr => closure([pat.bind("code")], castTo(path("code"), to));
 
 /** An operand of any integer type as `i32`. What does not fit becomes the nearest `i32`. */
 function int32(site: RtSite, index: number): Expr {

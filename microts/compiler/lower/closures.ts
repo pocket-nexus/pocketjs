@@ -29,6 +29,7 @@ import { paramSpecs } from "./instances.ts";
 import { callFn, type Passed, passedTo } from "./invoke.ts";
 import { writtenAbi } from "./optional-params.ts";
 import type { Shared } from "./shared.ts";
+import { returned } from "./stmt.ts";
 import { refOf, valueOf } from "./targets.ts";
 import { unsupported } from "./unsupported.ts";
 
@@ -154,7 +155,7 @@ export class ClosureValues {
         pattern: { kind: "variant" as const, name: this.shared.tys.variantOf(cls, member.def) },
         body: () => {
           const result = this.callMember(cx, cls, member, self, args);
-          f.ret(result.kind === "const" && result.value.kind === "unit" ? null : result);
+          f.ret(returned(cx, result));
         },
       }));
       f.match(self, arms, { exhaustive: true });
@@ -170,7 +171,7 @@ export class ClosureValues {
         case "mut":
           return target(local());
         case "optional":
-          return { kind: "optional", present: op.read(local()), payload: target(local()), stored: true };
+          return { kind: "optional", ty: param.ty, present: op.read(local()), payload: target(local()), stored: true };
         case "static":
           return bug("a class has no bound parameter");
         default:

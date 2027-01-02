@@ -10,13 +10,14 @@ import { TypeQuery } from "../../hir/verify-types.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { TypeInterner } from "../../types/interner.ts";
 import { isInteger } from "../../types/ty.ts";
+import { absentValue, canBe } from "./absence.ts";
 import type { FnContext } from "./context.ts";
 import { constantInitialiser, hoist, namesOf } from "./decls.ts";
 import { check, lowerStmt, synth } from "./dispatch.ts";
 import { symbolAt } from "./resolve.ts";
 
 /** The value of a constant label as JavaScript compares it; `undefined` is the absent value. */
-type Constant = string | number | bigint | boolean | undefined;
+type Constant = string | number | bigint | boolean | null | undefined;
 
 interface Label {
   readonly expr: HirExpr;
@@ -141,6 +142,7 @@ function constantOf(cx: FnContext, expr: HirExpr | null): { readonly value: Cons
   }
   if (expr.kind !== "literal") return null;
   const { value } = expr;
+  if (value.kind === "null") return { value: null };
   return { value: value.kind === "unit" || value.kind === "none" ? undefined : value.value };
 }
 
@@ -149,9 +151,11 @@ function literalFor(cx: FnContext, value: Constant, ty: TyId, label: HirExpr): H
   const { types, hir } = cx;
   const { span } = label;
   const target = types.get(ty);
-  if (target.kind === "option") return value === undefined ? hir.none(ty, span) : hir.coerce("some", literalFor(cx, value, target.inner, label), ty);
+  const absent = value === undefined ? "undefined" : value === null ? "null" : null;
+  if (absent !== null) return canBe(cx, ty, absent) ? absentValue(cx, absent, ty, span) : label;
+  if (target.kind === "option") return hir.coerce("some", literalFor(cx, value, target.inner, label), ty);
   if (target.kind === "newtype") return hir.coerce("newtype-wrap", literalFor(cx, value, types.newtype(target.def).base, label), ty);
-  if (target.kind === "enum" && typeof value !== "bigint" && value !== undefined) return hir.enumLit(target.def, value, span);
+  if (target.kind === "enum" && typeof value !== "bigint" && value !== undefined && value !== null) return hir.enumLit(target.def, value, span);
   if (target.kind === "enum" && typeof value === "bigint") return hir.enumLit(target.def, Number(value), span);
   if (isInteger(target) && (typeof value === "bigint" || typeof value === "number")) return hir.int(BigInt(value), ty, span);
   if (target.kind === "float" && (typeof value === "bigint" || typeof value === "number")) return hir.float(Number(value), ty, span);
@@ -169,6 +173,7 @@ function coversAll(types: TypeInterner, ty: TyId, labels: readonly Label[]): boo
 function valueCount(types: TypeInterner, id: TyId): number | null {
   const ty = types.get(id);
   if (ty.kind === "never") return 0;
+  if (ty.kind === "null") return 1;
   if (ty.kind === "bool") return 2;
   if (ty.kind === "enum") return types.enumDef(ty.def).variants.length;
   const inner = ty.kind === "option" ? valueCount(types, ty.inner) : null;

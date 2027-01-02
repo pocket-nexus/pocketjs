@@ -1,4 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { discoverSuite } from "../../../microts/compiler/testing/cases.ts";
 import { diffObservations, formatReport, runSuite } from "../../../microts/compiler/testing/conformance.ts";
 import type { SuiteOptions, SuiteReport } from "../../../microts/compiler/testing/conformance.ts";
@@ -61,6 +63,12 @@ describe("runSuite", () => {
       "case_wrap interp native",
       "case_f32 interp native",
     ]);
+  });
+
+  test("both phases of the interpreter take part, the earlier one as the reference of marked functions", async () => {
+    const wrong = ["result case_x 1", "result case_wrap 2", "result case_f32 0.10000000149011612"];
+    const report = await run([fixed("interp-owned", { a: wrong }), fixed("interp", { a: NATIVE }), fixed("guest", { a: SAME })]);
+    expect(report.cases[0]?.mismatches.map(({ fn, expected, actual }) => `${fn} ${expected} ${actual}`)).toEqual(["case_wrap interp interp-owned"]);
   });
 
   test("the guest is the reference for both other runners", async () => {
@@ -261,9 +269,35 @@ describe("command line", () => {
 
   test("exit codes", async () => {
     expect(await command(CORE_SUITE, "--case", "nope")).toMatchObject({ code: 1, stdout: expect.stringContaining('the suite has no case "nope"') });
-    expect(await command()).toMatchObject({ code: 2, stderr: expect.stringContaining("usage:") });
-    expect(await command(CORE_SUITE, "--runner", "guest,native")).toMatchObject({ code: 2, stderr: expect.stringContaining("native runner needs the compiler") });
+    expect(await command(CORE_SUITE, "--runner", "guest,jit")).toMatchObject({ code: 2, stderr: expect.stringContaining('unknown runner "jit"') });
     expect(await command(`${CORE_SUITE}/strings/main.ts`)).toMatchObject({ code: 2, stderr: expect.stringContaining("is not a directory") });
     expect(await command(CORE_SUITE, "--nope")).toMatchObject({ code: 2, stderr: expect.stringContaining("usage:") });
+    expect(await command("dump", "--out", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining('--phase is "built" or "owned"') });
+    expect(await command("dump", "--phase", "built")).toMatchObject({ code: 2, stderr: expect.stringContaining("--out names the directory") });
+  }, TIMEOUT);
+
+  test("compares the runners of the compiler on a case of the core suite", async () => {
+    const { code, stdout } = await command("--runner", "guest,interp,interp-owned", "--case", "strings");
+    expect(stdout).toBe("passed strings\ncore on guest, interp, interp-owned: 1 passed, 0 failed, 0 skipped\n");
+    expect(code).toBe(0);
+  }, TIMEOUT);
+
+  test("dump writes the MIR of each case and lists the cases that stop before the phase", async () => {
+    const mixed = temporarySuite({
+      "good/main.ts": "export function case_x(): boolean { return true; }",
+      "bad/main.ts": "const list = [true];\nexport function case_x(): boolean { return list.includes(true) && [list].includes(list); }",
+    });
+    const out = join(mixed.directory, "../dumped");
+    try {
+      const { code, stdout } = await command("dump", mixed.directory, "--phase", "owned", "--out", out);
+      expect(stdout).toStartWith('bad: the compiler stops in the stage "frontend":\n');
+      expect(stdout).toEndWith('1 of 2 cases reach the phase "owned"\n');
+      expect(code).toBe(0);
+      expect(readdirSync(out)).toEqual(["good.mir"]);
+      expect(readFileSync(join(out, "good.mir"), "utf8")).toStartWith("mir phase=owned dialect=solid\n");
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+      mixed.remove();
+    }
   }, TIMEOUT);
 });

@@ -12,6 +12,7 @@ import type { AccessorEntity, FnEntity } from "./entities.ts";
 import { isError, skipParens } from "./exprs-kit.ts";
 import { readMember } from "./exprs-members.ts";
 import { builtinCall, builtinNew, lowerIntrinsicCall } from "./intrinsics.ts";
+import { libraryAlternative } from "./library-help.ts";
 import { isForeignApi, resolve } from "./resolve.ts";
 import { functionRef, signatureOf } from "./signatures.ts";
 
@@ -37,7 +38,7 @@ export function lowerCallOn(cx: FnContext, node: ts.CallExpression, receiver: Hi
       return call ?? cx.unsupported(node, `the call of ${callee.getText()}`);
     }
     case "library":
-      return cx.unsupported(node, `the call of ${callee.getText()}`);
+      return cx.unsupported(node, `the call of ${callee.getText()}`, libraryAlternative(cx, callee));
     case "function": {
       if (to.fn.role !== "method") return callFunction(cx, node, to.fn, null, expected);
       if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return cx.unsupported(node, "a method without its object");

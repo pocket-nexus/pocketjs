@@ -2,6 +2,7 @@
 // interpreter and native code. The Rust side is the `canon` module of the runtime crate.
 //
 //   undefined, void      undefined
+//   null                 null; a key that holds it is written
 //   boolean              true | false
 //   number               Number.prototype.toString; -0 is 0; NaN, Infinity, -Infinity
 //   string               JSON.stringify: \" \\ \b \t \n \f \r, other characters below U+0020
@@ -9,6 +10,10 @@
 //                        every other character (including U+007F, U+2028, U+2029) as itself
 //   array                [a,b]          no spaces; an undefined element or a hole is `undefined`
 //   object               {k:v,k:v}      no spaces; keys sorted; undefined values omitted
+//   instance of a class  Name{k:v,k:v}  the name in the declaration of the class, then the
+//                        object of its fields; of a class without a name, the object alone.
+//                        A private name (#x) is no property and is not written; a field
+//                        declared `private` is one and is written
 //   key                  as it is when it is an identifier, [A-Za-z_$][A-Za-z0-9_$]*; any other
 //                        key as a string, so {"a:1,b":2} and {a:1,b:2} differ
 //
@@ -47,7 +52,7 @@ function write(value: unknown, path: string, ancestors: readonly object[]): stri
     case "string":
       return JSON.stringify(value);
     case "object":
-      return value === null ? unsupported("null", path) : writeAggregate(value, path, ancestors);
+      return value === null ? "null" : writeAggregate(value, path, ancestors);
     case "function":
     case "symbol":
     case "bigint":
@@ -64,7 +69,8 @@ function writeAggregate(value: object, path: string, ancestors: readonly object[
     // Array.from visits holes, which map() skips.
     return `[${Array.from(elements, (element, i) => write(element, `${path}[${i}]`, inner)).join(",")}]`;
   }
-  if (prototype !== Object.prototype) return unsupported("an instance of a class", path);
+  const name = prototype === Object.prototype ? "" : classNameOf(prototype);
+  if (name === null) return unsupported("an instance of a class", path);
   // A framework keeps its bookkeeping in symbol properties that are not enumerable, as on the
   // objects of a Solid store.
   if (Object.getOwnPropertySymbols(value).some((key) => Object.prototype.propertyIsEnumerable.call(value, key))) return unsupported("an object with a symbol key", path);
@@ -76,7 +82,30 @@ function writeAggregate(value: object, path: string, ancestors: readonly object[
     if (field === undefined) continue;
     parts.push(`${IDENTIFIER.test(key) ? key : JSON.stringify(key)}:${write(field, `${path}.${key}`, inner)}`);
   }
-  return `{${parts.join(",")}}`;
+  return `${name}{${parts.join(",")}}`;
+}
+
+/** The head of a class as `Function.prototype.toString` gives it, with the name in the first group. */
+const CLASS_HEAD = /^class\b(?:\s+(?!extends\b)([\p{ID_Start}$_][\p{ID_Continue}$]*))?/u;
+
+/**
+ * The name of the class whose instances have the prototype, empty for a class without one.
+ * Null when the prototype is not that of a class written in JavaScript, or when such a class
+ * extends a built-in one: the state of those values is not in their properties.
+ *
+ * The name comes from the source of the class. `constructor.name` is another one for a class
+ * with a static member `name`, and for a class expression it is that of the variable.
+ */
+function classNameOf(prototype: unknown): string | null {
+  let name: string | null = null;
+  for (let step = prototype; step !== Object.prototype; step = Object.getPrototypeOf(step)) {
+    if (typeof step !== "object" || step === null) return null;
+    const maker: unknown = Object.getOwnPropertyDescriptor(step, "constructor")?.value;
+    const head = typeof maker === "function" ? CLASS_HEAD.exec(Function.prototype.toString.call(maker)) : null;
+    if (head === null) return null;
+    name ??= head[1] ?? "";
+  }
+  return name;
 }
 
 function unsupported(what: string, path: string): never {

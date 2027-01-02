@@ -28,6 +28,7 @@ const f = typesFixture(`
   type Mode = "b" | "a"; type Modes = Mode | "c";
   enum Level { Low, High = 5 } const enum Dir { Up = "up", Down = "down" }
   declare const mode: Mode; declare const modes: Modes; declare const maybeMode: Mode | undefined;
+  declare const nul: null; declare const orNull: Mode | null; declare const orBoth: Mode | undefined | null; declare const nothingOrNull: null | void;
   declare const inline: "z" | "y"; declare const level: Level; declare const dir: Dir; declare const up: Dir.Up;
   enum Single { One = 3 } declare const single: Single;
   declare const scale: 1 | 2 | 4; declare const auto: "auto" | 0; declare const only: "x"; type Toggle = "auto" | boolean; declare const toggle: Toggle;
@@ -120,6 +121,10 @@ describe("literal types", () => {
 
   test("an alias survives `| undefined`", () => {
     expect(f.show("maybeMode")).toBe("Mode | undefined");
+  });
+
+  test("`null` is a type, and an absent value beside `undefined`", () => {
+    expect(["nul", "orNull", "orBoth", "nothingOrNull"].map((name) => f.show(name))).toEqual(["null", "Mode | null", "Mode | null | undefined", "null | undefined"]);
   });
 
   test("enums, numbers, mixed sets and one literal", () => {
@@ -332,7 +337,7 @@ describe("signatures", () => {
     const scoped = (def: DefId) =>
       g.lowering.withTypeParams(new Map([[parameter("id"), def]]), () => show(signature("id"), "id"));
     expect(scoped(T)).toEqual([["T7", "T7[]"], "T7 | undefined", false]);
-    expect(show(signature("id"), "id")).toEqual([["<error>", "<error>[]"], "<error> | undefined", false]);
+    expect(show(signature("id"), "id")).toEqual([["<error>", "<error>[]"], "<error>", false]);
     expect(g.diagnostics().map((text) => text.split(" | ")[0])).toEqual(["MT2005", "MT2005", "MT2005"]);
     // No type of the closed scope is left in the cache.
     expect(scoped(idOf<DefId>(8))).toEqual([["T8", "T8[]"], "T8 | undefined", false]);

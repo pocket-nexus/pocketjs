@@ -1,10 +1,11 @@
 // Calls: the objects given to a callee, the variables its lambdas use, and the call.
 
 import type { HirCallExpr, HirExpr } from "../hir/nodes.ts";
+import { changesAbsence } from "../hir/visit.ts";
 import { unreachable } from "../support/assert.ts";
 import type { DefId, ExprId, LocalId, TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
-import { indexValue, lowerExpr } from "./alias-build-exprs.ts";
+import { indexValue, lowerExpr, settled } from "./alias-build-exprs.ts";
 import type { Builder } from "./alias-build.ts";
 import type { ArgOp, CallInfo, IndexExpr, Ref } from "./alias-ops.ts";
 import type { Callee, CallbackCallee, StaticTarget } from "./closure-facts.ts";
@@ -19,13 +20,24 @@ export function lowerCall(b: Builder, expr: HirCallExpr): Ref | null {
   const env = environmentOf(b, callee, expr.callee);
   if (env !== null) passEnvironment(b, call, env, expr.callee);
   expr.args.forEach((arg, index) => {
-    const position = b.isPosition(arg.ty) ? indexValue(b, arg) : null;
     const src = bound[index] === null ? lowerExpr(b, arg) : null;
-    call.indices.push(position);
+    call.indices.push(b.isPosition(arg.ty) ? givenPosition(b, arg) : null);
     if (canBeAbsent(b, arg)) call.unsure.push(index);
     call.args.push(src === null && !passesAbsent(b, arg, bound[index] ?? null) ? null : argument(b, call, index, src ?? b.fresh(arg.ty, arg.span), arg));
   });
-  return finishCall(b, call, expr.ty, expr.span);
+  const result = finishCall(b, call, expr.ty, expr.span);
+  // The callee does not return: nothing that follows runs.
+  if (b.types.get(expr.ty).kind === "never") b.jump();
+  return result;
+}
+
+/**
+ * The position an integer argument gives. A later argument, or the callee, can assign the
+ * variable in it, and the parameter keeps the value the argument had.
+ */
+function givenPosition(b: Builder, arg: HirExpr): IndexExpr {
+  const value = indexValue(b, arg);
+  return value.kind === "affine" && value.base !== null && b.isAssigned(value.base) ? settled(b, value, arg) : value;
 }
 
 /** An absent argument is a value the callee can fill (`p ??= v`): the caller holds it in a temporary. */
@@ -40,14 +52,14 @@ function canBeAbsent(b: Builder, arg: HirExpr): boolean {
 
 function argument(b: Builder, call: CallInfo, index: number, src: Ref, arg: HirExpr): LocalId {
   const local = b.temporary(arg.ty);
-  b.emit({ kind: "arg", span: arg.span, call, slot: { kind: "param", index }, local, src, chosen: isChoice(arg) });
+  b.emit({ kind: "arg", span: arg.span, call, slot: { kind: "param", index }, local, src, chosen: isChoice(b, arg) });
   return local;
 }
 
 /** Whether the expression yields one of several values. */
-function isChoice(expr: HirExpr): boolean {
-  if (expr.kind === "cond" || (expr.kind === "logical" && expr.op === "coalesce")) return true;
-  return (expr.kind === "coerce" || expr.kind === "narrow" || expr.kind === "seq") && isChoice(expr.value);
+function isChoice(b: Builder, expr: HirExpr): boolean {
+  if (expr.kind === "logical" && expr.op === "coalesce") return !changesAbsence(b.types, expr) || isChoice(b, expr.left);
+  return expr.kind === "cond" || ((expr.kind === "coerce" || expr.kind === "narrow" || expr.kind === "seq") && isChoice(b, expr.value));
 }
 
 /** The value a dynamic callee is; null when the callee has no environment of its own. */
@@ -68,7 +80,7 @@ function environmentOf(b: Builder, callee: Callee, expr: HirExpr): Ref | null {
 function passEnvironment(b: Builder, call: CallInfo, src: Ref, callee: HirExpr): void {
   const local = b.temporary(callee.ty);
   call.env = local;
-  b.emit({ kind: "arg", span: callee.span, call, slot: { kind: "env" }, local, src, chosen: isChoice(callee) });
+  b.emit({ kind: "arg", span: callee.span, call, slot: { kind: "env" }, local, src, chosen: isChoice(b, callee) });
 }
 
 /** What the lambdas behind a static function value are. */
@@ -146,8 +158,9 @@ function finishCall(b: Builder, call: CallInfo, ty: TyId, span: Span): Ref | nul
     const arg: ArgOp = { kind: "arg", span, call, slot: { kind: "capture", captured: local }, local: temp, src: b.local(local), chosen: false };
     b.emit(arg);
   }
+  for (const { def, foreign } of call.lambdas) if (!foreign) b.mark({ kind: "closure", def }, span);
   b.emit({ kind: "call", span, call });
-  return b.holdsObjects(ty) ? { ...b.local(call.result), lifted: b.types.get(ty).kind === "option", exprs: [call.expr] } : null;
+  return b.holdsObjects(ty) ? { ...b.local(call.result), exprs: [call.expr] } : null;
 }
 
 export interface CallbackArg {

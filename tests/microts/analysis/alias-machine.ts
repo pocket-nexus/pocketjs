@@ -8,41 +8,7 @@ import type { AliasFacts } from "../../../microts/compiler/analysis/alias-facts.
 import type { ClosureFacts } from "../../../microts/compiler/analysis/closure-facts.ts";
 import type { HirBlock, HirCallExpr, HirExpr, HirFnDef, HirIntrinsicExpr, HirProgram, HirStmt } from "../../../microts/compiler/hir/nodes.ts";
 import type { DefId, ExprId, LocalId } from "../../../microts/compiler/support/ids.ts";
-
-/** An array, an object, a function with the frame it was created in, or a scalar. `null` is an absent value. */
-type Value = number | boolean | null | typeof TAKEN | Value[] | Instance | Fn;
-const TAKEN = Symbol("taken");
-
-class Instance {
-  constructor(readonly fields: Map<string, Value>) {}
-}
-
-class Fn {
-  constructor(
-    readonly def: DefId,
-    readonly frame: Frame | null,
-    /** The frame is an environment with values of its own: a copy of the function has another one. */
-    readonly isStored: boolean,
-  ) {}
-}
-
-interface Cell {
-  value: Value;
-}
-
-/** A path from a cell. It is followed at every use, so it denotes the slot and not the object in it. */
-interface Place {
-  readonly root: Cell;
-  readonly steps: readonly (string | number)[];
-}
-
-interface Frame {
-  readonly places: Map<LocalId, Place>;
-  readonly parent: Frame | null;
-}
-
-/** The program stops as JavaScript would, or where JavaScript would make a hole in an array. */
-export class Stopped extends Error {}
+import { below, binary, cell, copy, elements, Fn, type Frame, Instance, isAppend, peek, type Place, read, Stopped, TAKEN, unsupported, type Value, write } from "./alias-machine-values.ts";
 
 type Flow = { readonly kind: "next" | "break" | "continue" } | { readonly kind: "return"; readonly place: Place | null };
 const NEXT: Flow = { kind: "next" };
@@ -100,7 +66,8 @@ export class Machine {
         frame.places.set(stmt.local, stmt.init === null ? cell(null) : this.bind(stmt.local, stmt.init, frame));
         return NEXT;
       case "globalInit":
-        this.globals.set(stmt.def, cell(this.value(stmt.value, frame)));
+        if (this.facts.modulePlace(stmt.def) === null) this.globals.set(stmt.def, cell(this.value(stmt.value, frame)));
+        else this.globals.set(stmt.def, this.place(stmt.value, frame));
         return NEXT;
       case "expr":
         this.evaluate(stmt.expr, frame);
@@ -154,8 +121,8 @@ export class Machine {
   private bind(local: LocalId, init: HirExpr, frame: Frame): Place {
     if (this.facts.local(local).kind === "owned") return cell(this.value(init, frame));
     const place = this.place(init, frame);
-    // Whether an optional alias names something is decided here.
-    return read(place) === null ? cell(null) : place;
+    // Whether an optional alias names something is decided here. A name that is never used can be made for a place whose value was taken.
+    return peek(place) === null ? cell(null) : place;
   }
 
   /** The variable for an element of the array a loop runs over. */
@@ -212,6 +179,7 @@ export class Machine {
       }
       case "intrinsic":
         if (expr.op === "arr.find") return this.find(expr, frame);
+        if (expr.op === "arr.at") return this.at(expr, frame);
         return cell(this.value(expr, frame));
       case "seq":
         for (const stmt of expr.stmts) this.stmt(stmt, frame, false);
@@ -239,6 +207,8 @@ export class Machine {
   }
 
   private value(expr: HirExpr, frame: Frame): Value {
+    // A conversion makes a new object with the properties of the other type.
+    if (expr.kind === "coerce" && expr.how !== "some") return copy(this.value(expr.value, frame));
     if (isPlaceForm(expr) && expr.kind !== "intrinsic" && expr.kind !== "cond" && expr.kind !== "seq") {
       const place = this.place(expr, frame);
       return this.load(place, expr.id);
@@ -257,6 +227,7 @@ export class Machine {
         return new Fn(expr.def, null, false);
       case "unary": {
         if (expr.op === "isSome") return read(this.place(expr.operand, frame)) !== null;
+        if (expr.op === "isUndefined") return read(this.place(expr.operand, frame)) === null;
         const operand = this.value(expr.operand, frame);
         return expr.op === "not" ? operand !== true : expr.op === "neg" ? -Number(operand) : unsupported(expr.op);
       }
@@ -278,9 +249,10 @@ export class Machine {
           return null;
         }
         const old = expr.op === "set" ? 0 : read(place);
-        const value = this.value(expr.value, frame);
-        write(place, expr.op === "set" ? value : expr.op === "add" || expr.op === "sub" ? binary(expr.op, Number(old), Number(value)) : unsupported(expr.op));
-        return null;
+        const value = this.facts.read(expr.value.id) === "takeToReplace" && isAppend(place) ? copy(read(this.place(expr.value, frame))) : this.value(expr.value, frame);
+        const next = expr.op === "set" ? value : expr.op === "add" || expr.op === "sub" ? binary(expr.op, Number(old), Number(value)) : unsupported(expr.op);
+        write(place, next);
+        return typeof next === "number" ? next : null;
       }
       case "intrinsic":
         return this.intrinsic(expr, frame);
@@ -305,6 +277,7 @@ export class Machine {
     const [first, second, third, fourth] = expr.args;
     if (first === undefined) return unsupported(expr.op);
     if (expr.op === "arr.find") return this.load(this.find(expr, frame), expr.id);
+    if (expr.op === "arr.at") return this.load(this.at(expr, frame), expr.id);
     const array = this.held(first, frame);
     const argument = (arg: HirExpr | undefined): Value => (arg === undefined ? unsupported(expr.op) : this.value(arg, frame));
     switch (expr.op) {
@@ -335,7 +308,7 @@ export class Machine {
         return elements(array).splice(start, count, ...items);
       }
       case "arr.slice":
-        return elements(array).slice(Number(argument(second)), Number(argument(third))).map(copy);
+        return elements(array).slice(Number(argument(second)), Number(argument(third))).map((element) => copy(element));
       case "arr.filter":
       case "arr.map": {
         const out: Value[] = [];
@@ -346,12 +319,39 @@ export class Machine {
         });
         return out;
       }
+      case "arr.sort":
+        this.sort(second, array, frame);
+        return null;
+      case "arr.toSorted": {
+        const out = cell(copy(read(array)));
+        this.sort(second, out, frame);
+        return read(out);
+      }
       case "arr.forEach":
         this.each(second, array, frame, () => false);
         return null;
       default:
         return unsupported(expr.op);
     }
+  }
+
+  private at({ args, op }: HirIntrinsicExpr, frame: Frame): Place {
+    const [array, index] = args;
+    if (array === undefined || index === undefined) return unsupported(op);
+    const place = this.held(array, frame);
+    const position = this.number(index, frame);
+    return below(place, position < 0 ? elements(place).length + position : position);
+  }
+
+  /** The elements are on their way while the comparator runs: it gets a place for each of its two. */
+  private sort(callback: HirExpr | undefined, array: Place, frame: Frame): void {
+    const fn = callback === undefined ? null : this.value(callback, frame);
+    if (!(fn instanceof Fn)) return unsupported("a comparator");
+    const def = this.fn(fn.def);
+    const sorted = elements(array)
+      .map((value) => cell(value))
+      .sort((a, b) => Number(read(this.invoke(def, [a, b], fn.frame, false))));
+    write(array, sorted.map(read));
   }
 
   private find({ args }: HirIntrinsicExpr, frame: Frame): Place {
@@ -377,9 +377,11 @@ export class Machine {
       // when that put another element there.
       const element = below(array, i);
       const visited = read(element);
-      const before = copy(visited);
+      const before = copy(visited, true);
       const result = read(this.invoke(def, args, fn.frame, false));
-      const isInPlace = i < elements(array).length && read(element) === visited;
+      const now = elements(array)[i];
+      // A callback that takes the element leaves nothing to use: a use of it is a fault of the facts.
+      const isInPlace = now === visited || now === TAKEN;
       if (done(result, isInPlace ? element : cell(before))) return;
     }
   }
@@ -401,79 +403,4 @@ export class Machine {
 
 function isPlaceForm({ kind }: HirExpr): boolean {
   return kind === "local" || kind === "global" || kind === "field" || kind === "index" || kind === "narrow" || kind === "coerce" || kind === "call" || kind === "cond" || kind === "seq" || kind === "optChain";
-}
-
-function unsupported(what: string): never {
-  throw new Error(`${what} is not supported`);
-}
-
-function cell(value: Value): Place {
-  return { root: { value }, steps: [] };
-}
-
-function below({ root, steps }: Place, step: string | number): Place {
-  return { root, steps: [...steps, step] };
-}
-
-function read({ root, steps }: Place): Value {
-  let at = root.value;
-  for (const step of steps) {
-    if (at === TAKEN) throw new Error("a value is read after it has been taken");
-    if (Array.isArray(at) && typeof step === "number") at = at[step] ?? null;
-    else if (at instanceof Instance && typeof step === "string") at = at.fields.get(step) ?? null;
-    else throw new Stopped("an absent value is used");
-  }
-  if (at === TAKEN) throw new Error("a value is read after it has been taken");
-  return at;
-}
-
-function write({ root, steps }: Place, value: Value): void {
-  const last = steps.at(-1);
-  if (last === undefined) {
-    root.value = value;
-    return;
-  }
-  const around = read({ root, steps: steps.slice(0, -1) });
-  if (around instanceof Instance && typeof last === "string") around.fields.set(last, value);
-  else if (Array.isArray(around) && typeof last === "number" && last >= 0 && last <= around.length) around[last] = value;
-  else throw new Stopped("a write outside the array");
-}
-
-function elements(place: Place): Value[] {
-  const value = read(place);
-  if (!Array.isArray(value)) throw new Stopped("an absent value is used");
-  return value;
-}
-
-function copy(value: Value): Value {
-  // An element or a field that was taken and not written again makes the copy fail.
-  if (value === TAKEN) throw new Error("a value is copied after it has been taken");
-  if (Array.isArray(value)) return value.map(copy);
-  if (value instanceof Fn && value.isStored && value.frame !== null) return new Fn(value.def, { places: new Map([...value.frame.places].map(([local, place]) => [local, cell(copy(read(place)))])), parent: null }, true);
-  return value instanceof Instance ? new Instance(new Map([...value.fields].map(([name, field]) => [name, copy(field)]))) : value;
-}
-
-function binary(op: string, left: number, right: number): Value {
-  switch (op) {
-    case "add":
-      return left + right;
-    case "sub":
-      return left - right;
-    case "mul":
-      return left * right;
-    case "lt":
-      return left < right;
-    case "le":
-      return left <= right;
-    case "gt":
-      return left > right;
-    case "ge":
-      return left >= right;
-    case "eq":
-      return left === right;
-    case "ne":
-      return left !== right;
-    default:
-      return unsupported(op);
-  }
 }

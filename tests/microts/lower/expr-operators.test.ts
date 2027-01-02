@@ -67,6 +67,25 @@ test("comparisons of values that can be absent", () => {
   expect(text).not.toContain("clone");
 });
 
+test("comparisons, tests and defaults of a value that can be null or undefined", () => {
+  const { text } = agree(
+    `
+    type Both = i32 | null | undefined;
+    export function same(a: Both, b: Both): boolean[] { return [a === b, a !== b]; }
+    export function tests(a: Both): boolean[] { return [a === null, a === undefined, a == null, a != null, !a]; }
+    export function filled(a: Both, b: i32): i32 { let v = a; v ??= b; return v; }
+    export function to_null(a: Both): i32 | null { return a ?? null; }
+    export function to_undefined(a: Both): i32 | undefined { return a ?? undefined; }
+    `,
+    [
+      ...each(["same"], ["1", "1"], ["1", "2"], ["null", "1"], ["undefined", "null"], ["null", "null"], ["undefined", "undefined"]),
+      ...each(["tests", "to_null", "to_undefined"], ["1"], ["0"], ["null"], ["undefined"]),
+      ...each(["filled"], ["1", "7"], ["null", "7"], ["undefined", "7"]),
+    ],
+  );
+  expect(text).not.toContain("clone");
+});
+
 test("a condition is false for an absent value, zero, NaN and the empty string", () => {
   agree(
     `

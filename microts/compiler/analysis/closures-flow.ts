@@ -401,7 +401,7 @@ class FlowCollector implements ProgramFlows {
       const local = def?.kind === "fn" ? def.params[i]?.local : undefined;
       const param = local !== undefined && this.statics.params.has(local) ? local : null;
       const target = param !== null && isName(arg) ? this.statics.target(arg) : null;
-      if (param !== null && target !== null) return this.bind(expr.id, i, param, target);
+      if (param !== null && target !== null) return this.bind(expr.id, i, arg, param, target);
       if (param !== null) this.dynamic.add(param);
       const to = signature.params[i] ?? bug(`a call has an argument ${i} without a parameter`);
       this.slots.flow(this.value(arg, fn), to);
@@ -415,13 +415,15 @@ class FlowCollector implements ProgramFlows {
 
   /**
    * No value flows, but the code of the callee calls the function: in an instance the two
-   * signatures are one, and a parameter that is passed on may hold a value in the dynamic one.
+   * signatures are one. A parameter that is passed on may hold a value in the dynamic one,
+   * and the argument then is an expression with that value.
    */
-  private bind(call: ExprId, index: number, param: LocalId, target: StaticTarget): void {
+  private bind(call: ExprId, index: number, arg: HirExpr, param: LocalId, target: StaticTarget): void {
     const bound = this.bound.get(call) ?? new Map<number, StaticTarget>();
     this.bound.set(call, bound.set(index, target));
     if (target.kind !== "param") return this.bindSignature(target.def, this.local(param));
     this.passed.push({ from: target.param, to: param });
+    this.exprs.set(arg.id, this.local(target.param));
     this.slots.flow(this.local(target.param), this.local(param));
   }
 

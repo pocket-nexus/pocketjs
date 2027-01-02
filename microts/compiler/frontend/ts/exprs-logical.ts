@@ -6,13 +6,16 @@ import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import type { TyId } from "../../support/ids.ts";
 import { skipWrappers } from "../../syntax/ts-util.ts";
+import { ABSENCES, absencesOf, presentPart, withAbsences } from "../../types/absence.ts";
+import type { Absence } from "../../types/ty.ts";
+import { absentLiteral, absentValue, liftedOpen, retested, testAbsence, withoutAbsences } from "./absence.ts";
 import { joinTypes } from "./coerce-join.ts";
 import { coerceTo, commonType, converts } from "./coerce.ts";
 import { lowerCondition, readTwice, truthiness } from "./conditions.ts";
 import type { FnContext } from "./context.ts";
 import { lowerExpr } from "./dispatch.ts";
 import { lowerWide } from "./exprs.ts";
-import { drop, isAggregateSyntax, isError, isInert, isOption, isUnitLiteral, kindOf, presentType } from "./exprs-kit.ts";
+import { drop, isAggregateSyntax, isError, isInert, isOption, kindOf, presentType } from "./exprs-kit.ts";
 import { hintFrom, isOpenNumber, openType } from "./numeric.ts";
 
 export function lowerLogical(cx: FnContext, node: ts.BinaryExpression, expected: TyId | null): HirExpr {
@@ -53,9 +56,8 @@ function isBoolean(type: ts.Type): boolean {
 
 /** What `value` is when it counts as true. */
 function truthyPart(cx: FnContext, value: HirExpr): HirExpr {
-  const ty = cx.types.get(value.ty);
   if (kindOf(cx, presentType(cx, value.ty)) === "bool") return cx.hir.bool(true, value.span);
-  return ty.kind === "option" ? cx.hir.narrow("some", "flow", value, ty.inner) : value;
+  return withoutAbsences(cx, value, ABSENCES, "flow");
 }
 
 /** What `value` is when it counts as false: an object can only be absent, and a boolean is `false`. */
@@ -63,8 +65,20 @@ function falsyPart(cx: FnContext, value: HirExpr): HirExpr {
   const { types, hir } = cx;
   const present = types.get(presentType(cx, value.ty));
   const isAggregate = present.kind === "object" || present.kind === "union" || present.kind === "array" || present.kind === "fixed" || present.kind === "tuple" || present.kind === "fn";
-  if (isAggregate && isInert(value)) return hir.unitLit(value.span);
+  if (isAggregate && isInert(value)) return absentPart(cx, value);
   return present.kind === "bool" && !isOption(cx, value.ty) ? hir.bool(false, value.span) : value;
+}
+
+/** What an inert value is when it is absent. The part a value that is never absent has here is not evaluated. */
+function absentPart(cx: FnContext, value: HirExpr): HirExpr {
+  const { types, hir } = cx;
+  const { span } = value;
+  const absences = absencesOf(types, value.ty);
+  const at = (absent: Absence, ty: TyId): HirExpr => absentValue(cx, absent, ty, span);
+  if (!absences.includes("null")) return hir.unitLit(span);
+  if (absences.length === 1) return at("null", types.null);
+  const both = withAbsences(types, types.never, absences);
+  return hir.expr("cond", { cond: testAbsence(cx, value, "null", span), then: at("null", both), else: at("undefined", both) }, both, span);
 }
 
 // ------------------------------------------------------------------------------------
@@ -74,12 +88,17 @@ function falsyPart(cx: FnContext, value: HirExpr): HirExpr {
 function lowerCoalesce(cx: FnContext, node: ts.BinaryExpression, expected: TyId | null): HirExpr {
   const { types, hir } = cx;
   const span = cx.span(node);
-  const left = lowerWide(cx, node.left);
-  if (isError(cx, left)) {
+  const found = retested(cx, lowerWide(cx, node.left));
+  if (isError(cx, found)) {
     const right = lowerExpr(cx, node.right, expected);
-    return isError(cx, right) ? right : left;
+    return isError(cx, right) ? right : found;
   }
-  if (isUnitLiteral(left)) return lowerExpr(cx, node.right, expected);
+  if (found.ty !== types.never && presentPart(types, found.ty) === types.never) {
+    // The left side is absent whatever it evaluates to.
+    const right = lowerExpr(cx, node.right, expected);
+    return isInert(found) || isError(cx, right) ? right : hir.expr("seq", { stmts: [hir.exprStmt(found)], value: right }, right.ty, span);
+  }
+  const left = liftedOpen(cx, found);
   const inner = presentType(cx, left.ty);
   // The type says that the left side is always present; the right side never runs.
   if (!isOption(cx, left.ty)) return lowerUnused(cx, node.right, inner) ?? left;
@@ -91,14 +110,15 @@ function lowerCoalesce(cx: FnContext, node: ts.BinaryExpression, expected: TyId 
   // The value of a choice is not tested, and a position of type `boolean` tests it.
   const right = lowerExpr(cx, node.right, wanted === inner && expected !== wanted && kindOf(cx, inner) === "bool" ? null : wanted);
   if (isError(cx, right)) return right;
-  if (isUnitLiteral(right)) return left;
+  // `x ?? undefined` is `x`, where that is not `null`.
+  const nothing = absentLiteral(cx, right);
+  const own = absencesOf(types, left.ty);
+  if (nothing !== null && own.length === 1 && own[0] === nothing) return left;
 
-  const joined = presentType(cx, right.ty) === inner || right.ty === types.never ? inner : joinedWith(cx, left, right, wanted, node);
+  const joined = presentPart(types, right.ty) === inner || presentPart(types, right.ty) === types.never ? inner : joinedWith(cx, left, right, wanted, node);
   if (joined === null) return cx.poisoned(node);
-  const isMaybe = isOption(cx, right.ty) || right.ty === types.unit;
-  const whole = types.option(joined);
-  const a = coerceTo(cx, left, whole, node.left);
-  const b = coerceTo(cx, right, isMaybe ? whole : joined, node.right);
+  const a = coerceTo(cx, left, withAbsences(types, joined, own), node.left);
+  const b = coerceTo(cx, right, withAbsences(types, joined, absencesOf(types, right.ty)), node.right);
   if (isError(cx, a) || isError(cx, b)) return isError(cx, a) ? a : b;
   return hir.expr("logical", { op: "coalesce", left: a, right: b }, b.ty, span);
 }

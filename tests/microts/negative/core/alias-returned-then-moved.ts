@@ -19,7 +19,7 @@ function moveAll(): void {
 }
 
 export function case_read_after_the_move(): i32 {
-  const point = spawn(4); // @error MT7030
-  moveAll();
+  const point = spawn(4);
+  moveAll(); // @error MT7030
   return point.x;
 }

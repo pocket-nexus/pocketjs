@@ -7,8 +7,17 @@ import { MAIN, OTHER, stateProgram } from "./state.ts";
 
 /** The functions `f0` and `f1` take nothing and return a string. Every cell is exported. */
 export function randomOwnershipProgram(seed: number): string {
+  return program(seed, 0);
+}
+
+/** The same with many locals that get their value on each of several paths: copies of places, and values that are made there. */
+export function randomPathsProgram(seed: number): string {
+  return program(seed, 30);
+}
+
+function program(seed: number, percentChosen: number): string {
   const choices = new Choices(seed);
-  const fns = ["f0", "f1"].map((name) => new RandomBody(choices).fn(name));
+  const fns = ["f0", "f1"].map((name) => new RandomBody(choices, percentChosen).fn(name));
   return stateProgram(`${LIBRARY}\n${fns.join("\n")}`, ["f0", "f1"]);
 }
 
@@ -109,6 +118,9 @@ const LIBRARY = FUNCTIONS.map(({ name, params, ret, body }) => {
   return `fn @${name}(${params.map(({ type, mode }, i) => `_${i}: ${sigil[mode]}${type}`).join(", ")}) -> ${ret ?? "unit"} role=function {\n${body}\n}`;
 }).join("\n");
 
+/** A value of its own, for a path that copies nothing. */
+const MADE = { Item: 'call @item("made", 3i32)', str: "call @currentName()", "[str]": 'array<str>["made"]', "[Item]": `call @renamed(read ${ITEMS}, "made")` } as const;
+
 class Choices {
   constructor(private state: number) {}
 
@@ -153,7 +165,11 @@ class RandomBody {
   private nextLocal = 0;
   private nextLabel = 0;
 
-  constructor(private readonly choices: Choices) {}
+  constructor(
+    private readonly choices: Choices,
+    /** Of the statements, how many choose a value: see `choose`. */
+    private readonly percentChosen: number,
+  ) {}
 
   fn(name: string): string {
     const roots = CELLS.map(([path, type]): Spot => ({ text: path, type, storage: path, writable: true }));
@@ -222,16 +238,16 @@ class RandomBody {
     return place === null ? (type === "i32" ? "1i32" : type === "str" ? '"q"' : "none: Item?") : `read ${place.text}`;
   }
 
-  private stmts(scope: Scope, count: number, depth: number): { readonly lines: readonly string[]; readonly scope: Scope } {
+  private stmts(scope: Scope, count: number, depth: number): { readonly lines: readonly string[]; readonly scope: Scope; readonly leaves: boolean } {
     const lines: string[] = [];
     let at = scope;
     for (let i = 0; i < count; i++) {
       const made = this.stmt(at, depth);
       lines.push(...made.lines);
       at = made.scope;
-      if (made.leaves === true) break;
+      if (made.leaves === true) return { lines, scope: at, leaves: true };
     }
-    return { lines, scope: at };
+    return { lines, scope: at, leaves: false };
   }
 
   private block(scope: Scope, depth: number): string {
@@ -240,6 +256,8 @@ class RandomBody {
 
   private stmt(scope: Scope, depth: number): { readonly lines: readonly string[]; readonly scope: Scope; readonly leaves?: boolean } {
     const { choices } = this;
+    // Without such statements the choices of a seed stay as they are.
+    if (this.percentChosen > 0 && choices.chance(this.percentChosen)) return this.choose(scope, depth);
     const simple = ["let", "let", "let", "ref", "ref", "mut", "assign", "assign", "assign", "push", "push", "pop", "call", "call", "call", "call", "append", "update", "struct", "log", "job"] as const;
     const nested = ["if", "each", "each", "range", "match", "match", "sort", "block"] as const;
     const kind = depth < 3 && choices.chance(35) ? choices.pick(nested) : scope.labels.length > 0 && choices.chance(6) ? "jump" : choices.pick(simple);
@@ -334,6 +352,38 @@ class RandomBody {
       case "sort":
         return only(...this.sort(scope));
     }
+  }
+
+  /**
+   * A local without a value at its declaration, a value for it on each of two paths, and a
+   * use that only reads it, possibly after other statements. They know nothing of what it was
+   * copied from, and a path copies from its own locals too.
+   */
+  private choose(scope: Scope, depth: number): { readonly lines: readonly string[]; readonly scope: Scope } {
+    const { choices } = this;
+    const type = choices.pick(["Item", "Item", "str", "str", "[str]", "[Item]"] as const);
+    const local = this.local();
+    const path = (): readonly string[] => {
+      const { lines, scope: end, leaves } = this.stmts(scope, depth < 3 && choices.chance(40) ? 1 + choices.below(2) : 0, depth + 1);
+      if (leaves) return lines;
+      const place = choices.chance(70) ? this.place(type, end) : null;
+      return [...lines, `${local} = ${place === null ? MADE[type] : `read ${place.text}`}`];
+    };
+    const cond = this.local();
+    const lines = [
+      `let ${local}: ${type}`,
+      `let ${cond}: bool = ${choices.pick(["lt", "gt", "eq"])} ${this.operand("i32", scope)}, ${this.operand("i32", scope)}`,
+      `if read ${cond} {`, ...path(), "} else {", ...path(), "}",
+      // The names of these statements end with the block, and a jump leaves it alone.
+      "block {", ...this.stmts({ ...scope, labels: [] }, depth < 3 ? choices.below(3) : 0, depth + 1).lines, "}",
+    ];
+    const size = this.local();
+    if (type === "Item" || type === "str") {
+      const text = `read ${local}${type === "Item" ? ".name" : ""}`;
+      lines.push(`eval rt host.log(${text}) : unit`, `let ${size}: i32 = rt text.length(${text}) : i32`);
+    } else lines.push(`let ${size}: i32 = rt seq.length(read ${local}) : i32`, `eval rt host.log(read ${size}) : unit`);
+    const roots: readonly Spot[] = choices.chance(35) ? [{ text: local, type, storage: local, writable: false }] : [];
+    return { lines, scope: { ...scope, roots: [...scope.roots, ...roots] } };
   }
 
   private each(scope: Scope, depth: number): readonly string[] {

@@ -26,20 +26,7 @@ describe("the program after the pass", () => {
   });
 });
 
-describe("a call Rust has no form for", () => {
-  test("two references to one place, one of them for writing", () => {
-    const text = stateProgram(
-      `fn @copyName(_0: &mut Item, _1: &Item) -> unit role=function {
-  _0.name = read _1.name
-}
-fn @f() -> unit role=function {
-  eval call @copyName(read ${M}.cell(current), read ${M}.cell(current))
-}`,
-      ["f"],
-    );
-    expect(rejection(text, assignOwnership)).toContain("two operands of a call are references to one place, and one is written");
-  });
-
+describe("a program the pass does not take", () => {
   test("another phase", () => {
     const text = stateProgram("fn @f() -> unit role=function {}", ["f"]).replace("phase=repr-selected", "phase=built");
     expect(rejection(text, assignOwnership)).toContain("repr-selected");

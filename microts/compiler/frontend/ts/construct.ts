@@ -15,6 +15,7 @@ import { completesNormally } from "../../hir/verify-flow.ts";
 import { bug } from "../../support/assert.ts";
 import type { LocalId, TyId } from "../../support/ids.ts";
 import { declarationOf } from "../../syntax/ts-util.ts";
+import { absentValue, canBe } from "./absence.ts";
 import { coerceTo, widenInferred } from "./coerce.ts";
 import { assignedFields, usesInstance } from "./construct-syntax.ts";
 import type { FnContext, ProgramContext } from "./context.ts";
@@ -25,6 +26,7 @@ import { isNamedAccess, type NamedAccess } from "./exprs-kit.ts";
 import { lowerParameters } from "./params.ts";
 import { symbolAt } from "./resolve.ts";
 import { hasModifier, instanceType, openTypeParams } from "./signatures.ts";
+import { isLiteralField } from "./types-literal.ts";
 
 type FieldNode = ts.PropertyDeclaration | ts.ParameterDeclaration;
 
@@ -59,9 +61,9 @@ function constructionOf(cls: ClassEntity): Construction {
   const properties = cls.node.members.filter(ts.isPropertyDeclaration).filter((member) => !hasModifier(member, ts.SyntaxKind.StaticKeyword) && !hasModifier(member, ts.SyntaxKind.AccessorKeyword));
   const slots = new Map<ts.Node, Slot>();
   for (const field of [...parameters, ...properties]) {
-    // A field with a `#` name or a computed name was reported with the class.
-    const name = ts.isPrivateIdentifier(field.name) ? undefined : cx.checker.getSymbolAtLocation(field.name)?.name;
-    if (name !== undefined) slots.set(field, { node: field, name, optional: field.questionToken !== undefined, local: null, declared: false });
+    // A field with a computed name, or a quoted one that looks private, was reported with the class.
+    const name = cx.checker.getSymbolAtLocation(field.name)?.name;
+    if (name !== undefined && (ts.isPrivateIdentifier(field.name) || !name.startsWith("#"))) slots.set(field, { node: field, name, optional: field.questionToken !== undefined, local: null, declared: false });
   }
   cx.construction = { cls, slots, missing: [], reported: new Set(), complete: false };
   return cx.construction;
@@ -212,16 +214,15 @@ function unassigned(cx: FnContext, built: Construction, before: readonly ts.Stat
 function absentField(cx: FnContext, slot: Slot): HirExpr | null {
   const ty = slot.local === null ? slotType(cx, constructionClass(cx), slot) : cx.hir.localInfo(slot.local).ty;
   const span = cx.span(slot.node);
-  if (ty === cx.types.unit) return cx.hir.unitLit(span);
-  return cx.types.get(ty).kind === "option" ? cx.hir.none(ty, span) : null;
+  return canBe(cx, ty, "undefined") ? absentValue(cx, "undefined", ty, span) : null;
 }
 
 function constructionClass(cx: FnContext): ClassEntity {
   return cx.construction?.cls ?? bug("no constructor is being lowered");
 }
 
-function isAbsentable({ types }: FnContext, ty: TyId): boolean {
-  return ty === types.unit || ty === types.error || types.get(ty).kind === "option";
+function isAbsentable(cx: FnContext, ty: TyId): boolean {
+  return ty === cx.types.error || canBe(cx, ty, "undefined");
 }
 
 // ------------------------------------------------------------------------------------
@@ -336,7 +337,8 @@ export function fieldInit(cls: ClassEntity, declaration: ts.PropertyDeclaration)
   constructionOf(cls);
   const { initializer } = declaration;
   if (initializer === undefined) return bug("a field without an initialiser has no value");
-  const { stmts, value } = cx.collect(() => widenInferred(cx, synth(cx, initializer)));
+  const type = cx.tsType(declaration);
+  const { stmts, value } = cx.collect(() => (isLiteralField(declaration, type) ? check(cx, initializer, cx.lowerType(type, declaration)) : widenInferred(cx, synth(cx, initializer))));
   init.stmts = stmts;
   init.value = value;
   return init;

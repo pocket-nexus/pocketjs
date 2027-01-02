@@ -58,6 +58,9 @@ function placeOf(cx: FnContext, node: ts.Expression): HirExpr | null {
       return fieldOf(cx, object, selector.name, node);
     case "key":
       return cx.hir.keyedField(object, selector.key, cx.span(node));
+    case "literals":
+      cx.error("MT2002", node, "the key selects one of several properties, which have different types", { help: "compare the key and name the property" });
+      return cx.poisoned(node);
     case "error":
       return selector.expr;
     default:

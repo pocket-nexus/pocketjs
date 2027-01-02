@@ -4,12 +4,16 @@ import { bug, unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { TypeMatch } from "../../syntax/wellknown.ts";
 import type { WellKnownTypeName } from "../../syntax/wellknown-modules.ts";
+import { ABSENCES, withAbsences } from "../../types/absence.ts";
 import type { LiteralValue } from "../../types/keys.ts";
 import { newtypeForm } from "./types-brand.ts";
 import { hasFlag, isReference, problem, type TypeEnv, type TypeForm, typeText } from "./types-form.ts";
 import { literalValueOf } from "./types-literal.ts";
 import { UnchangedCopies } from "./types-mapped.ts";
 import { intersectionForm, isRecord, objectForm, presentParameterUnion } from "./types-object.ts";
+
+/** The flags of a type that holds nothing but `undefined`. */
+const UNDEFINED = ts.TypeFlags.Undefined | ts.TypeFlags.Void;
 
 /** The forms of one program's types, computed once per type. */
 export class TypeForms {
@@ -77,7 +81,7 @@ export function partsOf(form: TypeForm): readonly ts.Type[] {
     case "object":
       return form.fields.map((field) => field.type);
     case "union":
-      return form.type.types;
+      return form.members;
     default:
       return unreachable(form, "type form");
   }
@@ -93,7 +97,8 @@ function describe(type: ts.Type, env: TypeEnv): TypeForm {
   if (wellKnown !== undefined) return wellKnown;
 
   if (hasFlag(type, ts.TypeFlags.Never)) return leaf(types.never);
-  if (hasFlag(type, ts.TypeFlags.Undefined | ts.TypeFlags.Void)) return leaf(types.unit);
+  if (hasFlag(type, UNDEFINED)) return leaf(types.unit);
+  if (hasFlag(type, ts.TypeFlags.Null)) return leaf(types.null);
   // `boolean` is the union of its two literal types.
   if (hasFlag(type, ts.TypeFlags.Boolean)) return leaf(types.bool);
   const value = literalValueOf(type, checker);
@@ -240,16 +245,15 @@ function typeParameterForm(type: ts.Type, checker: ts.TypeChecker): TypeForm {
 
 function unionForm(type: ts.UnionType, env: TypeEnv): TypeForm {
   const { checker, types } = env;
-  const nothing = type.types.find((member) => hasFlag(member, ts.TypeFlags.Null));
-  if (nothing !== undefined) return unrepresentable(nothing, env);
-  const present = type.types.filter((member) => !hasFlag(member, ts.TypeFlags.Undefined | ts.TypeFlags.Void));
+  const present = type.types.filter((member) => !hasFlag(member, UNDEFINED | ts.TypeFlags.Null));
+  const absences = ABSENCES.filter((absent) => type.types.some((member) => hasFlag(member, absent === "null" ? ts.TypeFlags.Null : UNDEFINED)));
   const [only, second] = present;
-  if (only === undefined) return leaf(types.unit);
-  if (present.length < type.types.length) {
-    if (second === undefined) return { kind: "option", inner: only };
+  if (only === undefined) return leaf(withAbsences(types, types.never, absences));
+  if (absences.length > 0) {
+    if (second === undefined) return { kind: "option", inner: only, absences };
     // Keeps the alias of `Mode | undefined`, which the list of members does not have.
     const inner = checker.getNonNullableType(type);
-    if (inner !== type) return { kind: "option", inner };
+    if (inner !== type) return { kind: "option", inner, absences };
   }
   const parameter = presentParameterUnion(type, env);
   if (parameter !== undefined) return parameter;
@@ -260,7 +264,11 @@ function unionForm(type: ts.UnionType, env: TypeEnv): TypeForm {
   if (values.length === type.types.length) return literalForm(type, values, name, env);
   const branded = brandedScalar(type, env);
   if (branded !== undefined) return { kind: "same", as: branded };
-  return { kind: "union", type, name };
+  // `Row & { kind: "line" }` is one intersection for each member of `Row`. One in which `kind`
+  // has two literal types has no value.
+  const members = type.types.filter((member) => !member.isIntersection() || !checker.isTypeAssignableTo(member, checker.getNeverType()));
+  const [member, other] = members;
+  return member !== undefined && other === undefined ? { kind: "same", as: member } : { kind: "union", type, members, name };
 }
 
 /** The checker evaluates `0 / 0` and `1 / 0` in an enum to a literal type too. */
@@ -324,9 +332,6 @@ function tupleForm(type: ts.TypeReference, env: TypeEnv): TypeForm {
 
 function unrepresentable(type: ts.Type, env: TypeEnv): TypeForm {
   const text = typeText(type, env);
-  if (hasFlag(type, ts.TypeFlags.Null)) {
-    return problem("MT1033", type, "`null` has no native representation", { help: "use `undefined` for an absent value" });
-  }
   if (hasFlag(type, ts.TypeFlags.BigIntLike)) {
     return problem("MT1033", type, `${text} has no native representation`, { help: "use `i64` or `u64`" });
   }
@@ -338,7 +343,8 @@ function unrepresentable(type: ts.Type, env: TypeEnv): TypeForm {
   if (hasFlag(type, ts.TypeFlags.NonPrimitive)) {
     return problem("MT1033", type, "`object` has no native representation", { help: "write the properties of the object" });
   }
+  const isOfProperty = hasFlag(type, ts.TypeFlags.Index | ts.TypeFlags.IndexedAccess);
   return problem("MT1040", type, `${text} does not resolve to one concrete type`, {
-    help: "write the concrete type",
+    help: isOfProperty ? "write one function for each property, or pass a function that reads it: `(o) => o.name`" : "write the concrete type",
   });
 }

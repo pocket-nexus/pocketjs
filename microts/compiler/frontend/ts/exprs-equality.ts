@@ -5,12 +5,17 @@
 import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import type { TyId } from "../../support/ids.ts";
+import type { Span } from "../../support/span.ts";
+import { ABSENCES, withAbsences } from "../../types/absence.ts";
+import { type AbsenceTest, canBe, chain, mapPresent, retested } from "./absence.ts";
 import { retype } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
 import { lowerExpr } from "./dispatch.ts";
+import { lowerTypeTest, tested } from "./exprs-typeof.ts";
 import { lowerWide } from "./exprs.ts";
-import { chain, drop, isInert, isNumberType, isOption, isTextType, negate, presentType, queryOf, skipParens, toText } from "./exprs-kit.ts";
-import { isOpenNumber, openType, reportMismatch, toNumber } from "./numeric.ts";
+import { isInert, isNumberType, isOption, isTextType, negate, presentType, queryOf, skipParens, toText } from "./exprs-kit.ts";
+import { besideLiterals, isOpenNumber, openType, reportMismatch, toNumber, widerOf } from "./numeric.ts";
+import { isSettled } from "./reread.ts";
 import { besideIntegers } from "./rounding.ts";
 import { resolve } from "./resolve.ts";
 import { enumOf, literalsOf } from "./types-literal.ts";
@@ -18,10 +23,14 @@ import { enumOf, literalsOf } from "./types-literal.ts";
 export function lowerEquality(cx: FnContext, node: ts.BinaryExpression): HirExpr {
   const { kind } = node.operatorToken;
   const isEqual = kind === ts.SyntaxKind.EqualsEqualsToken || kind === ts.SyntaxKind.EqualsEqualsEqualsToken;
-  // `x == null` is also true for `undefined`, the one absent value there is.
+  // `==` takes `undefined` and `null` for equal.
   const isLoose = kind === ts.SyntaxKind.EqualsEqualsToken || kind === ts.SyntaxKind.ExclamationEqualsToken;
-  const isAbsent = (side: ts.Expression): boolean => isUndefined(cx, side) || (isLoose && skipParens(side).kind === ts.SyntaxKind.NullKeyword);
-  const equal = isAbsent(node.right) ? absence(cx, node.left, node) : isAbsent(node.left) ? absence(cx, node.right, node) : sameValue(cx, node);
+  const testOf = (side: ts.Expression): AbsenceTest | null => {
+    const absent = isUndefined(cx, side) ? "undefined" : skipParens(side).kind === ts.SyntaxKind.NullKeyword ? "null" : null;
+    return absent !== null && isLoose ? "either" : absent;
+  };
+  const [left, right] = [testOf(node.left), testOf(node.right)];
+  const equal = right !== null ? absence(cx, node.left, right, node) : left !== null ? absence(cx, node.right, left, node) : (lowerTypeTest(cx, node) ?? sameValue(cx, node, isLoose));
   if (equal.ty === cx.types.error || isEqual) return equal;
   return equal.kind === "binary" && equal.op === "eq" ? cx.hir.binary("ne", equal.left, equal.right, equal.span) : negate(cx, equal);
 }
@@ -31,37 +40,24 @@ function isUndefined(cx: FnContext, node: ts.Expression): boolean {
   return (ts.isIdentifier(inner) && resolve(cx, inner).kind === "undefined") || (ts.isVoidExpression(inner) && ts.isNumericLiteral(inner.expression));
 }
 
-/** `x === undefined`. */
-function absence(cx: FnContext, operand: ts.Expression, node: ts.BinaryExpression): HirExpr {
-  const { types, hir } = cx;
-  const span = cx.span(node);
-  const value = lowerWide(cx, operand);
-  if (value.ty === types.error) return value;
-  if (isOption(cx, value.ty)) return hir.unary("not", hir.unary("isSome", value, span), span);
-  if (types.get(value.ty).kind === "param") {
-    return cx.unsupported(node, `a comparison of a value of type ${cx.program.typeText(value.ty)} with \`undefined\``, "declare the parameter as `T | undefined`");
-  }
-  // The type says that the value is present, or that it never is.
-  const result = hir.bool(value.ty === types.unit, span);
-  return isInert(value) ? result : hir.expr("seq", { stmts: [hir.exprStmt(drop(cx, value))], value: result }, types.bool, span);
+/** `x === undefined`, `x === null` and `x == null`. */
+function absence(cx: FnContext, operand: ts.Expression, test: AbsenceTest, node: ts.BinaryExpression): HirExpr {
+  const value = retested(cx, lowerWide(cx, operand));
+  return value.ty === cx.types.error ? value : tested(cx, value, test, cx.span(node));
 }
 
-function sameValue(cx: FnContext, node: ts.BinaryExpression): HirExpr {
+function sameValue(cx: FnContext, node: ts.BinaryExpression, isLoose: boolean): HirExpr {
   const { types, hir, program } = cx;
-  const isNull = (side: ts.Expression): boolean => skipParens(side).kind === ts.SyntaxKind.NullKeyword;
-  if (isNull(node.left) || isNull(node.right)) {
-    // An operand whose type holds `null` was reported where it was declared.
-    const value = lowerWide(cx, isNull(node.right) ? node.left : node.right);
-    return value.ty === types.error ? value : cx.unsupported(node, "a comparison with `null`", "compare with `undefined`");
-  }
   const [first, second] = compared(cx, node.left, node.right);
-  const [a = first, b = second] = besideIntegers(cx, [first, second]);
+  const [a = first, b = second] = besideIntegers(cx, besideLiterals(cx, first, second));
   if (a.ty === types.error) return a;
   if (b.ty === types.error) return b;
-  const pair = unified(cx, a, b);
+  const nothing = withNothing(cx, a, b, isLoose, cx.span(node));
+  if (nothing !== null) return nothing;
+  const pair = unified(cx, a, b, isLoose);
   if (pair === "numbers") {
     const name = (value: HirExpr): string => program.typeText(presentType(cx, value.ty));
-    return reportMismatch(cx, node, `the operands of \`${node.operatorToken.getText()}\` are ${name(a)} and ${name(b)}`, presentType(cx, a.ty));
+    return reportMismatch(cx, node, `the operands of \`${node.operatorToken.getText()}\` are ${name(a)} and ${name(b)}`, widerOf(cx, presentType(cx, a.ty), presentType(cx, b.ty)));
   }
   if (pair !== null && queryOf(cx).isComparable(pair[0].ty)) return hir.binary("eq", pair[0], pair[1], cx.span(node));
   const param = [a, b].find((side) => types.get(side.ty).kind === "param");
@@ -73,10 +69,28 @@ function sameValue(cx: FnContext, node: ts.BinaryExpression): HirExpr {
   return identity(cx, node, shown.ty, `\`${node.operatorToken.getText()}\``);
 }
 
+/** The comparison with a value whose type is `undefined` or `null`: a test of the other operand. Null for any other operands. */
+function withNothing(cx: FnContext, a: HirExpr, b: HirExpr, isLoose: boolean, span: Span): HirExpr | null {
+  const { types } = cx;
+  const testOf = ({ ty }: HirExpr): AbsenceTest | null => {
+    const absent = ty === types.unit ? "undefined" : ty === types.null ? "null" : null;
+    return absent !== null && isLoose ? "either" : absent;
+  };
+  const [first, second] = [testOf(a), testOf(b)];
+  const test = second ?? first;
+  if (test === null) return null;
+  return cx.sequence(span, () => {
+    const held = isInert(a) && (isInert(b) || isSettled(cx, a)) ? a : cx.hir.localRef(cx.temp(a, "compared"), a.span);
+    const other = isInert(b) ? b : cx.hir.localRef(cx.temp(b, "compared"), b.span);
+    return tested(cx, second === null ? other : held, test, span);
+  });
+}
+
 /** Reports that an operation would compare objects by their identity. */
 export function identity(cx: FnContext, at: ts.Node, ty: TyId, operation: string): HirExpr {
+  const isFunction = cx.types.get(presentType(cx, ty)).kind === "fn";
   cx.error("MT2040", at, `${operation} compares values of type ${cx.program.typeText(ty)} by their identity`, {
-    help: "compare a property that identifies the object, or use `equals(a, b)` of the standard library",
+    help: isFunction ? "keep a value that says which function it is, such as a string, and compare that" : "compare a property that identifies the object, or use `equals(a, b)` of the standard library",
   });
   return cx.poisoned(at);
 }
@@ -98,11 +112,15 @@ function compared(cx: FnContext, left: ts.Expression, right: ts.Expression): rea
   return [first, isOpen(right) ? lowerExpr(cx, right, valueOf(first)) : lowerWide(cx, right)];
 }
 
-/** The operands at one type. Null when they have none, "numbers" for two number types. */
-function unified(cx: FnContext, a: HirExpr, b: HirExpr): readonly [HirExpr, HirExpr] | "numbers" | null {
+/**
+ * The operands at one type. Null when they have none, "numbers" for two number types. `==`
+ * takes the absent values for one another, so both are `undefined` in what it compares.
+ */
+function unified(cx: FnContext, a: HirExpr, b: HirExpr, isLoose: boolean): readonly [HirExpr, HirExpr] | "numbers" | null {
   const { types, hir } = cx;
-  if (a.ty === b.ty) return [a, b];
-  const isMaybe = isOption(cx, a.ty) || isOption(cx, b.ty);
+  const absences = ABSENCES.filter((absent) => canBe(cx, a.ty, absent) || canBe(cx, b.ty, absent));
+  const isMerged = isLoose && absences.length > 1;
+  if (a.ty === b.ty && !isMerged) return [a, b];
   const plainA = presentType(cx, a.ty);
   const plainB = presentType(cx, b.ty);
   const common = plainA === plainB ? plainA : commonValue(cx, plainA, plainB);
@@ -112,14 +130,12 @@ function unified(cx: FnContext, a: HirExpr, b: HirExpr): readonly [HirExpr, HirE
     const other = retype(cx, a, b.ty);
     return other !== null ? [other, b] : common;
   }
+  const whole = withAbsences(types, common, isMerged ? ["undefined"] : absences);
   const at = (value: HirExpr): HirExpr | null => {
-    const ty = types.get(value.ty);
-    if (!isMaybe) return asValue(cx, value, common);
-    if (ty.kind !== "option") {
-      const inner = asValue(cx, value, common);
-      return inner === null ? null : hir.coerce("some", inner, types.option(common));
-    }
-    return ty.inner === common ? value : chain(cx, value, (present) => asValue(cx, present, common) ?? present, value.span);
+    if (isMerged && isOption(cx, value.ty)) return chain(cx, value, (present) => asValue(cx, present, common) ?? present, value.span);
+    const plain = isOption(cx, value.ty) ? null : asValue(cx, value, common);
+    if (plain !== null) return whole === common ? plain : hir.coerce("some", plain, whole);
+    return isOption(cx, value.ty) ? mapPresent(cx, value, whole, (present) => asValue(cx, present, common) ?? present) : null;
   };
   const left = at(a);
   const right = at(b);
@@ -142,7 +158,9 @@ function numberOf(cx: FnContext, ty: TyId): TyId | null {
   const found = types.get(ty);
   if (isNumberType(cx, ty)) return ty;
   if (found.kind === "newtype") return numberOf(cx, types.newtype(found.def).base);
-  return found.kind === "enum" && types.enumDef(found.def).variants.every((variant) => typeof variant === "number") ? types.i32 : null;
+  const variants = found.kind === "enum" ? types.enumDef(found.def).variants : null;
+  if (variants === null || !variants.every((variant) => typeof variant === "number")) return null;
+  return variants.every((variant) => Number.isInteger(variant)) ? types.i32 : types.f64;
 }
 
 function asValue(cx: FnContext, value: HirExpr, common: TyId): HirExpr | null {

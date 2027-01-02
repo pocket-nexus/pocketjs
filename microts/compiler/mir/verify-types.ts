@@ -97,6 +97,7 @@ class TypeChecker {
         return [{ rule: "view-value", what: "a view is not a value of the finished program" }];
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":

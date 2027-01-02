@@ -213,7 +213,34 @@ describe("shared objects", () => {
     const below = list("b.next = { v: 3 };", "b.v = 4;", "return a.v + b.v;");
     expect(below.errors).toEqual([]);
     expect([below.local("a"), below.local("b")]).toEqual(["alias mut", "alias mut"]);
-    expect(list("a.next = { v: 3 };", "b.v = 4;", "return a.v + b.v;").errors.map((text) => text.slice(0, 9))).toEqual(["MT7030 2:"]);
+    // Without a link the object has the name `b` alone, which gets the value.
+    const own = list("a.next = { v: 3 };", "b.v = 4;", "return a.v + b.v;");
+    expect(own.errors).toEqual([]);
+    expect([own.local("a"), own.local("b")]).toEqual(["alias mut", "owned"]);
+  });
+
+  test("a link further down a list than paths go is every link below", () => {
+    const below = "const c = b.next!; const d = c.next!; const e = d.next!;";
+    const list = (...lines: readonly string[]): Analysis => analyse(`interface Link { v: i32; next?: Link } export function main(root: Link): i32 { const a = root.next!; const b = a.next!; ${below}\n${lines.join("\n")} }`);
+    expect(list("e.v = 4;", "return d.v + e.v;").errors).toEqual([]);
+    expect(list("d.next = { v: 3 };", "e.v = 4;", "return d.v + e.v;").errors.map((text) => text.slice(0, 9))).toEqual(["MT7030 2:"]);
+  });
+
+  test("a copy has the sharing that its source had inside", () => {
+    const types = "interface P { n: i32 } interface Two { a: P; b: P } const twice = (p: P): Two => ({ a: p, b: p });";
+    const run = (...lines: readonly string[]): readonly string[] => analyse(`${types} export function main(): i32 {\n${lines.join("\n")} }`).errors.map((text) => text.slice(0, 9));
+    const made = "const t = twice({ n: 1 });";
+    expect(run(made, "const h: { t: Two } = { t };", "h.t.a.n = 5;", "return h.t.b.n;")).toEqual(["MT7030 4:"]);
+    expect(run(made, "const h: { t: Two } = { t };", "h.t.b = { n: 2 };", "h.t.a.n = 5; return h.t.b.n;")).toEqual([]);
+    expect(run(made, "const ts: Two[] = [t, { a: { n: 1 }, b: { n: 2 } }]; const u = ts.shift()!;", "u.a.n = 5;", "return u.b.n;")).toEqual(["MT7030 4:"]);
+    // A name of one element does not have the parts of two.
+    expect(run("const p: P = { n: 1 }; const ts: Two[] = [{ a: p, b: { n: 2 } }, { a: { n: 3 }, b: p }];", "const u = ts.pop()!; ts.length = 0;", "u.a.n = 5;", "return u.b.n;")).toEqual([]);
+  });
+
+  test("a field has the types of every member of a union", () => {
+    const run = (union: string): readonly string[] => analyse(`interface P { n: i32 } type V = ${union}; const read = (v: V): i32 => (v.t === "a" ? v.v[0]!.n : v.v); export function main(): i32 {\nconst p: P = { n: 1 }; const v: V = { t: "a", v: [p] };\np.n = 5;\nreturn read(v); }`).errors.map((text) => text.slice(0, 9));
+    expect(run('{ t: "n"; v: i32 } | { t: "a"; v: P[] }')).toEqual(["MT7030 3:"]);
+    expect(run('{ t: "a"; v: P[] } | { t: "n"; v: i32 }')).toEqual(["MT7030 3:"]);
   });
 
   test("fill stores one object at every position", () => {

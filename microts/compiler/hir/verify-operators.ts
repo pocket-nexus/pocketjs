@@ -15,7 +15,8 @@ export function verifyUnary(cx: VerifyContext, expr: HirUnaryExpr): void {
       requires(operand.ty === bool, "takes a bool", operand.ty);
       return requires(ty === bool, "yields a bool", ty);
     case "isSome":
-      requires(q.is(operand.ty, "option"), "takes an option", operand.ty);
+    case "isNull":
+    case "isUndefined":
       return requires(ty === bool, "yields a bool", ty);
     case "neg":
       requires(q.isNumeric(operand.ty), "takes a number", operand.ty);
@@ -78,9 +79,9 @@ export function verifyLogical(cx: VerifyContext, expr: HirLogicalExpr): void {
       cx.expr(expr, "logical", right.ty === bool, `"${op}" takes a bool on the right`, right.ty);
       return cx.expr(expr, "logical", ty === bool, `"${op}" yields a bool`, ty);
     case "coalesce": {
-      const inner = cx.q.optionInner(left.ty);
-      if (inner === null) return cx.expr(expr, "logical", false, '"coalesce" takes an option on the left', left.ty);
-      cx.expr(expr, "logical", right.ty === inner || right.ty === left.ty, `the right operand is ${cx.tyText(inner)} or an option of it`, right.ty);
+      if (!cx.q.is(left.ty, "option")) return cx.expr(expr, "logical", false, '"coalesce" takes an option on the left', left.ty);
+      const present = cx.q.presentPart(left.ty);
+      cx.expr(expr, "logical", right.ty === present || cx.q.presentPart(right.ty) === present, `the right operand is ${cx.tyText(present)} or an option of it`, right.ty);
       return cx.expr(expr, "logical", ty === right.ty, "the result has the type of the right operand", ty);
     }
     default:

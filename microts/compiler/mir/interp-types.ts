@@ -81,6 +81,7 @@ export class ValueTypes {
     const ty = this.get(id);
     switch (ty.kind) {
       case "unit":
+      case "null":
         return UNIT;
       case "bool":
         return false;
@@ -198,6 +199,7 @@ export class ValueTypes {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":

@@ -3,10 +3,12 @@ import type ts from "typescript";
 import type { HirExpr, HirReturnStmt, HirStmt } from "../../hir/nodes.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { Span } from "../../support/span.ts";
+import { canBe } from "./absence.ts";
 import { coerceTo, commonType, widenInferred } from "./coerce.ts";
 import { returnInstance } from "./construct.ts";
 import type { FnContext } from "./context.ts";
 import { check, lowerExpr, synth } from "./dispatch.ts";
+import { isOption } from "./exprs-kit.ts";
 
 /** A `return` whose value is converted once the result type is known. */
 interface OpenReturn {
@@ -73,7 +75,7 @@ export function settleReturns(cx: FnContext, at: ts.Node, { reachesEnd, neverRet
   }
   if (!reachesEnd || ty === types.unit || ty === types.error) return [];
   const span = cx.span(at);
-  if (types.get(ty).kind === "option") return [hir.return(hir.none(ty, span), span)];
+  if (canBe(cx, ty, "undefined")) return [hir.return(hir.none(ty, span), span)];
   // TypeScript rejects a body whose end is reached without a value, so its analysis found
   // that this one is not.
   return [hir.throw(hir.str("the end of a function without a result was reached", span), span)];
@@ -81,5 +83,5 @@ export function settleReturns(cx: FnContext, at: ts.Node, { reachesEnd, neverRet
 
 /** What `return` without a value yields. */
 function absent(cx: FnContext, ty: TyId, span: Span): HirExpr | null {
-  return cx.types.get(ty).kind === "option" ? cx.hir.none(ty, span) : null;
+  return isOption(cx, ty) && canBe(cx, ty, "undefined") ? cx.hir.none(ty, span) : null;
 }

@@ -1,7 +1,8 @@
 import { bug } from "../support/assert.ts";
 import { Diagnostics } from "../support/diag.ts";
 import { SourceMap } from "../support/span.ts";
-import { completeAppConfig, validateAppConfig, type AppConfig, type AppConfigInput } from "./app-config.ts";
+import { readAppConfig, type AppConfig, type AppConfigInput } from "./app-config.ts";
+import type { ForceName } from "./force.ts";
 import { completeOptions, validateOptions, type CompileOptions } from "./options.ts";
 import type { SourceHost } from "./source-host.ts";
 
@@ -24,12 +25,14 @@ export interface SessionInput {
   readonly app: AppConfigInput;
   readonly host: SourceHost;
   readonly options?: Partial<CompileOptions>;
+  /** The files of an earlier session, for an entry of the TypeScript program that session created. */
+  readonly sources?: SourceMap;
 }
 
 /**
- * The state of one compilation. Two sessions share nothing. Constructing a session
- * validates its configuration; problems are in `diagnostics`, and a pipeline does not
- * start on a session that has errors.
+ * The state of one compilation. Two sessions share nothing but the SourceMap one of them
+ * gives to the other. Constructing a session validates its configuration; problems are in
+ * `diagnostics`, and a pipeline does not start on a session that has errors.
  */
 export class Session {
   readonly options: CompileOptions;
@@ -43,11 +46,15 @@ export class Session {
 
   constructor(input: SessionInput) {
     this.options = completeOptions(input.options);
-    this.app = completeAppConfig(input.app);
     this.host = input.host;
-    this.sources = new SourceMap({ root: this.app.rootDir });
     validateOptions(this.options, this.diagnostics);
-    validateAppConfig(this.app, this.host, this.diagnostics);
+    this.app = readAppConfig(input.app, this.host, this.diagnostics);
+    this.sources = input.sources ?? new SourceMap({ root: this.app.rootDir });
+  }
+
+  /** Whether a test forces the form. Every stage that has the choice asks here, with the name written out. */
+  isForced(name: ForceName): boolean {
+    return this.options.force.has(name);
   }
 
   /** The table of a key. Creates it when the key has a factory. */

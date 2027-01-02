@@ -3,7 +3,7 @@ import { type DefId, idOf } from "../../../microts/compiler/support/ids.ts";
 import { typesFixture } from "./types-fixture.ts";
 
 const f = typesFixture(`
-  declare const any1: any; declare const unknown1: unknown; declare const nul: null; declare const orNull: string | null;
+  declare const any1: any; declare const unknown1: unknown;
   declare const big: bigint; declare const sym: symbol; declare const obj: object; declare const fun: Function;
   declare const map: Map<string, i32>; declare const set: Set<i32>; declare const weak: WeakMap<object, i32>;
   declare const date: Date; declare const re: RegExp;
@@ -37,8 +37,7 @@ const f = typesFixture(`
 test.each([
   ["any1", "MT1031 | any"],
   ["unknown1", "MT1031 | unknown"],
-  ["nul", "MT1033 | null"],
-  ["orNull", "MT1033 | string | null"],
+
   ["big", "MT1033 | bigint"],
   ["sym", "MT1033 | symbol"],
   ["obj", "MT1033 | object"],

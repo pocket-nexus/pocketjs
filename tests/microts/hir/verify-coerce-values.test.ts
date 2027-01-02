@@ -10,7 +10,7 @@ import { TypeInterner } from "../../../microts/compiler/types/interner.ts";
 import { printTy } from "../../../microts/compiler/types/print.ts";
 import { field, literals, object, optional, variant } from "../types/helpers.ts";
 
-type Value = number | string | boolean | undefined | readonly Value[] | { readonly [name: string]: Value };
+type Value = number | string | boolean | undefined | null | readonly Value[] | { readonly [name: string]: Value };
 
 const t = new TypeInterner();
 
@@ -22,6 +22,8 @@ function values(id: TyId): Value[] {
       return [];
     case "unit":
       return [undefined];
+    case "null":
+      return [null];
     case "bool":
       return [true, false];
     case "int": {
@@ -41,7 +43,7 @@ function values(id: TyId): Value[] {
     case "cap":
       return values(ty.inner).filter((v) => !(typeof v === "string" || Array.isArray(v)) || v.length <= ty.capacity);
     case "option":
-      return [undefined, ...values(ty.inner)];
+      return [ty.absent === "null" ? null : undefined, ...values(ty.inner)];
     case "array":
       return [[], ...values(ty.elem).map((v) => [v])];
     case "fixed":
@@ -75,6 +77,8 @@ function isA(value: Value, id: TyId): boolean {
       return false;
     case "unit":
       return value === undefined;
+    case "null":
+      return value === null;
     case "bool":
       return typeof value === "boolean";
     case "int": {
@@ -95,7 +99,7 @@ function isA(value: Value, id: TyId): boolean {
       // A longer value is cut when it is stored.
       return isA(value, ty.inner);
     case "option":
-      return value === undefined || isA(value, ty.inner);
+      return value === (ty.absent === "null" ? null : undefined) || isA(value, ty.inner);
     case "array":
       return Array.isArray(value) && value.every((v: Value) => isA(v, ty.elem));
     case "fixed":
@@ -124,7 +128,7 @@ function isA(value: Value, id: TyId): boolean {
 }
 
 function isObject(value: Value, shape: ShapeId): boolean {
-  if (typeof value !== "object" || Array.isArray(value)) return false;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const named = value as { readonly [name: string]: Value };
   return t.shape(shape).fields.every((f) => (f.optional && named[f.name] === undefined) || (f.name in named && isA(named[f.name], f.ty)));
 }
@@ -139,7 +143,7 @@ function pool(): TyId[] {
   const circle = variant(t, "circle", field("r", i32));
   const square = variant(t, "square", field("side", i32));
   const ring = variant(t, "circle", field("r", i32), optional("inner", i32));
-  const scalars = [t.never, t.unit, bool, t.u8, i32, t.u32, t.i64, t.usize, t.f32, f64, str];
+  const scalars = [t.never, t.unit, t.null, bool, t.u8, i32, t.u32, t.i64, t.usize, t.f32, f64, str];
   const named = [literals(t, "a"), literals(t, "a", "b"), literals(t, 1, 255), literals(t, true), t.newtypeOf(t.internNewtype("Px", t.f32, "px")), t.cap(str, 4)];
   const objects = [
     object(t, []),
@@ -154,7 +158,7 @@ function pool(): TyId[] {
   const unions = [[circle, square], [ring, square], [circle, square, variant(t, "label", field("text", str))]].map((members) => t.unionOf(t.internUnion("kind", members)));
   const tuples = [t.tuple([]), t.tuple([i32, str]), t.tuple([f64, str]), t.fixed(i32, 2), t.fixed(f64, 2), t.fixed(i32, 3)];
   const plain = [...scalars, ...named, ...objects, ...unions, ...tuples];
-  return [...new Set([...plain, ...plain.map((ty) => t.option(ty)), ...plain.map((ty) => t.array(ty))])];
+  return [...new Set([...plain, ...plain.map((ty) => t.option(ty)), ...plain.map((ty) => t.option(ty, "null")), ...plain.map((ty) => t.option(t.option(ty, "null"))), ...plain.map((ty) => t.array(ty))])];
 }
 
 const name = (ty: TyId): string => printTy(t, ty, { expand: true });

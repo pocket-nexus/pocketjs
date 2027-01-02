@@ -63,7 +63,7 @@ class RandomMir {
     for (let i = c.below(3); i > 0; i--) t.internShape([field(`unused${i}`, t.i32)]);
     const sums: SumId[] = c.list(2, () => b.declareSum(c.name(), c.key(SUM_ORIGINS)));
     pool.push(...sums.map((id) => t.sum(id)));
-    const recursive = c.names(2).map((name, i) => ({ name, shape: t.reserveShape({ name, span: Span.of(idOf<FileId>(0), i, i + 1), args: [] }) }));
+    const recursive = c.names(2).map((name, i) => ({ name, shape: t.reserveShape({ kind: c.pick(["type", "class", "anonymous-class"] as const), name: c.pick([name, "Source"]), span: Span.of(idOf<FileId>(0), i, i + 1), args: [] }) }));
     pool.push(...recursive.map(({ shape }) => t.object(shape)));
     this.compounds();
     for (let i = c.below(4); i > 0; i--) c.pick([() => this.enum(), () => this.newtype(), () => this.struct(), () => this.union()])();

@@ -185,6 +185,7 @@ function inRange(value: bigint, suffix: IntSuffix): boolean {
 
 /** Values without a literal become the constants of the primitive type. */
 function float(value: number, suffix: "f32" | "f64" | null): PatConst {
+  // rustc denies a comparison with `f64::NAN`, which a program may contain.
   const constant = (name: string): PathExpr => path(`core::${suffix ?? "f64"}::${name}`);
   if (Number.isNaN(value)) return constant("NAN");
   // A finite number beyond the range of f32 rounds to infinity; as a literal it is an error.

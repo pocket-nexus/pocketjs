@@ -368,10 +368,15 @@ describe("constant folding", () => {
   });
 });
 
+/** The functions in the phase "owned", with `f` exported: without a caller it goes. */
+function ownedFunctions(text: string): string {
+  return functions(text, "owned").replace("\nentry ", "\nexport fn f = @f\nentry ");
+}
+
 describe("the phase owned", () => {
   test("modes are preserved: a move is forwarded as a move, a copy as a copy or a borrow", () => {
     check(
-      functions(
+      ownedFunctions(
         `struct User { name: str, age: i32 }
 fn @own(_0: str) -> unit role=function {}
 fn @age(_0: &i32) -> unit role=function {}
@@ -389,7 +394,6 @@ fn @f(_0:user: User) -> i32 role=function {
   eval call @own(move _4)
   return copy _3
 }`,
-        "owned",
       ),
       simplify,
     );
@@ -397,7 +401,7 @@ fn @f(_0:user: User) -> i32 role=function {
 
   test("a temporary that is borrowed or cloned after a move stays", () => {
     const owned = (statements: string) =>
-      body(functions(`fn @own(_0: str) -> unit role=function {}\nfn @look(_0: & str) -> unit role=function {}\nfn @f(mut _0:s: str) -> unit role=function {\n${statements}\n}`, "owned"));
+      body(ownedFunctions(`fn @own(_0: str) -> unit role=function {}\nfn @look(_0: & str) -> unit role=function {}\nfn @f(mut _0:s: str) -> unit role=function {\n${statements}\n}`));
     const borrowed = ["let _1: str = move _0", "eval call @look(&_1)", "eval call @own(move _1)"];
     expect(owned(borrowed.join("\n"))).toEqual(borrowed);
     const replaced = ["let _1: str = move _0", '_0 = "new"', "eval call @own(move _1)", "eval call @own(move _0)"];
@@ -407,21 +411,51 @@ fn @f(_0:user: User) -> i32 role=function {
 
   test("a copy is not read in a statement that moves or borrows its source", () => {
     const owned = (signature: string, statements: readonly string[]) =>
-      expect(body(functions(`struct User { name: str, age: i32 }\nfn @use(_0: User, _1: i32) -> unit role=function {}\nfn @set(_0: &mut User, _1: i32) -> unit role=function {}\nfn @f${signature} role=function {\n${statements.join("\n")}\n}`, "owned"))).toEqual(statements);
+      expect(body(ownedFunctions(`struct User { name: str, age: i32 }\nfn @use(_0: User, _1: i32) -> unit role=function {}\nfn @set(_0: &mut User, _1: i32) -> unit role=function {}\nfn @f${signature} role=function {\n${statements.join("\n")}\n}`))).toEqual(statements);
     owned("(_0:user: User) -> unit", ["let _1: i32 = copy _0.age", "eval call @use(move _0, copy _1)"]);
     owned("(_0:user: &mut User) -> unit", ["let _1: i32 = copy _0.age", "eval call @set(&mut _0, copy _1)"]);
   });
 
-  test("a use that moves or borrows stays, because a clone before it may rest on it", () => {
-    const text = ["let _1:copy: str = clone[live-after-consume](&_0)", "let _2:last: str = move _0", "return move _1"];
-    expect(body(functions(`fn @f(_0:s: str) -> str role=function {\n${text.join("\n")}\n}`, "owned"))).toEqual(text);
-    const branch = ["if false {", "eval call @own(move _0)", "}"];
-    expect(body(functions(`fn @own(_0: str) -> unit role=function {}\nfn @f(_0:s: str) -> unit role=function {\n${branch.join("\n")}\n}`, "owned"))).toEqual(branch);
+  test("a copy takes the value when the code that needed it afterwards is gone", () => {
+    const owned = (statements: readonly string[]) => body(ownedFunctions(`fn @own(_0: str) -> unit role=function {}\nfn @f(_0:s: str) -> str role=function {\n${statements.join("\n")}\n}`));
+    expect(owned(["let _1: str = clone[live-after-consume](&_0)", "let _2: str = move _0", "return move _1"])).toEqual(["return move _0"]);
+    expect(owned(["let _1: str = clone[live-after-consume](&_0)", "eval call @own(move _1)", "if false {", "eval call @own(move _0)", "}", 'return ""'])).toEqual(["eval call @own(move _0)", 'return ""']);
+  });
+
+  test("a copy that is still needed stays", () => {
+    const needed = ["let _1:copy: str = clone[live-after-consume](&_0)", "eval call @own(move _1)", "return move _0"];
+    expect(body(ownedFunctions(`fn @own(_0: str) -> unit role=function {}\nfn @f(_0:s: str) -> str role=function {\n${needed.join("\n")}\n}`))).toEqual(needed);
+  });
+
+  test("a copy stays when an unwrap makes a reference into it, for the source may be written while that is in use", () => {
+    const statements = ["let _1: i32? = copy _0", "unwrap some (_2: &i32) = _1 else trap assert-present", "_0 = none:i32?", "return copy _2"];
+    expect(body(ownedFunctions(`fn @f(mut _0:n: i32?) -> i32 role=function {\n${statements.join("\n")}\n}`))).toEqual(statements);
+  });
+
+  test("a read through an exclusive reference stays before another use of what it borrows", () => {
+    const owned = (statements: readonly string[]) =>
+      expect(body(ownedFunctions(`struct User { name: str, age: i32 }\nfn @set(_0: &mut User, _1: i32) -> unit role=function {}\nfn @f(mut _0:user: User) -> i32 role=function {\n${statements.join("\n")}\n}`))).toEqual(statements);
+    owned(["let _1:me: &mut User = ref mut _0", "let _2:age: i32 = copy _1.age", "_0.age = 3i32", "return copy _2"]);
+    owned(["let _1:me: &mut User = ref mut _0", "let _2:age: &i32 = ref _1.age", "let _3:n: i32 = copy _2", "eval call @set(&mut _0, 1i32)", "return copy _3"]);
+  });
+
+  test("a reference that each path binds goes when nothing uses it, and stays when something does", () => {
+    const owned = (...rest: readonly string[]) =>
+      body(ownedFunctions(`fn @look(_0: &str) -> unit role=function {}\nfn @f(_0:a: str, _1:c: bool) -> unit role=function {\n${rest.join("\n")}\n}`));
+    const bound = ['let _2:b: str = "b"', "let _3:r: &str", "if copy _1 {", "_3 = ref _0", "} else {", "_3 = ref _2", "}"];
+    expect(owned(...bound, "return")).toEqual(["if copy _1 {", "} else {", "}", "return"]);
+    expect(owned(...bound, "eval call @look(&_3)")).toEqual([...bound, "eval call @look(&_3)"]);
+  });
+
+  test("a path that is never taken takes its binding with it", () => {
+    expect(
+      body(ownedFunctions(`fn @look(_0: &str) -> unit role=function {}\nfn @f(_0:a: str) -> unit role=function {\nlet _1: &str\nif true {\n_1 = ref _0\n} else {\ntrap unreachable\n}\neval call @look(&_1)\n}`)),
+    ).toEqual(["let _1: &str", "_1 = ref _0", "eval call @look(&_1)"]);
   });
 
   test("the locals of arms and unwraps are renumbered with the rest", () => {
     check(
-      functions(
+      ownedFunctions(
         `// CHECK: fn @f(_0:o: &i32?) -> i32
 // CHECK-NEXT: match _0 exhaustive {
 // CHECK-NEXT: some (_1:v: &i32) => {
@@ -446,7 +480,6 @@ fn @f(_0:o: &i32?) -> i32 role=function {
     }
   }
 }`,
-        "owned",
       ),
       simplify,
     );
@@ -456,6 +489,9 @@ fn @f(_0:o: &i32?) -> i32 role=function {
 describe("every sample", () => {
   test.each(SAMPLES.map(({ name, build }) => [name, build] as const))("%s stays valid, and a second run changes nothing", (_, build) => {
     const sample = build();
+    const { phase, fns, exports } = sample.program;
+    // Without a caller a function of the phase "owned" goes.
+    if (phase === "owned") for (const { id, name, role } of fns) if (role === "function") exports.push({ kind: "fn", name: `test.${name}`, fn: id });
     simplify(sample.program, { types: sample.types });
     expectValid(sample);
     const once = printProgram(sample.program, sample.types);

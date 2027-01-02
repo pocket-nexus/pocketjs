@@ -36,6 +36,8 @@ export interface TypesFixture {
   shape(id: TyId): ShapeId;
   /** The diagnostics since the last call: code, text at the primary span, text at each label. */
   diagnostics(): readonly string[];
+  /** The same checked program with no type lowered yet. */
+  unlowered(): TypesFixture;
 }
 
 export interface FixtureOptions {
@@ -61,8 +63,6 @@ export function typesFixture(source: string, { framework = "solid", options, fil
   const file = program.sourceFile(path);
   if (file === undefined) throw new Error("the fixture is not in the program");
 
-  const types = new TypeInterner();
-  const lowering = new TypeLowering(session, program, session.table(WELL_KNOWN), types);
   const named = new Map<string, ts.NamedDeclaration>();
   const collect = (node: ts.Node): void => {
     if (
@@ -94,27 +94,33 @@ export function typesFixture(source: string, { framework = "solid", options, fil
     }
     return found.type;
   };
-  let read = session.diagnostics.count;
-  return {
-    session,
-    checker: program.checker,
-    types,
-    lowering,
-    file,
-    node,
-    annotation,
-    lower: (name) => lowering.lowerTypeNode(annotation(name)),
-    show: (name, printOptions) => printTy(types, lowering.lowerTypeNode(annotation(name)), printOptions),
-    shape(id) {
-      const ty = types.get(id);
-      if (ty.kind !== "object") throw new Error(`${printTy(types, id)} is not an object type`);
-      return ty.shape;
-    },
-    diagnostics() {
-      const textAt = (span: { readonly start: number; readonly end: number }): string => text.slice(span.start, span.end);
-      const all = session.diagnostics.all().slice(read);
-      read = session.diagnostics.count;
-      return all.map((d) => [d.code, textAt(d.primary), ...d.labels.map((label) => textAt(label.span))].join(" | "));
-    },
+  const withTables = (): TypesFixture => {
+    const types = new TypeInterner();
+    const lowering = new TypeLowering(session, program, session.table(WELL_KNOWN), types);
+    let read = session.diagnostics.count;
+    return {
+      session,
+      checker: program.checker,
+      types,
+      lowering,
+      file,
+      node,
+      annotation,
+      lower: (name) => lowering.lowerTypeNode(annotation(name)),
+      show: (name, printOptions) => printTy(types, lowering.lowerTypeNode(annotation(name)), printOptions),
+      shape(id) {
+        const ty = types.get(id);
+        if (ty.kind !== "object") throw new Error(`${printTy(types, id)} is not an object type`);
+        return ty.shape;
+      },
+      diagnostics() {
+        const textAt = (span: { readonly start: number; readonly end: number }): string => text.slice(span.start, span.end);
+        const all = session.diagnostics.all().slice(read);
+        read = session.diagnostics.count;
+        return all.map((d) => [d.code, textAt(d.primary), ...d.labels.map((label) => textAt(label.span))].join(" | "));
+      },
+      unlowered: withTables,
+    };
   };
+  return withTables();
 }

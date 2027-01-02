@@ -4,11 +4,13 @@ import type { HirFnDef, HirProgram } from "../hir/nodes.ts";
 import type { DefId, ExprId, LocalId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { TypeInterner } from "../types/interner.ts";
+import type { Change } from "./alias-edits.ts";
 import type { EventLog, Position } from "./alias-events.ts";
 import type { LiveSet, Liveness } from "./alias-liveness.ts";
-import type { Body, CallInfo } from "./alias-ops.ts";
+import type { ArgOp, Body, CallInfo } from "./alias-ops.ts";
 import type { Path, PathSpace } from "./alias-paths.ts";
-import type { Cause } from "./alias-state.ts";
+import type { SharedNames } from "./alias-sharing.ts";
+import type { Cause } from "./alias-pairs.ts";
 import type { Effect, Summary } from "./alias-summary.ts";
 import type { ClosureFacts } from "./closure-facts.ts";
 
@@ -26,6 +28,10 @@ export interface Context {
   isPinned(def: DefId): boolean;
   /** Code of the program calls the function, so its summary has a reader. */
   isCalled(def: DefId): boolean;
+  /** The variable holds an integer or a member of an enum: it can be part of a position. */
+  isPosition(local: LocalId): boolean;
+  /** Two activations of the function can exist at the same time: calls lead from it back to it. */
+  isRecursive(def: DefId): boolean;
   /** Some code assigns the variable after its initialisation. */
   isAssigned(local: LocalId): boolean;
 }
@@ -33,6 +39,10 @@ export interface Context {
 export interface FnInfo {
   readonly def: HirFnDef;
   readonly body: Body;
+  /** The operations that pass an argument, by the temporary that holds it. */
+  readonly args: ReadonlyMap<LocalId, ArgOp>;
+  /** The temporaries that name a place during a loop, or while other operands are evaluated. */
+  readonly held: ReadonlySet<LocalId>;
   /** The definitions its calls can run. */
   readonly callees: readonly DefId[];
   readonly live: Liveness;
@@ -54,6 +64,8 @@ export interface WriteRecord {
   readonly position: Position;
   readonly path: Path;
   readonly effect: Effect;
+  /** For a write that moves elements: which ones. */
+  readonly change: Change;
   readonly scalar: boolean;
   readonly span: Span;
   /** The binding aliases the write goes through. */
@@ -91,6 +103,8 @@ export interface ValueRead {
   readonly chain: readonly LocalId[];
   /** Just after the read. */
   readonly position: Position;
+  /** Where the log has the append that the store of the value is when its index is the length; null for every other read. */
+  append: Position | null;
 }
 
 /** What the last pass over a function collects. */
@@ -101,6 +115,12 @@ export interface Sink {
   readonly rewritten: Set<LocalId>;
   readonly issues: Issue[];
   readonly reads: ValueRead[];
+  /** The arguments that cannot stand for the caller's place during the call, because of the write. */
+  readonly overlapped: { readonly local: LocalId; readonly write: WriteRecord }[];
+  /** What its calls say about the names of their callees. */
+  readonly shared: SharedNames[];
   /** The locals that stand for the place of their initialiser. */
   readonly aliases: Set<LocalId>;
+  /** The temporaries of arguments that stand for the caller's place. */
+  readonly passed: Set<LocalId>;
 }

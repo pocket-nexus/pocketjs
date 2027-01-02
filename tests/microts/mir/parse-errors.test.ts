@@ -58,7 +58,8 @@ describe("the error of", () => {
     ["a missing entry", `${HEADER}\n¦`, "expected an entry declaration, found the end of the text"],
     ["a second entry", `${HEADER}\n${MAIN}\n¦entry init=@f\n`, "the program has an entry already"],
     // Structure
-    ["an unknown declaration", decls("¦class A {}"), 'expected a declaration, found "class"'],
+    ["an unknown declaration", decls("¦interface A {}"), 'expected a declaration, found "interface"'],
+    ["a class that is not a struct", decls("class ¦enum A {}"), 'expected "struct", found "enum"'],
     ["a word after a declaration", decls("struct A {} ¦B"), 'expected the end of the line, found "B"'],
     ["a brace without a partner", `${HEADER}\n${MAIN}\n¦}\n`, 'expected a declaration, found "}"'],
     ["a function without its closing brace", `${HEADER}\nentry init=@f\nfn @f() -> unit role=entry {\n¦fn @g() -> unit role=entry {\n}\n`, 'expected "}", found "fn"'],

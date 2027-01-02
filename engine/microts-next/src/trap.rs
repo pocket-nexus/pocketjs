@@ -9,10 +9,14 @@ pub enum Reason {
     AssertPresent,
     /// An `as` assertion met a value outside the target type.
     AssertVariant,
+    /// A type predicate stated a type that the value does not have.
+    NarrowingMismatch,
     /// A write to an array beyond its length.
     IndexOutOfRange,
     /// Recursion deeper than the configured limit.
     RecursionLimit,
+    /// One item more than a table with positions of 16 bits holds.
+    StateLimit,
     /// A `throw` statement.
     Throw,
 }
@@ -24,23 +28,33 @@ impl Reason {
             Reason::Unreachable => "unreachable code",
             Reason::AssertPresent => "the asserted value is absent",
             Reason::AssertVariant => "the asserted value has another type",
+            Reason::NarrowingMismatch => "a type predicate stated another type",
             Reason::IndexOutOfRange => "index out of range",
             Reason::RecursionLimit => "recursion limit",
+            Reason::StateLimit => "more than 65535 items in one table",
             Reason::Throw => "exception",
         }
     }
 }
 
-/// Stops the program. A panic carries the text, so the panic handler of the host decides
-/// what happens next: the message of a `throw`, or the text of the reason when `message` is
-/// empty.
+/// Stops the program. A panic carries the text of the reason, so the panic handler of the
+/// host decides what happens next.
+///
+/// A call passes one number and no position in the source: a program has one such call for
+/// each access it tests.
 #[cold]
-#[track_caller]
-pub fn stop(reason: Reason, message: &str) -> ! {
-    let text = if message.is_empty() {
-        reason.text()
-    } else {
-        message
-    };
-    panic!("{text}")
+#[inline(never)]
+pub fn stop(reason: Reason) -> ! {
+    panic!("{}", reason.text())
+}
+
+/// Stops the program for a `throw` with a message. An empty one is replaced by the text of
+/// the reason.
+#[cold]
+#[inline(never)]
+pub fn throw(message: &str) -> ! {
+    if message.is_empty() {
+        stop(Reason::Throw)
+    }
+    panic!("{message}")
 }

@@ -6,8 +6,9 @@ import type { AggregateField, AggregateKind, Operand, Place, Rvalue } from "../.
 import { operandType, placesOverlap } from "../../mir/place.ts";
 import { rtOpInfo, rtParamMode } from "../../mir/rtops.ts";
 import type { Expr } from "./ast.ts";
-import { array, call, init, letStmt, macroBrackets, method, path, ref, structLit, tuple, unit } from "./build.ts";
+import { array, call, init, letStmt, macroBrackets, method, path, ref, structLit } from "./build.ts";
 import { boundType, nominalName, sumField, variantPath } from "./emit-types.ts";
+import { tupleValue } from "./emit-const.ts";
 import { binaryExpr, castExpr, unaryExpr } from "./emit-operator.ts";
 import { type Operands, samePlace } from "./emit-place.ts";
 import type { FnScope } from "./emit-scope.ts";
@@ -88,7 +89,7 @@ export class Rvalues {
         return parts.length === 0 ? path(target) : structLit(target, this.named(fields, parts, (name) => sumField(cx, ty, how.variant, name)));
       }
       case "tuple":
-        return fields.length === 0 ? unit : tuple(...values());
+        return tupleValue(cx, ty, values());
       case "fixed":
         return array(...values());
       case "some":
@@ -212,6 +213,11 @@ export class Rvalues {
       value: (i, form) => operands.value(operand(i), form),
       receiver: (i) => {
         const given = operand(i);
+        return given.kind === "const" ? scope.fail("a method call on a constant") : operands.receiver(given.place);
+      },
+      receiverMut: (i) => {
+        const given = operand(i);
+        operands.lentMut(given);
         return given.kind === "const" ? scope.fail("a method call on a constant") : operands.receiver(given.place);
       },
       lentOption: (i) => this.lentOption(operand(i)),

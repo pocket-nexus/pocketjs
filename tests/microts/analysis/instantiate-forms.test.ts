@@ -86,6 +86,97 @@ describe("an argument that contains undefined", () => {
     runValid(at1({ arg: (k) => k.t.never, params: items, body: forms }));
   });
 
+  test("a nullable argument: `undefined` is the outer option, and `null` a value inside it", () => {
+    expect(lines(at1({ arg: (k) => k.t.option(k.t.i32, "null"), params: items, body: forms }))).toEqual([
+      "const present: i32 | null | undefined = coerce<some>(value)",
+      "const absent: i32 | null | undefined = none",
+      "const has: boolean = isSome items[0]",
+      "const other: i32 | null = optChain(items[0], present: i32 | null => optChain(present, present: i32 => present)) ?? value",
+      "const sure: i32 | null = narrow<some,assert>(items[0])",
+      "let slot: i32 | null | undefined = none",
+      "narrow<some,flow>(slot ??= coerce<some>(value))",
+    ]);
+  });
+
+  /** The tests and conversions that name an absent value, for a value of type `T | null`. */
+  const named = (k: Kit, f: FnKit, T: TyId, value: LocalId): void => {
+    const { bool } = k.t;
+    f.const("isNull", k.b.expr("unary", { op: "isNull", operand: k.local(value) }, bool, SPAN));
+    f.const("isUndefined", k.b.expr("unary", { op: "isUndefined", operand: k.local(value) }, bool, SPAN));
+    f.const("isSome", k.isSome(k.local(value)));
+    f.const("nothing", k.b.nullLit(k.t.option(T, "null"), SPAN));
+    f.const("sure", k.b.narrow("some", "assert", k.local(value), T, SPAN));
+  };
+  const nullable = (k: Kit, T: TyId): readonly ParamSpec[] => [["value", k.t.option(T, "null")]];
+
+  test.each<[string, Case["arg"], readonly string[]]>([
+    ["a type without an absent value", (k) => k.t.i32, [
+      "const isNull: boolean = !(isSome value)",
+      "const isUndefined: boolean = seq {",
+      "value",
+      "=> false",
+      "}",
+      "const isSome: boolean = isSome value",
+      "const nothing: i32 | null = null",
+      "const sure: i32 = narrow<some,assert>(value)",
+    ]],
+    ["a nullable type", (k) => k.t.option(k.t.i32, "null"), [
+      "const isNull: boolean = !(isSome value)",
+      "const isUndefined: boolean = seq {",
+      "value",
+      "=> false",
+      "}",
+      "const isSome: boolean = isSome value",
+      "const nothing: i32 | null = null",
+      "const sure: i32 | null = value",
+    ]],
+    ["an optional type", (k) => k.t.option(k.t.i32), [
+      "const isNull: boolean = isNull value",
+      "const isUndefined: boolean = isUndefined value",
+      "const isSome: boolean = isSome value",
+      "const nothing: i32 | null | undefined = coerce<some>(null)",
+      "const sure: i32 | undefined = optChain(value, present: i32 | null => narrow<some,assert>(present))",
+    ]],
+    ["a type with both", (k) => k.t.option(k.t.option(k.t.i32, "null")), [
+      "const isNull: boolean = isNull value",
+      "const isUndefined: boolean = isUndefined value",
+      "const isSome: boolean = isSome value",
+      "const nothing: i32 | null | undefined = coerce<some>(null)",
+      "const sure: i32 | null | undefined = value",
+    ]],
+    ["undefined", (k) => k.t.unit, [
+      "const isNull: boolean = isNull value",
+      "const isUndefined: boolean = isUndefined value",
+      "const isSome: boolean = seq {",
+      "value",
+      "=> false",
+      "}",
+      "const nothing: null | undefined = coerce<some>(null)",
+      "const sure: undefined = seq {",
+      "value",
+      "=> undefined",
+      "}",
+    ]],
+    ["never", (k) => k.t.never, [
+      "const isNull: boolean = seq {",
+      "value",
+      "=> true",
+      "}",
+      "const isUndefined: boolean = seq {",
+      "value",
+      "=> false",
+      "}",
+      "const isSome: boolean = seq {",
+      "value",
+      "=> false",
+      "}",
+      "const nothing: null = null",
+      "const sure: never = narrow<never,assert>(value)",
+    ]],
+  ])("the tests that name an absent value: %s", (_, arg, expected) => {
+    expect(lines(at1({ arg, params: nullable, body: named }))).toEqual([...expected]);
+  });
+
   const chain = (k: Kit, f: FnKit, T: TyId, list: LocalId): void => {
     // const text = items[0]?.toString();
     const binder = f.local("item", T, "binder");

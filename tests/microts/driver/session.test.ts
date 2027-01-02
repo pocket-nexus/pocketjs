@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { AppConfigInput } from "../../../microts/compiler/driver/app-config.ts";
 import { memorySourceHost } from "../../../microts/compiler/driver/source-host.ts";
 import { Session, tableKey, type TableKey } from "../../../microts/compiler/driver/session.ts";
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
@@ -8,9 +9,23 @@ const host = memorySourceHost({ "/app/App.tsx": "", "/app/App.vue": "" });
 
 test("defaults are filled in and a valid configuration reports nothing", () => {
   const session = memorySession();
-  expect(session.options).toEqual({ strict: false, verify: false, instrument: "none" });
+  expect(session.options).toEqual({ strict: false, verify: false, instrument: "none", force: new Set() });
   expect(session.app.tickHz).toBe(60);
   expect(reported(session)).toEqual([]);
+});
+
+test("the file of an entry follows from its kind", () => {
+  const files = memorySourceHost({ "/app/App.tsx": "", "/app/main.ts": "", "/app/program.mir": "" });
+  const codes = (entryKind: Session["app"]["entryKind"], file: string): string[] =>
+    new Session({ host: files, app: { rootDir: "/app", entry: `/app/${file}`, entryKind, framework: "solid" } }).diagnostics.all().map((d) => d.code);
+  expect([codes("component", "App.tsx"), codes("headless", "main.ts"), codes("mir", "program.mir")]).toEqual([[], [], []]);
+  expect([codes("component", "main.ts"), codes("headless", "App.tsx"), codes("mir", "main.ts")]).toEqual([["MT0021"], ["MT0021"], ["MT0021"]]);
+});
+
+test("a session can continue the files of another one", () => {
+  const first = memorySession();
+  const file = first.sources.addFile("/app/a.ts", "a");
+  expect(memorySession({ sources: first.sources }).sources.displayPath(file)).toBe("a.ts");
 });
 
 test("paths are normalised", () => {
@@ -20,7 +35,7 @@ test("paths are normalised", () => {
 });
 
 test("each invalid setting is reported", () => {
-  const codes = (app: Partial<Session["app"]>, options = {}): string[] =>
+  const codes = (app: Partial<AppConfigInput>, options = {}): string[] =>
     new Session({
       host,
       options,

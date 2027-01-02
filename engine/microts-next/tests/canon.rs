@@ -3,7 +3,9 @@
 
 mod support;
 
-use microts::canon::{self, Canon, ObjectWriter, to_string};
+use microts::canon::{
+    self, Boxed, Canon, List, Nil, Null, ObjectWriter, Own, Undefined, by, to_string,
+};
 use microts::{String, Vec, heapless, seq, text, val};
 use support::{Item, Row, check};
 
@@ -187,4 +189,30 @@ fn literals_tuples_and_containers() {
     let mut out = String::new();
     canon::string(&mut out, "\u{1}\n");
     assert_eq!(out, r#""\u0001\n""#);
+}
+
+#[test]
+fn a_writer_says_which_absent_value_an_option_holds() {
+    assert_eq!(to_string(&by::<Nil, _>(&())), "null");
+    assert_eq!(to_string(&by::<Null<Own>, _>(&None::<i32>)), "null");
+    assert_eq!(to_string(&by::<Null<Own>, _>(&Some(1i32))), "1");
+    let both: [Option<Option<i32>>; 3] = [Some(Some(1)), Some(None), None];
+    assert_eq!(
+        to_string(&by::<List<Undefined<Null<Own>>>, _>(&both)),
+        "[1,null,undefined]"
+    );
+    assert_eq!(
+        to_string(&by::<(Null<Boxed<Own>>, Own), _>(&(
+            Some(Box::new(2i32)),
+            true
+        ))),
+        "[2,true]"
+    );
+    let mut out = String::new();
+    ObjectWriter::new()
+        .field("c", &by::<Undefined<Null<Own>>, _>(&both[2]))
+        .field("b", &by::<Undefined<Null<Own>>, _>(&both[1]))
+        .field("a", &by::<Undefined<Null<Own>>, _>(&both[0]))
+        .finish(&mut out);
+    assert_eq!(out, "{a:1,b:null}");
 }

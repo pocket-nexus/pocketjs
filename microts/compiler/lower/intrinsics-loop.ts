@@ -195,11 +195,11 @@ function elementForm(cx: FnCx, { expr, callback, first }: Visitor, elem: TyId, u
   const isWritten = writesParam(cx, callback, first);
   if (!keepsItem || !use.replaces) return isWritten ? "mut" : "ref";
   // The write belongs to the element, and the result to the object it was.
-  return isWritten ? unsupported(`a callback of ${describeNode(expr)} that changes both its element and the array`) : "value";
+  return isWritten ? unsupported(`a callback of ${describeNode(expr)} that changes both its element and the array`, expr.span) : "value";
 }
 
 /** Whether the callback writes through the parameter at a position. */
-function writesParam(cx: FnCx, callback: Callback, index: number): boolean {
+export function writesParam(cx: FnCx, callback: Callback, index: number): boolean {
   const { alias, closures, program } = cx.shared;
   switch (callback.kind) {
     case "inline": {

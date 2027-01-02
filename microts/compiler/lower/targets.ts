@@ -116,7 +116,7 @@ export function valueOf(cx: FnCx, from: Arg): Operand {
     case "target":
       return readTarget(cx, from);
     case "optional": {
-      const ty = cx.shared.types.option(from.payload.ty);
+      const { ty } = from;
       const known = knownPresence(from);
       if (known !== null) return known ? cx.temp(ty, rv.some(ty, readTarget(cx, from.payload))) : op.none(ty);
       const value = cx.slot(ty);
@@ -163,5 +163,5 @@ export function optionalOf(cx: FnCx, from: PlaceRef): OptionalTarget {
       { exhaustive: true },
     ),
   );
-  return { kind: "optional", present: op.read(present), payload: projectTarget(cx, from, proj.some), stored: false };
+  return { kind: "optional", ty: from.ty, present: op.read(present), payload: projectTarget(cx, from, proj.some), stored: false };
 }

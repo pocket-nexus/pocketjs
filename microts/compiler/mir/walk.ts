@@ -15,11 +15,13 @@ import type { RtOp } from "./rtops.ts";
  *   type says.
  * - "move": the value leaves the place.
  * - "write": the value of the place is replaced and the old one is not used.
+ * - "name": the place is a "ref" local that was declared without a value and names
+ *   another place from here on. Nothing is stored.
  * - "readWrite": `take` and `replace`, which yield the old value and store another.
  * - "borrow", "borrowMut": a reference to the place, for the statement or for the life
  *   of the local that holds it. The target of a `sortBy` is a "borrowMut".
  */
-export type PlaceAccess = "read" | "bind" | "move" | "write" | "readWrite" | "borrow" | "borrowMut";
+export type PlaceAccess = "read" | "bind" | "move" | "write" | "name" | "readWrite" | "borrow" | "borrowMut";
 
 /** The locals of a function; a `MirFn` qualifies. */
 export type LocalTable = Pick<MirFn, "locals">;
@@ -177,6 +179,19 @@ export function rvalueOf(stmt: MirStmt): Rvalue | null {
   }
 }
 
+export interface LateBinding {
+  readonly local: MirLocalId;
+  /** What the local names from the statement on. */
+  readonly place: Place;
+}
+
+/** The reference local the statement binds to a place, when its declaration is an earlier statement. */
+export function lateBindingOf(stmt: MirStmt): LateBinding | null {
+  if (stmt.kind !== "assign" || stmt.value.kind !== "ref") return null;
+  const { base, proj } = stmt.place;
+  return base.kind === "local" && proj.length === 0 ? { local: base.local, place: stmt.value.place } : null;
+}
+
 /**
  * The functions a body names, in the order of their first mention: callees, `until`
  * predicates and function arguments of runtime operations. Functions reached through the
@@ -285,7 +300,7 @@ function visitNode(node: Rvalue | MirStmt, v: Visitor): void {
     case "assign":
       visitInsidePlace(node.place, v);
       visitNode(node.value, v);
-      return v.place(node.place, "write");
+      return v.place(node.place, accessOfTarget(node.value));
     case "eval":
       return visitNode(node.value, v);
     case "if":
@@ -407,6 +422,11 @@ function operandOfStep(step: Projection): Operand | null {
     default:
       return unreachable(step, "projection");
   }
+}
+
+/** What an assignment of the value does at its place. */
+export function accessOfTarget(value: Rvalue): PlaceAccess {
+  return value.kind === "ref" ? "name" : "write";
 }
 
 /** How an operand uses its place. */

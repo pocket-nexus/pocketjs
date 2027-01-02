@@ -70,6 +70,7 @@ function partsOf({ types, program }: VerifyContext, id: TyId): readonly Part[] {
     case "error":
     case "never":
     case "unit":
+    case "null":
     case "bool":
     case "int":
     case "usize":

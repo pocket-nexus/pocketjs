@@ -22,9 +22,6 @@ export type RuntimeTrait =
   /** `val::JsEnum`: the literal of a variant. */
   | "enum";
 
-/** The runtime crate implements its traits for tuples up to this length. */
-const MAX_TUPLE = 12;
-
 export class TraitNeeds {
   private readonly needed = new Map<RuntimeTrait, Set<TyId>>();
 
@@ -45,9 +42,6 @@ export class TraitNeeds {
     types.add(id);
     const ty = this.types.get(id);
     if (trait === "clone" && this.facts.copy(id)) return;
-    if (ty.kind === "tuple" && ty.elems.length > MAX_TUPLE && trait !== "clone") {
-      bug(`the runtime has no "${trait}" for a tuple of ${ty.elems.length} elements`, { pass: "emit-rust" });
-    }
     for (const part of this.parts(trait, id, ty)) this.need(trait, part);
   }
 
@@ -58,6 +52,8 @@ export class TraitNeeds {
       case "eq":
         return this.stored(id, ty);
       case "canon":
+        // The text of an instance leaves its private names out.
+        if (ty.kind === "object") return this.types.properties(ty.shape).map((field) => this.types.valueType(field));
         return ty.kind === "sum" ? noTrait(trait, ty) : this.stored(id, ty);
       case "default":
         // An empty array and an absent option hold no element; a union starts at its first member.

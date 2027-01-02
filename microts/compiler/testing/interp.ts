@@ -1,49 +1,54 @@
-// The interpreter as a runner of the conformance suite: each case is compiled to MIR in the
-// phase "built" and its functions are called in this process.
+// The interpreter as a runner of the conformance suite: each case is compiled to MIR of one
+// phase and its functions are called in this process. In the phase "owned" the interpreter
+// also checks the ownership rules while the program runs.
 
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import type { FrontOutput } from "../lower/front.ts";
+import type { ForceSet } from "../driver/force.ts";
+import { STAGE_OF_PHASE } from "../driver/stages-mir.ts";
 import { type InterpHost, Interpreter, MirTrap } from "../mir/interp.ts";
-import { renderDiagnostic } from "../support/diag.ts";
-import type { ConformanceCase, HeadlessCase } from "./cases.ts";
-import { HeadlessPrograms } from "./headless.ts";
+import type { MirPhase, MirProgram } from "../mir/nodes.ts";
+import { bug } from "../support/assert.ts";
+import type { TypeInterner } from "../types/interner.ts";
+import type { HeadlessCase } from "./cases.ts";
+import { failureOf, HeadlessPrograms } from "./headless.ts";
 import { INIT, type Observation } from "./observation.ts";
-import { type CaseOutcome, type CaseRunner, functionsFor, inProcessRunner } from "./runner.ts";
+import { type CaseOutcome, type CaseRunner, functionsFor, inProcessRunner, isCompiled, type RunnerName, skipDialect } from "./runner.ts";
 
 export interface InterpRunnerOptions {
+  /** The phase of the program that runs. Default: "built". */
+  readonly phase?: keyof typeof NAME_OF_PHASE;
   /** Statements, loop turns and calls of one function. */
   readonly stepLimit?: number;
+  readonly force?: ForceSet;
 }
 
-export function interpRunner({ stepLimit = 20_000_000 }: InterpRunnerOptions = {}): CaseRunner {
+const NAME_OF_PHASE = { built: "interp", owned: "interp-owned" } as const satisfies Partial<Record<MirPhase, RunnerName>>;
+
+export function interpRunner({ phase = "built", stepLimit = 20_000_000, force = new Set() }: InterpRunnerOptions = {}): CaseRunner {
+  const name = NAME_OF_PHASE[phase];
   return {
-    name: "interp",
+    name,
+    force,
     run(cases) {
       const entries = cases.flatMap((testCase) => (isCompiled(testCase) ? [testCase.entry] : []));
       // The cases of one run are directories of one suite. Created for the first case that needs it.
       let programs: HeadlessPrograms | null = null;
-      const runner = inProcessRunner("interp", (testCase) => {
-        if (!isCompiled(testCase)) return { kind: "skipped", reason: `the interp runner has no ${testCase.framework} dialect yet` };
+      const runner = inProcessRunner(name, (testCase) => {
+        if (!isCompiled(testCase)) return skipDialect(name, testCase);
         programs ??= new HeadlessPrograms(dirname(testCase.directory), entries);
-        const { output, diagnostics } = programs.compile(testCase.entry);
-        if (output !== null) return observeCase(testCase, output, stepLimit);
-        const { sources } = programs;
-        const reported = diagnostics.map((diagnostic) => renderDiagnostic(diagnostic, sources));
-        return { kind: "failed", message: `the compiler rejects the case:\n${reported.join("\n\n")}`, observations: [] };
+        const compilation = programs.compile(testCase.entry, { force, stopAfter: STAGE_OF_PHASE[phase] });
+        const { mir, types } = compilation.products;
+        if (mir !== undefined && types !== undefined) return observeCase(testCase, mir, types, stepLimit);
+        return { kind: "failed", message: failureOf(compilation) ?? bug("a compilation without MIR has a reason"), observations: [] };
       });
       return runner.run(cases);
     },
   };
 }
 
-/** The core language. A case that runs in the frame loop of a framework needs its dialect. */
-function isCompiled(testCase: ConformanceCase): boolean {
-  return testCase.kind === "headless" && testCase.framework === undefined;
-}
-
 /** Calls the functions of a case as the harness of the guest does. A run that exceeds the step limit is a failure of the case. */
-function observeCase(testCase: HeadlessCase, { mir, types }: FrontOutput, stepLimit: number): CaseOutcome {
+function observeCase(testCase: HeadlessCase, mir: MirProgram, types: TypeInterner, stepLimit: number): CaseOutcome {
   const observations: Observation[] = [];
   let running = INIT;
   const host: InterpHost = {

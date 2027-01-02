@@ -48,6 +48,8 @@ function reachedIn(
   const array = referents.resolve(place) ?? place;
   const elements = new Set(except);
   const found: MirStmt[] = [];
+  // In the phase "owned" the array is lent to the loop, and an argument to the callee as a whole.
+  const isLentWhole = cx.program.phase === "owned";
   forEachStmt(body, (stmt) => {
     const value = rvalueOf(stmt);
     const called = array.base.kind === "local" || array.base.kind === "static" || value === null ? [] : calleesOf(value);
@@ -56,7 +58,7 @@ function reachedIn(
       const target = referents.resolve(touch.place, elements);
       return target !== null && placesOverlap(target, array);
     };
-    const reaches = touchesOf(cx.program, fn, stmt, cx.rtInfo).some(meets) || called.some((callee) => cx.calls.of(callee).some((touch) => counts(touch) && placesOverlap(touch.place, array)));
+    const reaches = (isLentWhole ? touchesOf(cx.program, fn, stmt, cx.rtInfo) : cx.calls.at(fn, stmt)).some(meets) || called.some((callee) => cx.calls.of(callee).some((touch) => counts(touch) && placesOverlap(touch.place, array)));
     if (reaches) found.push(stmt);
   });
   return found;

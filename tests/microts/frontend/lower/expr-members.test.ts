@@ -57,6 +57,24 @@ test("a key from a closed set names one of the fields", () => {
   );
 });
 
+test("a key that is a name has the value of the name", () => {
+  const lowered = lowerSource(`type K = "x" | "y"; type L = K | "z"; const M: K = "y";
+  class C { k: K = "x"; set(): void { this.k = "y"; } }
+  export function f(r: Record<K, i32>, p: { a: i32; b: string }, c: C, key: "a" | "b", l: L): void {
+    let k: K = "x"; const a = r[k]; k = "y"; c.k = "x"; const b = r[c.k]; const d = r[M];
+    const e = key === "a" ? p[key] : 0; const g = l === "z" ? 0 : r[l];
+  }`);
+  accepted(lowered);
+  expectHir(
+    lowered.def("f"),
+    `// CHECK: const a#{{[0-9]+}}: i32 = r#[[R:[0-9]+]].[k#{{[0-9]+}}]
+     // CHECK: const b#{{[0-9]+}}: i32 = r#[[R]].[c#{{[0-9]+}}.k]
+     // CHECK: const d#{{[0-9]+}}: i32 = r#[[R]].[M@{{[0-9]+}}]
+     // CHECK: const e#{{[0-9]+}}: i32 = {{.*}} ? p#{{[0-9]+}}.a : 0
+     // CHECK: const g#{{[0-9]+}}: i32 = {{.*}} ? 0 : r#[[R]].[narrow<subenum,flow>(l#{{[0-9]+}})]`,
+  );
+});
+
 test("an index is an integer, and a key of an object is constant or from a closed set", () => {
   lowerRejected(`export function f(xs: i32[], i: f32, r: Record<string, i32>, p: { x: i32; y: i32 }, k: "x" | "y"): void { // @error MT1030
     const a = xs[i]; // @error MT2008 "the index is f32"

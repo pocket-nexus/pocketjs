@@ -4,6 +4,7 @@
 import { CompilerBug, unreachable } from "../support/assert.ts";
 import type { DefId, ShapeId, TyId } from "../support/ids.ts";
 import type { EnumDef, FieldDef, UnionDef } from "../types/defs.ts";
+import { presentPart } from "../types/absence.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { LiteralValue } from "../types/keys.ts";
 import { type CellAccess, type CellFlavor, isInteger, isKind, isMirOnlyKind, isNumeric, type Ty, type TyKind, type TyOf } from "../types/ty.ts";
@@ -14,7 +15,7 @@ export type TypeDefect =
   | "error"
   /** A kind that exists in MIR only, such as `sum`. */
   | "mir-only"
-  /** A recursive shape that was reserved and not defined. */
+  /** A nominal shape that was reserved and not defined. */
   | "undefined-shape"
   /** An id that is in no table: of the type or of something it is built from. */
   | "unknown";
@@ -114,9 +115,13 @@ export class TypeQuery {
 
   // Options
 
-  /** `T` of an `option(T)`; null for a type that is not an option. */
+  // A missing argument, property or element is `undefined`. `null` is a value an author
+  // stores, and a part of the type `T` below.
+
+  /** `T` of a type `T | undefined`; null for a type that does not admit `undefined` beside other values. */
   optionInner(id: TyId): TyId | null {
-    return this.as(id, "option")?.inner ?? null;
+    const option = this.as(id, "option");
+    return option?.absent === "undefined" ? option.inner : null;
   }
 
   withoutOption(id: TyId): TyId {
@@ -126,9 +131,13 @@ export class TypeQuery {
   /** `id` is the type `inner | undefined`, as `TypeInterner.option` normalises it. */
   isOptionOf(id: TyId, inner: TyId): boolean {
     const { kind } = this.get(inner);
-    if (kind === "option") return id === inner;
     if (kind === "unit" || kind === "never") return this.is(id, "unit");
-    return this.optionInner(id) === inner;
+    return id === inner ? this.optionInner(id) !== null : this.optionInner(id) === inner;
+  }
+
+  /** The type without `undefined` and `null`; `never` for a type that has no other value. */
+  presentPart(id: TyId): TyId {
+    return inTables(() => presentPart(this.types, id)) ?? this.types.error;
   }
 
   /** `id` is the type of a value of the field: an option for an optional field. */
@@ -234,7 +243,9 @@ export class TypeQuery {
    * A type parameter is admitted; what it stands for is known after instantiation.
    */
   isComparable(id: TyId): boolean {
-    const inner = this.withoutOption(id);
+    const inner = this.presentPart(id);
+    // `null | undefined` has two values, which are told apart as the absent ones of any option.
+    if (inner === this.types.never) return this.is(id, "option");
     if (this.is(inner, "cap")) return false;
     const ty = this.get(this.underlying(inner));
     return isNumeric(ty) || ty.kind === "bool" || ty.kind === "str" || ty.kind === "enum" || ty.kind === "param";
@@ -276,6 +287,7 @@ export class TypeQuery {
     switch (ty.kind) {
       case "error":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":

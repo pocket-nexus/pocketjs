@@ -1,19 +1,24 @@
 // Access paths: a root and the steps from it to one storage slot.
 //
 // A path names storage of the output. The payload of an option and of a union member is
-// stored in the option or the union itself, so a path has no step for either; the element
-// of a tuple is an element with a constant index.
+// stored in the option or the union itself, so a path has no step for either. The element of
+// a tuple is a part like a field, and is an element of unknown position where the tuple is used
+// as an array.
 //
-// A type that contains itself has paths of any length. A path passes one type at most
-// twice; where a third occurrence would begin, the path ends and is `deep`: it stands for
-// the slot it names and for every slot below it. This bounds the number of paths of a
-// program, and a deep path is never used where the exact slot matters.
+// A type that contains itself has paths of any length. A path passes at most three objects of
+// one type, or of several types that contain each other; where a fourth one would begin, the
+// path ends and is `deep`: it stands for the slot it names and for every slot below it. This
+// bounds the number of paths of a program, and a deep path is never used where the exact slot
+// matters. Lists that are too long have paths with two such objects (`shortened`). Below a slot
+// of unknown type no occurrence can be counted, so a path that leads there ends at that slot.
 
 import { unreachable } from "../support/assert.ts";
 import type { DefId, LocalId, TyId } from "../support/ids.ts";
 import type { HirProgram } from "../hir/nodes.ts";
+import type { Ref } from "./alias-ops.ts";
 import type { TypeInterner } from "../types/interner.ts";
-import { hull, type Index, mayEqual, mustEqual, sameBases, sameTerms, UNKNOWN, widened } from "./alias-index.ts";
+import { hasStep, type SlotTypes, storageType, TypeGroups, typesBelow } from "./alias-slot-types.ts";
+import { hull, includes, type Index, mayEqual, mustEqual, ORIGIN, sameBases, sameTerms, term, UNKNOWN, widened } from "./alias-index.ts";
 
 // ------------------------------------------------------------------------------------
 // Roots
@@ -78,13 +83,16 @@ export class Roots {
 
 export type Step =
   | { readonly kind: "field"; readonly name: string }
+  | { readonly kind: "tupleField"; readonly index: number }
   | { readonly kind: "elem"; readonly index: Index }
   /** A property selected by an enum value; the key is an index relative to the variable that holds it. */
   | { readonly kind: "keyed"; readonly key: Index }
   /** A variable in the environment of a closure value. */
   | { readonly kind: "capture"; readonly local: LocalId }
   /** The length of an array: no object, and disjoint from the elements. */
-  | { readonly kind: "length" };
+  | { readonly kind: "length" }
+  /** Whether the slot holds a value or an absent one: a write below the slot does not change it. */
+  | { readonly kind: "presence" };
 
 export interface Path {
   readonly root: Root;
@@ -125,25 +133,37 @@ export function relate(a: Path, b: Path): Relation | null {
     if (same === "no") return null;
     if (same === "may") must = false;
   }
-  const above = a.steps.length <= b.steps.length ? { steps: b.steps.slice(a.steps.length), deep: a.deep || b.deep } : b.deep ? ANYTHING : null;
-  const below = b.steps.length <= a.steps.length ? { steps: a.steps.slice(b.steps.length), deep: a.deep || b.deep } : a.deep ? ANYTHING : null;
-  return { must, above, below };
+  return { must, above: tailBetween(a, b), below: tailBetween(b, a) };
+}
+
+/**
+ * The steps from a path to another one that it can be or contain; null when the other one is
+ * above it. A deep path can end at any step of the other one, so every end of the steps
+ * between them is possible.
+ */
+function tailBetween(from: Path, to: Path): Tail | null {
+  const missing = to.steps.length - from.steps.length;
+  if (missing === 0 || (missing > 0 && !from.deep)) return { steps: to.steps.slice(from.steps.length), deep: to.deep };
+  return missing > 0 || to.deep ? ANYTHING : null;
 }
 
 const ANYTHING: Tail = { steps: [], deep: true };
 
-function compareSteps(a: Step, b: Step): "must" | "may" | "no" {
+export function compareSteps(a: Step, b: Step): "must" | "may" | "no" {
   switch (a.kind) {
     case "field":
       return b.kind === "field" ? (a.name === b.name ? "must" : "no") : b.kind === "keyed" ? "may" : "no";
     case "keyed":
       return b.kind === "keyed" ? compareIndices(a.key, b.key) : b.kind === "field" ? "may" : "no";
+    case "tupleField":
+      return b.kind === "tupleField" ? (a.index === b.index ? "must" : "no") : b.kind === "elem" ? compareIndices([term(ORIGIN, a.index)], b.index) : "no";
     case "elem":
-      return b.kind === "elem" ? compareIndices(a.index, b.index) : "no";
+      return b.kind === "elem" ? compareIndices(a.index, b.index) : b.kind === "tupleField" ? compareSteps(b, a) : "no";
     case "capture":
       return b.kind === "capture" && a.local === b.local ? "must" : "no";
     case "length":
-      return b.kind === "length" ? "must" : "no";
+    case "presence":
+      return b.kind === a.kind ? "must" : "no";
     default:
       return unreachable(a, "step");
   }
@@ -151,6 +171,11 @@ function compareSteps(a: Step, b: Step): "must" | "may" | "no" {
 
 function compareIndices(a: Index, b: Index): "must" | "may" | "no" {
   return mustEqual(a, b) ? "must" : mayEqual(a, b) ? "may" : "no";
+}
+
+/** The first `length` steps of a path. */
+export function upTo({ root, steps }: Path, length: number): Path {
+  return { root, steps: steps.slice(0, length), deep: false };
 }
 
 export function isStrict({ steps, deep }: Tail): boolean {
@@ -168,6 +193,18 @@ export function contains(a: Path, b: Path): boolean {
   if (a.steps.length > b.steps.length || a.deep) return false;
   const relation = relate(a, { ...b, deep: false });
   return relation !== null && relation.must;
+}
+
+/** Every slot that `b` can be, in some execution, is one that `a` can be. */
+export function standsFor(a: Path, b: Path): boolean {
+  if (a.root !== b.root || a.steps.length > b.steps.length || (!a.deep && (b.deep || a.steps.length < b.steps.length))) return false;
+  return a.steps.every((step, i) => {
+    const other = b.steps[i];
+    if (other === undefined) return false;
+    if (step.kind === "elem" && other.kind === "elem") return includes(step.index, other.index);
+    if (step.kind === "keyed" && other.kind === "keyed") return includes(step.key, other.key);
+    return compareSteps(step, other) === "must";
+  });
 }
 
 /** Every index on the path is exact. */
@@ -201,19 +238,50 @@ function sameShape(a: Path, b: Path, indices: (a: Index, b: Index) => boolean): 
   return true;
 }
 
-/** A number that is the same for the same paths. */
-export function hashPath({ root, steps, deep }: Path): number {
+/** A number that is the same for the same paths; for `sameSkeleton` without the offsets of the positions. */
+export function hashPath({ root, steps, deep }: Path, withOffsets = true): number {
   let hash = root.id * 2 + (deep ? 1 : 0);
   for (const step of steps) {
     hash = (Math.imul(hash, 31) + step.kind.length) | 0;
     if (step.kind === "field") hash = (Math.imul(hash, 31) + step.name.length * 256 + step.name.charCodeAt(0)) | 0;
-    else if (step.kind === "elem") for (const t of step.index) hash = (Math.imul(hash, 31) + t.base * 64 + t.lo) | 0;
+    else if (step.kind === "tupleField") hash = (Math.imul(hash, 31) + step.index) | 0;
+    else if (step.kind === "elem") for (const t of step.index) hash = (Math.imul(hash, 31) + t.base * 64 + (withOffsets ? t.lo : 0)) | 0;
   }
   return hash;
 }
 
 export function samePath(a: Path, b: Path): boolean {
   return sameShape(a, b, sameTerms);
+}
+
+/** A set of pairs of paths. */
+export class PathPairs {
+  private readonly byHash = new Map<number, (readonly [Path, Path])[]>();
+
+  /** False when the pair is in the set already. */
+  add(a: Path, b: Path): boolean {
+    const hash = (hashPath(a) * 31 + hashPath(b)) | 0;
+    const known = this.byHash.get(hash);
+    if (known === undefined) this.byHash.set(hash, [[a, b]]);
+    else if (known.some(([c, d]) => samePath(a, c) && samePath(b, d))) return false;
+    else known.push([a, b]);
+    return true;
+  }
+}
+
+/** What was found for a path, by the path. */
+export class PathTable<T> {
+  private readonly byHash = new Map<number, { readonly path: Path; readonly value: T }[]>();
+
+  of(path: Path, find: () => T): T {
+    const hash = hashPath(path);
+    const known = this.byHash.get(hash) ?? [];
+    const own = known.find((entry) => samePath(entry.path, path));
+    if (own !== undefined) return own.value;
+    const value = find();
+    this.byHash.set(hash, [...known, { path, value }]);
+    return value;
+  }
 }
 
 /** The paths differ at most in the offsets of their indices. */
@@ -252,19 +320,31 @@ export function mapIndices(path: Path, map: (index: Index, prefix: () => Path) =
 // Types along a path
 // ------------------------------------------------------------------------------------
 
-/** How often a path may pass one type. */
-const OCCURRENCES = 2;
+/**
+ * How many objects a path may pass whose types contain each other. With three, the node two
+ * steps behind one has a path of its own: code that builds a list or a tree writes
+ * `node.next.next` and goes on to use `node.next`. The types are counted together, because
+ * the number of paths that pass each of n types three times grows exponentially with n.
+ */
+const OCCURRENCES = 3;
 
 /** Builds the paths of one program. */
 export class PathSpace {
   readonly roots = new Roots();
+  private readonly groups: TypeGroups;
+  /** The types of a field of a type, which most paths ask for again and again. */
+  private readonly fieldTypes = new Map<TyId, Map<string, SlotTypes>>();
   private readonly temporaries = new Map<LocalId, TyId>();
   private nextTemporary: number;
+  private readonly places = new Map<DefId, Ref>();
+  /** The results of `shortened`: a list beyond its limit asks again for each change. */
+  private readonly shorter = new WeakMap<Path, Path>();
 
   constructor(
     readonly program: HirProgram,
     readonly types: TypeInterner,
   ) {
+    this.groups = new TypeGroups(types);
     this.nextTemporary = program.locals.length;
   }
 
@@ -276,6 +356,15 @@ export class PathSpace {
     return id;
   }
 
+  /** The module-level constant stands for the place from now on. */
+  nameModulePlace(def: DefId, place: Ref): void {
+    this.places.set(def, place);
+  }
+
+  modulePlace(def: DefId): Ref | null {
+    return this.places.get(def) ?? null;
+  }
+
   isTemporary(local: LocalId): boolean {
     return local >= this.program.locals.length;
   }
@@ -285,28 +374,122 @@ export class PathSpace {
   }
 
   extend(path: Path, tail: Tail): Path {
-    let at = path;
-    for (const step of tail.steps) at = this.step(at, step);
+    const at = this.append(path, tail.steps);
     return tail.deep && !at.deep ? { ...at, deep: true } : at;
   }
 
   step(path: Path, step: Step): Path {
-    if (path.deep) return path;
-    const next: Path = { root: path.root, steps: [...path.steps, step], deep: false };
-    const visited = this.typesAlong(next);
-    const ty = visited.at(-1);
-    if (ty === undefined || ty === null || !isNominal(this.types, ty)) return next;
-    const places = visited.flatMap((other, i) => (other === ty ? [i] : []));
-    const last = places[OCCURRENCES - 1];
-    return places.length <= OCCURRENCES || last === undefined ? next : { root: path.root, steps: path.steps.slice(0, last), deep: true };
+    return this.append(path, [step]);
   }
 
-  /** The type of the root and of every prefix, without options and newtypes; null where it is unknown. */
-  private typesAlong({ root, steps }: Path): readonly (TyId | null)[] {
-    let at = this.rootType(root);
+  private append(path: Path, added: readonly Step[]): Path {
+    if (path.deep || added.length === 0) return path;
+    const { root } = path;
+    const steps = [...path.steps];
+    const visited = [...this.typesAlong(path)];
+    for (const step of added) {
+      const above = visited.at(-1) ?? null;
+      if (above === null) return { root, steps, deep: true };
+      steps.push(step);
+      visited.push(this.stepTypes(above, step));
+      const end = this.limitOf(visited, OCCURRENCES);
+      if (end !== null) return { root, steps: steps.slice(0, end), deep: true };
+    }
+    return { root, steps, deep: false };
+  }
+
+  /**
+   * A path that stands for the same slots and for others, and passes two objects of one group.
+   * With one, the path of a field would be the variable, whose assignment is no write below it.
+   */
+  shortened(path: Path): Path {
+    const known = this.shorter.get(path);
+    if (known !== undefined) return known;
+    const made = this.shorten(path);
+    this.shorter.set(path, made);
+    return made;
+  }
+
+  private shorten(path: Path): Path {
+    const visited = this.typesAlong(path);
+    for (let count = 2; count <= visited.length; count++) {
+      const end = this.limitOf(visited.slice(0, count), 2);
+      if (end !== null) return { root: path.root, steps: path.steps.slice(0, end), deep: true };
+    }
+    return path;
+  }
+
+  /** Where a path with these types ends because its last object is one more of its group than `most`; null when it is none. */
+  private limitOf(visited: readonly SlotTypes[], most: number): number | null {
+    let end: number | null = null;
+    for (const ty of visited.at(-1) ?? []) {
+      if (!isNominal(this.types, ty)) continue;
+      const group = this.groups.of(ty);
+      const places = visited.flatMap((others, i) => (others?.some((other) => isNominal(this.types, other) && this.groups.of(other) === group) === true ? [i] : []));
+      const last = places[most - 1];
+      if (places.length > most && last !== undefined) end = Math.min(end ?? last, last);
+    }
+    return end;
+  }
+
+  /**
+   * Whether the types along the path have its steps. A deep path stands for everything below
+   * an object of several types, so what follows from a pair with one can name a field that the
+   * object at the other end does not have. No execution has such a slot.
+   */
+  exists({ root, steps }: Path): boolean {
+    let at = this.rootTypes(root);
+    for (const step of steps) {
+      if (at === null) return true;
+      const below = this.stepTypes(at, step);
+      if (below === null && !at.some((id) => hasStep(this.types, id, step))) return false;
+      at = below;
+    }
+    return true;
+  }
+
+  /** The object at the path, or the one around it where the path leads to a number, a string or a length. */
+  objectAt(path: Path): Path {
+    const types = this.typesAlong(path);
+    let count = path.steps.length;
+    while (!path.deep && count > 0 && !this.isObject(types[count] ?? null, path.steps[count - 1])) count--;
+    return count === path.steps.length ? path : { ...path, steps: path.steps.slice(0, count) };
+  }
+
+  /** Whether the path leads to an array that can grow. */
+  isArray(path: Path): boolean {
+    return (this.typesAlong(path).at(-1) ?? []).some((ty) => this.types.get(ty).kind === "array");
+  }
+
+  /** An element of unknown position in a tuple has no one type, and can be an object. */
+  private isObject(at: SlotTypes, step: Step | undefined): boolean {
+    return at === null ? step?.kind === "elem" : at.some((ty) => this.holdsObjects(ty));
+  }
+
+  /** The types of the root and of every prefix. */
+  private typesAlong({ root, steps }: Path): readonly SlotTypes[] {
+    let at = this.rootTypes(root);
     const out = [at];
-    for (const step of steps) out.push((at = at === null ? null : this.stepType(at, step)));
+    for (const step of steps) out.push((at = this.stepTypes(at, step)));
     return out;
+  }
+
+  private rootTypes(root: Root): SlotTypes {
+    const ty = this.rootType(root);
+    return ty === null ? null : [ty];
+  }
+
+  private stepTypes(at: SlotTypes, step: Step): SlotTypes {
+    if (step.kind === "capture") return at === null ? null : [this.strip(this.localType(step.local))];
+    const [only] = at ?? [];
+    if (step.kind !== "field" || only === undefined || at?.length !== 1) return typesBelow(this.types, at, step);
+    const fields = this.fieldTypes.get(only) ?? new Map<string, SlotTypes>();
+    this.fieldTypes.set(only, fields);
+    const known = fields.get(step.name);
+    if (known !== undefined) return known;
+    const found = typesBelow(this.types, at, step);
+    fields.set(step.name, found);
+    return found;
   }
 
   private rootType(root: Root): TyId | null {
@@ -329,49 +512,8 @@ export class PathSpace {
     }
   }
 
-  private stepType(id: TyId, step: Step): TyId | null {
-    const { types } = this;
-    const ty = types.get(id);
-    switch (step.kind) {
-      case "capture":
-        return this.strip(this.localType(step.local));
-      case "length":
-        return null;
-      case "elem": {
-        if (ty.kind === "array" || ty.kind === "fixed") return this.strip(ty.elem);
-        const at = step.index[0];
-        const elem = ty.kind === "tuple" && at !== undefined ? ty.elems[at.lo] : undefined;
-        return elem === undefined ? null : this.strip(elem);
-      }
-      case "field": {
-        const shapes = ty.kind === "object" ? [ty.shape] : ty.kind === "union" ? types.unionDef(ty.def).variants.map((v) => v.shape) : [];
-        for (const shape of shapes) {
-          const field = types.fieldOf(shape, step.name);
-          if (field !== undefined) return this.strip(field.ty);
-        }
-        return null;
-      }
-      case "keyed": {
-        const field = ty.kind === "object" ? types.shape(ty.shape).fields[0] : undefined;
-        return field === undefined ? null : this.strip(field.ty);
-      }
-      default:
-        return unreachable(step, "step");
-    }
-  }
-
-  /** The type whose storage an option, a newtype or a capacity buffer is. */
   strip(id: TyId): TyId {
-    const ty = this.types.get(id);
-    switch (ty.kind) {
-      case "option":
-      case "cap":
-        return this.strip(ty.inner);
-      case "newtype":
-        return this.strip(this.types.newtype(ty.def).base);
-      default:
-        return id;
-    }
+    return storageType(this.types, id);
   }
 
   /**

@@ -29,7 +29,19 @@ export function variant(t: TypeInterner, tag: LiteralValue, ...fields: FieldDef[
 
 /** A declaration at offset `at` of the first file. */
 export function decl(name: string, args: readonly TyId[] = [], at = 0): ShapeDecl {
-  return { name, span: Span.of(idOf<FileId>(0), at, at + 1), args };
+  return { kind: "type", name, span: Span.of(idOf<FileId>(0), at, at + 1), args };
+}
+
+/** The declaration of a class at offset `at` of the first file. */
+export function classDecl(name: string, args: readonly TyId[] = [], at = 0): ShapeDecl {
+  return { ...decl(name, args, at), kind: "class" };
+}
+
+/** The type of the instances of a class. */
+export function instance(t: TypeInterner, of: ShapeDecl, fields: readonly FieldDef[]): TyId {
+  const id = t.reserveShape(of);
+  t.defineShape(id, fields);
+  return t.object(id);
 }
 
 /** A declared type that mentions itself. */

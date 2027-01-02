@@ -27,6 +27,7 @@ import type {
   UnitDef,
   UnitStorage,
 } from "./nodes.ts";
+import { NOMINAL_WORDS } from "./parse-words.ts";
 import type { BodyPrinter } from "./print-body.ts";
 import { type MirNames, nameText, quote } from "./print-names.ts";
 
@@ -68,10 +69,9 @@ export class DeclPrinter {
 
   // Nominal types
 
-  private struct({ shape, fields }: StructDef): string {
-    // A shape reserved for a recursive declaration has no structure that identifies it.
+  private struct({ shape, name: layout, fields }: StructDef): string {
+    const decl = this.types.shapeDecl(shape);
     const defined = this.types.isShapeDefined(shape);
-    const recursive = !defined || this.types.shape(shape).recursive;
     const items = fields.map(({ name, ty, boxed }) => {
       const def = defined ? this.types.fieldOf(shape, name) : undefined;
       const flags = `${boxed ? "boxed " : ""}${def?.readonly ? "readonly " : ""}${def?.optional ? "optional " : ""}`;
@@ -79,7 +79,8 @@ export class DeclPrinter {
       const shown = def?.optional && def.ty === this.types.never ? def.ty : ty;
       return `${flags}${nameText(name)}: ${this.body.type(shown)}`;
     });
-    return `${recursive ? "recursive " : ""}struct ${this.names.structDecl(shape, recursive)} ${braces(items)}`;
+    const head = decl === undefined ? "struct" : `${NOMINAL_WORDS[decl.kind]} struct`;
+    return `${head} ${this.names.structDecl(shape, decl !== undefined)}${sourceName(decl?.name ?? layout, layout)} ${braces(items)}`;
   }
 
   private enum({ def, variantNames }: EnumLayout): string {
@@ -103,8 +104,7 @@ export class DeclPrinter {
 
   private newtype({ def, name }: NewtypeLayout): string {
     const { name: source, base, unit } = this.types.newtype(def);
-    const of = source === name ? "" : ` of ${quote(source)}`;
-    return `newtype ${this.names.newtypeDecl(def)}${of} = ${this.body.type(base)}${unit === undefined ? "" : ` unit ${unit}`}`;
+    return `newtype ${this.names.newtypeDecl(def)}${sourceName(source, name)} = ${this.body.type(base)}${unit === undefined ? "" : ` unit ${unit}`}`;
   }
 
   private sum({ id, origin, variants }: SumDef): string {
@@ -268,6 +268,11 @@ export class DeclPrinter {
     if (resumeTask !== null) parts.push(`resumeTask=${this.names.fn(resumeTask)}`);
     return parts.join(" ");
   }
+}
+
+/** The name in the source, where it is not the name of the layout. */
+function sourceName(source: string, layout: string): string {
+  return source === layout ? "" : ` of ${quote(source)}`;
 }
 
 function braces(items: readonly string[]): string {

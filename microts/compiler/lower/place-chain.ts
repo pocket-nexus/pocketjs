@@ -36,12 +36,16 @@ export function lowerChainInto(cx: FnCx, expr: HirOptChainExpr, into: Place | nu
 export function lowerChainPlace(cx: FnCx, expr: HirOptChainExpr, use: PlaceUse): PlaceRef {
   const { f } = cx;
   const { types } = cx.shared;
-  if (!cx.shared.tys.isAggregate(cx.ty(expr))) return refOf(cx, operandValue(lowerExpr(cx, expr)));
+  const ty = cx.ty(expr);
+  if (!cx.shared.tys.isAggregate(ty)) return refOf(cx, operandValue(lowerExpr(cx, expr)));
+  // Where the rest admits `undefined`, its absent value is the absent value of the chain.
+  const lifts = cx.ty(expr.body) !== ty;
   const base = optionalOf(cx, baseOf(cx, expr, use));
   cx.bind(expr.binder, base.payload);
   if (knownPresence(base) === true) {
     const named = placeFor(cx, expr.body, use);
-    return named.kind === "target" && types.get(named.ty).kind !== "option" ? { ...base, payload: named } : named;
+    if (!lifts) return named;
+    return named.kind === "target" ? { ...base, ty, payload: named, stored: false } : refOf(cx, operandValue(cx.temp(ty, rv.some(ty, valueOf(cx, named)))));
   }
   // The rest is lowered before its branch is written: what it leaves decides the form.
   const firstInside = f.fn.locals.length;
@@ -49,8 +53,9 @@ export function lowerChainPlace(cx: FnCx, expr: HirOptChainExpr, use: PlaceUse):
   const body = f.collect(() => void results.push(placeFor(cx, expr.body, use)));
   const [named = bug("the rest of a chain is lowered")] = results;
   const payload = named.kind === "optional" ? named.payload : named;
-  if (isInside(payload.base, firstInside)) return newValue(cx, expr, use, { present: base.present, body, named });
-  if (named.kind === "target" && types.get(named.ty).kind !== "option" && body.stmts.length === 0) return { ...base, payload, stored: false };
+  // An optional location that is present as a whole is an option in an option, which no storage holds.
+  if (isInside(payload.base, firstInside) || (lifts && named.kind === "optional")) return newValue(cx, expr, use, { present: base.present, body, named });
+  if (lifts && body.stmts.length === 0) return { ...base, ty, payload, stored: false };
 
   const moved = new Map<number, { readonly from: Operand; readonly to: Place }>();
   const outside = (operand: Operand): Operand => {
@@ -62,7 +67,7 @@ export function lowerChainPlace(cx: FnCx, expr: HirOptChainExpr, use: PlaceUse):
   };
   const at = withOperands(payload, outside);
   const present = cx.slot(types.bool, "present");
-  const isHere = named.kind === "optional" ? named.present : types.get(named.ty).kind === "option" ? null : f.bool(true);
+  const isHere = lifts ? f.bool(true) : named.kind === "optional" ? named.present : null;
   const inside = f.collect(() => {
     f.push(...body.stmts);
     for (const { from, to } of moved.values()) f.assign(to, rv.use(from));
@@ -77,7 +82,7 @@ export function lowerChainPlace(cx: FnCx, expr: HirOptChainExpr, use: PlaceUse):
     },
   );
   const found = isHere === null ? projectTarget(cx, at, proj.some) : at;
-  return { kind: "optional", present: op.read(present), payload: found, stored: false };
+  return { kind: "optional", ty, present: op.read(present), payload: found, stored: false };
 }
 
 interface Chain {

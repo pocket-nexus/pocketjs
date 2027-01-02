@@ -2,6 +2,7 @@
 
 import { bug, unreachable } from "../../support/assert.ts";
 import type { MirLocalId } from "../../support/ids.ts";
+import { below, type BindingSite, LateBindings } from "../../mir/dataflow-bindings.ts";
 import { elementOf, indexLocals } from "../../mir/dataflow-places.ts";
 import type { MatchPattern, MirStmt, Place, Projection } from "../../mir/nodes.ts";
 import { project } from "../../mir/place.ts";
@@ -15,6 +16,8 @@ export interface Storage {
   readonly via: readonly MirLocalId[];
   /** The place in terms of each local of `via`. */
   readonly below: readonly Place[];
+  /** The place is the one these bindings of reference locals give, which are on a path to the statement. */
+  readonly bound: readonly BindingSite[];
 }
 
 interface Alias {
@@ -36,28 +39,46 @@ export interface PartOf {
  * Valid as long as the declarations of the body stay as they are. The places name their
  * elements by the locals of the declarations, which are not assigned again: see
  * normalise.ts.
+ *
+ * A reference local that is declared without a value has no place of its own: what it names
+ * depends on the path. `resolve` stops there, and `all` follows each binding.
  */
 export class Aliases {
   private readonly known = new Map<MirLocalId, Alias>();
   /** The locals that stand for a position. */
   private readonly positions = new Set<MirLocalId>();
+  private readonly late: LateBindings;
 
   constructor(
     private readonly cx: OwnershipContext,
     private readonly body: Body,
     parts: readonly PartOf[] = [],
   ) {
-    forEachStmt(body.block, (stmt) => this.collect(stmt));
+    forEachStmt(body.block, (stmt) => {
+      cx.work.count(1);
+      this.collect(stmt);
+    });
+    this.late = new LateBindings(body.block);
     for (const { local, place } of parts) this.known.set(local, { place, exact: false, pattern: null });
   }
 
-  /** Every alias, in the order of the declarations. */
-  locals(): Iterable<MirLocalId> {
-    return this.known.keys();
+  /** A statement that is added to the body and declares a reference. */
+  declare(stmt: MirStmt): void {
+    this.collect(stmt);
+  }
+
+  /** Every alias, in the order of the declarations; the ones that are bound later come last. */
+  locals(): readonly MirLocalId[] {
+    return [...this.known.keys(), ...this.late.locals()];
   }
 
   isAlias(local: MirLocalId): boolean {
     return this.known.has(local);
+  }
+
+  /** The local is a reference that is declared without a value: the place differs from path to path. */
+  isBoundLater(local: MirLocalId): boolean {
+    return this.late.of(local).length > 0;
   }
 
   /** The place a local was declared with. */
@@ -73,28 +94,54 @@ export class Aliases {
 
   /**
    * The two places in terms of the nearest thing both are reached through: a reference, or
-   * the storage itself. Null when they are reached through names for distinct parts.
+   * the storage itself. Null when names for distinct parts lead from there to the places.
    */
   meet(a: Storage, b: Storage): readonly [Place, Place] | null {
-    for (const [i, local] of a.via.entries()) {
-      const [x, y] = [a.below[i], b.below[b.via.indexOf(local)]];
-      if (x !== undefined && y !== undefined) return [x, y];
-    }
-    return a.via.some((x) => b.via.some((y) => this.siblings(x, y))) ? null : [a.place, b.place];
+    const i = a.via.findIndex((local) => b.via.includes(local));
+    const common = a.via[i];
+    const j = common === undefined ? -1 : b.via.indexOf(common);
+    const [left, right] = common === undefined ? [a.via, b.via] : [a.via.slice(0, i), b.via.slice(0, j)];
+    if (left.some((x) => right.some((y) => this.siblings(x, y)))) return null;
+    const [x, y] = [a.below[i], b.below[j]];
+    return x !== undefined && y !== undefined ? [x, y] : [a.place, b.place];
   }
 
   resolve(place: Place): Storage {
     const via: MirLocalId[] = [];
-    const below: Place[] = [];
+    const parts: Place[] = [];
     let at = place;
     while (at.base.kind === "local") {
       const alias = this.known.get(at.base.local);
-      if (alias === undefined) break;
+      const isLate = alias === undefined && this.isBoundLater(at.base.local);
+      if (alias === undefined && !isLate) break;
       via.push(at.base.local);
-      below.push(at);
-      at = alias.exact ? { base: alias.place.base, proj: [...alias.place.proj, ...at.proj], ty: at.ty } : alias.place;
+      parts.push(at);
+      if (alias === undefined) break;
+      at = alias.exact ? below(alias.place, at) : alias.place;
     }
-    return { place: at, via, below };
+    return { place: at, via, below: parts, bound: [] };
+  }
+
+  /** What the place can be: one storage for each choice among the bindings on the way to it. */
+  all(place: Place): readonly Storage[] {
+    const first = this.resolve(place);
+    const { base } = first.place;
+    const sites = base.kind === "local" ? this.late.of(base.local) : [];
+    if (sites.length === 0) return [first];
+    return sites.flatMap((site) =>
+      this.all(below(site.place, first.place)).map(({ place, via, below: parts, bound }) => ({ place, via: [...first.via, ...via], below: [...first.below, ...parts], bound: [site, ...bound] })),
+    );
+  }
+
+  /** What the place can be at the statement. */
+  at(place: Place, stmt: MirStmt): readonly Storage[] {
+    const all = this.all(place);
+    return all.length === 1 ? all : all.filter((storage) => this.reaches(storage, stmt));
+  }
+
+  /** The bindings that give the storage are on a path to the statement. */
+  reaches({ bound }: Storage, stmt: MirStmt): boolean {
+    return bound.every((site) => this.late.reaches(site, stmt));
   }
 
   of(local: MirLocalId): Storage {

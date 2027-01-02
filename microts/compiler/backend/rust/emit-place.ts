@@ -37,9 +37,9 @@ export class Operands {
         return constExpr(scope.cx, operand.value, operand.ty, form);
       case "copy":
         if (!scope.cx.copy(operand.place.ty)) return scope.fail("a copy of a value that is not bitwise copyable: it needs a clone");
-        return this.folded(operand.place) ?? this.place(operand.place);
+        return this.place(operand.place);
       case "move":
-        return this.folded(operand.place) ?? this.moved(operand.place);
+        return this.moved(operand.place);
       case "borrow":
       case "borrowMut":
         return scope.fail("a reference where a value of its own is needed: it needs a clone");
@@ -73,17 +73,14 @@ export class Operands {
     return operand.kind === "borrowMut" ? this.borrowMut(operand.place) : this.scope.fail("an argument that is written is not an exclusive reference");
   }
 
-  /** The value of a local that has no variable. */
-  private folded({ base }: Place): Expr | null {
-    return base.kind === "local" ? (this.scope.folded.get(base.local) ?? null) : null;
-  }
-
   private moved(place: Place): Expr {
     const { scope } = this;
     const { base, proj } = place;
     if (base.kind !== "local" || scope.info(base.local).binding !== "value") return scope.fail("a move out of a place the function does not own: it needs a take, a replace or a clone");
     if (proj.some((step) => step.kind === "index") && !scope.cx.copy(place.ty)) return scope.fail("a move out of an element: it needs a take, a replace or a clone");
-    return this.place(place);
+    const taken = this.place(place);
+    if (!scope.cx.copy(place.ty)) scope.facts.moves.add(taken);
+    return taken;
   }
 
   // Places

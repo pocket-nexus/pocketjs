@@ -16,9 +16,9 @@ import {
   UnionTable,
   type UnionVariant,
 } from "./defs.ts";
-import { assertCount, type LiteralValue, normaliseLiteral, type ShapeDecl, tyWords } from "./keys.ts";
+import { assertCount, isSameDeclaration, type LiteralValue, normaliseLiteral, type ShapeDecl, tyWords } from "./keys.ts";
 import { Substitution } from "./substitute.ts";
-import type { CellAccess, CellFlavor, FloatBits, IntBits, Ty } from "./ty.ts";
+import type { Absence, CellAccess, CellFlavor, FloatBits, IntBits, Ty } from "./ty.ts";
 
 /**
  * Owns every type of a session. Structurally equal types get one id, so type equality
@@ -38,6 +38,7 @@ export class TypeInterner {
   readonly error = this.cons({ kind: "error" });
   readonly never = this.cons({ kind: "never" });
   readonly unit = this.cons({ kind: "unit" });
+  readonly null = this.cons({ kind: "null" });
   readonly bool = this.cons({ kind: "bool" });
   readonly i8 = this.int(8, true);
   readonly i16 = this.int(16, true);
@@ -65,6 +66,7 @@ export class TypeInterner {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "usize":
       case "str":
@@ -86,7 +88,7 @@ export class TypeInterner {
       case "tuple":
         return this.tuple(ty.elems);
       case "option":
-        return this.option(ty.inner);
+        return this.option(ty.inner, ty.absent);
       case "object":
         return this.object(ty.shape);
       case "union":
@@ -143,12 +145,22 @@ export class TypeInterner {
     return this.cons({ kind: "tuple", elems: [...elems] });
   }
 
-  /** `inner | undefined`: adding `undefined` to a type that contains it changes nothing. */
-  option(inner: TyId): TyId {
-    const { kind } = this.get(inner);
-    if (kind === "option") return inner;
-    if (kind === "never" || kind === "unit") return this.unit;
-    return this.cons({ kind: "option", inner });
+  /**
+   * `inner | undefined`, or `inner | null`: the type with one more value. A type that has the
+   * value already stays as it is. `undefined` is the outer absent value of a type with both,
+   * whichever was added first.
+   */
+  option(inner: TyId, absent: Absence = "undefined"): TyId {
+    const ty = this.get(inner);
+    const nothing = absent === "null" ? this.null : this.unit;
+    if (ty.kind === "error") return inner;
+    if (ty.kind === "never" || inner === nothing) return nothing;
+    if (inner === this.unit) return this.cons({ kind: "option", inner: this.null, absent: "undefined" });
+    if (ty.kind === "option") {
+      if (ty.absent === absent) return inner;
+      if (absent === "null") return this.cons({ kind: "option", inner: this.option(ty.inner, absent), absent: "undefined" });
+    }
+    return this.cons({ kind: "option", inner, absent });
   }
 
   /** In a generic function `inner` may be a parameter; substitution checks its argument. */
@@ -219,16 +231,25 @@ export class TypeInterner {
   }
 
   /**
-   * The id of a recursive declaration with its type arguments. The same declaration and
+   * The id of a nominal declaration with its type arguments. The same declaration and
    * arguments give the same id, which may be defined already: `substitute` makes
-   * instances too. Whether a declaration is recursive must not depend on the type that
+   * instances too. Whether a declaration is nominal must not depend on the type that
    * lowering started from, or one type gets a nominal and a structural shape.
+   *
+   * `complete` defines the shape. It runs when the fields are asked for before
+   * `defineShape` was called, and never after that.
    */
-  reserveShape(decl: ShapeDecl): ShapeId {
-    return this.shapes.reserve(decl);
+  reserveShape(decl: ShapeDecl, complete?: () => void): ShapeId {
+    return this.shapes.reserve(decl, complete);
   }
 
   defineShape(id: ShapeId, fields: readonly FieldDef[]): void {
+    const params = this.paramsOf(this.object(id));
+    for (const { name, ty } of fields) {
+      // Two instances would share one identity otherwise.
+      const inArgs = !this.containsParam(ty) || [...this.paramsOf(ty)].every((param) => params.has(param));
+      assert(inArgs, `the field ${name} of the nominal shape ${this.shapeNames(id)[0]} uses a type parameter that is not among its arguments`);
+    }
     this.shapes.define(id, fields.map((f) => this.normaliseField(f)));
   }
 
@@ -279,7 +300,7 @@ export class TypeInterner {
     return this.newtypes.intern(name, base, unit);
   }
 
-  /** Throws CompilerBug for a shape that is reserved but not defined. */
+  /** Throws CompilerBug for a shape that is reserved and has no way to be completed. */
   shape(id: ShapeId): ShapeDef {
     return this.shapes.get(id);
   }
@@ -289,9 +310,37 @@ export class TypeInterner {
     return this.shapes.names(id);
   }
 
-  /** The declaration of a recursive shape. Available for a reserved shape too. */
+  /** The declaration of a nominal shape. Available for a reserved shape too. */
   shapeDecl(id: ShapeId): ShapeDecl | undefined {
     return this.shapes.decl(id);
+  }
+
+  /** Whether the values are the instances of a class. Available for a reserved shape too. */
+  isClass(id: ShapeId): boolean {
+    const decl = this.shapes.decl(id);
+    return decl !== undefined && decl.kind !== "type";
+  }
+
+  /** The name the canonical text of a value starts with: that of its class, null for a record and an instance of an anonymous class. */
+  className(id: ShapeId): string | null {
+    const decl = this.shapes.decl(id);
+    return decl?.kind === "class" ? decl.name : null;
+  }
+
+  /** Whether both are shapes of one nominal declaration, with equal or different arguments. */
+  isSameDeclaration(a: ShapeId, b: ShapeId): boolean {
+    const [one, other] = [this.shapes.decl(a), this.shapes.decl(b)];
+    return one !== undefined && other !== undefined && isSameDeclaration(one, other);
+  }
+
+  /** Whether the field is a private name of a class, which is no property. */
+  isPrivate(shape: ShapeId, field: string): boolean {
+    return field.startsWith("#") && this.isClass(shape);
+  }
+
+  /** The fields that are properties of the value. */
+  properties(id: ShapeId): readonly FieldDef[] {
+    return this.isClass(id) ? this.shape(id).fields.filter((field) => !field.name.startsWith("#")) : this.shape(id).fields;
   }
 
   enumDef(id: EnumId): EnumDef {
@@ -349,6 +398,7 @@ export class TypeInterner {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":
@@ -397,13 +447,13 @@ export class TypeInterner {
   }
 
   /**
-   * Every type parameter a type depends on: those it is built from, and those in the
-   * arguments of a recursive declaration, which are part of its identity even when no
-   * field uses them.
+   * Every type parameter a type depends on: those it is built from. For a nominal shape
+   * these are the ones in its arguments, which are part of its identity even when no field
+   * uses them; the fields depend on no other parameter, and they need not be known.
    */
   paramsOf(id: TyId): ReadonlySet<DefId> {
     const params = new Set<DefId>();
-    for (const part of this.closure(id, (next) => [...this.children(next), ...this.declArgs(next)])) {
+    for (const part of this.closure(id, (next) => this.declArgs(next) ?? this.children(next))) {
       const ty = this.get(part);
       if (ty.kind === "param") params.add(ty.def);
     }
@@ -411,8 +461,8 @@ export class TypeInterner {
   }
 
   containsParam(id: TyId): boolean {
-    // Types do not change once every shape they reach is defined, and `paramsOf`
-    // throws on a shape that is not, so a stored answer stays valid.
+    // Neither the arguments of a nominal shape nor the fields of a structural one change,
+    // so a stored answer stays valid.
     let known = this.paramMemo.get(id);
     if (known === undefined) {
       known = this.paramsOf(id).size > 0;
@@ -443,9 +493,9 @@ export class TypeInterner {
     }
   }
 
-  private declArgs(id: TyId): readonly TyId[] {
+  private declArgs(id: TyId): readonly TyId[] | undefined {
     const ty = this.get(id);
-    return ty.kind === "object" ? (this.shapeDecl(ty.shape)?.args ?? []) : [];
+    return ty.kind === "object" ? this.shapeDecl(ty.shape)?.args : undefined;
   }
 
   private isTagged(shape: ShapeId, discriminant: string, tag: LiteralValue): boolean {
@@ -457,7 +507,7 @@ export class TypeInterner {
 
   private normaliseField({ name, ty, optional, readonly }: FieldDef): FieldDef {
     const def = this.get(ty);
-    return { name, ty: optional && def.kind === "option" ? def.inner : ty, optional, readonly };
+    return { name, ty: optional && def.kind === "option" && def.absent === "undefined" ? def.inner : ty, optional, readonly };
   }
 
   private cons(ty: Ty): TyId {

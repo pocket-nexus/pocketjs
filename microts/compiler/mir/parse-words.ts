@@ -3,6 +3,7 @@
 
 import type { Dialect } from "../hir/nodes.ts";
 import type { NewtypeUnit } from "../types/defs.ts";
+import type { ShapeDeclKind } from "../types/keys.ts";
 import type {
   CapMode,
   CellAccessMode,
@@ -32,6 +33,9 @@ export const SUM_ORIGINS: Words<SumOrigin> = {
   "closure-set": true, "cell-set": true, "task-state": true, "input-event": true,
 };
 export const CAP_MODES: Words<CapMode> = { shared: true, exclusive: true };
+/** The word before `struct` for a shape that its declaration identifies. */
+export const NOMINAL_WORDS: Readonly<Record<ShapeDeclKind, string>> = { type: "recursive", class: "class", "anonymous-class": "anonymous" };
+export const SHAPE_DECL_KINDS = ["type", "class", "anonymous-class"] as const satisfies readonly ShapeDeclKind[];
 export const UNIT_KINDS: Words<UnitKind> = { module: true, component: true, branch: true, row: true, slot: true };
 export const CHILD_VIAS: Words<ChildVia> = { child: true, branch: true, row: true, slot: true };
 export const REACTION_ROLES: Words<ReactionRole> = { memo: true, render: true, effect: true, region: true };
@@ -53,5 +57,5 @@ export const CLONE_REASONS: Words<CloneReason> = {
   "loop-carried": true, "collect-from-borrow": true, "cell-snapshot": true, "row-item": true,
 };
 export const TRAP_REASONS: Words<TrapReason> = {
-  unreachable: true, "assert-present": true, "assert-variant": true, "index-out-of-range": true, "recursion-limit": true, throw: true,
+  unreachable: true, "assert-present": true, "assert-variant": true, "narrowing-mismatch": true, "index-out-of-range": true, "recursion-limit": true, throw: true,
 };

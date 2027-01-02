@@ -170,6 +170,7 @@ export class TypeFacts {
         return this.display(ty.inner);
       case "never":
       case "unit":
+      case "null":
       case "array":
       case "fixed":
       case "tuple":
@@ -212,6 +213,7 @@ export class TypeFacts {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":
@@ -259,6 +261,7 @@ export class TypeFacts {
     switch (ty.kind) {
       case "error":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":
@@ -320,6 +323,7 @@ export class TypeFacts {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":

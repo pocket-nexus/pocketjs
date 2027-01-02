@@ -3,10 +3,12 @@
 import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import type { TyId } from "../../support/ids.ts";
+import { absencesOf, withAbsences } from "../../types/absence.ts";
 import type { UnionDef } from "../../types/defs.ts";
+import type { Absence } from "../../types/ty.ts";
 import { converts } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
-import { intrinsic, isInert, isTextType, presentType, toText } from "./exprs-kit.ts";
+import { intrinsic, isInert, isOption, isTextType, presentType, toText } from "./exprs-kit.ts";
 import { enumOf, literalsOf } from "./types-literal.ts";
 
 /**
@@ -59,14 +61,15 @@ export function unionField(cx: FnContext, { variants }: UnionDef, name: string, 
   const { types } = cx;
   const fields = variants.map(({ shape }) => types.fieldOf(shape, name));
   const parts: TyId[] = [];
-  let isMaybe = false;
+  const absences = new Set<Absence>();
   for (const field of fields) {
     if (field === undefined) return null;
-    isMaybe ||= field.optional || types.get(field.ty).kind === "option";
+    if (field.optional) absences.add("undefined");
+    if (isOption(cx, field.ty)) for (const absent of absencesOf(types, field.ty)) absences.add(absent);
     parts.push(presentType(cx, field.ty));
   }
   const joined = joinParts(cx, [...new Set(parts)], at);
-  return joined === null ? null : isMaybe ? types.option(joined) : joined;
+  return joined === null ? null : withAbsences(types, joined, [...absences]);
 }
 
 function joinParts(cx: FnContext, parts: readonly TyId[], at: ts.Node): TyId | null {

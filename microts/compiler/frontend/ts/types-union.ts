@@ -11,7 +11,7 @@ export function unionProblem(type: ts.Type, objects: boolean, env: TypeEnv): Pro
     type,
     objects
       ? `the object types in ${typeText(type, env)} have no common property with a literal type`
-      : `the union ${typeText(type, env)} is not a set of literals, a union of object types, or \`T | undefined\``,
+      : `the union ${typeText(type, env)} is not a set of literals, a union of object types, or one type with \`null\` or \`undefined\``,
     {
       help: objects
         ? "add a property such as `kind` with a different literal type to every member"

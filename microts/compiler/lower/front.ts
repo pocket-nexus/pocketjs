@@ -20,7 +20,7 @@ import { assertHirValid } from "../hir/verify.ts";
 import { assert } from "../support/assert.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import type { TsProgram } from "../syntax/program.ts";
-import { type LowerInput, lowerToMir } from "./program.ts";
+import { type LowerInput, tryLowerToMir } from "./program.ts";
 import type { MirProgram } from "../mir/nodes.ts";
 
 export interface FrontOutput {
@@ -33,7 +33,8 @@ export interface FrontOutput {
 /** Null when a stage reported an error. The diagnostics are in the session. */
 export function compileToMir(session: Session, program: TsProgram, entry: ProgramEntry, hooks: DialectHooks | null = null): FrontOutput | null {
   const input = analyseProgram(session, program, entry, hooks);
-  return input === null ? null : { mir: lowerToMir(input), input, types: input.types };
+  const mir = input === null ? null : tryLowerToMir(input, session.diagnostics);
+  return input === null || mir === null ? null : { mir, input, types: input.types };
 }
 
 /** Everything before the lowering. Null when a stage reported an error. */

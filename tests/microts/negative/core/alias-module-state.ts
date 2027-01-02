@@ -19,7 +19,7 @@ function moveKept(): void {
 
 export function case_read_by_the_name_of_the_caller(): i32 {
   const point: Point = { x: 1, y: 1 };
-  keep(point); // @error MT7030
-  moveKept();
+  keep(point);
+  moveKept(); // @error MT7030
   return point.x;
 }

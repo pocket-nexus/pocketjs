@@ -2,13 +2,16 @@
  * The references of one function in the phase "owned", and what Rust makes of them: the
  * names a place is reached through, when two places can be borrowed together, and which
  * references are in use where.
+ *
+ * A reference local that is declared without a value names one of several places: at a
+ * statement, those of the bindings that reach it.
  */
 
 import { unreachable } from "../support/assert.ts";
-import type { BitSet } from "../support/bitset.ts";
 import type { CapId, MirLocalId } from "../support/ids.ts";
 import { elementOf, forgetIndices } from "./dataflow-places.ts";
-import { liveLocals } from "./dataflow-live.ts";
+import { below, LateBindings } from "./dataflow-bindings.ts";
+import { liveLocals, withSources } from "./dataflow-live.ts";
 import type { MatchPattern, MirBlock, MirFn, MirProgram, MirStmt, Operand, Place, Projection, Rvalue } from "./nodes.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import { placesOverlap, placeType } from "./place.ts";
@@ -26,11 +29,25 @@ interface Reference {
   readonly maker: object | null;
 }
 
+/** One way to read a place: in terms of each name it is reached through, and the reference locals among them. */
+interface Route {
+  /** The place as it is written first, the storage last. */
+  readonly places: readonly Place[];
+  /** Those of parameters not included. */
+  readonly names: readonly MirLocalId[];
+}
+
 export class OwnedNames {
+  readonly late: LateBindings;
   private readonly references = new Map<MirLocalId, Reference>();
   /** The local that is in use as long as the statement goes on to another turn. */
   private readonly turning = new Map<MirStmt, MirLocalId>();
+  /** The locals that hold a copy of a cell, whose reason depends on where the copy is in use. */
+  private readonly snapshots = new Set<MirLocalId>();
+  /** Of the references and the snapshots. */
   private readonly live;
+  /** With the references each one is derived from. */
+  private readonly inUse = new Map<MirStmt, ReadonlySet<MirLocalId>>();
 
   constructor(
     readonly program: MirProgram,
@@ -39,75 +56,112 @@ export class OwnedNames {
     readonly body: MirBlock,
   ) {
     forEachStmt(body, (stmt) => this.collect(stmt));
-    const needs = (local: MirLocalId) => {
-      const reference = this.references.get(local);
-      return reference === undefined ? [] : this.names(reference.to);
-    };
-    this.live = liveLocals(fn, body, { needs, iterates: (loop) => this.turning.get(loop) ?? null });
+    this.late = new LateBindings(body);
+    this.live = liveLocals(fn, body, { iterates: (loop) => this.turning.get(loop) ?? null, tracks: (local) => this.snapshots.has(local) || this.sourcesOf(local).length > 0 });
   }
 
   /** The references in use once the statement has its operands, those it makes included. */
   liveAt(stmt: MirStmt): readonly MirLocalId[] {
-    return this.referencesIn(this.live.within(stmt));
+    return [...this.usedAfter(stmt)].filter((local) => this.sourcesOf(local).length > 0);
   }
 
-  private referencesIn(live: BitSet<MirLocalId>): readonly MirLocalId[] {
-    return [...live].filter((local) => this.references.has(local));
+  /** The references in use once the statement has its operands, with those they are derived from, and the snapshots. */
+  usedAfter(stmt: MirStmt): ReadonlySet<MirLocalId> {
+    let found = this.inUse.get(stmt);
+    if (found === undefined) this.inUse.set(stmt, (found = withSources(this.live.within(stmt), (local) => (this.sourcesOf(local).length === 0 ? [] : this.namesAt(this.held(local), stmt)))));
+    return found;
   }
 
+  /** What the local refers to, as the statements that make the reference name it. Empty for a local that is no reference. */
+  private sourcesOf(local: MirLocalId): readonly Place[] {
+    const reference = this.references.get(local);
+    return reference === undefined ? this.late.of(local).map(({ place }) => place) : [reference.to];
+  }
+
+  /** For a reference or a snapshot. */
   isLiveAfter(stmt: MirStmt, local: MirLocalId): boolean {
-    return this.live.within(stmt).has(local);
+    return this.usedAfter(stmt).has(local);
   }
 
   isExclusive(local: MirLocalId): boolean {
     return this.references.get(local)?.exclusive === true;
   }
 
-  /** What a reference refers to, in terms of other names. */
-  referent(local: MirLocalId): Place | null {
-    return this.references.get(local)?.to ?? null;
+  /** What a live reference can borrow at the statement, in terms of the storage. */
+  borrowedAt(local: MirLocalId, stmt: MirStmt): readonly Place[] {
+    return this.routesAt(this.held(local), stmt).flatMap(({ places }) => places.at(-1) ?? []);
   }
 
-  /** The place in terms of each name it is reached through, the one it is written with first, and the storage last. */
-  route(place: Place): readonly Place[] {
-    const route = [place];
-    for (let at = place; at.base.kind === "local" && route.length <= this.fn.locals.length; route.push(at)) {
+  /** The place whose borrow the local holds: the array for the variable of a loop over copies, which has no name for it. */
+  private held(local: MirLocalId): Place {
+    const { binding, ty } = this.fn.locals.get(local);
+    const reference = this.references.get(local);
+    return reference !== undefined && binding === "value" ? reference.to : { base: { kind: "local", local }, proj: [], ty };
+  }
+
+  private isName(local: MirLocalId): boolean {
+    return this.sourcesOf(local).length > 0 && this.fn.locals.get(local).binding !== "value";
+  }
+
+  /** The route as far as it is the same on every path: it ends at the storage, or at a reference local that is declared without a value. */
+  private route(place: Place): Route {
+    const places = [place];
+    const names: MirLocalId[] = [];
+    for (let at = place; at.base.kind === "local" && this.isName(at.base.local) && places.length <= this.fn.locals.length; places.push(at)) {
+      names.push(at.base.local);
       const reference = this.references.get(at.base.local);
-      // The variable of a loop over copies is no reference, though the loop holds one.
-      if (reference === undefined || this.fn.locals.get(at.base.local).binding === "value") break;
-      at = reference.exact ? { base: reference.to.base, proj: [...reference.to.proj, ...at.proj], ty: at.ty } : reference.to;
+      if (reference === undefined) break;
+      at = reference.exact ? below(reference.to, at) : reference.to;
     }
-    return route;
+    return { places, names };
   }
 
+  /** Every route the place can have at the statement. */
+  private routesAt(place: Place, stmt: MirStmt): readonly Route[] {
+    const first = this.route(place);
+    const end = first.places.at(-1) ?? place;
+    const on = this.late.placesAt(end, stmt);
+    if (on.length === 0) return [first];
+    return on.flatMap((next) => this.routesAt(next, stmt)).map(({ places, names }) => ({ places: [...first.places, ...places], names: [...first.names, ...names] }));
+  }
+
+  /** The storage of the place. A place below a reference local that is declared without a value stands for itself. */
   storage(place: Place): Place {
-    return this.route(place).at(-1) ?? place;
+    return this.route(place).places.at(-1) ?? place;
   }
 
-  /** The reference locals on the route, those of parameters not included. */
+  storagesAt(place: Place, stmt: MirStmt): readonly Place[] {
+    return this.routesAt(place, stmt).flatMap(({ places }) => places.at(-1) ?? []);
+  }
+
+  /** The reference locals the place is reached through at the statement, those of parameters not included. */
+  namesAt(place: Place, stmt: MirStmt): readonly MirLocalId[] {
+    return this.routesAt(place, stmt).flatMap(({ names }) => names);
+  }
+
+  /** The same without what a reference local that is declared without a value names. */
   names(place: Place): readonly MirLocalId[] {
-    return this.route(place).flatMap(({ base }) => (base.kind === "local" && this.references.has(base.local) && this.fn.locals.get(base.local).binding !== "value" ? [base.local] : []));
+    return this.route(place).names;
   }
 
-  /** Rust allows no exclusive use of one place next to a use of the other. */
-  clash(a: Place, b: Place): boolean {
-    const [left, right] = [this.route(a), this.route(b)];
-    const [through, others] = [this.names(a), this.names(b)];
-    for (const name of through.filter((local) => others.includes(local))) {
-      const [x, y] = [left, right].map((route) => route.find(({ base }) => base.kind === "local" && base.local === name));
-      if (x !== undefined && y !== undefined) return placesOverlap(this.borrowed(x), this.borrowed(y));
-    }
-    const apart = through.some((x) => others.some((y) => x !== y && this.areParts(x, y)));
-    return !apart && placesOverlap(this.borrowed(this.storage(a)), this.borrowed(this.storage(b)));
+  /** At the statement Rust allows no exclusive use of one place next to a use of the other. */
+  clash(a: Place, b: Place, stmt: MirStmt): boolean {
+    const others = this.routesAt(b, stmt);
+    return this.routesAt(a, stmt).some((route) => others.some((other) => this.meet(route, other)));
+  }
+
+  /** The places are compared where the routes meet: at the nearest name both have, or at the storage. Names for distinct parts on the way there keep them apart. */
+  private meet(a: Route, b: Route): boolean {
+    const common = a.names.find((local) => b.names.includes(local));
+    const before = ({ names }: Route) => (common === undefined ? names : names.slice(0, names.indexOf(common)));
+    if (before(a).some((x) => before(b).some((y) => this.areParts(x, y)))) return false;
+    const [x, y] = [a, b].map(({ places }) => (common === undefined ? places.at(-1) : places.find(({ base }) => base.kind === "local" && base.local === common)));
+    return x !== undefined && y !== undefined && placesOverlap(this.borrowed(x), this.borrowed(y));
   }
 
   /** The same for a place and what a reference refers to. */
-  clashWith(place: Place, local: MirLocalId): boolean {
-    const held = this.references.get(local);
-    if (held === undefined) return false;
-    // The variable of a loop over copies has no name for the array.
-    if (this.fn.locals.get(local).binding === "value") return this.clash(place, held.to);
-    return this.clash(place, { base: { kind: "local", local }, proj: [], ty: this.fn.locals.get(local).ty });
+  clashWith(place: Place, local: MirLocalId, stmt: MirStmt): boolean {
+    return this.sourcesOf(local).length > 0 && this.clash(place, this.held(local), stmt);
   }
 
   private areParts(a: MirLocalId, b: MirLocalId): boolean {
@@ -183,6 +237,7 @@ export class OwnedNames {
   }
 
   private collectValue(local: MirLocalId, value: Rvalue | null): void {
+    if (value?.kind === "clone" && value.reason === "cell-snapshot") this.snapshots.add(local);
     if (value?.kind === "ref") this.references.set(local, { to: value.place, exact: true, exclusive: value.mutable, maker: null });
     if (value?.kind !== "call") return;
     const { retRef, params, ret } = this.program.fns.get(value.fn);

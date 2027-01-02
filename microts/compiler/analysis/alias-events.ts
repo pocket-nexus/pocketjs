@@ -7,13 +7,18 @@ import type { LocalId } from "../support/ids.ts";
 import { afterAssignment, type Index } from "./alias-index.ts";
 import type { Change } from "./alias-edits.ts";
 import type { Body } from "./alias-ops.ts";
-import { contains, isExactPath, mapIndices, type Path, type PathSpace, relate, type Root, samePath } from "./alias-paths.ts";
-import { changedPath } from "./alias-state.ts";
+import { contains, isExactPath, mapIndices, mergePaths, type Path, type PathSpace, relate, type Root, samePath } from "./alias-paths.ts";
+import { changedPath } from "./alias-moves.ts";
 
 export type Event =
-  | { readonly kind: "read"; readonly path: Path }
-  /** A callee can read every variable that outlives a call. */
-  | { readonly kind: "readOuter" }
+  /** `isPart`: a callee reads what is at the path, and the rest of the variable is not in use. */
+  | { readonly kind: "read"; readonly path: Path; readonly isPart: boolean }
+  /** A callee gets the place: an object has to be there, and the reads of the callee are events of their own. */
+  | { readonly kind: "pass"; readonly path: Path }
+  /** Something below the object at the path is written: a value that was taken out of a place above it left nothing to write to. */
+  | { readonly kind: "into"; readonly path: Path }
+  /** A function of the program runs. What it reads of the objects of this one are events of their own. */
+  | { readonly kind: "call" }
   /** The place a binding alias names is used through it. */
   | { readonly kind: "use"; readonly local: LocalId }
   | { readonly kind: "bind"; readonly local: LocalId }
@@ -35,8 +40,23 @@ export type Future =
   | "caller"
   | "unread";
 
-/** How often the search passes a block with new positions before it assumes a read. */
-const ROUNDS = 6;
+/**
+ * What a question about a slot asks. "value": whether the value it has is used again, so that
+ * it has to stay there. "sharing": whether the name is in use, which any read of a part of the
+ * variable shows as long as the slot has not been overwritten: an object that is written must
+ * have no other name in use.
+ */
+export type Question = "value" | "sharing";
+
+/** The places a slot can be in when the function returns, and whether something reads it before. */
+interface Search<T> {
+  readonly future: Future;
+  /** What is left at the end of the function of what belongs to the caller. */
+  readonly exits: readonly T[];
+}
+
+/** From this number of different positions at one block on, the search joins them. */
+const MANY_STATES = 8;
 
 export class EventLog {
   private readonly blocks: Event[][];
@@ -58,22 +78,49 @@ export class EventLog {
     return { block, event: this.at(block).length };
   }
 
+  /** What was added to the block of the position after it. */
+  since({ block, event }: Position): readonly Event[] {
+    return this.at(block).slice(event);
+  }
+
+  /** The paths that are read, or passed on, by the function itself or by what it calls. */
+  used(kind: "read" | "pass"): readonly Path[] {
+    return this.blocks.flatMap((events) => events.flatMap((event) => (event.kind === kind ? [event.path] : [])));
+  }
+
   private at(block: number): Event[] {
     return this.blocks[block] ?? bug("a block is missing");
   }
 
+  /** Whether the value a slot has at the position is read before it is overwritten or removed. */
+  slot(path: Path, from: Position, question: Question): Future {
+    return this.follow(path, from, question, null).future;
+  }
+
   /**
-   * Whether the value a slot has at the position is read later. With `whole` a read of any
-   * part of the variable counts, as long as the slot has not been overwritten: both names
-   * are then in use, which is what the rule for a shared object asks.
+   * The same for the executions in which the event at `without`, which is in the block of
+   * `from` and after it, does not happen. A loop that comes back to the block meets it.
    */
-  slot(path: Path, from: Position, whole: boolean): Future {
-    return this.search(from, path, (at, event): Path | Future => {
+  slotWithout(path: Path, from: Position, without: Position): Future {
+    return this.follow(path, from, "value", without).future;
+  }
+
+  /** The places the slot has when the function returns, where it belongs to the caller. */
+  atReturn(path: Path, from: Position): readonly Path[] {
+    return this.follow(path, from, "sharing", null).exits;
+  }
+
+  private follow(path: Path, from: Position, question: Question, without: Position | null): Search<Path> {
+    const pass = (at: Path, event: Event): Path | Future => {
       switch (event.kind) {
         case "read":
-          return (whole ? at.root === event.path.root : relate(at, event.path) !== null) ? "read" : at;
-        case "readOuter":
-          return isOuter(at.root) ? "read" : at;
+          return (question === "sharing" && !event.isPart ? at.root === event.path.root : relate(at, event.path) !== null) ? "read" : at;
+        case "pass":
+          return question === "value" && relate(at, event.path) !== null ? "read" : at;
+        case "into":
+          return question === "value" && relate(at, event.path)?.above != null ? "read" : at;
+        case "call":
+          return at.root.kind === "opaque" ? "read" : at;
         case "use":
         case "bind":
           return at;
@@ -88,42 +135,61 @@ export class EventLog {
         default:
           return unreachable(event, "event");
       }
-    }, (at) => this.atExit(at.root), samePath);
+    };
+    return this.search(from, without, path, pass, (at) => this.atExit(at.root), samePath, (a, b) => mergePaths(a, b, true));
   }
 
   /** Whether the place a binding alias names at the position is used through it later. */
   alias(local: LocalId, from: Position): boolean {
-    const future = this.search<true>(from, true, (at, event) => (event.kind === "use" && event.local === local ? "read" : event.kind === "bind" && event.local === local ? "unread" : at), () => "unread", () => true);
-    return future === "read";
+    const pass = (at: true, event: Event): true | Future => (event.kind === "use" && event.local === local ? "read" : event.kind === "bind" && event.local === local ? "unread" : at);
+    return this.search<true>(from, null, true, pass, () => "unread", () => true, () => true).future === "read";
   }
 
-  private search<T extends Path | true>(from: Position, start: T, pass: (at: T, event: Event) => T | Future, atExit: (at: T) => Future, same: (a: T, b: T) => boolean): Future {
+  /**
+   * Follows a slot along every path. `merge` gives one slot for two that differ in
+   * positions only. It stands for both, so following it instead can find a read that is
+   * none and misses no read. At the head of a loop its bounds go to infinity when they
+   * move, so the search ends whatever the loop does to the positions.
+   */
+  private search<T extends Path | true>(from: Position, without: Position | null, start: T, pass: (at: T, event: Event) => T | Future, atExit: (at: T) => Future, same: (a: T, b: T) => boolean, merge: (a: T, b: T) => T | null): Search<T> {
     const seen = new Map<number, T[]>();
     const pending: { readonly position: Position; readonly at: T }[] = [{ position: from, at: start }];
-    let result: Future = "unread";
+    const exits: T[] = [];
     for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
       const { block, event } = next.position;
       let at: T | Future = next.at;
       const events = this.at(block);
-      for (let i = event; i < events.length && typeof at !== "string"; i++) at = pass(at, events[i] ?? bug("an event is missing"));
-      if (typeof at !== "string" && block === this.body.exit) at = atExit(at);
-      if (at === "read") return "read";
-      if (at === "caller") result = "caller";
+      for (let i = event; i < events.length && typeof at !== "string"; i++) {
+        if (next.position !== from || without?.block !== block || without.event !== i) at = pass(at, events[i] ?? bug("an event is missing"));
+      }
+      if (typeof at !== "string" && block === this.body.exit) {
+        const future = atExit(at);
+        if (future === "caller") exits.push(at);
+        at = future;
+      }
+      if (at === "read") return { future: "read", exits: [] };
       if (typeof at === "string") continue;
       for (const successor of this.body.blocks[block]?.successors ?? []) {
-        const before = seen.get(successor) ?? [];
-        const state: T = at;
-        if (before.some((other) => same(other, state))) continue;
-        if (before.length === ROUNDS) return "read";
-        seen.set(successor, [...before, state]);
-        pending.push({ position: { block: successor, event: 0 }, at: state });
+        const state = this.arrive(seen, successor, at, same, merge);
+        if (state !== null) pending.push({ position: { block: successor, event: 0 }, at: state });
       }
     }
-    return result;
+    return { future: exits.length > 0 ? "caller" : "unread", exits };
   }
-}
 
-/** A root that other functions reach by themselves. */
-export function isOuter({ kind }: Root): boolean {
-  return kind === "global" || kind === "cell" || kind === "opaque" || kind === "foreign";
+  /** What to follow from the start of a block; null when it has been followed already. */
+  private arrive<T>(seen: Map<number, T[]>, block: number, state: T, same: (a: T, b: T) => boolean, merge: (a: T, b: T) => T | null): T | null {
+    const before = seen.get(block) ?? [];
+    if (before.some((other) => same(other, state))) return null;
+    const isJoined = this.body.blocks[block]?.loopHead === true || before.length >= MANY_STATES;
+    for (const [i, other] of isJoined ? before.entries() : []) {
+      const joined = merge(other, state);
+      if (joined === null) continue;
+      if (same(joined, other)) return null;
+      before[i] = joined;
+      return joined;
+    }
+    seen.set(block, [...before, state]);
+    return state;
+  }
 }

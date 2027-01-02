@@ -1,9 +1,13 @@
 // Lowering of TypeScript types to interned types.
 //
 // A type is lowered from its form (types-form.ts). Structural types are built bottom-up.
-// A recursive object type (types-recursion.ts) gets its id from its declaration first;
-// its fields are lowered from a work list after the type that mentions it is complete,
-// so a structural type never waits for itself through a recursive one.
+// A class and a recursive object type (types-recursion.ts) get their id from the declaration
+// first; the fields are lowered from a work list after the type that mentions it is complete,
+// so a structural type never waits for itself through a nominal one.
+//
+// The type of a field without an annotation is that of its initialiser, and lowering that
+// can ask for the fields of the class around it. The interner then completes the shape on
+// the spot; the field whose type is being found has none, and is reported (MT2009).
 //
 // A type without a representation is `types.error`; a type that contains one keeps the
 // rest of its structure. A literal type is the enum of its one value wherever it occurs:
@@ -16,55 +20,28 @@ import { bug, unreachable } from "../../support/assert.ts";
 import type { DefId, ShapeId, TyId } from "../../support/ids.ts";
 import type { Span } from "../../support/span.ts";
 import type { TsProgram } from "../../syntax/program.ts";
-import { aliasDeclarationOf, referencedSymbol, resolveAlias } from "../../syntax/ts-util.ts";
+import { resolveAlias } from "../../syntax/ts-util.ts";
 import type { WellKnownSymbols } from "../../syntax/wellknown.ts";
+import { withAbsences } from "../../types/absence.ts";
 import type { FieldDef } from "../../types/defs.ts";
 import type { TypeInterner } from "../../types/interner.ts";
-import { compareLiterals } from "../../types/keys.ts";
+import { compareLiterals, type LiteralValue } from "../../types/keys.ts";
 import { isNumeric } from "../../types/ty.ts";
 import { TypeForms } from "./types-describe.ts";
 import { type FieldForm, type ObjectForm, type ParamForm, type Problem, problem, samePresentType, type TypeEnv, type TypeForm, typeText } from "./types-form.ts";
-import { discriminantOf, joinLiterals } from "./types-literal.ts";
+import { discriminantOf, isLiteralField, joinLiterals, literalsOf } from "./types-literal.ts";
 import { signatureForm } from "./types-object.ts";
 import { SourceOrder } from "./types-order.ts";
 import { type NominalIdentity, RecursionQuery } from "./types-recursion.ts";
+import { addAliasName, argumentNode, type LoweredSignature, type LowerOptions, type NumericClass, type TypeDeclaration } from "./types-request.ts";
 import type { FieldInference, TypeScope } from "./types-scope.ts";
 import { repeatedTag, unionProblem } from "./types-union.ts";
 import { type Entry, hasPlainNumber, type Part, TypeReporter } from "./types-report.ts";
 
+export type { LoweredSignature, LowerOptions, NumericClass, TypeDeclaration } from "./types-request.ts";
 export type { FieldInference, TypeScope } from "./types-scope.ts";
 
-export interface LowerOptions {
-  /**
-   * Who wrote the type. "declared" (the default): a plain `number` in it is reported as
-   * MT1010. "inferred": it is f64 without a diagnostic, and the caller decides. A plain
-   * `number` in the declaration of a property is reported in both cases, once.
-   */
-  readonly plainNumber?: "declared" | "inferred";
-}
-
-export interface LoweredSignature {
-  /** An optional parameter and one with a default is an option. A rest parameter is one array. */
-  readonly params: TyId[];
-  /** The awaited type of an async function. */
-  readonly ret: TyId;
-  /** Whether the return type is a promise. */
-  readonly async: boolean;
-}
-
-/** What a type is to the numeric layer. Null for a type that is not one number type. */
-export type NumericClass =
-  | { readonly kind: "branded"; readonly ty: TyId }
-  | { readonly kind: "plain" }
-  | { readonly kind: "literal"; readonly value: number };
-
-export type TypeDeclaration =
-  | ts.InterfaceDeclaration
-  | ts.TypeAliasDeclaration
-  | ts.ClassLikeDeclaration
-  | ts.EnumDeclaration;
-
-/** The fields of a recursive shape that are still to be lowered. */
+/** The fields of a nominal shape that are still to be lowered. */
 interface PendingShape {
   readonly shape: ShapeId;
   readonly form: ObjectForm;
@@ -73,6 +50,8 @@ interface PendingShape {
   readonly parts: Part[];
   /** The shape whose fields mention this one. */
   readonly parent: PendingShape | null;
+  /** The type parameters the fields can mention. */
+  readonly scopes: TypeScope[];
 }
 
 /** Nesting of types that are identified by their structure. */
@@ -93,6 +72,8 @@ export class TypeLowering {
   private active = new Set<ts.Type>();
   private pending: PendingShape[] = [];
   private current: PendingShape | null = null;
+  /** The parts of the nominal entries whose fields are not lowered yet, also those of a suspended request. */
+  private readonly unfinished = new Set<readonly Part[]>();
   /** Set when a type expands without end: the rest of the running request is not lowered. */
   private abandoned = false;
   /** How often a type parameter outside its scope was met. A type that contains one is not kept: it is valid in another scope. */
@@ -108,7 +89,7 @@ export class TypeLowering {
     this.env = { program, checker: program.checker, known, types };
     this.forms = new TypeForms(this.env);
     this.recursion = new RecursionQuery(this.forms);
-    this.reporter = new TypeReporter(session, program);
+    this.reporter = new TypeReporter(session, program, () => this.unfinished.size === 0);
     this.order = new SourceOrder(this.env);
   }
 
@@ -240,36 +221,16 @@ export class TypeLowering {
 
   private lowerWritten(type: ts.Type, node: ts.TypeNode | undefined, at: ts.Node, options: LowerOptions): TyId {
     const entry = this.entryOf(type);
-    if (node !== undefined) this.addAliasName(node, entry.ty);
+    if (node !== undefined) addAliasName(this.env, node, entry.ty);
     this.reporter.report(entry, at, options.plainNumber !== "inferred");
     return entry.ty;
-  }
-
-  /**
-   * A reference to an alias whose type does not know it: for `type Half = Partial<P>` the
-   * checker keeps the alias `Partial`.
-   */
-  private addAliasName(node: ts.TypeNode, ty: TyId): void {
-    const { checker, types } = this.env;
-    const symbol = ts.isTypeReferenceNode(node) ? referencedSymbol(node, checker) : undefined;
-    const alias = symbol === undefined ? undefined : aliasDeclarationOf(symbol);
-    if (alias === undefined || alias.typeParameters !== undefined) return;
-    const def = types.get(ty);
-    if (def.kind === "object") types.addShapeName(def.shape, alias.name.text);
-    else if (def.kind === "enum") types.addEnumName(def.def, alias.name.text);
-    else if (def.kind === "union") types.addUnionName(def.def, alias.name.text);
   }
 
   /** A complete entry: every shape it reaches is defined. */
   private entryOf(type: ts.Type): Entry {
     try {
       const entry = this.visit(type);
-      // Last in, first out: an endless chain of instances reaches its limit before it branches.
-      for (let next = this.pending.pop(); next !== undefined; next = this.pending.pop()) {
-        this.current = next;
-        const fields = this.lowerFields(next.form, next.parts);
-        if (!this.env.types.isShapeDefined(next.shape)) this.env.types.defineShape(next.shape, fields);
-      }
+      this.definePending();
       return entry;
     } finally {
       this.active.clear();
@@ -277,6 +238,34 @@ export class TypeLowering {
       this.current = null;
       this.abandoned = false;
     }
+  }
+
+  private definePending(): void {
+    const { types } = this.env;
+    // Last in, first out: an endless chain of instances reaches its limit before it branches.
+    for (let next = this.pending.pop(); next !== undefined; next = this.pending.pop()) {
+      this.current = next;
+      const { shape, form, parts } = next;
+      if (!types.isShapeDefined(shape)) {
+        const fields = this.lowerFields(form, parts);
+        if (!types.isShapeDefined(shape)) types.defineShape(shape, fields);
+      }
+      this.unfinished.delete(parts);
+    }
+  }
+
+  /** Defines a shape whose turn in the work list has not come, or whose fields are being lowered. */
+  private complete(pending: PendingShape): void {
+    this.suspended(() => {
+      const { scopes } = this;
+      this.scopes = pending.scopes;
+      this.pending = [pending];
+      try {
+        this.definePending();
+      } finally {
+        this.scopes = scopes;
+      }
+    });
   }
 
   private visit(type: ts.Type): Entry {
@@ -293,7 +282,8 @@ export class TypeLowering {
       );
     }
     if (this.active.size >= MAX_NESTING) return this.abandon(type);
-    const form = this.forms.of(type);
+    const found = this.forms.of(type);
+    const form = found.kind === "object" ? { ...found, fields: this.order.fields(type, found.fields) } : found;
     const identity = form.kind === "object" ? this.recursion.nominal(type, form) : null;
     const { unbound } = this;
     this.active.add(type);
@@ -314,9 +304,14 @@ export class TypeLowering {
     for (let parent = this.current; parent !== null; parent = parent.parent) if (parent.symbol === decl.symbol) instances++;
     if (instances >= MAX_INSTANCES) return this.abandon(type);
     const own = args.map((arg) => this.visit(arg));
-    const shape = types.reserveShape({ name: decl.name, span: this.declSpan(decl.node), args: own.map((arg) => arg.ty) });
-    const parts: Part[] = [];
-    this.pending.push({ shape, form, symbol: decl.symbol, parts, parent: this.current });
+    // An argument is a part of the type even where no field uses it.
+    const parts = own.map((entry): Part => ({ entry, field: null, owner: null }));
+    this.unfinished.add(parts);
+    const rest = { form, symbol: decl.symbol, parts, parent: this.current, scopes: [...this.scopes] };
+    const shape: ShapeId = types.reserveShape({ kind: decl.kind, name: decl.name, span: this.declSpan(decl.node), args: own.map((arg) => arg.ty) }, () =>
+      this.complete({ shape, ...rest }),
+    );
+    this.pending.push({ shape, ...rest });
     return {
       ty: types.object(shape),
       problem: null,
@@ -345,7 +340,7 @@ export class TypeLowering {
       case "tuple":
         return this.compose(form.elems, (elems) => types.tuple(joinLiterals(types, this.order, elems)));
       case "option":
-        return this.compose([form.inner], ([inner]) => types.option(inner ?? types.error));
+        return this.compose([form.inner], ([inner]) => withAbsences(types, inner ?? types.error, form.absences));
       case "enum":
         return entryFor(types.enumOf(types.internEnum(this.order.literals(form.values), form.name ?? undefined)));
       case "newtype": {
@@ -370,7 +365,7 @@ export class TypeLowering {
       case "object":
         return this.buildShape(form);
       case "union":
-        return this.buildUnion(form.type, form.name);
+        return this.buildUnion(form.type, form.members, form.name);
       case "problem":
         return this.failed(form.problem);
       default:
@@ -392,7 +387,7 @@ export class TypeLowering {
   private lowerFields(form: ObjectForm, parts: Part[]): FieldDef[] {
     return form.fields.map((field) => {
       const entry = this.inferredField(field) ?? this.visit(field.type);
-      if (field.annotation !== undefined) this.addAliasName(field.annotation, entry.ty);
+      if (field.annotation !== undefined) addAliasName(this.env, field.annotation, entry.ty);
       parts.push({ entry, field, owner: field.owner });
       // The interner drops the `undefined` an optional property adds to its type.
       return { name: field.name, ty: entry.ty, optional: field.optional, readonly: field.readonly };
@@ -402,11 +397,16 @@ export class TypeLowering {
   private inferredField({ declaration, type }: FieldForm): Entry | null {
     if (this.inferField === null || declaration === null || !ts.isPropertyDeclaration(declaration)) return null;
     if (declaration.type !== undefined || declaration.initializer === undefined) return null;
-    if (!this.env.program.isApplicationFile(declaration.getSourceFile())) return null;
+    if (!this.env.program.isApplicationFile(declaration.getSourceFile()) || isLiteralField(declaration, type)) return null;
     const ofLiteral = type.isLiteral() || (type.flags & ts.TypeFlags.BooleanLiteral) !== 0;
     if (!ofLiteral && !hasPlainNumber(this.visit(type))) return null;
     const { inferField } = this;
     return entryFor(this.suspended(() => inferField(declaration)));
+  }
+
+  private isStored(field: FieldForm, value: LiteralValue): boolean {
+    const inferred = this.inferredField(field);
+    return inferred === null || literalsOf(this.env.types, inferred.ty)?.includes(value) === true;
   }
 
   /** Runs `fn`, which may lower other types, in the middle of lowering one. */
@@ -426,10 +426,10 @@ export class TypeLowering {
     }
   }
 
-  private buildUnion(type: ts.UnionType, name: string | null): Entry {
+  private buildUnion(type: ts.UnionType, all: readonly ts.Type[], name: string | null): Entry {
     const { types, checker } = this.env;
     const order = this.order.union(type);
-    const members = [...type.types].sort(order.compare);
+    const members = [...all].sort(order.compare);
     const entries = members.map((member) => this.visit(member));
     const parts = entries.map((entry): Part => ({ entry, field: null, owner: null }));
     const usesParams = entries.some((entry) => entry.usesParams);
@@ -448,7 +448,7 @@ export class TypeLowering {
       objects.push(form);
       shapes.push(ty.shape);
     }
-    const discriminant = objects.length === members.length ? discriminantOf(objects, checker) : null;
+    const discriminant = objects.length === members.length ? discriminantOf(objects, checker, (field, value) => this.isStored(field, value)) : null;
     if (discriminant === null) return this.failed(unionProblem(type, objects.length === members.length, this.env));
     const variants = discriminant.tags.map((tag, i) => ({ tag, shape: itemAt(shapes, i), member: itemAt(members, i) }));
     variants.sort((a, b) => order.compare(a.member, b.member) || compareLiterals(a.tag.value, b.tag.value));
@@ -513,12 +513,6 @@ export class TypeLowering {
 
 function entryFor(ty: TyId): Entry {
   return { ty, problem: null, plainNumber: false, parts: [], usesParams: false };
-}
-
-/** The node of `T` in the annotation `Promise<T>`; undefined when an alias hides it. */
-function argumentNode(annotation: ts.TypeNode | undefined, type: ts.Type, checker: ts.TypeChecker): ts.TypeNode | undefined {
-  const argument = annotation !== undefined && ts.isTypeReferenceNode(annotation) ? annotation.typeArguments?.[0] : undefined;
-  return argument !== undefined && checker.getTypeFromTypeNode(argument) === type ? argument : undefined;
 }
 
 function itemAt<T>(items: readonly T[], position: number): T {

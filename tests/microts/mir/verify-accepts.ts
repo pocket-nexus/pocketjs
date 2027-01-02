@@ -121,6 +121,17 @@ export const ACCEPTED: readonly Accepted[] = [
   },
   { rule: "ref-binding", name: "a ref local that receives the reference a call returns", build: (k) => returned(k, "ref") },
   { rule: "mut-argument", name: "a read before ownership", build: (k) => passed(k, "built", (_f, place) => op.read(place)) },
+  {
+    rule: "ref-bound-once",
+    name: "a reference that each path binds once",
+    build: (k) =>
+      owned(k, (f, xs) => {
+        const later = f.let(f.fn.locals.get(xs).ty, null, "later", { binding: "ref" });
+        const bind = () => f.assign(f.local(later), rv.ref(f.local(xs)));
+        f.if_(f.bool(true), bind, bind);
+        f.eval(rv.rt("seq.length", [op.borrow(f.local(later))], k.t.i32));
+      }),
+  },
   { rule: "mut-argument", name: "a mutable borrow after ownership", build: (k) => passed(k, "owned", (_f, place) => op.borrowMut(place)) },
   { rule: "ret-ref", name: "a reference into a ref parameter", build: (k) => returning(k, "ref", "owned") },
   {

@@ -165,7 +165,7 @@ export const tableCases: readonly RuleCase[] = [
     valid: nothing,
     broken: () =>
       inFn((f, k) => {
-        const open = k.t.object(k.t.reserveShape({ name: "Open", span: SPAN, args: [] }));
+        const open = k.t.object(k.t.reserveShape({ kind: "type", name: "Open", span: SPAN, args: [] }));
         f.add(k.b.let(f.local("x", open, "let"), null, SPAN));
       }),
   },

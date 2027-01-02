@@ -3,7 +3,10 @@
 // after. native.test.ts compiles the same programs.
 
 import { callCases } from "./cases-calls.ts";
+import { partCases } from "./cases-parts.ts";
+import { pathCases } from "./cases-paths.ts";
 import { referenceCases } from "./cases-references.ts";
+import { sharedCases } from "./cases-shared.ts";
 import { valueCases } from "./cases-values.ts";
 
 export interface OwnershipCase {
@@ -16,4 +19,4 @@ export interface OwnershipCase {
   readonly clones: readonly string[];
 }
 
-export const CASES: readonly OwnershipCase[] = [...valueCases, ...callCases, ...referenceCases];
+export const CASES: readonly OwnershipCase[] = [...valueCases, ...callCases, ...sharedCases, ...referenceCases, ...partCases, ...pathCases];

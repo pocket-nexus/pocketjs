@@ -3,26 +3,35 @@
  * the call runs, next to the capabilities the call hands on.
  *
  * A reference into a capability the callee uses in a conflicting way goes away: the
- * callee is specialised for the place. Of two operands that overlap, a value is copied
- * before the call; two references that are distinct parts of something Rust does not
- * take apart are derived from one reference to it, or one part is outside its storage
- * during the call.
+ * callee is specialised for the place. Of two operands that overlap, the callee receives
+ * the parts it uses where those are apart, and a value is copied before the call. Else the
+ * callee is specialised for both places and receives what is around them: the two can be one
+ * object, an object and a part of it, or elements at positions the program computes. Two
+ * references that are distinct parts of something Rust does not take apart are derived from
+ * one reference to it, or one part is outside its storage during the call.
+ *
+ * A callee that names two such elements itself cannot move a value from one to the other, for
+ * they can be one. A program in which it would is rejected by the alias analysis unless the
+ * positions always differ, so there the call is behind a check of that, and the two are apart.
  */
 
 import type { MirLocalId } from "../../support/ids.ts";
 import { op, rv } from "../../mir/construct.ts";
-import { samePlace } from "../../mir/dataflow-places.ts";
-import type { MirStmt, Operand, Place } from "../../mir/nodes.ts";
+import { containsPlace } from "../../mir/dataflow-places.ts";
+import type { MirStmt, Operand, Place, Rvalue } from "../../mir/nodes.ts";
 import { placesOverlap } from "../../mir/place.ts";
 import { rvalueOf } from "../../mir/visit.ts";
 import { handedCaps } from "./access.ts";
 import type { Storage } from "./alias.ts";
 import { type Body, localPlace, type OwnershipContext } from "./context.ts";
-import { letRef, letValue, pinned, replaceStmt, statements } from "./edit.ts";
-import type { CallEffects } from "./effects.ts";
-import { Flow } from "./flow.ts";
+import { Edits, letRef, letValue, pinned, statements } from "./edit.ts";
+import type { Flow } from "./flow.ts";
+import type { Flows } from "./flows.ts";
 import { loopOverPositions, sortOutside } from "./loops.ts";
-import { selectors, type Specialiser } from "./specialise.ts";
+import { partOf, type Projector, withParts } from "./project.ts";
+import { includesPairs, type PositionPair, positionPairs, trapWhereSame } from "./positions.ts";
+import { areVariants, sharedSteps } from "./place-parts.ts";
+import { AROUND, type Named, selectors, type Specialiser } from "./specialise.ts";
 import { mapUses, usesOf } from "./uses.ts";
 
 /** An operand that is a reference while the call runs. */
@@ -33,18 +42,67 @@ interface Lent {
   readonly exclusive: boolean;
 }
 
-export function separateArguments(cx: OwnershipContext, body: Body, effects: CallEffects, specialiser: Specialiser): void {
-  let flow = new Flow(cx, body, effects);
+export function separateArguments(cx: OwnershipContext, body: Body, flows: Flows, specialiser: Specialiser, projector: Projector): void {
+  const separation = new Separation(cx, body, flows, specialiser, projector);
+  let changed = false;
   for (const stmt of statements(body.block)) {
     const value = rvalueOf(stmt);
-    if (value?.kind !== "call" && value?.kind !== "rt") continue;
     // Every step resolves one conflict and makes none of the same call.
-    while (separateOne(cx, flow, stmt, specialiser)) flow = new Flow(cx, body, effects);
+    if (value?.kind === "call" || value?.kind === "rt") while (separation.step(stmt)) changed = true;
+  }
+  separation.edits.apply(body.block);
+  if (changed) flows.changed();
+}
+
+/**
+ * The steps ask which places the references name and which places overlap. That stays as it is
+ * when a step adds locals and changes the operands of a call.
+ */
+class Separation {
+  readonly edits = new Edits();
+  flow: Flow;
+  /** Pairs of positions that are not all one position where the call is. */
+  private readonly differing = new Map<MirStmt, (readonly PositionPair[])[]>();
+
+  constructor(
+    readonly cx: OwnershipContext,
+    readonly body: Body,
+    private readonly flows: Flows,
+    readonly specialiser: Specialiser,
+    readonly projector: Projector,
+  ) {
+    this.flow = flows.now;
+  }
+
+  /** False when nothing is in the way of the call. */
+  step(stmt: MirStmt): boolean {
+    return separateOne(this, stmt);
+  }
+
+  differ(stmt: MirStmt, pairs: readonly PositionPair[]): void {
+    const known = this.differing.get(stmt);
+    if (known === undefined) this.differing.set(stmt, [pairs]);
+    else known.push(pairs);
+  }
+
+  /** The two share nothing once the statement has its operands. */
+  areApart(stmt: MirStmt, { storage: a }: Part, { storage: b }: Part): boolean {
+    const met = this.flow.aliases.meet(a, b);
+    if (met === null || !this.flow.overlap(a, b) || areVariants(...met)) return true;
+    const pairs = positionPairs(...met);
+    return this.differing.get(stmt)?.some((known) => includesPairs(pairs, known)) === true;
+  }
+
+  /** A loop around the call has another form. */
+  reload(): void {
+    this.edits.apply(this.body.block);
+    this.flows.changed();
+    this.flow = this.flows.now;
   }
 }
 
-/** False when nothing is in the way of the call. */
-function separateOne(cx: OwnershipContext, flow: Flow, stmt: MirStmt, specialiser: Specialiser): boolean {
+function separateOne(separation: Separation, stmt: MirStmt): boolean {
+  const { cx, flow, edits } = separation;
   const { fn } = flow.body;
   const lent = usesOf(cx, fn, stmt).flatMap(({ operand, role, index }): Lent[] => {
     if (operand.kind === "const" || (role !== "inspect" && role !== "mut")) return [];
@@ -54,62 +112,188 @@ function separateOne(cx: OwnershipContext, flow: Flow, stmt: MirStmt, specialise
   const handed = lent.find(({ storage: { place }, exclusive }) =>
     caps.some(({ cap, mode }) => place.base.kind === "cap" && place.base.cap === cap && (exclusive || mode === "exclusive")),
   );
-  if (handed !== undefined) return moveIntoCallee(cx, flow, stmt, handed, specialiser);
+  if (handed !== undefined) return moveIntoCallee(separation, stmt, handed);
   const written = lent.filter(({ exclusive }) => exclusive);
   for (const arg of lent) {
     const isWritten = (local: MirLocalId) => written.some(({ storage }) => flow.clash(storage, flow.aliases.resolve(localPlace(fn, local))));
     const { before, place } = pinned(fn, arg.place, isWritten, stmt.span);
     if (before.length === 0) continue;
     passInstead(cx, flow.body, stmt, new Map([[arg.index, op.read(place)]]));
-    replaceStmt(flow.body.block, stmt, [...before, stmt]);
+    edits.insertBefore(stmt, ...before);
     return true;
   }
-  for (const [i, a] of lent.entries()) {
-    const b = lent.slice(i + 1).find((other) => (a.exclusive || other.exclusive) && flow.clash(a.storage, other.storage));
-    if (b !== undefined) return separatePair(cx, flow, stmt, a, b);
-  }
-  return false;
+  const pairs = lent.flatMap((a, i) => lent.slice(i + 1).flatMap((b): [Lent, Lent][] => ((a.exclusive || b.exclusive) && flow.clash(a.storage, b.storage) ? [[a, b]] : [])));
+  // What is derived from one reference stays so: the operands that need another way go first.
+  const shared = pairs.find(([a, b]) => !separation.areApart(stmt, a, b));
+  if (shared !== undefined) return separateShared(separation, stmt, ...shared);
+  const stuck = pairs.find(([a, b]) => commonPart(flow, a, b) === null);
+  if (stuck !== undefined) return separateParts(separation, stmt, ...stuck);
+  const [parts] = pairs;
+  if (parts === undefined) return false;
+  deriveFrom(separation, stmt, commonPart(flow, ...parts) ?? cx.fail("two operands of a call have nothing around them", fn, stmt), lent);
+  return true;
 }
 
-function moveIntoCallee(cx: OwnershipContext, flow: Flow, stmt: MirStmt, arg: Lent, specialiser: Specialiser): boolean {
-  const { body, aliases } = flow;
+function moveIntoCallee(separation: Separation, stmt: MirStmt, arg: Lent): boolean {
+  const { cx, flow, specialiser } = separation;
+  const { body } = flow;
   const { place } = arg.storage;
-  const loop = selectors(place).flatMap((local) => statements(body.block).filter((each) => declaresPosition(each, local)))[0];
-  if (loop?.kind === "forEach") loopOverPositions(cx, body, loop);
-  if (loop?.kind === "sortBy") sortOutside(cx, body, loop);
-  if (loop !== undefined && aliases.hasPosition(place)) return true;
+  if (countPositions(separation, place)) return true;
 
   const value = rvalueOf(stmt);
   if (value?.kind !== "call") return cx.fail("a runtime operation is lent a part of a capability it uses", body.fn, stmt);
-  const callee = specialiser.request({ callee: value.fn, param: arg.index, place, from: body.fn.id });
+  const callee = specialiser.request({ callee: value.fn, named: [{ param: arg.index, place }], around: null, from: body.fn.id });
   if (callee === null) {
-    isolate(cx, flow, stmt, arg);
+    isolate(separation, stmt, arg);
     return true;
   }
-  const args = [...value.args.filter((_, i) => i !== arg.index), ...selectors(place).map((local) => op.read(localPlace(body.fn, local)))];
-  if (stmt.kind === "let" || stmt.kind === "assign" || stmt.kind === "eval") stmt.value = rv.call(callee, args);
+  setCall(stmt, rv.call(callee, [...value.args.filter((_, i) => i !== arg.index), ...selecting(body, place)]));
   return true;
+}
+
+/** The place names the element a loop is at. Afterwards the loop counts, and a local has the position. */
+function countPositions(separation: Separation, place: Place): boolean {
+  const { cx, edits, flow: { body, layout } } = separation;
+  const loop = selectors(place).flatMap((local) => {
+    const declaring = layout.declarationOf(local)?.stmt;
+    return declaring !== undefined && declaresPosition(declaring, local) ? [declaring] : [];
+  })[0];
+  if (loop?.kind === "forEach") edits.replace(loop, loopOverPositions(cx, body, loop));
+  if (loop?.kind === "sortBy") sortOutside(cx, body, loop, edits);
+  if (loop !== undefined) separation.reload();
+  return loop !== undefined;
+}
+
+/** The locals that select elements in the places, as operands. */
+function selecting({ fn }: Body, ...places: readonly Place[]): readonly Operand[] {
+  return selectors(...places).map((local) => op.read(localPlace(fn, local)));
+}
+
+type CallStmt = Extract<MirStmt, { readonly kind: "let" | "assign" | "eval" }>;
+
+function isCallStmt(stmt: MirStmt): stmt is CallStmt {
+  return stmt.kind === "let" || stmt.kind === "assign" || stmt.kind === "eval";
+}
+
+function setCall(stmt: MirStmt, value: Rvalue): void {
+  if (isCallStmt(stmt)) stmt.value = value;
 }
 
 function declaresPosition(stmt: MirStmt, local: MirLocalId): boolean {
   return (stmt.kind === "forEach" && stmt.item === local) || (stmt.kind === "sortBy" && (stmt.a === local || stmt.b === local));
 }
 
-function separatePair(cx: OwnershipContext, flow: Flow, stmt: MirStmt, a: Lent, b: Lent): boolean {
-  if (flow.overlap(a.storage, b.storage)) {
-    const value = [a, b].find(({ exclusive, index }) => !exclusive && denotesValue(cx, stmt, index));
-    if (value === undefined) return cx.fail("two operands of a call are references to one place, and one is written", flow.body.fn, stmt);
-    copyBefore(cx, flow.body, stmt, value);
+/** The two can share storage. */
+function separateShared(separation: Separation, stmt: MirStmt, a: Lent, b: Lent): boolean {
+  const { cx, flow } = separation;
+  if (passParts(separation, stmt, a, b, (x, y) => separation.areApart(stmt, x, y) && canLend(separation, x, y))) return true;
+  const value = [a, b].find(({ exclusive, index }) => !exclusive && denotesValue(cx, stmt, index));
+  if (value !== undefined) copyBefore(separation, stmt, value);
+  else if (!checkPositions(separation, stmt, a, b) && !passAround(separation, stmt, a, b) && !passOutside(separation, stmt, a, b)) return cx.fail("two operands of a call are references to one place, and one is written", flow.body.fn, stmt);
+  return true;
+}
+
+/** The two are apart, and Rust has no reference it takes apart into them. */
+function separateParts(separation: Separation, stmt: MirStmt, a: Lent, b: Lent): boolean {
+  const { cx, flow } = separation;
+  const outside = [a, b].find((each) => canLeave(cx, each));
+  if (outside !== undefined) isolate(separation, stmt, outside);
+  // A value that cannot leave its place has parts that can.
+  else if (!passParts(separation, stmt, a, b, (x, y) => canLend(separation, x, y)) && !passAround(separation, stmt, a, b)) {
+    return cx.fail("two operands of a call are parts of one value that cannot be lent together", flow.body.fn, stmt);
+  }
+  return true;
+}
+
+/** The positions in the two places always differ, for else the callee would store a value where it uses it under the other name. */
+function checkPositions(separation: Separation, stmt: MirStmt, a: Lent, b: Lent): boolean {
+  const { cx, edits, flow: { aliases, body }, projector } = separation;
+  const value = rvalueOf(stmt);
+  const met = aliases.meet(a.storage, b.storage);
+  if (value?.kind !== "call" || met === null) return false;
+  const pairs = positionPairs(...met);
+  const depth = Math.min(...met.map(({ proj }) => proj.length));
+  const [x, y] = met;
+  if (pairs.length === 0 || !projector.storesInOther(value.fn, [a.index, b.index], [x.proj.slice(depth), y.proj.slice(depth)])) return false;
+  for (const place of met) if (aliases.hasPosition(place)) return countPositions(separation, place);
+  edits.insertBefore(stmt, ...trapWhereSame(cx, body.fn, pairs, stmt.span));
+  separation.differ(stmt, pairs);
+  return true;
+}
+
+type Part = Pick<Lent, "storage" | "place" | "exclusive">;
+
+/** The two can be operands of one call, one of them outside of its storage if need be. */
+function canLend({ cx, flow }: Separation, x: Part, y: Part): boolean {
+  return !flow.clash(x.storage, y.storage) || commonPart(flow, x, y) !== null || canLeave(cx, x) || canLeave(cx, y);
+}
+
+/** The value can be in a local while the call writes it. */
+function canLeave(cx: OwnershipContext, { exclusive, place: { ty } }: Part): boolean {
+  return exclusive && (cx.copyable(ty) || cx.defaultable(ty));
+}
+
+/**
+ * The callee receives what is around both places and names them itself. What it does is
+ * right whether they are one place or two. Returns false when nothing around them can be
+ * lent, or the callee would need a specialisation for each level of a recursion.
+ */
+function passAround(separation: Separation, stmt: MirStmt, a: Lent, b: Lent): boolean {
+  const { cx, flow: { aliases, body }, specialiser } = separation;
+  const { fn } = body;
+  const value = rvalueOf(stmt);
+  const met = aliases.meet(a.storage, b.storage);
+  if (value?.kind !== "call" || met === null) return false;
+  // A reference for reading alone does not reach what the callee writes.
+  const { base } = met[0];
+  const places = base.kind === "local" && fn.locals.get(base.local).binding === "ref" ? [a.storage.place, b.storage.place] : met;
+  for (const place of places) if (aliases.hasPosition(place)) return countPositions(separation, place);
+
+  const [x, y] = places;
+  if (x === undefined || y === undefined) return false;
+  const shared = sharedSteps(x, y);
+  const around = x.proj.slice(0, shared);
+  // A capability as a whole and the storage of a unit are no value.
+  if (x.base.kind === "cap" && !around.some(({ kind }) => kind === "cell")) return false;
+  const whole = cx.retype(fn, { ...x, proj: around });
+  const named = [{ param: a.index, place: x }, { param: b.index, place: y }].map(({ param, place }): Named => ({ param, place: { base: { kind: "local", local: AROUND }, proj: place.proj.slice(shared), ty: place.ty } }));
+  const callee = specialiser.request({ callee: value.fn, named, around: whole.ty, from: fn.id });
+  if (callee === null) return false;
+  const kept = value.args.filter((_, i) => i !== a.index && i !== b.index);
+  setCall(stmt, rv.call(callee, [...kept, op.read(whole), ...selecting(body, ...named.map(({ place }) => place))]));
+  return true;
+}
+
+/** One of the two is outside its storage while the callee has the other one, through which it writes nothing of it. */
+function passOutside(separation: Separation, stmt: MirStmt, a: Lent, b: Lent): boolean {
+  const { flow } = separation;
+  const value = rvalueOf(stmt);
+  const met = flow.aliases.meet(a.storage, b.storage);
+  if (value?.kind !== "call" || met === null) return false;
+  const [x, y] = met;
+  for (const [arg, place, other, beside] of [[b, y, a, x], [a, x, b, y]] as const) {
+    const { writes, touches } = flow.lentTo(value.fn, other.index, beside);
+    if (!arg.exclusive || writes.some((written) => placesOverlap(written, place))) continue;
+    isolate(separation, stmt, arg, touches.some((used) => placesOverlap(used, place)));
     return true;
   }
-  const around = commonPart(flow, a, b);
-  if (around !== null) {
-    deriveFrom(cx, flow.body, stmt, around, [a, b]);
-    return true;
-  }
-  const outside = [a, b].find(({ exclusive, place }) => exclusive && cx.defaultable(place.ty));
-  if (outside === undefined) return cx.fail("two operands of a call are parts of one array that cannot be lent together", flow.body.fn, stmt);
-  isolate(cx, flow, stmt, outside);
+  return false;
+}
+
+/** The callee uses parts of the two operands that are apart: it receives the parts of the outer one in its place. */
+function passParts({ flow, projector }: Separation, stmt: MirStmt, a: Lent, b: Lent, isApart: (x: Part, y: Part) => boolean): boolean {
+  const value = rvalueOf(stmt);
+  if (value?.kind !== "call" || !isCallStmt(stmt)) return false;
+  const used = [a, b].map((arg) => ({ arg, parts: projector.parts(value.fn, arg.index) }));
+  const [first, second] = used.map(({ arg, parts }): readonly Part[] => {
+    return parts?.map((part) => ({ place: partOf(arg.place, part), storage: flow.aliases.resolve(partOf(arg.place, part)), exclusive: part.exclusive })) ?? [arg];
+  });
+  if (first === undefined || second === undefined) return false;
+  if (first.some((x) => second.some((y) => (x.exclusive || y.exclusive) && !isApart(x, y)))) return false;
+  const outer = used.filter(({ parts }) => parts !== null).toSorted((x, y) => x.arg.storage.place.proj.length - y.arg.storage.place.proj.length)[0];
+  const projected = outer === undefined ? null : projector.request(value.fn, outer.arg.index);
+  if (outer === undefined || projected === null) return false;
+  stmt.value = rv.call(projected.fn, withParts(value.args, projected.split));
   return true;
 }
 
@@ -121,59 +305,62 @@ function denotesValue(cx: OwnershipContext, stmt: MirStmt, index: number): boole
   return param !== undefined && cx.isLentValue(value.fn, param);
 }
 
-function copyBefore(cx: OwnershipContext, body: Body, stmt: MirStmt, { place, index }: Lent): void {
+function copyBefore({ cx, body, edits }: Separation, stmt: MirStmt, { place, index }: Lent): void {
   const source = op.read(place);
   const held = letValue(body.fn, "before", place.ty, cx.copyable(place.ty) ? rv.use(source) : rv.clone(source, "call-overlap"), stmt.span);
   passInstead(cx, body, stmt, new Map([[index, op.read(localPlace(body.fn, held.local))]]));
-  replaceStmt(body.block, stmt, [held, stmt]);
-}
-
-interface Around {
-  readonly place: Place;
-  /** The two operands below it. */
-  readonly rests: readonly [Place["proj"], Place["proj"]];
+  edits.insertBefore(stmt, held);
 }
 
 /** The innermost place around both operands that Rust can lend as a whole and take apart into the two. */
-function commonPart(flow: Flow, a: Lent, b: Lent): Around | null {
-  const met = flow.aliases.meet(a.storage, b.storage);
-  if (met === null || flow.aliases.hasPosition(met[0]) || flow.aliases.hasPosition(met[1])) return null;
+function commonPart({ aliases }: Flow, a: Part, b: Part): Place | null {
+  const met = aliases.meet(a.storage, b.storage);
+  if (met === null || met.some((place) => aliases.hasPosition(place))) return null;
   const [x, y] = met;
-  let shared = 0;
-  const prefix = (place: Place, length: number): Place => ({ ...place, proj: place.proj.slice(0, length) });
-  while (shared < Math.min(x.proj.length, y.proj.length) && samePlace(prefix(x, shared + 1), prefix(y, shared + 1))) shared++;
-  const rests = [x.proj.slice(shared), y.proj.slice(shared)] as const;
-  const fields = rests.map((rest) => rest[0]?.kind);
+  const shared = sharedSteps(x, y);
   // The parts are apart in Rust from their first step on.
-  const apart = fields.every((kind) => kind === "field" || kind === "tupleField");
-  return apart && !placesOverlap(x, y) ? { place: prefix(x, shared), rests } : null;
+  const apart = [x, y].every(({ proj }) => proj[shared]?.kind === "field" || proj[shared]?.kind === "tupleField");
+  return apart && !placesOverlap(x, y) ? { ...x, proj: x.proj.slice(0, shared) } : null;
 }
 
-function deriveFrom(cx: OwnershipContext, body: Body, stmt: MirStmt, { place, rests }: Around, [a, b]: readonly [Lent, Lent]): void {
+/** All operands below the place are derived from one reference to it: a second one would end the first. */
+function deriveFrom({ cx, body, edits, flow: { aliases } }: Separation, stmt: MirStmt, place: Place, lent: readonly Lent[]): void {
   const { fn } = body;
   const around = letRef(fn, "parts", cx.retype(fn, place), true, stmt.span);
-  const below = (proj: Place["proj"], { place: { ty } }: Lent) => op.read({ base: { kind: "local", local: around.local }, proj, ty });
-  passInstead(cx, body, stmt, new Map([[a.index, below(rests[0], a)], [b.index, below(rests[1], b)]]));
-  replaceStmt(body.block, stmt, [around, stmt]);
+  const derived = lent.flatMap(({ index, place: { ty }, storage }): [number, Operand][] => {
+    const name = [...storage.below, storage.place].find((name) => containsPlace(place, name) && !aliases.hasPosition(name));
+    return name === undefined ? [] : [[index, op.read({ base: { kind: "local", local: around.local }, proj: name.proj.slice(place.proj.length), ty })]];
+  });
+  passInstead(cx, body, stmt, new Map(derived));
+  aliases.declare(around);
+  edits.insertBefore(stmt, around);
 }
 
-/** The value is outside its storage during the call, and back before the result is stored. */
-function isolate(cx: OwnershipContext, flow: Flow, stmt: MirStmt, arg: Lent): void {
+/**
+ * The value is outside its storage during the call, and back before the result is stored. A
+ * callee that also reads the storage, as state or through another parameter (`isRead`), needs
+ * a value there, so it gets a copy: what the callee writes through the one name it does not
+ * read through the other.
+ */
+function isolate({ cx, flow, edits }: Separation, stmt: MirStmt, arg: Lent, isRead = false): void {
   const { body, aliases } = flow;
   const { fn } = body;
   const value = rvalueOf(stmt);
-  const reached = value?.kind === "call" ? flow.stateOf(value.fn) : [];
-  if (!cx.defaultable(arg.place.ty) || reached.some((place) => placesOverlap(place, arg.storage.place))) return cx.fail("a call is lent a place that it also reaches as state", fn, stmt);
+  const reached = value?.kind === "call" ? flow.stateOf(value.fn) : null;
+  const meets = (places: readonly Place[]) => places.some((place) => placesOverlap(place, arg.storage.place));
+  if (reached !== null && meets(reached.writes)) return cx.fail("a call writes a place through a parameter and as state", fn, stmt);
+  const stays = isRead || !canLeave(cx, { ...arg, exclusive: true }) || (reached !== null && meets(reached.touches));
   const place = aliases.hasPosition(arg.storage.place) ? arg.place : arg.storage.place;
-  const held = letValue(fn, "outside", place.ty, rv.take(place), stmt.span);
+  const held = letValue(fn, "outside", place.ty, cx.copyable(place.ty) ? rv.use(op.read(place)) : stays ? rv.clone(op.read(place), isRead ? "call-overlap" : "borrowed-source") : rv.take(place), stmt.span);
   const local = localPlace(fn, held.local);
   passInstead(cx, body, stmt, new Map([[arg.index, op.read(local)]]));
   const back: MirStmt = { kind: "assign", place, value: rv.use(op.read(local)), span: stmt.span };
-  if (stmt.kind !== "assign") return replaceStmt(body.block, stmt, [held, stmt, back]);
+  edits.insertBefore(stmt, held);
+  if (stmt.kind !== "assign") return edits.insertAfter(stmt, back);
   // The target may be around or inside the place.
   const result = letValue(fn, "result", stmt.place.ty, stmt.value, stmt.span);
   stmt.value = rv.use(op.read(localPlace(fn, result.local)));
-  replaceStmt(body.block, stmt, [held, result, back, stmt]);
+  edits.insertBefore(stmt, result, back);
 }
 
 function passInstead(cx: OwnershipContext, { fn }: Body, stmt: MirStmt, operands: ReadonlyMap<number, Operand>): void {

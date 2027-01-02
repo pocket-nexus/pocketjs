@@ -211,7 +211,7 @@ function checkPropsObject(cx: VerifyContext, fn: HirFnDef, { props }: VueSfcInfo
     const same = field !== undefined && cx.q.withoutOption(field.ty) === cx.q.withoutOption(prop.ty);
     cx.def(fn, "sfc-props", same, `the props object has the prop ${prop.name} of the type ${cx.tyText(prop.ty)}`, ty);
     if (!same || prop.required || prop.absent !== "none") continue;
-    cx.def(fn, "sfc-props", field.optional || cx.q.is(field.ty, "option"), `the property ${prop.name} can be absent, as the prop can`, field.ty);
+    cx.def(fn, "sfc-props", field.optional || cx.q.optionInner(field.ty) !== null, `the property ${prop.name} can be absent, as the prop can`, field.ty);
   }
 }
 

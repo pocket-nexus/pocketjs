@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { computeEffects } from "../../../microts/compiler/analysis/effects.ts";
-import { liveLocals, type LocalLivenessOptions, plainStorage, PlaceLiveness } from "../../../microts/compiler/mir/dataflow-live.ts";
+import { liveLocals, type LocalLivenessOptions, plainStorage, PlaceLiveness, withSources } from "../../../microts/compiler/mir/dataflow-live.ts";
 import { containsPlace, indexLocals, samePlace } from "../../../microts/compiler/mir/dataflow-places.ts";
 import type { MirBlock, MirFn, MirStmt, Place } from "../../../microts/compiler/mir/nodes.ts";
 import { placesOverlap } from "../../../microts/compiler/mir/place.ts";
@@ -67,12 +67,19 @@ describe("the locals that are live before each statement", () => {
     expect(before(loop, { iterates })).toEqual(["forEach _0", "assign _2", "eval _1 _2"]);
   });
 
-  test("a local can need others", () => {
-    const body = f("mut _0: i32", "let _1: &i32 = ref _0", "let _2: &i32 = ref _1", "eval 1i32", "eval read _2");
-    expect(before(body)[2]).toBe("eval _2");
-    const [first, second] = body.body.stmts;
-    assert(first?.kind === "let" && second?.kind === "let", "the references come first");
-    expect(before(body, { needs: (local) => (local === second.local ? [first.local] : []) })[2]).toBe("eval _1 _2");
+  test("a local can need others, and those others again", () => {
+    const { fn, body } = f("mut _0: i32", "let _1: &i32 = ref _0", "let _2: &i32 = ref _1", "let _3: &i32 = ref _2", "eval 1i32", "eval read _3");
+    const [first, second, third, fourth] = body.stmts;
+    assert(first?.kind === "let" && second?.kind === "let" && third?.kind === "let" && fourth !== undefined, "the references come first");
+    const sources = new Map([[third.local, [second.local]], [second.local, [first.local]]]);
+    const live = liveLocals(fn, body).before(fourth);
+    expect([...live]).toEqual([third.local]);
+    expect([...withSources(live, (local) => sources.get(local) ?? [])]).toEqual([third.local, second.local, first.local]);
+  });
+
+  test("a reference local is not live before the statement that binds it", () => {
+    const bound = f("_0: bool, _1: i32, _2: i32", "let _3: &i32", "if read _0 {", "_3 = ref _1", "} else {", "_3 = ref _2", "}", "eval read _3");
+    expect(before(bound)).toEqual(["let _0 _1 _2", "if _0 _1 _2", "assign _1", "assign _2", "eval _3"]);
   });
 
   test("the binds of an arm live in the arm", () => {

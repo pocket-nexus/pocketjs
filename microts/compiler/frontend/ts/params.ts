@@ -9,7 +9,8 @@ import ts from "typescript";
 import type { HirExpr, HirParam } from "../../hir/nodes.ts";
 import { bug, unreachable } from "../../support/assert.ts";
 import type { LocalId, TyId } from "../../support/ids.ts";
-import { fallbackOf, widenInferred } from "./coerce.ts";
+import { canBe, isOpen, testAbsence } from "./absence.ts";
+import { coerceTo, fallbackOf, widenInferred } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
 import { bindLocal, nameLocal } from "./decls.ts";
 import { check, lowerExpr, synth } from "./dispatch.ts";
@@ -180,9 +181,8 @@ function makeParameter(fn: FnEntity, source: Source, ty: TyId, position: number)
     case "written": {
       const { node } = source;
       const { name } = node;
-      const isOption = cx.types.get(ty).kind === "option";
       // `x?: T`, a parameter without a default, and a default that no caller selects.
-      if (node.initializer === undefined || !isOption) {
+      if (node.initializer === undefined || cx.types.get(ty).kind !== "option" || !canBe(cx, ty, "undefined")) {
         if (ts.isIdentifier(name)) return { param: { local: bindLocal(cx, name, { ty, mutable: true, origin: "param" }), span }, stmts: [] };
         const local = unnamed(nameOf(node, position));
         return { param: { local, span }, stmts: cx.collect(() => bindPattern(cx, name, cx.hir.localRef(local, span), { kind: "bind", mutable: true })).stmts };
@@ -201,7 +201,7 @@ function nameOf({ name }: ts.ParameterDeclaration, position: number): string {
   return ts.isIdentifier(name) ? name.text : `param${position}`;
 }
 
-/** `local ??= default`, and the name for the value it then holds. */
+/** The default in place of `undefined`, and the name for the value the parameter then has. `null` selects no default. */
 function applyDefault(fn: FnEntity, node: ts.ParameterDeclaration, initializer: ts.Expression, local: LocalId, position: number): void {
   const { cx } = fn;
   const { hir, types } = cx;
@@ -210,10 +210,16 @@ function applyDefault(fn: FnEntity, node: ts.ParameterDeclaration, initializer: 
   const inner = option.kind === "option" ? option.inner : bug("a parameter with a default is an option");
   // The name can hold `undefined` when its declared type allows it or its default can be absent.
   const declared = node.type === undefined ? null : cx.lowerTypeNode(node.type);
-  const canBeAbsent = declared !== null && types.get(declared).kind === "option";
-  const value: HirExpr = fn.params.fallbacks.get(position) ?? (canBeAbsent ? fallbackOf(cx, lowerExpr(cx, initializer, declared), declared, initializer) : check(cx, initializer, inner));
-  const isOption = types.get(declared ?? value.ty).kind === "option";
-  cx.emit(hir.exprStmt(value.ty === types.error ? value : hir.assign(hir.localRef(local, span), "coalesce", value, span)));
+  const canBeAbsent = declared !== null && canBe(cx, declared, "undefined");
+  const isNullable = isOpen(cx, inner) || canBe(cx, inner, "null");
+  const into = isNullable && declared !== null ? declared : inner;
+  const value: HirExpr = fn.params.fallbacks.get(position) ?? (canBeAbsent && !isNullable ? fallbackOf(cx, lowerExpr(cx, initializer, declared), declared, initializer) : check(cx, initializer, into));
+  const isOption = canBe(cx, declared ?? value.ty, "undefined");
+  if (value.ty === types.error) cx.emit(hir.exprStmt(value));
+  else if (isNullable) {
+    const stored = hir.assign(hir.localRef(local, span), "set", coerceTo(cx, value, hir.localInfo(local).ty, initializer), span);
+    cx.emit(hir.stmt("if", { cond: testAbsence(cx, hir.localRef(local, span), "undefined", span), then: hir.block([hir.exprStmt(stored)], span), else: null }, span));
+  } else cx.emit(hir.exprStmt(hir.assign(hir.localRef(local, span), "coalesce", value, span)));
   if (isOption && ts.isIdentifier(node.name)) return nameLocal(cx, node.name, local);
   const held = hir.narrow("some", "flow", hir.localRef(local, span), inner);
   if (!ts.isIdentifier(node.name)) return bindPattern(cx, node.name, held, { kind: "bind", mutable: true });

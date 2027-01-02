@@ -5,7 +5,7 @@ import { unreachable } from "../support/assert.ts";
 import { type AnyId, IdMap, IndexVec, type ShapeId, type SumId, type TyId, type UnionId } from "../support/ids.ts";
 import type { FieldDef, UnionVariant } from "../types/defs.ts";
 import type { TypeInterner } from "../types/interner.ts";
-import type { LiteralValue } from "../types/keys.ts";
+import type { LiteralValue, ShapeDeclKind } from "../types/keys.ts";
 import type { Token } from "./lex.ts";
 import type { EnumLayout, NewtypeLayout, NominalTypes, StructField, SumDef, SumField, SumVariant, UnionLayout } from "./nodes.ts";
 import { type Cursor, ParseFailure } from "./parse-cursor.ts";
@@ -15,7 +15,7 @@ import { type NominalKind, quote } from "./print-names.ts";
 
 /** Types whose name is the name of their field in the TypeInterner. */
 const BUILTIN_TYPES = [
-  "error", "never", "unit", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "str", "view", "noderef",
+  "error", "never", "unit", "null", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "str", "view", "noderef",
 ] as const;
 const NOMINAL_KINDS = ["struct", "enum", "union", "newtype", "sum"] as const satisfies readonly NominalKind[];
 
@@ -76,7 +76,7 @@ export class TypeParser {
   type(): TyId {
     return this.cursor.nested(() => {
       let ty = this.atom();
-      while (this.cursor.takePunct("?")) ty = this.types.option(ty);
+      while (this.cursor.takePunct("?")) ty = this.types.option(ty, this.cursor.takeWord("null") ? "null" : "undefined");
       return ty;
     });
   }
@@ -204,15 +204,20 @@ export class TypeParser {
     each(index.sums, (id, site) => void nominal.sums.push(this.sum(id, site)));
   }
 
-  /** The id of a struct. A recursive one has it before its fields are read. */
+  /** The id of a struct. A nominal one has it before its fields are read. */
   private shape(id: StructPos, at: Token): ShapeId {
     const site = this.index.structs.sites.get(id);
-    return site.recursive ? this.reserve(site) : this.struct(id, at).shape;
+    return site.nominal === null ? this.struct(id, at).shape : this.reserve(site, site.nominal);
   }
 
   /** The declaration is the identity, so a second call gives the same id. */
-  private reserve({ name, head }: DeclSite): ShapeId {
-    return this.types.reserveShape({ name, span: this.cursor.spanOf(head), args: [] });
+  private reserve({ name, head, rest }: DeclSite, kind: ShapeDeclKind): ShapeId {
+    return this.cursor.at(rest, () => this.types.reserveShape({ kind, name: this.sourceName(name), span: this.cursor.spanOf(head), args: [] }));
+  }
+
+  /** The name in the source, which a declaration gives when it is not the name of the layout. */
+  private sourceName(name: string): string {
+    return this.cursor.takeWord("of") ? this.cursor.string("the source name, a string") : name;
   }
 
   private struct(id: StructPos, at: Token): ParsedStruct {
@@ -220,12 +225,14 @@ export class TypeParser {
     const cycle = () => this.cursor.fail(`the struct "${site.name}" contains itself: declare it "recursive"`, at);
     return this.structs.get(id, cycle, () =>
       this.cursor.at(site.rest, () => {
+        const { nominal } = site;
+        if (nominal !== null) this.sourceName(site.name);
         this.cursor.punct("{");
         const defs: FieldDef[] = [];
         const fields = this.cursor.list("}", () => this.field(defs));
         this.cursor.endOfLine();
-        if (!site.recursive) return { shape: this.types.internShape(defs, { name: site.name }), fields };
-        const shape = this.reserve(site);
+        if (nominal === null) return { shape: this.types.internShape(defs, { name: site.name }), fields };
+        const shape = this.reserve(site, nominal);
         this.types.defineShape(shape, defs);
         return { shape, fields };
       }),
@@ -336,7 +343,7 @@ export class TypeParser {
     const cycle = () => cursor.fail(`the newtype "${name}" contains itself`, at);
     return this.newtypes.get(id, cycle, () =>
       cursor.at(rest, () => {
-        const source = cursor.takeWord("of") ? cursor.string("the source name, a string") : name;
+        const source = this.sourceName(name);
         cursor.punct("=");
         const base = this.type();
         const unit = cursor.takeWord("unit") ? cursor.choice(NEWTYPE_UNITS, "a unit") : undefined;

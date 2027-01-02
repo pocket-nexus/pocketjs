@@ -35,7 +35,7 @@ interface Printed {
 
 /**
  * The type in TypeScript notation, for diagnostics. A named definition is printed as its
- * first name. Every cycle of types goes through a reserved shape, which has a name, and
+ * first name. Every cycle of types goes through a nominal shape, which has a name, and
  * its type arguments are older than it is, so printing ends.
  */
 export function printTy(types: TypeInterner, id: TyId, options: PrintTyOptions = {}): string {
@@ -64,6 +64,8 @@ class TyPrinter {
         return primary("never");
       case "unit":
         return primary("undefined");
+      case "null":
+        return primary("null");
       case "bool":
         return primary("boolean");
       case "int":
@@ -103,7 +105,7 @@ class TyPrinter {
       case "tuple":
         return primary(this.nested("[…]", () => `[${this.list(ty.elems)}]`));
       case "option":
-        return { text: `${this.operand(ty.inner, "union")} | undefined`, binding: "union" };
+        return { text: `${this.operand(ty.inner, "union")} | ${ty.absent}`, binding: "union" };
       case "cap":
         return primary(`Cap<${this.print(ty.inner).text}, ${ty.capacity}>`);
       case "fn":
@@ -149,7 +151,7 @@ class TyPrinter {
     const body = () => {
       const members = declOrder.flatMap((name) => {
         const field = byName.get(name);
-        return field === undefined ? [] : [this.field(field)];
+        return field === undefined ? [] : [this.field(field, this.types.isPrivate(id, field.name))];
       });
       return `{ ${members.join("; ")} }`;
     };
@@ -169,8 +171,8 @@ class TyPrinter {
     return ids.map((id) => this.print(id).text).join(", ");
   }
 
-  private field({ name, ty, optional, readonly }: FieldDef): string {
-    const key = IDENTIFIER.test(name) ? name : literalText(name);
+  private field({ name, ty, optional, readonly }: FieldDef, isPrivate: boolean): string {
+    const key = isPrivate || IDENTIFIER.test(name) ? name : literalText(name);
     return `${readonly ? "readonly " : ""}${key}${optional ? "?" : ""}: ${this.print(ty).text}`;
   }
 

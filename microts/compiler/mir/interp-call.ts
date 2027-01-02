@@ -35,7 +35,7 @@ export class Calls {
     const result = this.run(fn, passed);
     // A returned reference lives on the references among the arguments, which then stay until the scope of the caller ends.
     if (result.kind === "value") machine.closeScope(frame, height);
-    else if (result.at.via !== null) frame.loans.push(result.at.via);
+    else if (result.at.via !== null) machine.keep(frame, result.at.via);
     return result;
   }
 

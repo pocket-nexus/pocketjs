@@ -26,10 +26,26 @@ export const WRITE_CASES: readonly Case[] = [
   loopCase("a push to the array", ({ k, f, items }) => f.eval(rv.rt("seq.push", [op.read(items), f.i32(1)], k.t.unit))),
   loopCase("an element written under its index", ({ k, f, items }) => f.assign(f.project(items, proj.index(f.i32(0))), rv.use(f.i32(1)))),
   loopCase("an assignment to what contains the array", ({ k, f, state }) => f.assign(f.local(state), rv.take(f.local(state)))),
-  loopCase("a mut argument that contains the array", ({ k, f, state }) => {
-    const g = k.fn({ name: "g", params: [{ name: "x", ty: f.local(state).ty, binding: "mut" }] });
-    f.eval(rv.call(g, [f.read(state)]));
+  loopCase("a mut argument of a function that writes the array in it", ({ k, f, state }) => {
+    f.eval(rv.call(clears(k, f.local(state).ty, 0), [f.read(state)]));
   }),
+  loopCase("a mut argument of a function that hands it to one that writes the array in it", ({ k, f, state }) => {
+    f.eval(rv.call(clears(k, f.local(state).ty, 2), [f.read(state)]));
+  }),
+  {
+    rule: "loop-source",
+    name: "an exclusive reference to what contains the array, whatever the function writes",
+    says: "the body of a loop writes the array it runs over",
+    build: (k) =>
+      stateBody(
+        k,
+        ({ f, state, items }) => {
+          const g = counts(k, f.local(state).ty);
+          f.forEach({ item: "x", source: op.borrow(items) }, () => f.eval(rv.call(g, [op.borrowMut(f.local(state))])));
+        },
+        "owned",
+      ),
+  },
   {
     rule: "loop-source",
     name: "a push through a reference to what contains the array",
@@ -205,6 +221,15 @@ export const WRITE_CASES: readonly Case[] = [
 export const WRITES_ACCEPTED: readonly Accepted[] = [
   {
     rule: "loop-source",
+    name: "a mut argument of a function that writes another field",
+    build: (k) =>
+      stateBody(k, ({ f, state, items }) => {
+        const g = counts(k, f.local(state).ty);
+        f.forEach({ item: "x", source: op.read(items) }, () => f.eval(rv.call(g, [f.read(state)])));
+      }),
+  },
+  {
+    rule: "loop-source",
     name: "a loop that writes another field, its own elements and another array",
     build: (k) =>
       stateBody(k, ({ f, items, count, state }) => {
@@ -265,14 +290,28 @@ export const WRITES_ACCEPTED: readonly Accepted[] = [
   },
 ];
 
-function stateBody(k: Kit, fill: (body: StateBody) => void) {
+/** A function that empties `items` of its `mut` parameter, through as many other functions as `depth` says. */
+function clears(k: Kit, ty: TyId, depth: number): ReturnType<Kit["fn"]> {
+  const next = depth === 0 ? null : clears(k, ty, depth - 1);
+  return k.fn({ name: `clears${depth}`, params: [{ name: "x", ty, binding: "mut" }] }, (f, x) => {
+    if (next !== null) f.eval(rv.call(next, [f.read(must(x))]));
+    else f.eval(rv.rt("seq.clear", [op.read(f.local(must(x), proj.field("items")))], k.t.unit));
+  });
+}
+
+/** A function that writes `count` of its `mut` parameter. */
+function counts(k: Kit, ty: TyId): ReturnType<Kit["fn"]> {
+  return k.fn({ name: "counts", params: [{ name: "x", ty, binding: "mut" }] }, (f, x) => f.assign(f.local(must(x), proj.field("count")), rv.use(f.i32(1))));
+}
+
+function stateBody(k: Kit, fill: (body: StateBody) => void, phase?: "owned") {
   const ty = k.b.addStructOf(k.t.internShape([field("items", k.t.array(k.t.i32)), field("count", k.t.i32)]), "State");
   return k.body(
     (f, param) => {
       const state = must(param);
       fill({ k, f, state, items: f.local(state, proj.field("items")), count: f.local(state, proj.field("count")) });
     },
-    { params: [{ ty, mutable: true }] },
+    { params: [{ ty, mutable: true }], ...(phase === undefined ? {} : { phase }) },
   );
 }
 

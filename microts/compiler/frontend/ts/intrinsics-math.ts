@@ -61,7 +61,7 @@ export function numbersOfOneType(call: LibraryCall, count: number, op: Intrinsic
   const failed = values.find((value) => isError(cx, value));
   if (failed !== undefined) return failed;
   if (kind === "integer" && !isInteger(cx.types.get(first.ty))) {
-    cx.error("MT2012", call.node, `the function takes integers, and the arguments are ${cx.program.typeText(first.ty)}`, { help: "divide floats with `/` and `%`" });
+    cx.error("MT2012", call.node, `the function takes integers, and the arguments are ${cx.program.typeText(first.ty)}`, { help: op === "num.idiv" || op === "num.imod" ? "divide floats with `/` and `%`" : "convert the arguments: `i32(…)`" });
     return cx.poisoned(call.node);
   }
   return call.make(op, values, first.ty);

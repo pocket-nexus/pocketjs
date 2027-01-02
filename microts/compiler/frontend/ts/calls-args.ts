@@ -2,6 +2,7 @@
 import ts from "typescript";
 import type { HirArrayPart, HirExpr, HirStmt } from "../../hir/nodes.ts";
 import type { TyId } from "../../support/ids.ts";
+import { absentValue, canBe } from "./absence.ts";
 import { coerceTo } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
 import { check, synth } from "./dispatch.ts";
@@ -138,10 +139,10 @@ export function assemble(cx: FnContext, { params, hasRest: rest }: Arguments, sl
     }
     const value = given[0]?.value;
     if (value !== undefined) out.push(value);
-    else if (types.get(param).kind === "option") out.push(hir.none(param, span));
+    else if (canBe(cx, param, "undefined")) out.push(absentValue(cx, "undefined", param, span));
     // The type of the parameter was reported.
     else if (param === types.error) return null;
-    else if (param === types.unit) out.push(hir.unitLit(span));
+
     else {
       cx.unsupported(at, "a call without an argument the function needs");
       return null;

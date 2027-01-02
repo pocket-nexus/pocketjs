@@ -3,16 +3,18 @@
 // emitted what it reads and writes.
 
 import { isIntrinsicId, intrinsicInfo } from "../hir/intrinsics.ts";
-import type { HirAssignExpr, HirExpr, HirLambdaExpr, HirNarrowExpr, HirObjectExpr, HirOptChainExpr } from "../hir/nodes.ts";
-import { forEachChildExpr, walkExpr } from "../hir/visit.ts";
+import { type HirExpr, type HirIndexExpr, type HirLambdaExpr, type HirNarrowExpr, type HirObjectExpr, type HirOptChainExpr, isSolidExpr, isTaskExpr, isVueExpr } from "../hir/nodes.ts";
+import { changesAbsence, forEachChildExpr, walkExpr } from "../hir/visit.ts";
 import { bug } from "../support/assert.ts";
 import type { LocalId, TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { LiteralValue } from "../types/keys.ts";
+import { assignment } from "./alias-build-assign.ts";
 import { lowerCall } from "./alias-build-calls.ts";
+import { choose, whenAbsent } from "./alias-build-conditions.ts";
 import { lowerIntrinsic } from "./alias-build-intrinsics.ts";
 import type { Builder } from "./alias-build.ts";
-import type { Conversion, IndexExpr, Origin, Ref, RefStep } from "./alias-ops.ts";
+import type { BoundOp, Conversion, IndexExpr, Origin, Ref, RefStep } from "./alias-ops.ts";
 
 export function lowerExpr(b: Builder, expr: HirExpr): Ref | null {
   switch (expr.kind) {
@@ -22,14 +24,21 @@ export function lowerExpr(b: Builder, expr: HirExpr): Ref | null {
     case "error":
       return null;
     case "local":
-      return b.closures.staticLocal(expr.local) === null && b.holdsObjects(expr.ty) ? { ...b.local(expr.local), exprs: [expr.id] } : null;
+      if (b.closures.staticLocal(expr.local) !== null) return null;
+      if (b.holdsObjects(expr.ty)) return { ...b.local(expr.local), exprs: [expr.id] };
+      readCaptured(b, expr.local, expr.span);
+      return null;
     case "global":
       return b.closures.staticGlobal(expr.def) === null && b.holdsObjects(expr.ty) ? b.refTo(b.paths.roots.global(expr.def), [], [expr.id]) : null;
     case "lambda":
+      b.mark({ kind: "closure", def: expr.def }, expr.span);
       return closureValue(b, expr);
-    case "unary":
-      consume(b, expr.operand);
+    case "unary": {
+      const isTest = expr.op === "isSome" || expr.op === "isNull" || expr.op === "isUndefined";
+      const ref = lowerExpr(b, expr.operand);
+      if (ref !== null) b.emit({ kind: "read", span: expr.operand.span, place: isTest ? { ...ref, steps: [...ref.steps, { kind: "presence" }], exprs: [] } : ref });
       return null;
+    }
     case "binary":
       consumeAll(b, [expr.left, expr.right]);
       return null;
@@ -37,14 +46,25 @@ export function lowerExpr(b: Builder, expr: HirExpr): Ref | null {
       consumeAll(b, expr.parts.flatMap((part) => (part.kind === "expr" ? [part.value] : [])));
       return null;
     case "logical":
-      if (expr.op === "coalesce" && b.holdsObjects(expr.ty)) return chosen(b, expr, expr.left, expr.right, lowerExpr(b, expr.left));
+      if (expr.op !== "coalesce") {
+        const right = (): void => consume(b, expr.right);
+        if (expr.op === "and") choose(b, expr.left, right, () => {});
+        else choose(b, expr.left, () => {}, right);
+        return null;
+      }
+      if (b.holdsObjects(expr.ty)) {
+        const left = lowerExpr(b, expr.left);
+        if (changesAbsence(b.types, expr)) return left && { ...payload(left), lifted: true, exprs: [...left.exprs, expr.id] };
+        return chosen(b, expr, (take) => whenAbsent(b, expr.left, () => take(lowerExpr(b, expr.right), expr.right.span), () => take(left, expr.left.span)));
+      }
       consume(b, expr.left);
-      b.branch(() => consume(b, expr.right), () => {});
+      whenAbsent(b, expr.left, () => consume(b, expr.right), () => {});
       return null;
     case "cond":
-      consume(b, expr.cond);
-      if (b.holdsObjects(expr.ty)) return chosen(b, expr, expr.then, expr.else, null);
-      b.branch(() => consume(b, expr.then), () => consume(b, expr.else));
+      if (b.holdsObjects(expr.ty)) {
+        return chosen(b, expr, (take) => choose(b, expr.cond, () => take(lowerExpr(b, expr.then), expr.then.span), () => take(lowerExpr(b, expr.else), expr.else.span)));
+      }
+      choose(b, expr.cond, () => consume(b, expr.then), () => consume(b, expr.else));
       return null;
     case "call":
       return lowerCall(b, expr);
@@ -103,17 +123,25 @@ export function lowerExpr(b: Builder, expr: HirExpr): Ref | null {
       }
       const value = lowerExpr(b, expr.value);
       if (value === null) return null;
-      if (expr.how === "some") return { ...value, lifted: true };
+      if (expr.how === "some") return lift(value);
       return { ...value, conversion: conversionOf(b, expr.value.ty, expr.ty) };
     }
-    case "narrow":
-      return narrowing(b, expr);
+    case "narrow": {
+      const value = narrowing(b, expr);
+      b.mark({ kind: "narrow", expr }, expr.span);
+      return value;
+    }
     case "seq":
       b.statements(expr.stmts);
       return lowerExpr(b, expr.value);
     default:
       return dialectOperation(b, expr);
   }
+}
+
+/** The environment of a stored function is a part of its value, so a read of a number in it counts like one of an object. */
+export function readCaptured(b: Builder, local: LocalId, span: Span): void {
+  if (!b.owners.has(b.program.locals.get(local).owner) && !b.closures.isPromoted(local)) b.emit({ kind: "read", span, place: b.local(local) });
 }
 
 /** Evaluates an expression for a scalar result: an object is read, not named. */
@@ -135,7 +163,7 @@ function consumeAll(b: Builder, exprs: readonly HirExpr[]): void {
 /** A temporary with the value a place has now. */
 export function copyOf(b: Builder, src: Ref, ty: TyId, span: Span, origin: Origin = "copied"): Ref {
   const local = b.temporary(ty);
-  b.emit({ kind: "copy", span, local, src, origin, choice: false });
+  b.emit({ kind: "copy", span, local, src, origin, hasDefault: false });
   return b.local(local);
 }
 
@@ -153,7 +181,8 @@ export function lowerWhile(b: Builder, expr: HirExpr, later: readonly HirExpr[])
   return later.some(mayWrite) ? held(b, place, expr.ty, expr.span) : place;
 }
 
-function held(b: Builder, place: Ref, ty: TyId, span: Span): Ref {
+/** A name for the place while other code runs. */
+export function held(b: Builder, place: Ref, ty: TyId, span: Span): Ref {
   const local = b.temporary(ty);
   b.emit({ kind: "hold", span, local, place });
   return { ...b.local(local), lifted: place.lifted, conversion: place.conversion };
@@ -175,6 +204,22 @@ export function mayWrite(expr: HirExpr): boolean {
   return found;
 }
 
+/** Whether the operation itself, apart from its operands, can run any code of the program. */
+export function runsCode(expr: HirExpr): boolean {
+  switch (expr.kind) {
+    case "await":
+      return true;
+    case "vue.refValue":
+    case "vue.reactiveValue":
+    case "vue.model":
+    case "vue.hasSlot":
+      // A read of a cell.
+      return false;
+    default:
+      return isSolidExpr(expr) || isVueExpr(expr) || isTaskExpr(expr);
+  }
+}
+
 // ------------------------------------------------------------------------------------
 // Places
 // ------------------------------------------------------------------------------------
@@ -187,12 +232,28 @@ function below(b: Builder, expr: HirExpr, object: Ref, step: RefStep, lifted = f
   return null;
 }
 
-function keyStep(b: Builder, key: HirExpr): RefStep {
+export function keyStep(b: Builder, key: HirExpr, position: (b: Builder, key: HirExpr) => IndexExpr = indexValue): RefStep {
   if (key.kind === "enumLit") return { kind: "field", name: String(b.types.enumDef(key.def).variants[key.variant] ?? bug("an enum literal has no variant")) };
-  return { kind: "keyed", key: indexValue(b, key) };
+  return { kind: "keyed", key: position(b, key) };
+}
+
+/**
+ * The array has an element at the position: it is not below 0. With `xs[i + 1]` the sum is not
+ * below 0, and it has not wrapped around, since the smallest numbers are all below 0.
+ */
+export function presentElement(b: Builder, { index, span }: HirIndexExpr): BoundOp | null {
+  const at = indexValue(b, index);
+  return at.kind === "affine" && at.base !== null ? { kind: "bound", span, local: at.base, bound: { kind: "least", value: -at.offset } } : null;
 }
 
 function narrowing(b: Builder, expr: HirNarrowExpr): Ref | null {
+  const ref = narrowed(b, expr);
+  const known = expr.how === "some" && expr.value.kind === "index" ? presentElement(b, expr.value) : null;
+  if (known !== null) b.emit(known);
+  return ref;
+}
+
+function narrowed(b: Builder, expr: HirNarrowExpr): Ref | null {
   if (!b.holdsObjects(expr.ty)) {
     consume(b, expr.value);
     return null;
@@ -200,6 +261,9 @@ function narrowing(b: Builder, expr: HirNarrowExpr): Ref | null {
   const value = lowerExpr(b, expr.value);
   if (value === null) return null;
   const exprs = [...value.exprs, expr.id];
+  // A narrowing without a proof is tested where it stands, so the slot is read there even
+  // when the program drops the value: nothing may take the object out before.
+  if (expr.proof !== "flow") b.emit({ kind: "read", span: expr.span, place: { ...value, lifted: false, steps: [...value.steps, { kind: "presence" }], exprs: [] } });
   switch (expr.how) {
     case "some":
       return value.lifted ? { ...value, lifted: false, exprs } : { ...value, steps: [...value.steps, { kind: "some" }], exprs };
@@ -239,6 +303,7 @@ export function indexValue(b: Builder, expr: HirExpr): IndexExpr {
       return expr.op === "add" && left.kind === "affine" && left.base === null ? moved(right, left.offset) : { kind: "unknown" };
     }
     case "intrinsic": {
+      if (expr.op === "arr.findIndex" || expr.op === "arr.findLastIndex" || expr.op === "arr.indexOf") return { kind: "least", value: -1 };
       const [array] = expr.args;
       const place = expr.op === "arr.length" && array !== undefined ? plainPlace(b, array) : null;
       return place === null ? { kind: "unknown" } : { kind: "length", array: place, offset: 0 };
@@ -246,6 +311,20 @@ export function indexValue(b: Builder, expr: HirExpr): IndexExpr {
     default:
       return { kind: "unknown" };
   }
+}
+
+/** The value an integer expression has now, for a use after code that can assign its variable. */
+export function settled(b: Builder, value: IndexExpr, { ty, span }: HirExpr): IndexExpr {
+  const now = b.temporary(ty);
+  b.emit({ kind: "setIndex", span, local: now, value });
+  return { kind: "affine", base: now, offset: 0 };
+}
+
+/** The position of an element that is used after `later` ran: a variable of it may have changed. */
+export function positionNow(b: Builder, index: HirExpr, later: HirExpr): IndexExpr {
+  const value = indexValue(b, index);
+  if ((value.kind !== "affine" && value.kind !== "length") || (value.kind === "affine" && value.base === null) || !mayWrite(later)) return value;
+  return settled(b, value, index);
 }
 
 function moved(index: IndexExpr, by: number): IndexExpr {
@@ -285,14 +364,23 @@ function optionalChain(b: Builder, expr: HirOptChainExpr): Ref | null {
     () => {
       if (base === null) b.emit({ kind: "fresh", span, local: expr.binder });
       else b.emit({ kind: "bind", span: expr.base.span, local: expr.binder, src: payload(base) });
+      b.mark({ kind: "declare", local: expr.binder, value: expr.base, isPayload: true }, expr.base.span);
       const body = lowerExpr(b, expr.body);
-      if (body !== null) results.push({ ...body, exprs: [...body.exprs, expr.id], lifted: body.lifted || b.types.get(expr.body.ty).kind !== "option" });
+      if (body !== null) results.push({ ...(expr.body.ty === expr.ty ? body : lift(body)), exprs: [...body.exprs, expr.id] });
     },
     () => {
       if (base !== null) b.emit({ kind: "read", span, place: base });
     },
   );
   return results[0] ?? null;
+}
+
+/**
+ * The place as the payload of an option of it. A place that is the payload of an option
+ * already has no storage for the option between the two, so the result is a new value.
+ */
+function lift(ref: Ref): Ref {
+  return ref.lifted ? { ...ref, conversion: "other" } : { ...ref, lifted: true };
 }
 
 /** The value of a present option. */
@@ -352,108 +440,14 @@ function closureValue(b: Builder, expr: HirLambdaExpr): Ref | null {
   return b.local(closure);
 }
 
-/** One of two objects: a temporary that each alternative writes. `evaluated` is the first one when it has run already. */
-function chosen(b: Builder, expr: HirExpr, first: HirExpr, second: HirExpr, evaluated: Ref | null): Ref {
+/** One of two objects: a temporary that each alternative gives to `take`. */
+function chosen(b: Builder, expr: HirExpr, build: (take: (src: Ref | null, span: Span) => void) => void): Ref {
   const local = b.temporary(expr.ty);
   b.emit({ kind: "fresh", span: expr.span, local });
-  const take = (src: Ref | null, span: Span): void => {
-    if (src !== null) b.emit({ kind: "copy", span, local, src, origin: "chosen", choice: true });
-  };
-  b.branch(
-    () => take(expr.kind === "logical" ? evaluated : lowerExpr(b, first), first.span),
-    () => take(lowerExpr(b, second), second.span),
-  );
+  build((src, span) => {
+    if (src !== null) b.emit({ kind: "copy", span, local, src, origin: "chosen", hasDefault: expr.kind === "logical" && span === expr.left.span });
+  });
   return b.local(local);
-}
-
-// ------------------------------------------------------------------------------------
-// Assignments
-// ------------------------------------------------------------------------------------
-
-function assignment(b: Builder, expr: HirAssignExpr): Ref | null {
-  const { place: target, op, value, span } = expr;
-  if (target.kind === "local" && !b.holdsObjects(target.ty)) return scalarVariable(b, expr, target.local);
-  const objects = b.holdsObjects(target.ty);
-  const dst = targetPlace(b, target, value);
-  const store = (src: Ref | null, fill: boolean): void => b.emit({ kind: "store", span, dst, src, origin: "assigned", scalar: !objects, fill, init: false });
-  if (op === "set") store(lowerExpr(b, value), false);
-  else {
-    b.emit({ kind: "read", span: target.span, place: dst });
-    if (op !== "coalesce" && op !== "and" && op !== "or") {
-      consume(b, value);
-      store(null, false);
-    } else {
-      b.branch(() => store(lowerExpr(b, value), op === "coalesce"), () => {});
-    }
-  }
-  if (!objects) return null;
-  // After an append the last element is the one written, and `length` has changed.
-  return { ...dst, steps: dst.steps.map((step) => (step.kind === "elem" && step.index.kind === "length" ? { kind: "elem", index: { kind: "unknown" } } : step)) };
-}
-
-/** The slot an assignment writes. The object around it is named before the value is evaluated. */
-function targetPlace(b: Builder, target: HirExpr, value: HirExpr): Ref {
-  const around = (object: HirExpr, step: RefStep): Ref => {
-    const ref = lowerWhile(b, object, [value]);
-    return { root: ref.root, steps: [...ref.steps, step], lifted: false, conversion: "none", exprs: [] };
-  };
-  switch (target.kind) {
-    case "local":
-      return b.local(target.local);
-    case "global":
-      return b.refTo(b.paths.roots.global(target.def));
-    case "field":
-      return around(target.object, { kind: "field", name: target.name });
-    case "tupleField":
-      return around(target.object, { kind: "tupleField", index: target.index });
-    case "index": {
-      const object = lowerWhile(b, target.object, [target.index, value]);
-      consume(b, target.index);
-      return { root: object.root, steps: [...object.steps, { kind: "elem", index: positionNow(b, target.index, value) }], lifted: false, conversion: "none", exprs: [] };
-    }
-    case "keyedField": {
-      const object = lowerWhile(b, target.object, [target.key, value]);
-      consume(b, target.key);
-      return { root: object.root, steps: [...object.steps, keyStep(b, target.key)], lifted: false, conversion: "none", exprs: [] };
-    }
-    case "narrow":
-      return targetPlace(b, target.value, value);
-    default:
-      // A cell of a dialect.
-      dialectOperation(b, target);
-      return b.refTo(b.paths.roots.opaque);
-  }
-}
-
-/** The position of an element that is used after `later` ran: a variable of it may have changed. */
-function positionNow(b: Builder, index: HirExpr, later: HirExpr): IndexExpr {
-  const value = indexValue(b, index);
-  if ((value.kind !== "affine" && value.kind !== "length") || (value.kind === "affine" && value.base === null) || !mayWrite(later)) return value;
-  const now = b.temporary(index.ty);
-  b.emit({ kind: "setIndex", span: index.span, local: now, value });
-  return { kind: "affine", base: now, offset: 0 };
-}
-
-function scalarVariable(b: Builder, { op, value, span, place }: HirAssignExpr, local: LocalId): null {
-  const position = b.isPosition(place.ty);
-  const set = (next: IndexExpr): void => {
-    if (b.closures.isPromoted(local)) return;
-    b.emit({ kind: "store", span, dst: b.local(local), src: null, origin: "assigned", scalar: true, fill: false, init: false });
-    if (position) b.emit({ kind: "setIndex", span, local, value: next });
-  };
-  if (op === "and" || op === "or" || op === "coalesce") {
-    b.branch(() => {
-      consume(b, value);
-      set({ kind: "unknown" });
-    }, () => {});
-    return null;
-  }
-  const given = indexValue(b, value);
-  consume(b, value);
-  if (op === "set") set(given);
-  else if ((op === "add" || op === "sub") && given.kind === "affine" && given.base === null) set({ kind: "affine", base: local, offset: op === "add" ? given.offset : -given.offset });
-  else set({ kind: "unknown" });
-  return null;
 }
 
 // ------------------------------------------------------------------------------------
@@ -481,11 +475,12 @@ function narrows(b: Builder, from: TyId, to: TyId): boolean {
  * An operation of a dialect. What it does with its operands is not known here: each object
  * it gets has a second name that is always in use, and so has the object it yields.
  */
-function dialectOperation(b: Builder, expr: HirExpr): Ref | null {
+export function dialectOperation(b: Builder, expr: HirExpr): Ref | null {
   const unknown = b.refTo(b.paths.roots.opaque);
   forEachChildExpr(expr, (child) => {
     const src = lowerExpr(b, child);
     if (src !== null) initialise(b, unknown, { kind: "elem", index: { kind: "unknown" } }, src, child.span);
   });
+  if (runsCode(expr)) b.mark({ kind: "unknown" }, expr.span);
   return b.holdsObjects(expr.ty) ? elementOf(unknown) : null;
 }

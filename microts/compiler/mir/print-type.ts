@@ -11,6 +11,7 @@ export function typeText(types: TypeInterner, names: MirNames, id: TyId): string
     case "error":
     case "never":
     case "unit":
+    case "null":
     case "bool":
     case "usize":
     case "str":
@@ -39,7 +40,7 @@ export function typeText(types: TypeInterner, names: MirNames, id: TyId): string
     case "tuple":
       return `(${ty.elems.map(text).join(", ")})`;
     case "option":
-      return `${text(ty.inner)}?`;
+      return `${text(ty.inner)}?${ty.absent === "null" ? "null" : ""}`;
     case "cap":
       return `cap<${text(ty.inner)}, ${ty.capacity}>`;
     case "task":

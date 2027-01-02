@@ -13,7 +13,7 @@ export interface Entry {
   readonly problem: Problem | null;
   /** Whether this type is `number`. */
   readonly plainNumber: boolean;
-  /** Complete once lowering has worked off the recursive declarations it met. */
+  /** Complete once lowering has worked off the nominal declarations it met. */
   readonly parts: readonly Part[];
   /** Whether the type depends on a type parameter of the scope it was lowered in. */
   readonly usesParams: boolean;
@@ -54,6 +54,8 @@ export class TypeReporter {
   constructor(
     private readonly session: Session,
     private readonly program: TsProgram,
+    /** Whether the parts of every entry are complete. They are not while the initialiser of a field is lowered for its type. */
+    private readonly isComplete: () => boolean,
   ) {}
 
   /**
@@ -78,7 +80,7 @@ export class TypeReporter {
     let findings = this.findings.get(entry);
     if (findings === undefined) {
       findings = { problems: problemsOf(entry, (node) => this.isInApplication(node)), plainNodes: plainNodesOf(entry), plain: hasPlainNumber(entry) };
-      this.findings.set(entry, findings);
+      if (this.isComplete()) this.findings.set(entry, findings);
     }
     return findings;
   }

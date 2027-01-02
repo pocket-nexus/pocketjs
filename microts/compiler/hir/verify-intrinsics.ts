@@ -363,7 +363,7 @@ class Signature {
   /** Argument 1 is compared with the elements as `===` does, which for an aggregate asks for its identity. */
   private searched(elem: TyId): void {
     const { q, types } = this.cx;
-    const plain = q.withoutOption(elem);
+    const plain = q.presentPart(elem);
     const isText = q.as(plain, "cap")?.inner === types.str;
     this.law(isText || this.isVacant(elem) || q.isComparable(elem), "the elements are compared by value", elem);
     this.argument(1, elem);
@@ -376,7 +376,8 @@ class Signature {
 
   /** The type has one value or none. */
   private isVacant(elem: TyId): boolean {
-    return elem === this.cx.types.unit || elem === this.cx.types.never;
+    const { unit, null: nothing, never } = this.cx.types;
+    return elem === unit || elem === nothing || elem === never;
   }
 
   private elementOf(at: number): TyId | null {

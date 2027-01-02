@@ -21,7 +21,7 @@ import { forEachPlace, forEachStmt } from "../../mir/visit.ts";
 import { accessesOf } from "./access.ts";
 import { Aliases } from "./alias.ts";
 import { type Body, type OwnershipContext, localPlace, newLocal, rootLocal, setBinding } from "./context.ts";
-import { insertBefore, letRef, letValue, type Let, pinned, rebase, replaceIndex, replaceStmt, statements } from "./edit.ts";
+import { Edits, insertBefore, letRef, letValue, type Let, pinned, rebase, replaceIndex, statements } from "./edit.ts";
 import type { CallEffects } from "./effects.ts";
 import { exchangeValues } from "./exchange.ts";
 import { Flow } from "./flow.ts";
@@ -29,7 +29,7 @@ import { usesOf } from "./uses.ts";
 
 export function normalise(cx: OwnershipContext, body: Body, effects: CallEffects): void {
   valueAtoms(cx, body);
-  exchangeValues(cx, body);
+  exchangeValues(cx, body, effects);
   lendItems(cx, body);
   const changes = assignedLocals(cx, body);
   pinIndices(cx, body, (local) => changes.has(local));
@@ -51,12 +51,13 @@ function valueAtoms(cx: OwnershipContext, { fn, block }: Body): void {
       return held;
     });
   });
+  const unused = new Edits();
   for (const stmt of statements(block)) {
     if (stmt.kind !== "eval" || stmt.value.kind !== "use" || stmt.value.value.kind === "const") continue;
     const { place } = stmt.value.value;
-    if (cx.copyable(place.ty)) continue;
-    replaceStmt(block, stmt, [letRef(fn, "unused", place, false, stmt.span)]);
+    if (!cx.copyable(place.ty)) unused.replace(stmt, [letRef(fn, "unused", place, false, stmt.span)]);
   }
+  unused.apply(block);
 }
 
 /** A loop lends its elements. A body that changes its own copy of one makes the copy itself. */
@@ -175,13 +176,13 @@ function lendSnapshots(cx: OwnershipContext, body: Body, effects: CallEffects): 
   // A local that owns its value again changes nothing by itself, so it makes no other one unstable twice.
   for (let pending = lent; pending.length > 0; ) {
     const flow = new Flow(cx, body, effects);
-    const unstable = pending.filter(({ stmt }) => !flow.isStable(stmt.local));
+    const unstable = new Set(pending.filter(({ stmt }) => !flow.isStable(stmt.local)));
     for (const { stmt, place } of unstable) {
       stmt.value = rv.use(op.read(place));
       setBinding(fn, stmt.local, "value");
     }
-    if (unstable.length === 0) return;
-    pending = pending.filter((snapshot) => !unstable.includes(snapshot));
+    if (unstable.size === 0) return;
+    pending = pending.filter((snapshot) => !unstable.has(snapshot));
   }
 }
 

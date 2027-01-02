@@ -40,6 +40,7 @@ export function declareFunction(module: ModuleContext, spec: FunctionSpec): FnEn
     parent: parent?.def ?? null,
     async: node !== null && hasModifier(node, ts.SyntaxKind.AsyncKeyword),
     exported: spec.exported ?? false,
+    ...(node !== null && ts.isGetAccessorDeclaration(node) ? { getter: true } : {}),
   });
   const entity: FnEntity = {
     kind: "function",

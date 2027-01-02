@@ -124,6 +124,12 @@ describe("place functions", () => {
     expect(a.errors).toEqual([]);
   });
 
+  test("a function that returns a stored function gives a value", () => {
+    const types = "interface H { f: () => i32 } let h: H = { f: () => 4 };";
+    const a = program(types, "function pick(): () => i32 { const f = h.f; return f; }", "export function main(): i32 { return pick()(); }");
+    expect([a.errors, a.result("pick"), a.local("f")]).toEqual([[], "value", "owned"]);
+  });
+
   test("a chain of methods that return this", () => {
     const a = program("export function main(): i32 { const t = new Tally(); t.add(1).add(2); const other = new Tally().add(3); other.add(4); return t.total + other.total; }");
     expect(a.errors).toEqual([]);
@@ -133,7 +139,7 @@ describe("place functions", () => {
   test("a result that can be one of two objects is written", () => {
     const larger = "function larger(a: Point, b: Point): Point { return a.x > b.x ? a : b; }";
     const a = program(larger, "export function main(a: Point, b: Point): i32 {", "larger(a, b).x = 0;", "return a.x + b.x; }");
-    expect(a.errors).toEqual(["MT7030 3: larger(a, b).x = 0 | 3: larger(a, b)"]);
+    expect(a.errors).toEqual(["MT7031 3: larger(a, b).x = 0 | 3: larger(a, b)"]);
   });
 });
 
@@ -149,7 +155,7 @@ describe("what a function keeps", () => {
 
   test("the argument is kept by the module and written there", () => {
     const a = program(KEEP, "function move(): void { for (const p of kept) p.x += 1; }", "export function main(): i32 { const p: Point = { x: 1, y: 1 };", "keep(p);", "move();", "return p.x; }");
-    expect(a.errors).toEqual(["MT7030 4: keep(p) | 1: p"]);
+    expect(a.errors).toEqual(["MT7030 5: move() | 4: keep(p)"]);
   });
 
   test("the writes of each function count, not those of the program", () => {
@@ -292,4 +298,24 @@ test("the analysis is deterministic", () => {
   const [first, second] = [program(...source), program(...source)].map((a) => ({ diagnostics: a.aliases.diagnostics, locals: [...a.aliases.program.locals].map(({ id }) => a.aliases.facts.local(id)) }));
   expect(first?.diagnostics.length).toBeGreaterThan(0);
   expect(first).toEqual(second);
+});
+
+test("two names of a function share an array where one of its calls passes an element of it", () => {
+  const a = analyse(`interface P { n: i32; m: i32 }
+const ps: P[] = [{ n: 1, m: 1 }];
+const qs: P[] = [{ n: 1, m: 1 }];
+function add(p: P): void { for (const q of ps) p.n += q.m; }
+function pass(p: P): void { add(p); }
+function other(p: P): void { for (const q of ps) p.n += q.m; }
+export function main(): void { pass(ps[0]!); other(qs[0]!); }`);
+  expect(a.errors).toEqual([]);
+  const { program, facts } = a.aliases;
+  const shares = (fn: string): boolean => {
+    const array = [...program.defs].find(({ name }) => name === "ps");
+    const def = [...program.defs].find(({ name }) => name === fn);
+    const param = def?.kind === "fn" ? def.params[0] : undefined;
+    if (array === undefined || param === undefined) throw new Error(`no function ${fn}`);
+    return facts.sharesArray({ kind: "local", local: param.local }, { kind: "global", def: array.id });
+  };
+  expect([shares("add"), shares("pass"), shares("other")]).toEqual([true, true, false]);
 });

@@ -42,6 +42,7 @@ function writtenLocals(program: MirProgram, fn: MirFn): ReadonlySet<MirLocalId> 
         case "bind":
         case "move":
         case "borrow":
+        case "name":
           return;
         default:
           return unreachable(access, "place access");

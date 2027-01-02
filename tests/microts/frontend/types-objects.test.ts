@@ -62,7 +62,7 @@ describe("object types", () => {
     ["pairI", "{ first: i32; second: i32 }"],
     ["pairM", "{ first: i32; second: Point }"],
     ["conditional", "{ count: i32 }"],
-    ["counter", `{ count: i32; readonly step: i32; "#hidden": string; onChange?: (a: i32) => void; readonly unit: string }`],
+    ["counter", `{ count: i32; readonly step: i32; #hidden: string; onChange?: (a: i32) => void; readonly unit: string }`],
     ["holder", "{ item: Counter }"],
     ["counterPart", "{ count: i32; bump: () => void }"],
   ])("%s", (name, printed) => {
@@ -82,7 +82,7 @@ describe("object types", () => {
     const point = f.lower("point");
     expect(f.lower("alias")).toBe(point);
     expect(f.types.shapeNames(f.shape(point))).toEqual(["Point", "Alias"]);
-    expect(f.types.shape(f.shape(point)).recursive).toBe(false);
+    expect(f.types.shape(f.shape(point)).decl).toBeUndefined();
     expect(f.types.shape(f.shape(point)).origin).toHaveLength(2);
     expect(f.lower("trimmed")).toBe(point);
     expect(f.lower("elem")).toBe(point);

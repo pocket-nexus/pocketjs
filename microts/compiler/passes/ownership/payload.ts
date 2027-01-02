@@ -92,6 +92,7 @@ function bindingFor(cx: OwnershipContext, { fn }: Pick<Body, "fn">, stmt: MirStm
   switch (access) {
     case "read":
     case "borrow":
+    case "name":
       return "ref";
     case "move":
       return "value";

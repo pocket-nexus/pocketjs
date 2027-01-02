@@ -73,11 +73,16 @@ function definedBy(op: Op): LocalId | null {
     case "call":
       return op.call.result;
     case "store":
-      return op.dst.steps.length === 0 && op.dst.root.kind === "local" && !op.fill ? op.dst.root.local : null;
+      // The new value of a number can be made of the old one, which the `setIndex` after the store reads.
+      return op.dst.steps.length === 0 && op.dst.root.kind === "local" && !op.fill && !op.scalar ? op.dst.root.local : null;
     case "read":
     case "capture":
     case "return":
     case "sorting":
+    case "mark":
+    case "bound":
+    case "element":
+    case "present":
       return null;
     default:
       return unreachable(op, "operation");
@@ -99,10 +104,18 @@ function forEachUse(op: Op, use: (local: LocalId) => void): void {
   const index = (value: IndexExpr): void => {
     if (value.kind === "affine" && value.base !== null) use(value.base);
     else if (value.kind === "length") ref(value.array);
+    else if (value.kind === "eitherEnd") index(value.position);
   };
   switch (op.kind) {
     case "fresh":
+    case "mark":
+    // What a test says about a variable that is not used afterwards is of no use either.
+    case "bound":
       return;
+    case "element":
+      return index(op.position);
+    case "present":
+      return use(op.local);
     case "read":
     case "hold":
       return ref(op.place);

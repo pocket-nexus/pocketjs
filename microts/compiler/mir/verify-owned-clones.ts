@@ -28,7 +28,7 @@ export function checkClones(cx: OwnedContext, names: OwnedNames): void {
     if (value?.kind === "clone" && value.value.kind !== "const") copies.push({ stmt, reason: value.reason, source: value.value.place });
   });
   if (copies.length === 0) return;
-  const reasons = new Reasons(cx, names, copies.map(({ source }) => source));
+  const reasons = new Reasons(cx, names, copies);
   for (const copy of copies) {
     const problem = reasons.problem(copy);
     if (problem !== null) cx.report("owned-clone-reason", `a copy for the reason ${copy.reason}, but ${problem}`, names.fn, copy.stmt);
@@ -41,20 +41,26 @@ class Reasons {
   /** The loops around each statement, and around each declaration. */
   private readonly around = new Map<MirStmt, readonly MirStmt[]>();
   private readonly declared = new Map<MirLocalId, readonly MirStmt[]>();
+  /** The elements of the arrays loops go over. */
+  private readonly elements = new Set<MirLocalId>();
+  /** The statements that name each copy made for a call, and those each snapshot of a cell is in use after. */
+  private readonly uses = new Map<MirLocalId, MirStmt[]>();
+  private readonly inUse = new Map<MirLocalId, MirStmt[]>();
 
   constructor(
     private readonly cx: OwnedContext,
     private readonly names: OwnedNames,
-    sources: readonly Place[],
+    copies: readonly Copy[],
   ) {
     const { fn, body } = names;
     this.calls = new CallTouches(cx.program, rtOpInfo);
-    const queries = sources.flatMap((source) => {
+    const queries = copies.flatMap(({ source }) => {
       const storage = names.storage(source);
       return [storage, ...wholes(storage)];
     });
     this.liveness = new PlaceLiveness(fn, body, { accesses: (stmt) => this.accesses(stmt), outlives: ({ base }) => base.kind !== "local" || fn.locals.get(base.local).binding !== "value" }, queries);
     this.nest(body, []);
+    this.collectUses(copies);
   }
 
   problem({ stmt, reason, source }: Copy): string | null {
@@ -77,7 +83,7 @@ class Reasons {
       case "call-overlap":
         return this.isPassedBesideSource(stmt, source) ? null : "no statement uses the copy and takes the source for itself";
       case "collect-from-borrow":
-        return names.names(source).some((local) => this.isElement(local)) ? null : "the source is no element of an array a loop borrows";
+        return names.names(source).some((local) => this.elements.has(local)) ? null : "the source is no element of an array a loop borrows";
       case "cell-snapshot":
         if (base.kind !== "cap") return "the source is in no cell";
         return stmt.kind === "let" && this.isWrittenWhile(stmt.local, storage) ? null : "the cell is not written while the copy is in use";
@@ -91,50 +97,55 @@ class Reasons {
   /** The value, or the whole a downcast took it out of, is used later, or a reference in use or a loop around the copy borrows it. */
   private isLive(stmt: MirStmt, storage: Place): boolean {
     const running = (this.around.get(stmt) ?? []).flatMap((loop) => (loop.kind === "forEach" ? [loop.item] : []));
-    if ([...this.names.liveAt(stmt), ...running].some((local) => this.names.clashWith(storage, local))) return true;
+    if ([...this.names.liveAt(stmt), ...running].some((local) => this.names.clashWith(storage, local, stmt))) return true;
     return [storage, ...wholes(storage)].some((place) => this.liveness.afterValue(stmt, place));
+  }
+
+  private collectUses(copies: readonly Copy[]): void {
+    for (const { stmt, reason } of copies) {
+      if (stmt.kind === "let" && reason === "call-overlap") this.uses.set(stmt.local, []);
+      if (stmt.kind === "let" && reason === "cell-snapshot") this.inUse.set(stmt.local, []);
+    }
+    forEachStmt(this.names.body, (stmt) => {
+      if (stmt.kind === "forEach") this.elements.add(stmt.item);
+      if (this.uses.size > 0) {
+        forEachPlace(stmt, this.names.fn, ({ base }) => {
+          const uses = base.kind === "local" ? this.uses.get(base.local) : undefined;
+          if (uses !== undefined && uses.at(-1) !== stmt) uses.push(stmt);
+        });
+      }
+      if (this.inUse.size > 0) for (const local of this.names.usedAfter(stmt)) this.inUse.get(local)?.push(stmt);
+    });
   }
 
   private accesses(stmt: MirStmt): readonly StorageAccess[] {
     const found: StorageAccess[] = [];
-    forEachPlace(stmt, this.names.fn, (place, access) => void found.push({ place: this.names.storage(place), effect: access === "write" ? "write" : "read" }));
+    forEachPlace(stmt, this.names.fn, (place, access) => {
+      if (access === "name") return;
+      for (const storage of this.names.storagesAt(place, stmt)) found.push({ place: storage, effect: access === "write" ? "write" : "read" });
+    });
     return found;
   }
 
   private isPassedBesideSource(copy: MirStmt, source: Place): boolean {
     if (copy.kind !== "let") return false;
-    let found = false;
-    forEachStmt(this.names.body, (stmt) => {
-      let uses = false;
-      let takes = false;
-      forEachPlace(stmt, this.names.fn, (place, access) => {
-        uses ||= place.base.kind === "local" && place.base.local === copy.local;
-        takes ||= (access === "borrowMut" || access === "readWrite") && this.names.clash(place, source);
-      });
-      const { base } = this.names.storage(source);
-      takes ||= base.kind === "cap" && handedOver(this.cx.program, stmt).get(base.cap) === "exclusive";
-      found ||= uses && takes;
+    const { base } = this.names.storage(source);
+    return (this.uses.get(copy.local) ?? []).some((stmt) => {
+      let takes = base.kind === "cap" && handedOver(this.cx.program, stmt).get(base.cap) === "exclusive";
+      forEachPlace(stmt, this.names.fn, (place, access) => void (takes ||= (access === "borrowMut" || access === "readWrite") && this.names.clash(place, source, stmt)));
+      return takes;
     });
-    return found;
-  }
-
-  private isElement(local: MirLocalId): boolean {
-    let found = false;
-    forEachStmt(this.names.body, (stmt) => void (found ||= stmt.kind === "forEach" && stmt.item === local));
-    return found;
   }
 
   private isWrittenWhile(local: MirLocalId, storage: Place): boolean {
-    let found = false;
-    forEachStmt(this.names.body, (stmt) => {
-      if (found || !this.names.isLiveAfter(stmt, local)) return;
+    return (this.inUse.get(local) ?? []).some((stmt) => {
+      let writes = this.calledFrom(rvalueOf(stmt)).some((touched) => placesOverlap(touched, storage));
       forEachPlace(stmt, this.names.fn, (place, access) => {
-        const writes = access === "write" || access === "readWrite" || (access === "borrowMut" && rvalueOf(stmt)?.kind !== "ref");
-        found ||= writes && placesOverlap(this.names.storage(place), storage);
+        const isWrite = access === "write" || access === "readWrite" || (access === "borrowMut" && rvalueOf(stmt)?.kind !== "ref");
+        writes ||= isWrite && placesOverlap(this.names.storage(place), storage);
       });
-      found ||= this.calledFrom(rvalueOf(stmt)).some((touched) => placesOverlap(touched, storage));
+      return writes;
     });
-    return found;
   }
 
   private calledFrom(value: Rvalue | null): readonly Place[] {

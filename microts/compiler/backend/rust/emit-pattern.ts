@@ -6,7 +6,7 @@ import { unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
 import type { Binding, MatchBind, MatchPattern, Place } from "../../mir/nodes.ts";
 import type { Expr, Pattern, Stmt } from "./ast.ts";
-import { deref, fieldPat, index, letStmt, pat, path, range, ref } from "./build.ts";
+import { deref, fieldPat, letStmt, method, pat, path } from "./build.ts";
 import { constPattern } from "./emit-const.ts";
 import type { Operands } from "./emit-place.ts";
 import type { FnScope } from "./emit-scope.ts";
@@ -34,10 +34,15 @@ export class Patterns {
   scrutinee(): Expr {
     const { operands, tested, mode } = this;
     if (this.scope.cx.types.get(tested.ty).kind === "str") {
-      // A lent string is a `&str`. A `String` has no patterns; the slice of its text has.
+      // A `String` has no patterns; the slice of its text has.
       const { base, proj } = tested;
-      const isSlice = base.kind === "local" && proj.length === 0 && this.scope.info(base.local).binding === "ref";
-      return isSlice ? operands.borrow(tested) : ref(index(operands.receiver(tested), range(null, null)));
+      const isSlice = proj.length === 0 && (base.kind === "static" || (base.kind === "local" && this.scope.isSlice(base.local)));
+      return isSlice ? operands.borrow(tested) : method(operands.receiver(tested), "as_str");
+    }
+    if ((mode === "ref" || mode === "mut") && this.scope.cx.boxedOption(tested.ty)) {
+      // The `Some` of the result has a reference to what is in the box.
+      if (mode === "mut") operands.reborrowMut(tested);
+      return method(operands.receiver(tested), mode === "ref" ? "as_deref" : "as_deref_mut");
     }
     switch (mode) {
       case "none":
@@ -125,7 +130,7 @@ export class Patterns {
 
   private isBoxed(pattern: MatchPattern, field: string | null): boolean {
     const { cx } = this.scope;
-    if (pattern.kind === "some") return cx.boxedOption(this.tested.ty);
+    if (pattern.kind === "some") return this.mode === "place" && cx.boxedOption(this.tested.ty);
     if (pattern.kind !== "variant" || field === null) return false;
     const part = this.sumVariant(pattern.name).fields.find(({ name }) => name === field);
     return part !== undefined && cx.boxedField(part);

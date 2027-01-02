@@ -74,6 +74,7 @@ export class Slots {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":

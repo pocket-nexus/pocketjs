@@ -95,3 +95,16 @@ export function case_callback_reads_what_the_outer_one_wrote(): i32[] {
   });
   return seen;
 }
+
+interface Stored {
+  run: () => i32;
+}
+
+// The callee gets its parameter from a name in one call and from a property in another, and
+// gives it to a function that does not use it.
+export function case_passed_on_and_not_used(): string {
+  const ignore = (run: () => i32, n: i32): i32 => n + 1;
+  const wrap = (run: () => i32, n: i32): i32 => ignore(run, n) * 2;
+  const stored: Stored = { run: () => 4 };
+  return `${wrap(() => 1, wrap(stored.run, 3))} ${stored.run()}`;
+}

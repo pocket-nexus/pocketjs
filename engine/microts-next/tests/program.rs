@@ -119,16 +119,15 @@ fn operands_in_groups_and_appends() {
 
 #[test]
 fn a_trap_is_a_panic_with_its_text() {
-    let text = |reason, message: &'static str| {
-        let payload = catch_unwind(|| trap::stop(reason, message)).expect_err("a trap");
+    let thrown = |message: &'static str| {
+        let payload = catch_unwind(|| trap::throw(message)).expect_err("a trap");
         payload.downcast_ref::<String>().cloned()
     };
+    assert_eq!(thrown("no job").as_deref(), Some("no job"));
+    assert_eq!(thrown("").as_deref(), Some("exception"));
+    let payload = catch_unwind(|| trap::stop(trap::Reason::AssertPresent)).expect_err("a trap");
     assert_eq!(
-        text(trap::Reason::Throw, "no job").as_deref(),
-        Some("no job")
-    );
-    assert_eq!(
-        text(trap::Reason::AssertPresent, "").as_deref(),
+        payload.downcast_ref::<String>().map(String::as_str),
         Some("the asserted value is absent")
     );
 }

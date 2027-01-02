@@ -23,11 +23,11 @@ export function verifyAssign(cx: VerifyContext, expr: HirAssignExpr): void {
       takes(value.ty === bool, "takes a bool", value.ty);
       return yields(place.ty);
     case "coalesce": {
-      const inner = cx.q.optionInner(place.ty);
-      if (inner === null) return takes(false, "writes an option", place.ty);
-      const fits = value.ty === inner || value.ty === place.ty;
-      takes(fits, `takes ${cx.tyText(inner)} or an option of it`, value.ty);
-      return yields(fits ? value.ty : inner);
+      if (!cx.q.is(place.ty, "option")) return takes(false, "writes an option", place.ty);
+      const present = cx.q.presentPart(place.ty);
+      const fits = value.ty === present || value.ty === place.ty;
+      takes(fits, `takes ${cx.tyText(present)} or the type of the place`, value.ty);
+      return yields(fits ? value.ty : present);
     }
     case "concat":
       takes(place.ty === cx.types.str, "writes a string", place.ty);

@@ -5,7 +5,8 @@
  */
 
 import type { CellDef, MirProgram, ReactionDef } from "../mir/nodes.ts";
-import { advancePhase, expectPhase, type PassContext, unsupported } from "./lower-tasks.ts";
+import { advancePhase, expectPhase, unsupported } from "./lower-tasks.ts";
+import type { PassContext } from "./pass-context.ts";
 import { unreachable } from "../support/assert.ts";
 
 const PASS = "lower-view";

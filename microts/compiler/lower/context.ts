@@ -7,15 +7,18 @@
  * temporary that roots the place of a binding alias lives as long as the alias.
  */
 
+import type { StorageName } from "../analysis/alias-facts.ts";
 import type { StaticTarget } from "../analysis/closure-facts.ts";
-import type { HirExpr } from "../hir/nodes.ts";
+import type { HirExpr, HirStmt } from "../hir/nodes.ts";
+import { op, rv } from "../mir/construct.ts";
 import type { FnBuilder } from "../mir/fn-builder.ts";
-import type { Operand, Place, Rvalue } from "../mir/nodes.ts";
+import type { MirStmt, Operand, Place, PlaceBase, Rvalue } from "../mir/nodes.ts";
 import { bug, unreachable } from "../support/assert.ts";
 import type { DefId, LabelId, LocalId, MirLocalId, TyId } from "../support/ids.ts";
 import { type BoundFn, target, type Target, type VarBinding } from "./binding.ts";
 import type { ResultAbi } from "./result.ts";
 import type { Shared } from "./shared.ts";
+import { unsupported } from "./unsupported.ts";
 
 /** A statement `break` or `continue` can name. */
 export interface JumpTarget {
@@ -36,12 +39,25 @@ export type ReturnTarget =
   /** An expanded inline lambda: stores the value in `into` (null: the value is not used) and leaves the block. */
   | { readonly kind: "inline"; readonly into: Place | null; readonly label: LabelId };
 
+/** The statements of one scope of the source. */
+interface Scope {
+  readonly locals: ReadonlySet<LocalId>;
+  /** What is written in front of them. */
+  readonly first: MirStmt[];
+}
+
 export class FnCx {
   private readonly variables = new Map<LocalId, VarBinding>();
   /** What the reference locals made by `alias` name. */
   private readonly origins = new Map<MirLocalId, Target>();
   /** Locals with one value from their declaration on: temporaries, and source variables that nothing assigns. */
   private readonly fixed = new Set<MirLocalId>();
+  /** Locals a source variable stands for or names a part of. */
+  private readonly named = new Set<MirLocalId>();
+  /** The scopes of the source around the statement that is lowered. */
+  private readonly scopes: Scope[] = [];
+  private readonly early = new Map<LocalId, Place>();
+  private readonly leftOut = new Set<HirStmt>();
   private jumps: readonly JumpTarget[] = [];
   private returns: ReturnTarget;
 
@@ -65,6 +81,18 @@ export class FnCx {
   /** Gives a source variable its meaning. An inline lambda expanded twice binds its variables twice. */
   bind(local: LocalId, binding: VarBinding): void {
     this.variables.set(local, binding);
+    if (binding.kind === "operand") {
+      if (binding.operand.kind !== "const") this.name(binding.operand.place);
+    } else if (binding.kind !== "static") this.name((binding.kind === "optional" ? binding.payload : binding).base);
+  }
+
+  private name({ base }: Place): void {
+    if (base.kind === "local") this.named.add(base.local);
+  }
+
+  /** Whether the place is in a temporary that no variable of the source leads to, so that no code of the source can write it. */
+  isUnnamed({ base }: Place): boolean {
+    return base.kind === "local" && !this.named.has(base.local);
   }
 
   /** As `bind`, for a parameter or a local that was made for the variable. */
@@ -82,7 +110,57 @@ export class FnCx {
 
   /** What a source variable is. A promoted variable is its cell in every function. */
   lookup(local: LocalId): VarBinding {
-    return this.tryLookup(local) ?? bug(`the variable "${this.shared.program.locals.get(local).name}" is used in "${this.f.fn.name}" before it is declared there`);
+    return this.tryLookup(local) ?? this.declareEarly(local);
+  }
+
+  /**
+   * Lowers the statements that declare `locals`. A lambda can be called before the
+   * declaration of a variable it captures has run (`f(); const base = 1; function f() { … base … }`),
+   * and every call of it passes the variable. Such a variable is declared in front of the
+   * statements with the default of its type, and its declaration becomes an assignment.
+   */
+  withScope(locals: readonly LocalId[], lower: () => void): void {
+    // The statements of an inline lambda are lowered once per expansion, with new locals each time.
+    for (const local of locals) {
+      this.variables.delete(local);
+      this.early.delete(local);
+    }
+    const scope: Scope = { locals: new Set(locals), first: [] };
+    this.scopes.push(scope);
+    const { stmts } = this.f.collect(lower);
+    this.scopes.pop();
+    for (const stmt of scope.first) this.f.push(stmt);
+    for (const stmt of stmts) this.f.push(stmt);
+  }
+
+  private declareEarly(local: LocalId): VarBinding {
+    const { program, alias, tys, types } = this.shared;
+    const { name, span } = program.locals.get(local);
+    const scope = this.scopes.findLast(({ locals }) => locals.has(local)) ?? bug(`the variable "${name}" is used in "${this.f.fn.name}", which does not declare it`);
+    const ty = tys.local(local);
+    const isOption = types.get(ty).kind === "option";
+    if (alias.local(local).kind === "alias" || (!isOption && !tys.facts.defaultable(ty))) return unsupported(`a call of a function before the variable "${name}" it uses is declared, where the variable has no value to start with`, span);
+    const own = this.f.newLocal(name, ty, { span });
+    scope.first.push({ kind: "let", local: own, value: isOption ? rv.use(op.none(ty)) : rv.rt("val.default", [], ty), span });
+    const binding = target(this.f.local(own));
+    this.bind(local, binding);
+    this.early.set(local, binding.base);
+    return binding;
+  }
+
+  /** The place of a variable that is declared before its statement; null for every other one. */
+  earlyPlace(local: LocalId): Place | null {
+    return this.early.get(local) ?? null;
+  }
+
+  // Statements that never run
+
+  leaveOut(stmts: Iterable<HirStmt>): void {
+    for (const stmt of stmts) this.leftOut.add(stmt);
+  }
+
+  isLeftOut(stmt: HirStmt): boolean {
+    return this.leftOut.has(stmt);
   }
 
   /** Null for a variable whose declaration the lowering has not reached. */
@@ -178,11 +256,35 @@ export class FnCx {
   /** Says what a reference local names, for one that another statement declares, such as the item of a loop. */
   recordAlias(local: MirLocalId, to: Target): void {
     this.origins.set(local, to);
+    this.named.add(local);
+    this.name(to.base);
   }
 
   /** The place a reference local names; null when it is a parameter or a local without a record. */
   aliasOf(local: MirLocalId): Target | null {
     return this.origins.get(local) ?? null;
+  }
+
+  /**
+   * Whether an array below one base can be around a location below the other one, because a
+   * caller passed part of an array this function also reaches by another name.
+   */
+  sharesArray(a: PlaceBase, b: PlaceBase): boolean {
+    const others = this.namesOf(b);
+    return this.namesOf(a).some((first) => others.some((second) => this.shared.alias.sharesArray(first, second)));
+  }
+
+  /** The source variables whose objects are below the base: several for the environment of a closure. */
+  private namesOf(base: PlaceBase): readonly StorageName[] {
+    if (base.kind === "cell") {
+      const name = this.shared.state.nameOf(base.cell);
+      return name === null ? [] : [name];
+    }
+    if (base.kind !== "local") return [];
+    return [...this.variables].flatMap(([local, binding]): StorageName[] => {
+      const place = binding.kind === "operand" ? (binding.operand.kind === "const" ? null : binding.operand.place) : binding.kind === "static" ? null : (binding.kind === "optional" ? binding.payload : binding).base;
+      return place?.base.kind === "local" && place.base.local === base.local ? [{ kind: "local", local }] : [];
+    });
   }
 
   // Jumps

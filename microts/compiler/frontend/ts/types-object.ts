@@ -1,7 +1,9 @@
 // Object types: fields, functions, classes, intersections, and the declaration that
-// identifies a type when it is recursive.
+// identifies a class and a recursive type.
 import ts from "typescript";
 import { declarationOf } from "../../syntax/ts-util.ts";
+import { ABSENCES } from "../../types/absence.ts";
+import type { Absence } from "../../types/ty.ts";
 import { forwardedAlias } from "./types-alias.ts";
 import { newtypeForm, requiredMarker } from "./types-brand.ts";
 import {
@@ -49,7 +51,7 @@ export function intersectionForm(type: ts.IntersectionType, env: TypeEnv): TypeF
   const parts = type.types.filter((part) => !isEmptyRecord(part, env));
   const [only, second] = parts;
   if (only !== undefined && second === undefined) {
-    return hasFlag(only, ts.TypeFlags.TypeParameter) ? presentParameter(type, only, env) : { kind: "same", as: only };
+    return hasFlag(only, ts.TypeFlags.TypeParameter) ? presentParameter(type, only, ABSENCES, env) : { kind: "same", as: only };
   }
   // The library's awaitables are `PromiseLike<T>` with the description of the wait. A task
   // has no properties, so the promise alone says what the value is.
@@ -73,32 +75,39 @@ export function intersectionForm(type: ts.IntersectionType, env: TypeEnv): TypeF
   return recordForm(type, env);
 }
 
+/** The flags of the types that hold one absent value and nothing else. */
+const ABSENT_FLAGS = { undefined: ts.TypeFlags.Undefined | ts.TypeFlags.Void, null: ts.TypeFlags.Null } as const satisfies Record<Absence, ts.TypeFlags>;
+
 /**
  * `T & {}` for a type parameter T: what NonNullable and a comparison with `undefined` give.
- * It is T when no argument can contain `undefined`. Otherwise an instance with the argument
- * `X | undefined` has the type X here, which a parameter cannot express.
+ * It is T when no argument can contain an `excluded` value. Otherwise an instance with the
+ * argument `X | undefined` has the type X here, which a parameter cannot express.
  */
-function presentParameter(type: ts.Type, parameter: ts.Type, env: TypeEnv): TypeForm {
+function presentParameter(type: ts.Type, parameter: ts.Type, excluded: readonly Absence[], env: TypeEnv): TypeForm {
   const constraint = env.checker.getBaseConstraintOfType(parameter);
   const alternatives = constraint?.isUnion() === true ? constraint.types : [constraint];
-  const allowed = alternatives.some(
-    (part) => part === undefined || hasFlag(part, ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Unknown | ts.TypeFlags.Any),
-  );
-  if (!allowed) return { kind: "same", as: parameter };
+  const allowed = excluded.find((absent) => alternatives.some((part) => part === undefined || hasFlag(part, ABSENT_FLAGS[absent] | ts.TypeFlags.Unknown | ts.TypeFlags.Any)));
+  if (allowed === undefined) return { kind: "same", as: parameter };
   const name = typeText(parameter, env);
-  return problem("MT1045", type, `${typeText(type, env)} is ${name} without \`undefined\`, and ${name} can be a type that contains \`undefined\``, {
+  return problem("MT1045", type, `${typeText(type, env)} is ${name} without \`${allowed}\`, and ${name} can be a type that contains \`${allowed}\``, {
     help: `constrain the parameter, as in \`${parameter.getSymbol()?.name ?? "T"} extends {}\``,
   });
 }
 
-/** `T & ({} | null)`, which `value !== undefined` gives. The checker distributes it to `(T & {}) | (T & null)`. */
+/**
+ * `T & ({} | null)`, which `value !== undefined` gives, and `T & ({} | undefined)` for
+ * `value !== null`. The checker distributes the first to `(T & {}) | (T & null)`.
+ */
 export function presentParameterUnion(type: ts.UnionType, env: TypeEnv): TypeForm | undefined {
   const [first] = type.types;
   const parameter = first?.isIntersection() === true ? first.types.find((part) => hasFlag(part, ts.TypeFlags.TypeParameter)) : undefined;
   if (parameter === undefined) return undefined;
-  const rest = (part: ts.Type): boolean => part === parameter || hasFlag(part, ts.TypeFlags.Null) || isEmptyRecord(part, env);
+  const isAbsent = (part: ts.Type): boolean => hasFlag(part, ABSENT_FLAGS.undefined | ABSENT_FLAGS.null);
+  const rest = (part: ts.Type): boolean => part === parameter || isAbsent(part) || isEmptyRecord(part, env);
   const matches = type.types.every((member) => member.isIntersection() && member.types.includes(parameter) && member.types.every(rest));
-  return matches ? presentParameter(type, parameter, env) : undefined;
+  if (!matches) return undefined;
+  const kept = type.types.flatMap((member) => (member.isIntersection() ? member.types.filter(isAbsent) : []));
+  return presentParameter(type, parameter, ABSENCES.filter((absent) => !kept.some((part) => hasFlag(part, ABSENT_FLAGS[absent]))), env);
 }
 
 function isOfApplication(type: ts.Type, { program }: TypeEnv): boolean {
@@ -173,9 +182,14 @@ function recordForm(type: ts.Type, env: TypeEnv): TypeForm {
     });
   }
   const fields: FieldForm[] = [];
+  const isOfClass = declaredObjectSymbol(type)?.valueDeclaration !== undefined;
   for (const property of checker.getPropertiesOfType(type)) {
     if (isClassMember(property, type)) continue;
     const declaration = declarationOf(property);
+    // An intersection or an interface that takes its properties from a class is a record, and
+    // a private name belongs to the instances of its class alone.
+    // A quoted name that looks like a private one was reported with the class.
+    if (property.name.startsWith("#") && declaration !== undefined && isOfClass !== isPrivateName(declaration)) continue;
     if (isSymbolKeyed(property)) {
       return problem("MT1033", type, `${typeText(type, env)} has a property with a symbol as its key`, {
         ...(declaration !== undefined ? { labels: [{ node: declaration, message: "the key of this property is a symbol" }] } : {}),
@@ -205,6 +219,12 @@ function fieldForm(property: ts.Symbol, declaration: ts.Declaration | undefined,
     owner: declares ? (annotation ?? declaration) : null,
     annotation: declares ? annotation : undefined,
   };
+}
+
+/** Whether the declaration is that of a class member with a `#` name. */
+function isPrivateName(declaration: ts.Declaration): boolean {
+  const name = ts.getNameOfDeclaration(declaration);
+  return name !== undefined && ts.isPrivateIdentifier(name);
 }
 
 function annotationOf(declaration: ts.Declaration): ts.TypeNode | undefined {
@@ -272,6 +292,9 @@ function nameOfSymbol(symbol: ts.Symbol): string | null {
   return name !== undefined && ts.isIdentifier(name) ? name.text : null;
 }
 
+/** What messages call a class without a name. */
+const ANONYMOUS_CLASS = "(anonymous class)";
+
 function declOf(type: ts.Type, env: TypeEnv): ObjectDecl | null {
   const declared = declaredObjectSymbol(type);
   const alias =
@@ -280,16 +303,19 @@ function declOf(type: ts.Type, env: TypeEnv): ObjectDecl | null {
       : undefined;
   const symbol = declared ?? alias?.symbol;
   if (symbol === undefined) return unionMemberDecl(type, env.checker);
-  const name = nameOfSymbol(symbol);
+  const isClass = (symbol.flags & ts.SymbolFlags.Class) !== 0;
+  const written = nameOfSymbol(symbol);
+  const name = written ?? (isClass ? ANONYMOUS_CLASS : null);
   const node = symbol.declarations?.[0];
   if (name === null || node === undefined) return null;
+  const kind = !isClass ? "type" : written === null ? "anonymous-class" : "class";
   if (alias !== undefined) {
-    return { symbol, name, node, args: [...outerTypeParameters(node, env.checker), ...alias.args], union: null };
+    return { kind, symbol, name, node, args: [...outerTypeParameters(node, env.checker), ...alias.args], union: null };
   }
   // A reference can carry the type of `this` after the arguments.
   const count = isReference(type) ? (type.target.typeParameters?.length ?? 0) : 0;
   const args = isReference(type) ? env.checker.getTypeArguments(type).slice(0, count) : [];
-  return { symbol, name, node, args, union: null };
+  return { kind, symbol, name, node, args, union: null };
 }
 
 /** The parameters of the generic functions and classes around an alias, on which its body can depend. */
@@ -319,7 +345,7 @@ function unionMemberDecl(type: ts.Type, checker: ts.TypeChecker): ObjectDecl | n
   if (!inUnion || !ts.isTypeAliasDeclaration(parent)) return null;
   const tag = literalProperty(node, checker);
   const name = tag === undefined ? parent.name.text : `${parent.name.text}.${tag}`;
-  return { symbol, name, node, args: null, union: checker.getSymbolAtLocation(parent.name) ?? null };
+  return { kind: "type", symbol, name, node, args: null, union: checker.getSymbolAtLocation(parent.name) ?? null };
 }
 
 /** The value of the first property with a literal type, which tells union members apart. */

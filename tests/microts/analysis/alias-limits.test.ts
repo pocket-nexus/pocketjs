@@ -1,0 +1,58 @@
+// The lists of paths and pairs that grow until they are stable. A limit replaces entries by
+// fewer ones that stand for them, and a replaced entry that comes back must not be added again:
+// the list would grow to the limit and shrink without end.
+
+import { expect, test } from "bun:test";
+import { withoutCovered } from "../../../microts/compiler/analysis/alias-cover.ts";
+import { indexOf, ORIGIN, term, UNKNOWN } from "../../../microts/compiler/analysis/alias-index.ts";
+import { type Cause, type Dup, limited, WidenedPairs } from "../../../microts/compiler/analysis/alias-pairs.ts";
+import { type Path, PathSpace, rootPath, samePath, standsFor, type Step } from "../../../microts/compiler/analysis/alias-paths.ts";
+import type { Span } from "../../../microts/compiler/support/span.ts";
+import { analyse } from "./alias-kit.ts";
+
+const { aliases } = analyse("interface N { n: i32; list: N[] }\nconst tree: N = { n: 1, list: [] };\nexport function main(): i32 { return tree.n; }");
+const paths = new PathSpace(aliases.program, aliases.lowered.types);
+const global = [...aliases.program.defs].find((def) => def.kind === "global" && def.name === "tree");
+if (global === undefined) throw new Error("the program has no variable");
+const root = rootPath(paths.roots.global(global.id));
+const span: Span = global.span;
+const cause: Cause = { span, origin: "stored", local: null, width: false, inside: null };
+
+const field = (name: string): Step => ({ kind: "field", name });
+const at = (position: number | null): Step => ({ kind: "elem", index: position === null ? UNKNOWN : indexOf(term(ORIGIN, position)) });
+const path = (...steps: readonly Step[]): Path => paths.extend(root, { steps, deep: false });
+const pair = (a: Path, b: Path): Dup => ({ a, b, cause, when: null });
+
+test("a deep path stands for what is below it, another one for its slot", () => {
+  const element = path(field("list"), at(null));
+  const below = path(field("list"), at(0), field("n"));
+  expect(standsFor({ ...element, deep: true }, below)).toBe(true);
+  expect(standsFor(element, below)).toBe(false);
+  expect(standsFor(element, path(field("list"), at(3)))).toBe(true);
+  expect(standsFor(path(field("list"), at(3)), element)).toBe(false);
+  expect(standsFor(element, { ...element, deep: true })).toBe(false);
+});
+
+test("a read stands for what is below it, a write only when its path is deep", () => {
+  const entries = [path(field("list"), at(0), field("n")), path(field("list"))].map((one) => ({ path: one }));
+  expect(withoutCovered(entries, paths, "reads").map((entry) => entry.path)).toEqual([path(field("list"))]);
+  expect(withoutCovered(entries, paths, "writes")).toHaveLength(2);
+  expect(withoutCovered([...entries, { path: { ...root, deep: true } }], paths, "writes")).toHaveLength(1);
+});
+
+test("a pair that the limit has replaced is not added again", () => {
+  const many = Array.from({ length: 300 }, (_, i) => pair(path(field("list"), at(i)), path(field("list"), at(i + 1), field("list"), at(i))));
+  const fewer = limited(many, paths);
+  expect(fewer).toHaveLength(1);
+  const widened = new WidenedPairs(fewer);
+  expect(many.map((one) => widened.add(one))).not.toContain(true);
+  expect(widened.pairs).toHaveLength(1);
+});
+
+test("a shorter path passes two objects of a type and stands for the longer one", () => {
+  const long = path(field("list"), at(1), field("list"), at(2), field("n"));
+  const short = paths.shortened(long);
+  expect(samePath(short, { ...path(field("list"), at(1)), deep: true })).toBe(true);
+  expect(standsFor(short, long)).toBe(true);
+  expect(paths.shortened(path(field("list"), at(1)))).toEqual(path(field("list"), at(1)));
+});

@@ -41,6 +41,21 @@ function stmts(program: MirProgram): MirStmt[] {
   });
 }
 
+test("the two absences of an option are two types", () => {
+  const text = "mir phase=built dialect=solid\nentry init=@f\nfn @f(_0:a: i32?, _1:b: i32?null, _2:c: [i32?null?]) -> unit role=entry {}\n";
+  const again = parsed(text);
+  const printed = printProgram(again.program, again.types);
+  expect(printed).toContain("_0:a: i32?, _1:b: i32?null, _2:c: [i32?null?]");
+  expectRoundTrip(again);
+  const { types } = again;
+  const params = [...again.program.fns].flatMap((fn) => [...fn.locals].map(({ ty }) => ty));
+  expect(params).toEqual([
+    types.option(types.i32),
+    types.option(types.i32, "null"),
+    types.array(types.option(types.option(types.i32, "null"))),
+  ]);
+});
+
 describe("round trip", () => {
   for (const { name, build } of SAMPLES) test(`the sample "${name}"`, () => expectRoundTrip(build()));
 
@@ -248,6 +263,25 @@ fn @f() -> A role=entry
 `);
     expect([...program.types.structs.values()].map(({ name }) => name)).toEqual(["A", "B", "List"]);
     expect(printProgram(program, types)).toContain("recursive struct List#2 { boxed next: List?, a: A? }");
+  });
+
+  test("the structs of classes, whose source name can differ from the name of the layout", () => {
+    const text = `mir phase=built dialect=solid
+
+class struct Point#0 { x: i32 }
+class struct Point_f64#1 of "Point" { x: f64, "#hidden": i32 }
+anonymous struct Point2#2 of "(anonymous class)" { x: i32 }
+struct Record { x: i32 }
+
+entry init=@f
+
+fn @f() -> Record role=entry
+`;
+    const { program, types } = parsed(text);
+    const shapes = [...program.types.structs.keys()];
+    expect(shapes.map((shape) => types.className(shape))).toEqual(["Point", "Point", null, null]);
+    expect(shapes.map((shape) => types.isClass(shape))).toEqual([true, true, true, false]);
+    expect(printProgram(program, types)).toBe(text);
   });
 
   test("the label count follows from the labels", () => {

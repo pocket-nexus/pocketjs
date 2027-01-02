@@ -2,9 +2,10 @@
 
 import { unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
+import { absencesOf, admits } from "../types/absence.ts";
 import type { FieldDef, UnionDef } from "../types/defs.ts";
 import type { LiteralValue } from "../types/keys.ts";
-import { isInteger } from "../types/ty.ts";
+import { type Absence, isInteger } from "../types/ty.ts";
 import { intrinsicInfo } from "./intrinsics.ts";
 import type {
   HirArrayExpr,
@@ -114,7 +115,9 @@ function verifyLiteral(cx: VerifyContext, expr: HirLiteralExpr): void {
     case "unit":
       return fits(expr.ty === cx.types.unit);
     case "none":
-      return cx.expr(expr, "literal-type", cx.q.is(expr.ty, "option"), "an absent value has an option type", expr.ty);
+      return cx.expr(expr, "literal-type", cx.q.as(expr.ty, "option")?.absent === "undefined", "undefined has a type that admits it", expr.ty);
+    case "null":
+      return cx.expr(expr, "literal-type", admits(cx.types, expr.ty, "null"), "null has a type that admits it", expr.ty);
     default:
       return unreachable(value, "literal");
   }
@@ -177,16 +180,19 @@ function verifyField(cx: VerifyContext, expr: HirFieldExpr): void {
  */
 function isUnionField(cx: VerifyContext, union: UnionDef, name: string, ty: TyId): boolean {
   const { q } = cx;
-  const target = q.withoutOption(ty);
-  let absent = false;
+  const target = q.is(ty, "option") ? q.presentPart(ty) : ty;
+  const absences = new Set<Absence>();
   const parts: TyId[] = [];
   for (const { shape } of union.variants) {
     const field = q.fields(shape).find((f) => f.name === name);
     if (field === undefined) return false;
-    absent ||= field.optional || q.is(field.ty, "option");
-    parts.push(q.withoutOption(field.ty));
+    if (field.optional) absences.add("undefined");
+    const isOption = q.is(field.ty, "option");
+    if (isOption) for (const absence of absencesOf(q.types, field.ty)) absences.add(absence);
+    parts.push(isOption ? q.presentPart(field.ty) : field.ty);
   }
-  if (absent !== q.is(ty, "option")) return false;
+  const admitted = q.is(ty, "option") ? absencesOf(q.types, ty) : [];
+  if (admitted.length !== absences.size || !admitted.every((absence) => absences.has(absence))) return false;
   if (parts.every((part) => part === target)) return true;
 
   const all = q.literals(target);
@@ -240,10 +246,10 @@ function isInsideFixed(cx: VerifyContext, { object, index }: HirIndexExpr): bool
 }
 
 function verifyOptChain(cx: VerifyContext, expr: HirOptChainExpr): void {
-  const inner = cx.q.optionInner(expr.base.ty);
-  if (inner === null) return cx.expr(expr, "opt-chain", false, "the base is an option", expr.base.ty);
+  const base = expr.base.ty;
+  if (!cx.q.is(base, "option")) return cx.expr(expr, "opt-chain", false, "the base is an option", base);
   const binder = cx.localAt(expr.binder);
-  if (binder !== null) cx.expr(expr, "opt-chain", binder.ty === inner, `the binder has the type ${cx.tyText(inner)} of a present value`, binder.ty);
+  if (binder !== null && cx.isSound(binder.ty)) cx.expr(expr, "opt-chain", narrowIsLegal(cx.types, "some", base, binder.ty), `the binder has the type of ${cx.tyText(base)} without an absent value`, binder.ty);
   cx.expr(expr, "opt-chain", cx.q.isOptionOf(expr.ty, expr.body.ty), `the type is an option of ${cx.tyText(expr.body.ty)}`, expr.ty);
 }
 
@@ -293,7 +299,7 @@ function verifyObject(cx: VerifyContext, expr: HirObjectExpr): void {
  */
 function spreadFits({ q }: VerifyContext, source: FieldDef, field: FieldDef): boolean {
   if (q.withoutOption(field.ty) !== q.withoutOption(source.ty)) return false;
-  return !q.is(source.ty, "option") || field.optional || q.is(field.ty, "option");
+  return q.optionInner(source.ty) === null || field.optional || q.optionInner(field.ty) !== null;
 }
 
 function verifyArray(cx: VerifyContext, expr: HirArrayExpr): void {

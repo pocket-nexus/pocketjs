@@ -107,7 +107,7 @@ function forOf(cx: FnCx, stmt: HirForOfStmt, names: readonly string[]): void {
   // `[]` has the type of the empty tuple, or elements of type `never`: there is no round.
   if (elem === undefined ? array.kind === "tuple" : elem === types.never) return;
   const place = plainPlace(source);
-  if (place !== null && !canWrite(cx, { block: stmt.body, own: stmt.binder }, source)) return overElements(cx, stmt, names, op.read(place));
+  if (place !== null && !canWrite(cx, { block: stmt.body, own: stmt.binder, holdsElements: true }, source)) return overElements(cx, stmt, names, op.read(place));
   overPositions(cx, stmt, names, source);
 }
 

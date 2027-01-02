@@ -6,34 +6,48 @@
 
 import type { MirLocalId } from "../../support/ids.ts";
 import { op, rv } from "../../mir/construct.ts";
-import type { MatchArm, MirStmt } from "../../mir/nodes.ts";
+import type { MatchArm, MirStmt, Place } from "../../mir/nodes.ts";
 import { project } from "../../mir/place.ts";
 import { forEachStmt } from "../../mir/visit.ts";
 import { payloadStep } from "./alias.ts";
 import { type Body, type OwnershipContext, setBinding } from "./context.ts";
-import type { CallEffects } from "./effects.ts";
-import { statements } from "./edit.ts";
-import { Flow } from "./flow.ts";
+import type { Flow } from "./flow.ts";
+import type { Flows } from "./flows.ts";
 import { usesOf } from "./uses.ts";
 
-export function takeOwnership(cx: OwnershipContext, body: Body, effects: CallEffects): void {
-  for (let changed = true; changed; ) {
-    changed = false;
-    let flow = new Flow(cx, body, effects);
-    let consumed = consumedThrough(cx, body, flow);
-    const own = (take: () => boolean) => {
-      if (!take()) return;
-      changed = true;
-      flow = new Flow(cx, body, effects);
-      consumed = consumedThrough(cx, body, flow);
-    };
-    for (const stmt of statements(body.block)) {
-      if (stmt.kind === "let") own(() => consumed.has(stmt.local) && ownLet(flow, stmt));
-      if (stmt.kind === "forEach") own(() => consumed.has(stmt.item) && ownItem(flow, stmt));
-      if (stmt.kind !== "match") continue;
-      for (const arm of stmt.arms) for (const { local } of arm.binds) own(() => ownBind(cx, flow, stmt, arm, local, consumed.has(local)));
-    }
+/**
+ * All decisions of one round follow from the body as it is, and then all changes are made.
+ * A reference that becomes an owner takes uses away from the place it named and adds none,
+ * so it is in the way of no other one of the round. One that is derived from it names
+ * another storage afterwards and waits for the next round.
+ */
+export function takeOwnership(cx: OwnershipContext, body: Body, flows: Flows): void {
+  while (takeRound(cx, body, flows)) flows.changed();
+}
+
+/** What makes a local the owner of its value. */
+type Change = () => void;
+
+function takeRound(cx: OwnershipContext, body: Body, flows: Flows): boolean {
+  const flow = flows.now;
+  const consumed = consumedThrough(cx, body, flow);
+  const owners = new Set<MirLocalId>();
+  const changes: Change[] = [];
+  const own = (local: MirLocalId, from: Place, decide: () => Change | null) => {
+    if (flow.aliases.resolve(from).via.some((other) => owners.has(other))) return;
+    const change = decide();
+    if (change === null) return;
+    owners.add(local);
+    changes.push(change);
+  };
+  for (const stmt of flow.layout.statements) {
+    if (stmt.kind === "let" && stmt.value?.kind === "ref" && consumed.has(stmt.local)) own(stmt.local, stmt.value.place, () => ownLet(flow, stmt));
+    if (stmt.kind === "forEach" && stmt.source.kind !== "const" && consumed.has(stmt.item)) own(stmt.item, stmt.source.place, () => ownItem(flow, stmt));
+    if (stmt.kind !== "match") continue;
+    for (const arm of stmt.arms) for (const { local } of arm.binds) own(local, stmt.scrutinee, () => ownBind(cx, flow, stmt, arm, local, consumed.has(local)));
   }
+  for (const change of changes) change();
+  return changes.length > 0;
 }
 
 /** The shared references through which the body takes a value. */
@@ -48,34 +62,36 @@ function consumedThrough(cx: OwnershipContext, { fn, block }: Body, flow: Flow):
   return consumed;
 }
 
-function ownLet(flow: Flow, stmt: Extract<MirStmt, { readonly kind: "let" }>): boolean {
-  if (stmt.value?.kind !== "ref" || !flow.isStable(stmt.local)) return false;
+function ownLet(flow: Flow, stmt: Extract<MirStmt, { readonly kind: "let" }>): Change | null {
+  if (stmt.value?.kind !== "ref" || !flow.isStable(stmt.local)) return null;
   const { place } = stmt.value;
-  if (flow.give(place, { kind: "after", stmt }, stmt.local) === null) return false;
-  stmt.value = rv.use(op.read(place));
-  setBinding(flow.body.fn, stmt.local, "value");
-  return true;
+  if (flow.give(place, { kind: "after", stmt }, { ignore: stmt.local }) === null) return null;
+  return () => {
+    stmt.value = rv.use(op.read(place));
+    setBinding(flow.body.fn, stmt.local, "value");
+  };
 }
 
-function ownItem(flow: Flow, loop: Extract<MirStmt, { readonly kind: "forEach" }>): boolean {
-  if (loop.source.kind === "const" || flow.give(loop.source.place, { kind: "after", stmt: loop }, loop.item) === null) return false;
-  setBinding(flow.body.fn, loop.item, "value");
-  return true;
+function ownItem(flow: Flow, loop: Extract<MirStmt, { readonly kind: "forEach" }>): Change | null {
+  if (loop.source.kind === "const" || flow.give(loop.source.place, { kind: "after", stmt: loop }, { ignore: loop.item }) === null) return null;
+  return () => setBinding(flow.body.fn, loop.item, "value");
 }
 
 /** A part that is a bitwise copy is bound by value wherever that means the same. */
-function ownBind(cx: OwnershipContext, flow: Flow, stmt: Extract<MirStmt, { readonly kind: "match" }>, arm: MatchArm, local: MirLocalId, isConsumed: boolean): boolean {
+function ownBind(cx: OwnershipContext, flow: Flow, stmt: Extract<MirStmt, { readonly kind: "match" }>, arm: MatchArm, local: MirLocalId, isConsumed: boolean): Change | null {
   const { fn } = flow.body;
   const { binding, ty } = fn.locals.get(local);
   const bind = arm.binds.find((each) => each.local === local);
-  if (binding !== "ref" || bind === undefined || !flow.isStable(local)) return false;
-  if (!cx.copyable(ty)) {
-    if (!isConsumed) return false;
-    const part = project(cx.env(fn), stmt.scrutinee, payloadStep(arm.pattern, bind.field));
-    const given = flow.give(part, { kind: "entry", stmt, block: arm.body }, local);
-    if (given?.how !== "move") return false;
-    stmt.scrutinee = { ...given.place, proj: given.place.proj.slice(0, -1), ty: stmt.scrutinee.ty };
-  }
-  setBinding(fn, local, "value");
-  return true;
+  if (binding !== "ref" || bind === undefined) return null;
+  const own = () => setBinding(fn, local, "value");
+  if (cx.copyable(ty)) return flow.isStable(local) ? own : null;
+  if (!isConsumed || !flow.isStable(local)) return null;
+  const part = project(cx.env(fn), stmt.scrutinee, payloadStep(arm.pattern, bind.field));
+  const given = flow.give(part, { kind: "entry", stmt, block: arm.body }, { ignore: local });
+  if (given?.how !== "move") return null;
+  const scrutinee = { ...given.place, proj: given.place.proj.slice(0, -1), ty: stmt.scrutinee.ty };
+  return () => {
+    stmt.scrutinee = scrutinee;
+    own();
+  };
 }

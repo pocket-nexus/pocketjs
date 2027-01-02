@@ -3,6 +3,7 @@ import ts from "typescript";
 import type { HirArrayExpr, HirExpr, HirObjectExpr } from "../../hir/nodes.ts";
 import { findCoercion, findNarrowing } from "../../hir/verify-coerce.ts";
 import type { TyId } from "../../support/ids.ts";
+import { ABSENCES, admits, presentPart, withAbsences } from "../../types/absence.ts";
 import type { FieldDef } from "../../types/defs.ts";
 import type { TypeInterner } from "../../types/interner.ts";
 import { isNumeric } from "../../types/ty.ts";
@@ -22,13 +23,12 @@ export function joinTypes(cx: FnContext, values: readonly Joined[], at: ts.Node)
   const { types } = cx;
   const present = values.filter((value) => value.ty !== types.never);
   if (present.length === 0) return types.never;
-  const isAbsent = (value: Joined): boolean => value.ty === types.unit;
-  const some = present.filter((value) => !isAbsent(value));
-  if (some.length === 0) return types.unit;
-  const isMaybe = some.length < present.length || some.some((value) => types.get(value.ty).kind === "option");
+  const absences = ABSENCES.filter((absent) => present.some((value) => admits(types, value.ty, absent)));
+  const some = present.filter((value) => presentPart(types, value.ty) !== types.never);
+  if (some.length === 0) return withAbsences(types, types.never, absences);
   const candidates = [...new Set(some.map((value) => plain(types, value.ty)))];
   const joined = joinPresent(cx, candidates, some, at);
-  return joined === null ? null : isMaybe ? types.option(joined) : joined;
+  return joined === null ? null : withAbsences(types, joined, absences);
 }
 
 function joinPresent(cx: FnContext, candidates: readonly TyId[], values: readonly Joined[], at: ts.Node): TyId | null {
@@ -110,8 +110,7 @@ function isOnlyLiteral(types: TypeInterner, values: readonly Joined[], ty: TyId)
 }
 
 function plain(types: TypeInterner, ty: TyId): TyId {
-  const found = types.get(ty);
-  return found.kind === "option" ? found.inner : ty;
+  return types.get(ty).kind === "option" ? presentPart(types, ty) : ty;
 }
 
 /**
@@ -150,7 +149,12 @@ class NumberChange {
     if (b.kind === "union") {
       const members = a.kind === "union" ? types.unionDef(a.def).variants.map(({ shape }) => types.object(shape)) : a.kind === "object" ? [from] : [];
       const targets = types.unionDef(b.def).variants.map(({ shape }) => types.object(shape));
-      return members.some((member) => targets.every((target) => findCoercion(types, member, target) === null || this.fields(member, target)) && !targets.includes(member));
+      return members.some((member) => {
+        if (targets.includes(member)) return false;
+        const fits = targets.map((target) => ({ converts: findCoercion(types, member, target) !== null, changes: this.fields(member, target) }));
+        // A member that converts to none can have another reason: it is an instance of another class.
+        return fits.some(({ changes }) => changes) && fits.every(({ converts, changes }) => !converts || changes);
+      });
     }
     const source = types.elementType(from);
     const target = types.elementType(to);

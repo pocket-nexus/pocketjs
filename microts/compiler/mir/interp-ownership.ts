@@ -34,6 +34,8 @@ export interface Loan {
   readonly exclusive: boolean;
   /** The reference this one was derived from. */
   readonly parent: Loan | null;
+  /** The scopes that keep the reference. At zero it is gone. */
+  scopes: number;
   /** The access that ended the reference; null while it can be used. */
   ended: { readonly what: string; readonly at: Location; readonly site: Site | null } | null;
 }
@@ -104,7 +106,7 @@ export class Ownership {
   }
 
   private track(at: Location, exclusive: boolean, parent: Loan | null): Loan {
-    const loan: Loan = { at, exclusive, parent, ended: null };
+    const loan: Loan = { at, exclusive, parent, scopes: 0, ended: null };
     at.root.loans.push(loan);
     return loan;
   }
@@ -121,9 +123,10 @@ export class Ownership {
     }
   }
 
-  /** The reference goes out of scope. */
+  /** The reference goes out of a scope. */
   release(loan: Loan): void {
-    keep(loan.at.root.loans, (other) => other !== loan);
+    loan.scopes -= 1;
+    if (loan.scopes <= 0) keep(loan.at.root.loans, (other) => other !== loan);
   }
 
   private at(site: Site | null): string {

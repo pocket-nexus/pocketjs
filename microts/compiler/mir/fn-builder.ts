@@ -167,7 +167,8 @@ export class FnBuilder {
 
   /**
    * Declares a reference local that names `place`. The reference a call returns is
-   * received by `let` with the option `binding: "ref"`.
+   * received by `let` with the option `binding: "ref"`. In the phase "owned" the same with
+   * a null value declares a local that an `assign` of `rv.ref(place)` binds on each path.
    */
   letRef(binding: Exclude<Binding, "value">, place: Place, name = "", options: Omit<LocalOptions, "binding"> = {}): MirLocalId {
     return this.let(place.ty, rv.ref(place, binding === "mut"), name, { ...options, binding });

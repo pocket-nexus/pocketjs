@@ -28,6 +28,7 @@
     "lower",
     "passes",
     "backend",
+    "regexp",
     "testing",
     "index.ts"
   ]

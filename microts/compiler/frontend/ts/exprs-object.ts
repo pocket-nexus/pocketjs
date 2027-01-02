@@ -5,12 +5,14 @@
 import ts from "typescript";
 import type { HirExpr, HirObjectPart } from "../../hir/nodes.ts";
 import type { ShapeId, TyId } from "../../support/ids.ts";
+import { withoutAbsence } from "../../types/absence.ts";
 import type { FieldDef } from "../../types/defs.ts";
+import { canBe, chain } from "./absence.ts";
 import { coerceTo, converts, expectedFn, widenInferred } from "./coerce.ts";
 import { lowerCondition } from "./conditions.ts";
 import type { FnContext } from "./context.ts";
 import { check, synth } from "./dispatch.ts";
-import { chain, isError, presentType, skipParens } from "./exprs-kit.ts";
+import { isError, presentType, skipParens } from "./exprs-kit.ts";
 import { propertyName } from "./exprs-members.ts";
 import { lowerReference } from "./exprs.ts";
 import { lowerLambda } from "./lambdas.ts";
@@ -26,13 +28,20 @@ export function lowerObjectLiteral(cx: FnContext, node: ts.ObjectLiteralExpressi
 function shapeFor(cx: FnContext, node: ts.ObjectLiteralExpression, expected: TyId): ShapeId | "reported" | null {
   const { types, checker, program } = cx;
   const ty = types.get(expected);
-  if (ty.kind === "object") return ty.shape;
+  const ofClass = (shape: ShapeId): ShapeId | "reported" => {
+    if (!types.isClass(shape)) return shape;
+    cx.error("MT2016", node, `an object literal is stored at type ${program.typeText(types.object(shape))}, which is a class`, {
+      help: "make the value with `new`, or declare an object type with the properties",
+    });
+    return "reported";
+  };
+  if (ty.kind === "object") return ofClass(ty.shape);
   if (ty.kind !== "union") return null;
   const { discriminant, variants } = types.unionDef(ty.def);
   const property = checker.getPropertyOfType(cx.tsType(node), discriminant);
   const tag = property === undefined ? undefined : literalValueOf(checker.getTypeOfSymbolAtLocation(property, node), checker);
   const member = variants.find((variant) => variant.tag === tag);
-  if (member !== undefined) return member.shape;
+  if (member !== undefined) return ofClass(member.shape);
   cx.unsupported(node, `an object literal whose ${discriminant} does not select one member of ${program.typeText(expected)}`, `write one literal per value of ${discriminant}`);
   return "reported";
 }
@@ -80,7 +89,7 @@ function objectOf(cx: FnContext, node: ts.ObjectLiteralExpression, shape: ShapeI
     const span = cx.span(member);
     if (ts.isSpreadAssignment(member)) {
       const later = new Set(node.properties.slice(i + 1).flatMap((other) => (ts.isSpreadAssignment(other) || other.name === undefined ? [] : [textOf(cx, other.name)])));
-      const value = lowerSpread(cx, member.expression, shape, later);
+      const value = lowerSpread(cx, member.expression, shape, later, namesIn(cx, parts));
       if (isError(cx, value)) failed ??= value;
       else parts.push({ kind: "spread", value, span });
       continue;
@@ -100,7 +109,31 @@ function objectOf(cx: FnContext, node: ts.ObjectLiteralExpression, shape: ShapeI
     if (isError(cx, value)) failed ??= value;
     else parts.push({ kind: "field", name, value, span });
   }
-  return failed ?? cx.hir.expr("object", { shape, parts }, ty, cx.span(node));
+  return failed ?? missingProperties(cx, node, shape, parts) ?? cx.hir.expr("object", { shape, parts }, ty, cx.span(node));
+}
+
+/** The properties the parts give, in some cases or in every one. */
+function namesIn({ types }: FnContext, parts: readonly HirObjectPart[]): ReadonlySet<string> {
+  const given = new Set<string>();
+  for (const part of parts) {
+    if (part.kind === "field") given.add(part.name);
+    const spread = part.kind === "spread" ? types.get(part.value.ty) : null;
+    if (spread?.kind === "object") for (const { name } of types.shape(spread.shape).fields) given.add(name);
+  }
+  return given;
+}
+
+/** The report for a literal that leaves out a required property, as in `{} as Row`. Null for a complete one. */
+function missingProperties(cx: FnContext, node: ts.ObjectLiteralExpression, shape: ShapeId, parts: readonly HirObjectPart[]): HirExpr | null {
+  const { types, program } = cx;
+  const given = namesIn(cx, parts);
+  const missing = types.shape(shape).fields.filter(({ name, optional }) => !optional && !given.has(name));
+  if (missing.length === 0) return null;
+  const names = missing.map(({ name }) => `\`${name}\``).join(", ");
+  cx.error("MT2008", node, `the object has no value for ${names} of the type ${program.typeText(types.object(shape))}`, {
+    help: "write every property of the type, or declare as optional those that get their value later",
+  });
+  return cx.poisoned(node);
 }
 
 function isValueMember(member: ts.ObjectLiteralElementLike): member is ts.PropertyAssignment | ts.ShorthandPropertyAssignment | ts.MethodDeclaration {
@@ -119,8 +152,11 @@ function textOf(cx: FnContext, name: ts.PropertyName): string | null {
 // Spreads
 // ------------------------------------------------------------------------------------
 
-/** The value of `...value` with properties that fit `shape`. The names in `later` are written again after it. */
-function lowerSpread(cx: FnContext, node: ts.Expression, shape: ShapeId, later: ReadonlySet<string | null>): HirExpr {
+/**
+ * The value of `...value` with properties that fit `shape`. The names in `later` are written
+ * again after it, and the parts before it give those in `earlier`.
+ */
+function lowerSpread(cx: FnContext, node: ts.Expression, shape: ShapeId, later: ReadonlySet<string | null>, earlier: ReadonlySet<string>): HirExpr {
   const { types, hir } = cx;
   const inner = skipParens(node);
   const span = cx.span(node);
@@ -128,6 +164,8 @@ function lowerSpread(cx: FnContext, node: ts.Expression, shape: ShapeId, later: 
   const isAnd = ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
   if (isAnd || ts.isConditionalExpression(inner)) {
     const [condition, whenTrue, whenFalse] = ts.isBinaryExpression(inner) ? [inner.left, inner.right, null] : [inner.condition, inner.whenTrue, inner.whenFalse];
+    const ambiguous = [whenTrue, ...(whenFalse === null ? [] : [whenFalse])].map((value) => writesUndefined(cx, value, earlier, later)).find((name) => name !== null);
+    if (ambiguous != null) return rejectUndefined(cx, node, ambiguous);
     const part = types.object(types.internShape(optionalPart(cx, [whenTrue, ...(whenFalse === null ? [] : [whenFalse])], shape, later)));
     const cond = lowerCondition(cx, condition);
     const then = asPart(cx, check(cx, whenTrue, part), part, whenTrue);
@@ -140,8 +178,10 @@ function lowerSpread(cx: FnContext, node: ts.Expression, shape: ShapeId, later: 
   if (isError(cx, value)) return value;
   const ty = types.get(value.ty);
   if (ty.kind === "option") {
-    const source = types.get(ty.inner);
+    const source = types.get(presentType(cx, value.ty));
     if (source.kind !== "object") return notSpread(cx, value, node);
+    const ambiguous = writesUndefined(cx, node, earlier, later);
+    if (ambiguous !== null) return rejectUndefined(cx, node, ambiguous);
     const part = types.object(types.internShape(partOf(cx, source.shape, shape, later).map((field) => ({ ...field, optional: true }))));
     const present = chain(cx, value, (found) => coerceTo(cx, found, part, node), span);
     return isError(cx, present) ? present : hir.expr("logical", { op: "coalesce", left: present, right: emptyObject(cx, part, node) }, part, span);
@@ -150,9 +190,27 @@ function lowerSpread(cx: FnContext, node: ts.Expression, shape: ShapeId, later: 
   const sources = types.shape(ty.shape).fields;
   const fits = sources.every((source) => {
     const field = types.fieldOf(shape, source.name);
-    return field !== undefined && (later.has(source.name) || (presentType(cx, field.ty) === presentType(cx, source.ty) && (types.get(source.ty).kind !== "option" || field.optional || types.get(field.ty).kind === "option")));
+    if (field === undefined || later.has(source.name)) return field !== undefined;
+    const isSame = withoutAbsence(types, field.ty, "undefined") === withoutAbsence(types, source.ty, "undefined");
+    return isSame && (!canBe(cx, source.ty, "undefined") || field.optional || canBe(cx, field.ty, "undefined"));
   });
   return fits ? value : coerceTo(cx, value, types.object(types.internShape(partOf(cx, ty.shape, shape, later))), node);
+}
+
+/**
+ * A property that a value which is spread in one case alone gives as `undefined`, and that a
+ * part before it gives as well. The spread has every property as an optional one, whose
+ * `undefined` leaves the earlier value.
+ */
+function writesUndefined(cx: FnContext, value: ts.Expression, earlier: ReadonlySet<string>, later: ReadonlySet<string | null>): string | null {
+  const admits = (type: ts.Type): boolean => (type.flags & ts.TypeFlags.Undefined) !== 0 || (type.isUnion() && type.types.some(admits));
+  const properties = cx.checker.getNonNullableType(cx.tsType(value)).getProperties();
+  const found = properties.find((property) => (property.flags & ts.SymbolFlags.Optional) === 0 && earlier.has(property.name) && !later.has(property.name) && admits(cx.checker.getTypeOfSymbolAtLocation(property, value)));
+  return found?.name ?? null;
+}
+
+function rejectUndefined(cx: FnContext, at: ts.Node, name: string): HirExpr {
+  return cx.unsupported(at, `a spread in one case alone that can give \`${name}\` the value undefined over an earlier one`, `write the property with both cases: \`${name}: condition ? … : …\``);
 }
 
 function notSpread(cx: FnContext, value: HirExpr, at: ts.Node): HirExpr {
@@ -207,8 +265,11 @@ function inferObject(cx: FnContext, node: ts.ObjectLiteralExpression): HirExpr {
         failed ??= isError(cx, value) ? value : notSpread(cx, value, member.expression);
         continue;
       }
-      for (const field of types.shape(ty.shape).fields) fields.set(field.name, joinField(cx, fields.get(field.name), field));
-      parts.push({ kind: "spread", value, span });
+      // A spread copies properties, and a private name of an instance is none.
+      const properties = types.properties(ty.shape);
+      const record = properties.length === types.shape(ty.shape).fields.length ? value.ty : types.object(types.internShape(properties));
+      for (const field of properties) fields.set(field.name, joinField(cx, fields.get(field.name), field));
+      parts.push({ kind: "spread", value: coerceTo(cx, value, record, member.expression), span });
       continue;
     }
     const name = isProperty(cx, member) && member.name !== undefined ? nameOf(cx, member.name) : null;

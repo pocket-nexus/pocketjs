@@ -1,4 +1,4 @@
-import { assert, bug, unreachable } from "../support/assert.ts";
+import { bug, unreachable } from "../support/assert.ts";
 import type { DefId, ShapeId, TyId } from "../support/ids.ts";
 import type { FieldDef } from "./defs.ts";
 import type { TypeInterner } from "./interner.ts";
@@ -29,6 +29,7 @@ export class Substitution {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":
@@ -55,9 +56,9 @@ export class Substitution {
       case "tuple":
         return t.tuple(ty.elems.map((e) => this.ty(e)));
       case "option":
-        return t.option(this.ty(ty.inner));
+        return t.option(this.ty(ty.inner), ty.absent);
       case "object":
-        return this.object(id, ty.shape);
+        return this.object(ty.shape);
       case "union": {
         const { discriminant, variants } = t.unionDef(ty.def);
         return t.unionOf(t.internUnion(discriminant, variants.map((v) => ({ tag: v.tag, shape: this.shape(v.shape) }))));
@@ -80,26 +81,21 @@ export class Substitution {
     return expectKind(t.get(this.ty(t.object(id))), "object").shape;
   }
 
-  private object(id: TyId, shape: ShapeId): TyId {
+  private object(shape: ShapeId): TyId {
     const t = this.types;
     const { decl, origin } = t.shape(shape);
-    if (decl !== undefined) return this.instance(id, shape, decl);
+    if (decl !== undefined) return this.instance(shape, decl);
     const [first] = origin;
     return t.object(t.internShape(this.fields(shape), first === undefined ? {} : { origin: first }));
   }
 
   /** The same declaration with other arguments. */
-  private instance(id: TyId, shape: ShapeId, decl: ShapeDecl): TyId {
+  private instance(shape: ShapeId, decl: ShapeDecl): TyId {
     const t = this.types;
-    const inArgs = new Set(decl.args.flatMap((arg) => [...t.paramsOf(arg)]));
-    for (const param of t.paramsOf(id)) {
-      // Two instances would share one identity otherwise.
-      assert(inArgs.has(param), `the recursive shape ${decl.name} uses a type parameter that is not among its arguments`);
-    }
     const target = t.reserveShape({ ...decl, args: decl.args.map((arg) => this.ty(arg)) });
     const result = t.object(target);
     // The fields may mention the type itself: they find the answer here.
-    this.done.set(id, result);
+    this.done.set(t.object(shape), result);
     if (t.isShapeDefined(target)) return result;
     const fields = this.fields(shape);
     // Two instances that become one may mention each other: the inner one is first.

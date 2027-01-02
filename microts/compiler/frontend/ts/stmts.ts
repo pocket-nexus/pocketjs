@@ -4,12 +4,13 @@ import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import { bug } from "../../support/assert.ts";
 import { defineClass } from "./classes.ts";
-import { widenInferred } from "./coerce.ts";
+import { coerceTo, widenInferred } from "./coerce.ts";
 import { lowerCondition } from "./conditions.ts";
 import type { FnContext } from "./context.ts";
-import { absentGlobal, bindVariable, initialise, isAmbient, isLexical, placeDeclaration, rejectVar, withoutParentheses } from "./decls.ts";
+import { absentGlobal, bindVariable, earlyBinding, initialise, isAmbient, isLexical, placeDeclaration, rejectVar, withoutParentheses } from "./decls.ts";
 import { check, lowerBlock, lowerExpr, lowerStatements, synth } from "./dispatch.ts";
 import type { DeclarationUnit, VariableForm } from "./entities.ts";
+import { toText } from "./exprs-kit.ts";
 import { bindPattern } from "./patterns.ts";
 import { lowerReturn } from "./returns.ts";
 import { defineFunction } from "./signatures.ts";
@@ -90,8 +91,15 @@ export function lowerDeclarator(cx: FnContext, node: DeclarationUnit["node"], fo
     bindVariable(cx, name, cx.types.error, form);
     return void cx.unsupported(node, "a variable without a type and without an initial value", "write its type, for example `let x: i32;`");
   }
-  const lowered = widenInferred(cx, synth(cx, value));
+  const lowered = widenText(cx, widenInferred(cx, synth(cx, value)), name);
+  const early = earlyBinding(cx, name);
+  if (early !== null) return initialise(cx, early.binding, coerceTo(cx, lowered, early.ty, node), node);
   initialise(cx, bindVariable(cx, name, lowered.ty, form), lowered, node);
+}
+
+/** `let k = o.kind` is a `string` where the field has the type of its initialiser, `readonly kind = "a"`. */
+function widenText(cx: FnContext, value: HirExpr, name: ts.Node): HirExpr {
+  return cx.types.get(value.ty).kind === "enum" && (cx.tsType(name).flags & ts.TypeFlags.String) !== 0 ? toText(cx, value) : value;
 }
 
 function lowerVariableStatement(cx: FnContext, node: ts.VariableStatement): void {

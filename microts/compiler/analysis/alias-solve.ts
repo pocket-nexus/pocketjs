@@ -3,21 +3,27 @@
 // function as a place function; a round that refutes one of these repeats the analysis
 // without it. Decisions are never taken back, so the number of rounds is finite.
 
-import type { HirExpr, HirFnDef, HirProgram } from "../hir/nodes.ts";
-import { walkProgram } from "../hir/visit.ts";
+import type { HirDef, HirExpr, HirFnDef, HirProgram } from "../hir/nodes.ts";
+import { walkFn, walkProgram } from "../hir/visit.ts";
 import { bug } from "../support/assert.ts";
 import { fromAdjacency, stronglyConnectedComponents } from "../support/graph.ts";
 import type { DefId, LocalId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import type { TypeInterner } from "../types/interner.ts";
+import { isInteger } from "../types/ty.ts";
 import { buildBody } from "./alias-build.ts";
 import { type Demotion, judge, type Verdict } from "./alias-check.ts";
-import type { Context, FnInfo } from "./alias-context.ts";
+import { isValueArgument } from "./alias-calls.ts";
+import type { Context, FnInfo, WriteRecord } from "./alias-context.ts";
 import { type FnResult, runFunction } from "./alias-flow.ts";
 import { liveness } from "./alias-liveness.ts";
-import { PathSpace, type Root, samePath } from "./alias-paths.ts";
-import type { Dup } from "./alias-state.ts";
-import { addDemand, addWrite, type Demand, EMPTY_SUMMARY, type Exports, exportPath, exportState, exportWrite, sameSummary, type Summary, type SummaryWrite, widenSummary } from "./alias-summary.ts";
+import { findModuleNames, type ModuleName, type RefusedName, runsAfter } from "./alias-modules.ts";
+import { type Path, PathSpace, type Root } from "./alias-paths.ts";
+import { resolve } from "./alias-resolve.ts";
+import { type Dup, WidenedPairs } from "./alias-pairs.ts";
+import { State } from "./alias-state.ts";
+import { addDemand, type Demand, demandsOf, EMPTY_SUMMARY, type Exports, exportAccess, exportPath, exportState, readsOf, sameSummary, type Summary, type SummaryWrite, widenSummary, writesOf } from "./alias-summary.ts";
+import { endsPlace } from "./alias-transfer.ts";
 import type { ClosureFacts } from "./closure-facts.ts";
 
 interface Solved {
@@ -33,10 +39,37 @@ export interface Solution {
   readonly demotions: ReadonlyMap<LocalId, Demotion>;
   /** The first assignment of each parameter that is assigned other than by `??=`. */
   readonly assignments: ReadonlyMap<LocalId, Span>;
+  /** The module-level constants that stand for the place of their initialiser. */
+  readonly moduleNames: ReadonlyMap<DefId, ModuleName>;
+  /** Those that hold a value although their initialiser is a place. */
+  readonly refusedNames: readonly RefusedName[];
 }
 
 export function solve(program: HirProgram, types: TypeInterner, closures: ClosureFacts): Solution {
-  return new Solver(program, types, closures).run();
+  const refused = new Map<DefId, RefusedName>();
+  while (true) {
+    const solution = new Solver(program, types, closures, refused).run();
+    const before = refused.size;
+    for (const name of solution.moduleNames.values()) {
+      const write = refutation(solution, name);
+      if (write !== null) refused.set(name.def, { name, write });
+    }
+    if (refused.size === before) return { ...solution, refusedNames: [...refused.values()] };
+  }
+}
+
+/** A write after which the place of a module-level constant holds another object, or none. */
+function refutation({ context, functions }: Omit<Solution, "refusedNames">, name: ModuleName): WriteRecord | null {
+  const { paths, program } = context;
+  const { path } = resolve(paths, new State(paths), { root: paths.roots.global(name.def), steps: [], lifted: false, conversion: "none", exprs: [] });
+  for (const { fn, result } of functions) {
+    for (const write of result.sink.writes) {
+      // The path of a demand is a second name, whose storage the callee does not write.
+      if (write.scalar || write.call?.demand != null || !endsPlace(write.path, write.effect, write.change, path)) continue;
+      if (runsAfter(program, name, fn.def.id, write.span)) return write;
+    }
+  }
+  return null;
 }
 
 class Solver {
@@ -48,21 +81,28 @@ class Solver {
   private readonly demotions = new Map<LocalId, Demotion>();
   private readonly pinned = new Set<DefId>();
   private readonly called = new Set<DefId>();
+  /** The functions whose code, or the code of a lambda inside them, relies on a flow narrowing. */
+  private readonly narrowing = new Set<DefId>();
   private readonly summaries = new Map<DefId, Summary>();
   private readonly solved = new Map<DefId, Solved>();
   /** The functions a new decision is about. Another one is analysed again when a summary it uses changes. */
   private outdated = new Set<DefId>();
   /** The module-level slots and cells each function can name, itself or in what it calls. */
   private readonly shared = new Map<DefId, ReadonlySet<Root>>();
-  /** The pairs of module-level slots that exist between two calls of the host. */
-  private readonly lasting: Dup[] = [];
+  /** The pairs of module-level slots that exist between two calls of the host, as far as they are known. */
+  private lasting = new WidenedPairs();
+  /** The functions that lie on a cycle of calls. */
+  private readonly recursive = new Set<DefId>();
+  private readonly moduleNames: ReadonlyMap<DefId, ModuleName>;
 
   constructor(
     private readonly program: HirProgram,
     types: TypeInterner,
     private readonly closures: ClosureFacts,
+    refused: ReadonlyMap<DefId, RefusedName>,
   ) {
     this.paths = new PathSpace(program, types);
+    this.moduleNames = findModuleNames(program, this.paths, closures, refused);
     this.context = {
       program,
       types,
@@ -73,11 +113,17 @@ class Solver {
       isPinned: (def) => this.pinned.has(def),
       isCalled: (def) => this.called.has(def),
       isAssigned: (local) => this.assigned.has(local),
+      isRecursive: (def) => this.recursive.has(def),
+      isPosition: (local) => {
+        const ty = types.get(this.paths.localType(local));
+        return isInteger(ty) || ty.kind === "enum";
+      },
     };
   }
 
-  run(): Solution {
+  run(): Omit<Solution, "refusedNames"> {
     this.collectAssignments();
+    this.collectNarrowings();
     for (const def of this.program.defs) if (def.kind === "fn" && !this.isInline(def)) this.fns.set(def.id, this.info(def));
     const order = this.calleesFirst();
     for (const group of order) this.collectShared(group);
@@ -85,7 +131,7 @@ class Solver {
     for (const id of this.fns.keys()) this.outdated.add(id);
     while (this.outdated.size > 0) this.round(order, entered);
     const functions = [...this.fns.keys()].map((id) => this.solved.get(id) ?? bug("a function was not analysed"));
-    return { context: this.context, functions, demotions: this.demotions, assignments: this.assignments };
+    return { context: this.context, functions, demotions: this.demotions, assignments: this.assignments, moduleNames: this.moduleNames };
   }
 
   private collectAssignments(): void {
@@ -103,18 +149,30 @@ class Solver {
     });
   }
 
+  private collectNarrowings(): void {
+    const { defs } = this.program;
+    for (const def of defs) {
+      if (def.kind !== "fn") continue;
+      let isFound = false;
+      walkFn(def, { enterExpr: (expr) => void (expr.kind === "narrow" && expr.proof !== "assert" && (isFound = true)) });
+      for (let at: HirDef | null = isFound ? def : null; at?.kind === "fn"; at = at.parent === null ? null : defs.get(at.parent)) this.narrowing.add(at.id);
+    }
+  }
+
   private isInline(def: HirFnDef): boolean {
     return (def.role === "lambda" || def.role === "thunk") && this.closures.lambda(def.id).kind === "inline";
   }
 
   private info(def: HirFnDef): FnInfo {
-    const body = buildBody(this.program, this.paths, this.closures, def);
+    const body = buildBody(this.program, this.paths, this.closures, def, this.context.isAssigned, this.narrowing.has(def.id), this.moduleNames);
     const params = def.params.map(({ local }) => local);
     const captured = def.role === "lambda" || def.role === "thunk" ? this.closures.lambda(def.id).captures.filter(({ storage }) => storage !== "cell").map(({ local }) => local) : [];
     const callees = new Set<DefId>();
     for (const { ops } of body.blocks) for (const op of ops) if (op.kind === "call") for (const target of op.call.targets) callees.add(target);
     for (const callee of callees) this.called.add(callee);
-    return { def, body, callees: [...callees], live: liveness(body), outer: new Set([...params, ...captured]), detached: new Set(params.filter((local) => this.assignments.has(local))) };
+    const args = new Map(body.blocks.flatMap(({ ops }) => ops.flatMap((op) => (op.kind === "arg" ? [[op.local, op] as const] : []))));
+    const held = new Set(body.blocks.flatMap(({ ops }) => ops.flatMap((op) => (op.kind === "hold" ? [op.local] : []))));
+    return { def, body, args, held, callees: [...callees], live: liveness(body), outer: new Set([...params, ...captured]), detached: new Set(params.filter((local) => this.assignments.has(local))) };
   }
 
   /** The functions in an order in which callees come first, in groups that call each other. */
@@ -122,7 +180,11 @@ class Solver {
     const fns = [...this.fns.values()];
     const numbers = new Map(fns.map(({ def }, i) => [def.id, i]));
     const graph = fromAdjacency(fns.map(({ callees }) => callees.flatMap((callee) => numbers.get(callee) ?? [])));
-    return stronglyConnectedComponents(graph).map(({ nodes }) => nodes.map((i) => fns[i] ?? bug("a component has an unknown node")));
+    return stronglyConnectedComponents(graph).map(({ nodes, cyclic }) => {
+      const group = nodes.map((i) => fns[i] ?? bug("a component has an unknown node"));
+      if (cyclic) for (const { body } of group) for (const owner of body.owners) this.recursive.add(owner);
+      return group;
+    });
   }
 
   private collectShared(group: readonly FnInfo[]): void {
@@ -172,10 +234,18 @@ class Solver {
         this.outdated.add(id);
       }
     }
-    const known = this.lasting.length;
-    for (const id of entered) this.addLasting(this.solved.get(id)?.result ?? null);
-    const added = this.lasting.slice(known);
+    if (this.outdated.size > 0) return this.forgetLasting(entered);
+    const added = [...entered].flatMap((id) => this.addLasting(this.solved.get(id)?.result ?? null));
     for (const id of entered) if (this.fns.has(id) && added.some((dup) => this.concerns(id, dup))) this.outdated.add(id);
+  }
+
+  /**
+   * A new decision changes what a function leaves, so the pairs between two calls of the host
+   * are found again: a pair of a refuted attempt is in no execution.
+   */
+  private forgetLasting(entered: ReadonlySet<DefId>): void {
+    for (const id of entered) if (this.fns.has(id) && this.lasting.pairs.some((dup) => this.concerns(id, dup))) this.outdated.add(id);
+    this.lasting = new WidenedPairs();
   }
 
   /** Functions that call each other, from no knowledge to a fixpoint. Gives those whose summary is another one than before. */
@@ -191,7 +261,7 @@ class Solver {
         this.solved.set(fn.def.id, solved);
         const before = this.summaries.get(fn.def.id);
         const found = this.summarise(solved);
-        const next = before === undefined ? found : widenSummary(before, found);
+        const next = before === undefined ? found : widenSummary(before, found, this.paths);
         this.summaries.set(fn.def.id, next);
         if (isRecursive && (before === undefined || !sameSummary(before, next))) isStable = false;
       }
@@ -200,18 +270,27 @@ class Solver {
   }
 
   private analyse(fn: FnInfo, isEntered: boolean): Solved {
-    const result = runFunction(this.context, fn, isEntered ? this.lasting.filter((dup) => this.concerns(fn.def.id, dup)) : []);
-    return { fn, result, verdict: judge(fn, result.sink, isEntered) };
+    const result = runFunction(this.context, fn, isEntered ? this.lasting.pairs.filter((dup) => this.concerns(fn.def.id, dup)) : []);
+    const isLent = (local: LocalId): boolean => {
+      const op = fn.args.get(local);
+      return op !== undefined && isValueArgument(this.context, op);
+    };
+    return { fn, result, verdict: judge(fn, result.sink, isEntered, isLent) };
   }
 
-  private addLasting(result: FnResult | null): void {
+  /**
+   * The calls of the host form a loop over the functions it can call: the pairs at the end of
+   * one call are there at the start of the next. Gives the pairs that say more than before.
+   */
+  private addLasting(result: FnResult | null): readonly Dup[] {
+    const added: Dup[] = [];
     const lasts = ({ kind }: Root): boolean => kind === "global" || kind === "cell" || kind === "opaque";
     for (const { a, b, cause } of result?.exit?.dups ?? []) {
       if (!lasts(a.root) || !lasts(b.root)) continue;
       const dup: Dup = { a: exportPath(a, NOTHING), b: exportPath(b, NOTHING), cause, when: null };
-      if (this.lasting.some((other) => samePath(other.a, dup.a) && samePath(other.b, dup.b))) continue;
-      this.lasting.push(dup);
+      if (this.lasting.add(dup)) added.push(dup);
     }
+    return added;
   }
 
   private summarise({ fn, result, verdict }: Solved): Summary {
@@ -226,13 +305,18 @@ class Solver {
         if (!filled.includes(path.root.local)) filled.push(path.root.local);
         continue;
       }
-      addWrite(writes, exportWrite({ path, effect, scalar, span: call?.inside ?? span }, moved, exports));
+      writes.push({ path: exportAccess(path, moved, exports), effect, scalar, span: call?.inside ?? span });
     }
+    // A parameter that is assigned has the object of the caller before that.
+    const isRead = (root: Root): boolean => root.kind !== "ret" && root.kind !== "old" && (root.kind !== "local" || fn.outer.has(root.local));
+    const used = (kind: "read" | "pass"): readonly Path[] => readsOf(result.sink.log.used(kind).flatMap((path) => (isRead(path.root) ? [exportAccess(path, moved, exports)] : [])), this.paths);
     const demands: Demand[] = [];
     for (const demand of verdict.demands) if (exports.isVisible(demand.path.root)) addDemand(demands, { ...demand, path: exportPath(demand.path, exports) });
     const { returned } = result;
-    const state = result.exit === null ? { dups: [], replaced: [] } : exportState(result.exit, exports);
-    return { ...state, writes, demands, filled, returned: returned.kind === "place" ? { ...returned, path: exportPath(returned.path, exports) } : returned };
+    const end = result.exit?.clone() ?? null;
+    end?.limitPairs();
+    const state = end === null ? { dups: [], replaced: [] } : exportState(end, exports);
+    return { ...state, writes: writesOf(writes, this.paths), reads: used("read"), passed: used("pass"), demands: demandsOf(demands, this.paths), filled, returned: returned.kind === "place" ? { ...returned, path: exportPath(returned.path, exports) } : returned };
   }
 
   private exportsOf({ def, outer, detached }: FnInfo): Exports {

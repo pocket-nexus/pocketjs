@@ -64,7 +64,7 @@ test("one diagnostic for a value whose type was reported", () => {
 
 test("a class with a rejected field has no instance and says nothing more", () => {
   lowerRejected(`export class A {
-    #p = 1; // @error MT2001 "\`#\`"
+    "#p" = 1; // @error MT2001 "\`#\`"
     get(): i32 { return 1; }
   }
   export const a = new A().get();`);

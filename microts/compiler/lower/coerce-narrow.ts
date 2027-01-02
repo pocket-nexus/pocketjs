@@ -2,14 +2,15 @@
  * Narrowings of values: the same value in a type with fewer values.
  *
  * With the proof "flow" the checker has shown that the value is in the smaller type. With
- * "assert" the author says so, and another value is the trap `assert-variant`. A narrowing
+ * "assert" the author says so, and another value is the trap `assert-variant`. With "claim"
+ * a type predicate says so, and another value is the trap `narrowing-mismatch`. A narrowing
  * that selects a part of the storage is a place and is in `place.ts`.
  */
 
-import type { HirNarrowKind } from "../hir/nodes.ts";
+import type { HirNarrowKind, HirNarrowProof } from "../hir/nodes.ts";
 import { findNarrowing } from "../hir/verify-coerce.ts";
 import { op, proj, rv } from "../mir/construct.ts";
-import type { MirConst, Operand, TrapReason } from "../mir/nodes.ts";
+import type { MirConst, Operand, Place, TrapReason } from "../mir/nodes.ts";
 import { bug, unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import { expectKind } from "../types/ty.ts";
@@ -18,23 +19,49 @@ import { convert } from "./coerce-convert.ts";
 import type { FnCx } from "./context.ts";
 import { ifPresent } from "./place-option.ts";
 import { variantNames, variantOfMember } from "./place.ts";
-import { target } from "./binding.ts";
+import { type PlaceRef, target } from "./binding.ts";
+
+/** The trap of a value outside the smaller type. */
+function outsideOf(proof: HirNarrowProof): Exclude<TrapReason, "throw"> {
+  switch (proof) {
+    case "flow":
+      return "unreachable";
+    case "claim":
+      return "narrowing-mismatch";
+    case "assert":
+      return "assert-variant";
+    default:
+      return unreachable(proof, "proof");
+  }
+}
+
+/** The test of a narrowing to the present value, which control flow makes needless. */
+export function testPresent(cx: FnCx, ref: PlaceRef, proof: HirNarrowProof): void {
+  if (proof !== "flow") ifPresent(cx, ref, null, () => cx.f.trap(proof === "assert" ? "assert-present" : outsideOf(proof)));
+}
+
+/** The test of a narrowing to the variants `names`, which control flow makes needless. */
+export function testVariants(cx: FnCx, union: Place, names: readonly string[], proof: HirNarrowProof): void {
+  if (proof === "flow") return;
+  const kept = names.map((name) => ({ pattern: { kind: "variant" as const, name }, body: () => {} }));
+  cx.f.match(union, [...kept, { pattern: { kind: "default" }, body: () => cx.f.trap(outsideOf(proof)) }], { exhaustive: true });
+}
 
 /** The value in the smaller type `to`. */
-export function narrowValue(cx: FnCx, how: HirNarrowKind, value: Operand, to: TyId, proof: "flow" | "assert"): Operand {
+export function narrowValue(cx: FnCx, how: HirNarrowKind, value: Operand, to: TyId, proof: HirNarrowProof): Operand {
   const { f } = cx;
   const { types } = cx.shared;
-  const outside: Exclude<TrapReason, "throw"> = proof === "flow" ? "unreachable" : "assert-variant";
+  const outside = outsideOf(proof);
   switch (how) {
     case "some": {
       const from = placeOfValue(cx, value);
-      if (proof === "assert") ifPresent(cx, target(from), null, () => f.trap("assert-present"));
+      testPresent(cx, target(from), proof);
       return op.read(f.project(from, proj.some));
     }
     case "variant": {
       const from = placeOfValue(cx, value);
       const name = variantOfMember(cx, from.ty, to);
-      if (proof === "assert") f.match(from, [{ pattern: { kind: "variant", name }, body: () => {} }, { pattern: { kind: "default" }, body: () => f.trap(outside) }], { exhaustive: true });
+      testVariants(cx, from, [name], proof);
       return op.read(f.project(from, proj.variant(name)));
     }
     case "subunion": {
@@ -54,7 +81,7 @@ export function narrowValue(cx: FnCx, how: HirNarrowKind, value: Operand, to: Ty
     case "subenum":
       return mapLiteral(cx, value, to, () => f.trap(outside));
     case "never":
-      f.trap(outside === "assert-variant" ? outside : "unreachable");
+      f.trap(outside);
       return op.read(cx.slot(to));
     case "int-to-enum":
       return fromConstants(cx, value, to, (literal) => (typeof literal === "number" ? { kind: "int", value: BigInt(literal) } : bug("a numeric enum has a text")), outside);

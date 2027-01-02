@@ -99,13 +99,13 @@ test("an element of T | undefined in a generic function narrows to T", () => {
   accepted(lowered);
   expectHir(
     lowered.text,
-    `// CHECK: return (isSome [[X:x#[0-9]+]]) ? narrow<some,flow>([[X]]) : other#{{[0-9]+}}
+    `// CHECK: return (!(isUndefined [[X:x#[0-9]+]])) ? narrow<some,flow>([[X]]) : other#{{[0-9]+}}
      // CHECK: return narrow<some,assert>(xs#{{[0-9]+}}[0])`,
   );
 });
 
 test("the use of a rejected operand is not reported again", () => {
-  lowerRejected(`export function f(o: i32 | null, m: Map<string, i32>, u: unknown): void { // @error MT1033 "null" @error MT1033 "Map" @error MT1031
+  lowerRejected(`export function f(o: RegExp | null, m: Map<string, i32>, u: unknown): void { // @error MT1033 "RegExp" @error MT1033 "Map" @error MT1031
     const a = o === null; const b = m.size; const c = m.has("x"); const d = typeof u === "string"; const e = o ?? 1;
   }`);
 });

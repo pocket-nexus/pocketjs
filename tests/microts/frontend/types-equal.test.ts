@@ -18,8 +18,9 @@ function rotations(names: readonly string[]): readonly (readonly string[])[] {
 
 /** Lowers the names of every group in several orders. A group is one type; two groups are two types. */
 function expectGroups(source: string, groups: readonly (readonly string[])[], options?: FixtureOptions): void {
+  const program = typesFixture(source, options);
   for (const order of rotations(groups.flat())) {
-    const f = typesFixture(source, options);
+    const f = program.unlowered();
     for (const name of order) inferred(f, name);
     const ids = groups.map((group) => [...new Set(group.map((name) => inferred(f, name)))]);
     expect([order[0], ids.map((group) => group.length)]).toEqual([order[0], groups.map(() => 1)]);

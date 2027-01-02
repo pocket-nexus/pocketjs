@@ -2,20 +2,14 @@
  * The task lowering, for programs without tasks: it checks that there is none and
  * advances the phase. The lowering of async functions replaces `rejectTasks`.
  *
- * This file also holds what every pass shares: its context and the change of phase.
+ * This file also holds what every pass shares: the change of phase.
  */
 
 import { bug } from "../support/assert.ts";
-import type { TypeInterner } from "../types/interner.ts";
 import { type MirFn, type MirPhase, type MirProgram, phaseAtLeast } from "../mir/nodes.ts";
 import { rtOpInfo } from "../mir/rtops.ts";
 import { forEachRvalue, usedRtOps } from "../mir/visit.ts";
-
-/** What a pass works with besides the program. A pass is `(program, context) → void` and rewrites in place. */
-export interface PassContext {
-  /** The interner of the program's types. */
-  readonly types: TypeInterner;
-}
+import type { PassContext } from "./pass-context.ts";
 
 const PASS = "lower-tasks";
 

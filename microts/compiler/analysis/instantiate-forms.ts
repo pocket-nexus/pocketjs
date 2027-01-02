@@ -20,14 +20,15 @@ import { assert, bug, unreachable } from "../support/assert.ts";
 import type { DiagCode } from "../support/codes.ts";
 import type { DefId, TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
+import { absencesOf, admits, withAbsences } from "../types/absence.ts";
 import type { LiteralValue } from "../types/keys.ts";
 import { printTy } from "../types/print.ts";
 import type { HirExprDraft } from "../hir/clone.ts";
 import { type IntrinsicId, intrinsicInfo } from "../hir/intrinsics.ts";
-import type { HirExpr, HirLiteral, HirStmt, HirTemplatePart } from "../hir/nodes.ts";
+import type { HirExpr, HirTemplatePart } from "../hir/nodes.ts";
 import { findCoercion, findNarrowing } from "../hir/verify-coerce.ts";
-import type { TypeQuery } from "../hir/verify-types.ts";
 import { isPlaceExpr } from "../hir/visit.ts";
+import { absenceTest, type AbsenceContext, absent, absentAs, after, coalesced, literal, nullAt, withoutAbsence } from "./instantiate-absence.ts";
 
 type DraftOf<K extends HirExpr["kind"]> = Extract<HirExprDraft, { readonly kind: K }>;
 
@@ -40,13 +41,35 @@ export interface FormProblem {
 }
 
 /** What the instance under construction provides. */
-export interface FormContext {
-  readonly query: TypeQuery;
-  issue(draft: HirExprDraft): HirExpr;
+export interface FormContext extends AbsenceContext {
   /** The constraint of a type parameter for the arguments of the instance. */
   constraint(param: DefId): TyId | null;
   /** Reports the program once per source expression and gives an `error` node. */
   reject(source: HirExpr, problem: FormProblem): HirExpr;
+}
+
+/**
+ * The form of a node of a function without type parameters: it is the one its types ask for,
+ * up to the absent values, which the frontend names.
+ */
+export function plainForm(cx: FormContext, draft: HirExprDraft, source: HirExpr): HirExpr {
+  const { query } = cx;
+  switch (draft.kind) {
+    case "literal":
+      return draft.value.kind === "null" ? nullAt(cx, draft.ty, draft.span) : cx.issue(draft);
+    case "coerce":
+      return draft.how === "some" ? converted(cx, draft.value, draft.ty, source) : cx.issue(draft);
+    case "narrow":
+      return draft.how === "some" ? narrowed(cx, draft) : cx.issue(draft);
+    case "unary":
+      return isAbsenceTest(draft) && draft.operand.kind !== "error" ? tested(cx, draft) : cx.issue(draft);
+    case "logical":
+      return draft.op === "coalesce" && query.is(draft.left.ty, "option") ? coalesced(cx, draft, (left) => converted(cx, left, draft.ty, source)) : cx.issue(draft);
+    case "intrinsic":
+      return cx.issue({ ...draft, typeArgs: [] });
+    default:
+      return cx.issue(draft);
+  }
 }
 
 /** The expression for `draft`, whose parts and types are concrete. `source` is the generic node. */
@@ -58,15 +81,16 @@ export function concreteForm(cx: FormContext, draft: HirExprDraft, source: HirEx
     case "narrow":
       return narrowed(cx, draft);
     case "literal":
+      if (draft.value.kind === "null") return nullAt(cx, draft.ty, draft.span);
       return draft.value.kind === "none" ? absent(cx, draft.ty, draft.span) : cx.issue(draft);
     case "unary":
-      if (draft.op !== "isSome" || draft.operand.ty !== types.unit) return cx.issue(draft);
-      return after(cx, [draft.operand], literal(cx, { kind: "bool", value: false }, types.bool, draft.span));
+      return isAbsenceTest(draft) && draft.operand.kind !== "error" ? tested(cx, draft) : cx.issue(draft);
     case "binary":
       return draft.op === "eq" || draft.op === "ne" ? equality(cx, draft, source) : cx.issue(draft);
     case "logical":
-      // An option of `undefined` holds no value: the right operand is the result.
-      return draft.op === "coalesce" && draft.left.ty === types.unit ? after(cx, [draft.left], draft.right) : cx.issue(draft);
+      if (draft.op !== "coalesce" || draft.left.kind === "error" || draft.right.kind === "error") return cx.issue(draft);
+      if (draft.left.ty === types.never) return unreached(cx, [draft.left], draft.ty);
+      return coalesced(cx, draft, (left) => converted(cx, left, draft.ty, source));
     case "field":
       assert(source.kind === "field", "the draft is a copy of its source");
       return fieldRead(cx, draft, source, source.object.ty);
@@ -169,20 +193,6 @@ export function concreteForm(cx: FormContext, draft: HirExprDraft, source: HirEx
 // Construction
 // ------------------------------------------------------------------------------------
 
-function literal(cx: FormContext, value: HirLiteral, ty: TyId, span: Span): HirExpr {
-  return cx.issue({ kind: "literal", ty, span, value });
-}
-
-/** `undefined` at a type that was written as an option: `option(undefined)` is `undefined`. */
-export function absent(cx: FormContext, ty: TyId, span: Span): HirExpr {
-  return literal(cx, { kind: ty === cx.query.types.unit ? "unit" : "none" }, ty, span);
-}
-
-/** Evaluates `first` for its effects, then `value`. */
-export function after(cx: FormContext, first: readonly HirExpr[], value: HirExpr): HirExpr {
-  const stmts = first.map((expr): HirStmt => ({ kind: "expr", expr, span: expr.span }));
-  return cx.issue({ kind: "seq", ty: value.ty, span: value.span, stmts, value });
-}
 
 /** An expression of type `ty` that evaluates operands of which one does not complete. */
 function unreached(cx: FormContext, operands: readonly HirExpr[], ty: TyId): HirExpr {
@@ -221,7 +231,12 @@ function neverCompletes(cx: FormContext, expr: HirExpr): boolean {
 function converted(cx: FormContext, value: HirExpr, ty: TyId, source: HirExpr): HirExpr {
   const { types } = cx.query;
   if (value.ty === ty || value.kind === "error") return value;
+  const nothing = absentAs(cx, value, ty);
+  if (nothing !== null) return nothing;
   const how = findCoercion(types, value.ty, ty);
+  const inner = how === "some" ? cx.query.as(ty, "option")?.inner : undefined;
+  // A value of `T` at `T | null | undefined` is lifted once per option.
+  if (inner !== undefined && cx.query.is(inner, "option") && value.ty !== inner) return cx.issue({ kind: "coerce", ty, span: source.span, how: "some", value: converted(cx, value, inner, source) });
   if (how !== null) return cx.issue({ kind: "coerce", ty, span: source.span, how, value });
   return cx.reject(source, {
     code: "MT7041",
@@ -236,7 +251,15 @@ function narrowed(cx: FormContext, draft: DraftOf<"narrow">): HirExpr {
   if (value.ty === ty || value.kind === "error") return value;
   if (value.ty === types.never) return unreached(cx, [value], ty);
   const how = findNarrowing(types, value.ty, ty) ?? bug(`no narrowing takes ${printTy(types, value.ty)} to ${printTy(types, ty)}`);
-  return cx.issue({ ...draft, how });
+  return how === "some" ? withoutAbsence(cx, { ...draft, how }) : cx.issue({ ...draft, how });
+}
+
+function isAbsenceTest({ op }: DraftOf<"unary">): boolean {
+  return op === "isSome" || op === "isNull" || op === "isUndefined";
+}
+
+function tested(cx: FormContext, draft: DraftOf<"unary">): HirExpr {
+  return draft.operand.ty === cx.query.types.never ? unreached(cx, [draft.operand], draft.ty) : absenceTest(cx, draft);
 }
 
 // ------------------------------------------------------------------------------------
@@ -248,7 +271,7 @@ function equality(cx: FormContext, draft: DraftOf<"binary">, source: HirExpr): H
   const { left, right, op, ty, span } = draft;
   if (left.kind === "error" || right.kind === "error") return cx.issue(draft);
   if (left.ty === types.never) return unreached(cx, [left, right], ty);
-  if (left.ty === types.unit) return after(cx, [left, right], literal(cx, { kind: "bool", value: op === "eq" }, ty, span));
+  if (left.ty === types.unit || left.ty === types.null) return after(cx, [left, right], literal(cx, { kind: "bool", value: op === "eq" }, ty, span));
   const plain = withoutCapacity(cx, left.ty);
   if (!cx.query.isComparable(plain)) return rejectIdentity(cx, source, left.ty);
   const at = (value: HirExpr): HirExpr => converted(cx, value, plain, source);
@@ -259,7 +282,7 @@ function equality(cx: FormContext, draft: DraftOf<"binary">, source: HirExpr): H
 function withoutCapacity(cx: FormContext, id: TyId): TyId {
   const { types } = cx.query;
   const ty = types.get(id);
-  if (ty.kind === "option") return types.option(withoutCapacity(cx, ty.inner));
+  if (ty.kind === "option") return types.option(withoutCapacity(cx, ty.inner), ty.absent);
   return ty.kind === "cap" && ty.inner === types.str ? types.str : id;
 }
 
@@ -307,7 +330,7 @@ function intrinsic(cx: FormContext, draft: DraftOf<"intrinsic">, source: HirExpr
   const [list] = args;
   const elem = list === undefined ? null : query.element(list.ty);
   const rule = elementRule(op, args.length);
-  if (elem !== null && rule !== null && elem !== query.types.never && elem !== query.types.unit) {
+  if (elem !== null && rule !== null && elem !== query.types.never && elem !== query.types.unit && elem !== query.types.null) {
     if (rule === "identity" && !query.isComparable(withoutCapacity(cx, elem))) return rejectIdentity(cx, source, elem);
     if (rule === "text" && !query.isDisplayable(elem)) return rejectText(cx, source, source.span, elem);
   }
@@ -333,7 +356,7 @@ function fieldRead(cx: FormContext, draft: DraftOf<"field">, source: HirExpr, ow
   const actual = memberType(cx, object.ty, name);
   if (actual !== null) return converted(cx, actual === ty ? cx.issue(draft) : cx.issue({ ...draft, ty: actual }), ty, source);
   // The constraint declares the property optional and the argument does not have it.
-  if (query.is(ty, "option") || ty === types.unit) return after(cx, [object], absent(cx, ty, span));
+  if (admits(types, ty, "undefined")) return after(cx, [object], absent(cx, ty, span));
   return cx.reject(source, { code: "MT7041", span, message: `\`${printTy(types, object.ty)}\` has no stored property \`${name}\` of one type` });
 }
 
@@ -369,9 +392,9 @@ function memberType(cx: FormContext, owner: TyId, name: string): TyId | null {
     if (field === undefined) return null;
     parts.push(types.valueType(field));
   }
-  const inner = joined(cx, parts.map((part) => query.withoutOption(part)));
-  if (inner === null) return null;
-  return parts.some((part) => query.is(part, "option")) ? types.option(inner) : inner;
+  const options = parts.filter((part) => query.is(part, "option"));
+  const inner = joined(cx, parts.map((part) => (query.is(part, "option") ? query.presentPart(part) : part)));
+  return inner === null ? null : withAbsences(types, inner, options.flatMap((part) => absencesOf(types, part)));
 }
 
 /** One type for the values of several: their common type, or the closed set of all their literals. */
@@ -413,9 +436,16 @@ function assignment(cx: FormContext, draft: DraftOf<"assign">, source: HirExpr):
   const { place, op, value, ty } = draft;
   if (!isPlaceExpr(place)) return neverCompletes(cx, place) ? unreached(cx, [asRead(cx, place), value], ty) : rejectTarget(cx, place, source);
   if (op === "concat") return cx.issue({ ...draft, value: displayed(cx, value, source) });
-  // `place ??= value` where the place holds nothing but `undefined`.
-  if (op === "coalesce" && place.ty === types.unit) return value.ty === place.ty ? cx.issue({ ...draft, op: "set" }) : after(cx, [place], value);
-  return cx.issue(draft);
+  if (op !== "coalesce" || place.ty === types.error || value.ty === types.error) return cx.issue(draft);
+  const present = cx.query.presentPart(place.ty);
+  // `place ??= value` where the place holds nothing but absent values.
+  if (present === types.never) return value.ty === place.ty ? cx.issue({ ...draft, op: "set" }) : after(cx, [place], value);
+  // The place always has a value.
+  if (!cx.query.is(place.ty, "option")) return converted(cx, asRead(cx, place), ty, source);
+  if (value.ty === present || value.ty === place.ty) return cx.issue(draft);
+  // The argument makes the value one that can be absent, and the place admits more.
+  const stored = cx.issue({ ...draft, ty: place.ty, value: converted(cx, value, place.ty, source) });
+  return narrowed(cx, { kind: "narrow", ty, span: draft.span, how: "some", proof: "flow", value: stored });
 }
 
 /** The target of an assignment as an operand of its own: a read of an element may miss, a write does not. */

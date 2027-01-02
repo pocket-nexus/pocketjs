@@ -9,11 +9,14 @@ import type { TyId } from "../../support/ids.ts";
 import { OWNED_REPR, TypeFacts } from "../../types/facts.ts";
 import type { TypeInterner } from "../../types/interner.ts";
 import { isPlaceOnly } from "../../types/ty.ts";
+import type { Block } from "./ast.ts";
 import { ProgramNames } from "./emit-names.ts";
 import { TraitNeeds } from "./emit-traits.ts";
+import { forEachRoot } from "./rust-walk.ts";
 
 /** Names generated code imports from the runtime crate. */
-export type Prelude = "Box" | "String" | "Vec" | "vec";
+export const PRELUDE = ["Box", "String", "Vec", "vec"] as const;
+export type Prelude = (typeof PRELUDE)[number];
 
 export class EmitContext {
   readonly facts: TypeFacts;
@@ -55,6 +58,22 @@ export class EmitContext {
   /** The value can be copied bit by bit in the output. */
   copy(ty: TyId): boolean {
     return !isPlaceOnly(this.types.get(ty)) && this.facts.copy(ty);
+  }
+
+  /**
+   * Writes the body of a function. What it imports is read from the body: a type that only
+   * the declaration of a temporary named is gone with it.
+   */
+  body(write: () => Block): Block {
+    const outside = new Set(this.prelude);
+    const body = write();
+    this.prelude.clear();
+    for (const name of outside) this.prelude.add(name);
+    forEachRoot(body, (root) => {
+      const name = PRELUDE.find((each) => each === root);
+      if (name !== undefined) this.prelude.add(name);
+    });
+    return body;
   }
 
   /** Stops at a statement the emitter has no Rust for. */

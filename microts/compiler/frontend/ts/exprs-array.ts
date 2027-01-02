@@ -108,8 +108,11 @@ function charactersOf(cx: FnContext, value: HirExpr): HirExpr {
 
 /** Without an expected type the elements decide, the constants last. */
 function inferArray(cx: FnContext, node: ts.ArrayLiteralExpression): HirExpr {
-  const { types, program } = cx;
-  const decided = cx.inScope((lowering) => lowering.lowerDecided(cx.tsType(node)));
+  const { types, program, checker } = cx;
+  const type = cx.tsType(node);
+  // At a parameter `[A, B]` of a generic function the checker has made the literal a tuple.
+  if (checker.isTupleType(type) && node.elements.length > 0 && !node.elements.some(ts.isSpreadElement)) return lowerTupleLiteral(cx, node, []);
+  const decided = cx.inScope((lowering) => lowering.lowerDecided(type));
   const own = decided === null ? undefined : types.elementType(decided);
   // The checker's type is complete: an object in it has the properties of every element.
   if (own !== undefined && types.get(own).kind !== "never") return arrayOf(cx, node, own);

@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { STAGES } from "../../../microts/compiler/driver/compile.ts";
 import type { DiagCode } from "../../../microts/compiler/support/codes.ts";
 import { discoverSuite, parseHeadlessEntry } from "../../../microts/compiler/testing/cases.ts";
 import { compareDiagnostics, parseMarkers } from "../../../microts/compiler/testing/diag-markers.ts";
@@ -34,19 +35,22 @@ describe("negative programs", () => {
   }
 });
 
+// The stages behind the lowering transform a program that was accepted, so none of them rejects one.
 describe("the compiler reports the marked errors", () => {
+  const behind = STAGES.slice(STAGES.indexOf("lower") + 1);
   // One TypeScript program holds all files. The first test creates it.
   let compiler: HeadlessPrograms | undefined;
   for (const { name, path, text } of programs) {
     test(name, () => {
       compiler ??= new HeadlessPrograms(directory, programs.map((program) => program.path));
-      const { output, diagnostics } = compiler.compile(path);
-      const { sources } = compiler;
+      const { session, result } = compiler.compile(path);
+      const { sources, diagnostics } = session;
       const file = sources.fileByPath(path);
       if (file === undefined) throw new Error("the compiler did not read the program");
-      const errors = diagnostics.filter(({ severity }) => severity === "error");
+      const errors = diagnostics.all().filter(({ severity }) => severity === "error");
       expect(compareDiagnostics(parseMarkers(text), errors, sources, file).report).toBe("");
-      expect(output).toBeNull();
+      expect(result.outcome).toEqual({ kind: "errors", after: expect.any(String) });
+      expect(result.timings.filter(({ stage }) => behind.includes(stage))).toEqual([]);
     }, 30_000);
   }
 });
@@ -83,7 +87,7 @@ const withoutLegalForm = (names: readonly string[], prefix: string, legal: Reado
 test("each way to get a second name has a legal form in the conformance corpus", () => {
   const ways = programsWith("MT7030");
   expect(ways.length).toBeGreaterThanOrEqual(8);
-  expect(withoutLegalForm(ways, "alias-", legalForms("alias-source-dead", "alias-never-written"))).toEqual([]);
+  expect(withoutLegalForm(ways, "alias-", legalForms("alias-source-dead", "alias-never-written", "alias-positions", "null-aliases"))).toEqual([]);
 });
 
 test("each target that can name two objects has a legal form in the conformance corpus", () => {

@@ -110,6 +110,7 @@ function modeOf(access: PlaceAccess): CapMode {
   switch (access) {
     case "read":
     case "borrow":
+    case "name":
     // A value local copies the part it binds: nothing is moved out of a capability.
     case "bind":
       return "shared";

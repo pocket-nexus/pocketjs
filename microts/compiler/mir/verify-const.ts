@@ -18,8 +18,9 @@ function constFits(cx: VerifyContext, value: MirConst, ty: Ty): boolean {
     case "bool":
     case "float":
     case "str":
-    case "unit":
       return ty.kind === value.kind;
+    case "unit":
+      return ty.kind === "unit" || ty.kind === "null";
     case "none":
       return ty.kind === "option";
     case "int":

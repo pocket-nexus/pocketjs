@@ -8,39 +8,55 @@
  * 2. params.ts       which parameters are passed by value
  * and for each function, those step 4 adds included:
  * 3. own.ts          references that take ownership of a value nobody else needs
+ *    ahead.ts        parts that are read before their value is given away
  * 4. calls.ts        conflicts among the arguments and the capabilities of a call
  * 5. references.ts   references the borrow rules do not allow, replaced by their place
  * 6. modes.ts        the mode of every operand
  * 7. payload.ts      downcasts, replaced by `unwrap`
  * and last:
  * 8. returns.ts      results that are references
+ *    branches.ts     values that are copied on one path or another and only read after it
  */
 
 import { computeEffects } from "../../analysis/effects.ts";
-import type { MirFn, MirProgram } from "../../mir/nodes.ts";
-import { forEachPlace, forEachStmt } from "../../mir/visit.ts";
-import { advancePhase, expectPhase, type PassContext } from "../lower-tasks.ts";
+import type { MirProgram } from "../../mir/nodes.ts";
+import { advancePhase, expectPhase } from "../lower-tasks.ts";
+import type { PassContext } from "../pass-context.ts";
 import { compactLocals } from "../simplify-locals.ts";
+import { readAhead } from "./ahead.ts";
+import { lendPerPath } from "./branches.ts";
 import { separateArguments } from "./calls.ts";
 import { bodyOf, OwnershipContext, PASS } from "./context.ts";
+import { markMutable } from "./edit.ts";
 import { CallEffects } from "./effects.ts";
+import { Flows } from "./flows.ts";
 import { chooseModes } from "./modes.ts";
 import { normalise } from "./normalise.ts";
 import { takeOwnership } from "./own.ts";
 import { chooseParams } from "./params.ts";
 import { unwrapPayloads } from "./payload.ts";
+import { Projector } from "./project.ts";
 import { releaseValues, resolveReferences } from "./references.ts";
 import { returnReferences } from "./returns.ts";
 import { Specialiser } from "./specialise.ts";
 
 export { type CloneSite, cloneReport, clonesOf } from "./report.ts";
 
-export function assignOwnership(program: MirProgram, { types }: PassContext): void {
+export interface OwnershipStatistics {
+  /**
+   * The statements and the entries of states the analyses of the pass have visited. The time
+   * it takes is in proportion to them, and they to the size of the program.
+   */
+  readonly steps: number;
+}
+
+export function assignOwnership(program: MirProgram, { types }: PassContext): OwnershipStatistics {
   expectPhase(program, "repr-selected", PASS);
   computeEffects(program);
   const cx = new OwnershipContext(program, types);
   const effects = new CallEffects(cx);
   const specialiser = new Specialiser(cx, effects);
+  const projector = new Projector(cx, specialiser);
   for (const fn of program.fns) {
     effects.add(fn);
     specialiser.keep(fn);
@@ -54,32 +70,27 @@ export function assignOwnership(program: MirProgram, { types }: PassContext): vo
   for (const fn of program.fns) {
     const body = bodyOf(fn);
     if (body === null) continue;
-    takeOwnership(cx, body, effects);
+    const flows = new Flows(cx, body, effects);
+    takeOwnership(cx, body, flows);
+    readAhead(cx, body, flows);
     // Two arguments that were parts of one reference are apart no more once they name their places.
-    do separateArguments(cx, body, effects, specialiser);
-    while (resolveReferences(cx, body, effects) || releaseValues(cx, body, effects));
-    chooseModes(cx, body, effects);
+    do separateArguments(cx, body, flows, specialiser, projector);
+    while (resolveReferences(cx, flows) || releaseValues(cx, flows));
+    chooseModes(cx, body, flows);
     unwrapPayloads(cx, body);
   }
   // The lists say which capabilities a function has for reading alone.
   computeEffects(program);
   returnReferences(cx, effects);
   for (const fn of program.fns) {
+    const body = bodyOf(fn);
+    if (body !== null) lendPerPath(cx, body, effects);
+  }
+  for (const fn of program.fns) {
     markMutable(fn);
     program.fns.set(fn.id, compactLocals(fn));
   }
   computeEffects(program);
   advancePhase(program, "owned", PASS);
-}
-
-/** A local that is written after its declaration, or lent for writing. */
-function markMutable(fn: MirFn): void {
-  if (fn.body === null) return;
-  forEachStmt(fn.body, (stmt) =>
-    forEachPlace(stmt, fn, ({ base }, access) => {
-      if (base.kind !== "local" || (access !== "write" && access !== "readWrite" && access !== "borrowMut")) return;
-      const local = fn.locals.get(base.local);
-      if (local.binding === "value") local.mutable = true;
-    }),
-  );
+  return { steps: cx.work.steps };
 }

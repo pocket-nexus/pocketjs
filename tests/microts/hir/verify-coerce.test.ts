@@ -4,7 +4,7 @@ import { coercionIsLegal, findCoercion, findNarrowing, narrowIsLegal } from "../
 import { type DefId, idOf, type TyId } from "../../../microts/compiler/support/ids.ts";
 import { TypeInterner } from "../../../microts/compiler/types/interner.ts";
 import { printTy } from "../../../microts/compiler/types/print.ts";
-import { field, literals, object, optional, recursive, variant } from "../types/helpers.ts";
+import { classDecl, field, instance, literals, object, optional, recursive, variant } from "../types/helpers.ts";
 
 const t = new TypeInterner();
 const { i32, str, f64, bool } = t;
@@ -27,6 +27,11 @@ const coercions: readonly (readonly [HirCoerceKind, from: TyId, to: TyId])[] = [
   ["some", i32, t.option(i32)],
   ["some", i32, t.option(f64)],
   ["some", a, t.option(ab)],
+  ["some", i32, t.option(i32, "null")],
+  ["some", t.option(i32, "null"), t.option(t.option(i32, "null"))],
+  ["some", i32, t.option(t.option(i32, "null"))],
+  ["some", t.null, t.option(t.null)],
+  ["map-option", t.option(i32, "null"), t.option(f64, "null")],
   ["int-widen", i32, t.i64],
   ["int-widen", t.u8, t.i16],
   ["int-widen", t.u32, t.usize],
@@ -87,6 +92,13 @@ const unrelated: readonly (readonly [from: TyId, to: TyId])[] = [
   [literals(t, 0.5), i32],
   [i32, str],
   [t.option(i32), i32],
+  // An absent value does not become the other one.
+  [t.option(i32), t.option(i32, "null")],
+  [t.option(i32, "null"), t.option(i32)],
+  [t.option(t.option(i32, "null")), t.option(i32)],
+  [t.null, t.unit],
+  [t.unit, t.null],
+  [t.null, i32],
   [t.array(i32), t.fixed(i32, 2)],
   [t.fixed(i32, 2), t.fixed(f64, 3)],
   [object(t, [field("x", i32)]), point],
@@ -128,6 +140,26 @@ test("each kind of coercion and the pairs it relates", () => {
 
 test("pairs without a coercion", () => {
   for (const [from, to] of unrelated) expect(`${name(from)} → ${name(to)}: ${findCoercion(t, from, to)}`).toBe(`${name(from)} → ${name(to)}: null`);
+});
+
+test("the instances of a class convert to no other class", () => {
+  const point = [field("x", i32), field("y", i32)];
+  const a = instance(t, classDecl("A", [], 100), point);
+  const b = instance(t, classDecl("B", [], 101), point);
+  const box = (arg: TyId): TyId => instance(t, classDecl("Box", [arg], 102), [field("value", arg)]);
+  const pairs: readonly (readonly [from: TyId, to: TyId, how: HirCoerceKind | null])[] = [
+    [a, b, null],
+    [object(t, point), a, null],
+    [t.array(a), t.array(b), null],
+    [t.option(a), t.option(b), null],
+    [box(a), box(b), null],
+    // A record takes the fields out of the instance.
+    [a, object(t, point), "widen-object"],
+    [a, object(t, [field("x", f64)]), "widen-object"],
+    // One class has the same methods for all arguments.
+    [box(i32), box(t.option(i32)), "widen-object"],
+  ];
+  for (const [from, to, how] of pairs) expect(`${name(from)} → ${name(to)}: ${findCoercion(t, from, to)}`).toBe(`${name(from)} → ${name(to)}: ${how}`);
 });
 
 test("a value of a type parameter converts as its constraint does", () => {
@@ -172,6 +204,10 @@ test("a pair that failed inside a cycle is not taken as converted elsewhere", ()
 test("each kind of narrowing and the pairs it relates", () => {
   const narrowings: readonly (readonly [HirNarrowKind, from: TyId, to: TyId])[] = [
     ["some", t.option(i32), i32],
+    ["some", t.option(i32, "null"), i32],
+    ["some", t.option(t.option(i32, "null")), i32],
+    ["some", t.option(t.option(i32, "null")), t.option(i32, "null")],
+    ["some", t.option(t.option(i32, "null")), t.option(i32)],
     ["variant", two, t.object(circle.shape)],
     ["subunion", three, two],
     ["subenum", ab, a],

@@ -19,7 +19,7 @@
 import type { Callee, ClassMember } from "../analysis/closure-facts.ts";
 import { INTRINSICS, type IntrinsicInfo } from "../hir/intrinsics.ts";
 import { type HirCallExpr, type HirExpr, type HirFnDef, type HirIntrinsicExpr, type HirStmt, isCoreExpr } from "../hir/nodes.ts";
-import { type HirVisitor, walkFn } from "../hir/visit.ts";
+import { changesAbsence, type HirVisitor, walkFn } from "../hir/visit.ts";
 import { op, proj } from "../mir/construct.ts";
 import type { Place, Projection } from "../mir/nodes.ts";
 import { placesOverlap } from "../mir/place.ts";
@@ -28,6 +28,7 @@ import type { ClosureId, DefId, LocalId } from "../support/ids.ts";
 import { anyElement, resolved } from "./intrinsics-args.ts";
 import { plainPlace, type VarBinding } from "./binding.ts";
 import type { FnCx } from "./context.ts";
+import { variantOfMember } from "./place.ts";
 
 export interface SourceUse {
   /** The callback can change the array, or an element other than through the one it gets. */
@@ -90,7 +91,7 @@ class ReachedCode {
   private readonly visited = new Set<DefId>();
   private readonly names = new Map<LocalId, Naming>();
   private readonly written: HirExpr[] = [];
-  /** Places that get elements at the end and keep those they have. */
+  /** Places that are written and keep the elements they have at their positions. */
   private readonly appended: HirExpr[] = [];
   private readonly read: HirExpr[] = [];
   /** Place expressions that are the base of another one. */
@@ -136,11 +137,17 @@ class ReachedCode {
     const met = (exprs: readonly HirExpr[]): readonly Meaning[] =>
       exprs.map((expr) => this.meaning(expr)).filter((meaning) => meaning.kind === "unknown" || (meaning.kind === "place" && placesOverlap(meaning.place, this.array)));
     const written = met(this.written);
+    const isShared = (exprs: readonly HirExpr[]): boolean => exprs.some((expr) => this.isShared(this.meaning(expr)));
     // A write below an element changes the object that is there.
     const isBelowElement = (meaning: Meaning) => meaning.kind === "place" && meaning.place.proj.length > this.array.proj.length + 1;
     const replaces = this.opaque || this.passed === "written" || !written.every(isBelowElement);
-    const writes = replaces || written.length > 0 || met(this.appended).length > 0;
-    return { writes, replaces, touches: writes || this.passed === "read" || met(this.read).length > 0 };
+    const writes = replaces || written.length > 0 || met(this.appended).length > 0 || isShared(this.written) || isShared(this.appended);
+    return { writes, replaces, touches: writes || this.passed === "read" || met(this.read).length > 0 || isShared(this.read) };
+  }
+
+  /** Another name of the function can lead into the array: what it writes there is no slot the loop reads, and no element. */
+  private isShared(meaning: Meaning): boolean {
+    return meaning.kind === "place" && this.cx.sharesArray(meaning.place.base, this.array.base);
   }
 
   private callback(): HirExpr {
@@ -166,7 +173,16 @@ class ReachedCode {
 
   private statement(stmt: HirStmt): void {
     if (stmt.kind === "let" && stmt.init !== null) this.name(stmt.local, stmt.init, false);
-    if (stmt.kind === "forOf") this.name(stmt.binder, stmt.iterable, true);
+    if (stmt.kind === "forOf") {
+      this.name(stmt.binder, stmt.iterable, true);
+      this.loopOver(stmt.binder, stmt.iterable);
+    }
+  }
+
+  /** A loop that writes the elements through its variable holds the whole elements. None of them leaves its position. */
+  private loopOver(element: LocalId, array: HirExpr): void {
+    const naming = this.cx.shared.alias.local(element);
+    if (naming.kind === "alias" && naming.written) this.appended.push(array);
   }
 
   /** A local that the alias analysis made a name for a place. Any other local has storage of its own. */
@@ -188,6 +204,8 @@ class ReachedCode {
         return this.useOf(expr, expr.value);
       case "assign":
         this.written.push(expr.place);
+        // The index after the last one appends.
+        if (expr.op === "set" && expr.place.kind === "index") this.appended.push(expr.place.object);
         return;
       case "optChain":
         return this.name(expr.binder, expr.base, false);
@@ -210,7 +228,7 @@ class ReachedCode {
   private useOf(expr: HirExpr, base: HirExpr | null): void {
     if (base !== null) this.inner.add(base);
     if (!this.inner.has(expr)) this.read.push(expr);
-    if (this.cx.shared.alias.read(expr.id) === "take") this.written.push(expr);
+    if (this.cx.shared.alias.read(expr.id) !== "read") this.written.push(expr);
   }
 
   private call(expr: HirCallExpr): void {
@@ -240,8 +258,11 @@ class ReachedCode {
         // The callback itself runs again below this point: its element is then one of another
         // run over an array that can be the same.
         params.forEach(({ local }, i) => {
-          if (shape.elements.includes(i)) this.names.set(local, { kind: "alias", of: array, element: true });
-          else if (shape.array === i) this.names.set(local, { kind: "alias", of: array, element: false });
+          if (shape.elements.includes(i)) {
+            this.names.set(local, { kind: "alias", of: array, element: true });
+            this.loopOver(local, array);
+          }
+          if (shape.array === i) this.names.set(local, { kind: "alias", of: array, element: false });
         });
       } else {
         const given = [...shape.elements, ...(shape.array === null ? [] : [shape.array])];
@@ -274,7 +295,9 @@ class ReachedCode {
       case "local":
         return this.ofLocal(expr.local);
       case "global": {
-        const { closures, program } = this.cx.shared;
+        const { alias, closures, program } = this.cx.shared;
+        const place = alias.modulePlace(expr.def);
+        if (place !== null) return this.meaning(place);
         // A function without a run-time value has no storage, and a variable of the host is not an array of the program.
         const isStored = program.defs.get(expr.def).kind === "global" && closures.staticGlobal(expr.def) === null;
         return isStored ? this.ofGlobal(expr.def) : OTHER;
@@ -288,6 +311,7 @@ class ReachedCode {
       case "keyedField":
         return this.below(expr.object, ANY_PART);
       case "narrow":
+        if (expr.how === "variant") return this.below(expr.value, proj.variant(variantOfMember(this.cx, this.cx.ty(expr.value), this.cx.ty(expr))));
         return expr.how === "some" ? this.below(expr.value, proj.some) : this.meaning(expr.value);
       case "coerce":
       case "seq":
@@ -304,6 +328,7 @@ class ReachedCode {
         return this.below(expr.args[shared.arg] ?? bug("an alias of an argument that is missing"), this.element(null));
       }
       case "logical":
+        return changesAbsence(this.cx.shared.types, expr) ? this.meaning(expr.left) : UNKNOWN;
       case "cond":
       case "await":
       case "error":

@@ -2,7 +2,8 @@
 // a node has; every other traversal is derived from them.
 
 import { unreachable } from "../support/assert.ts";
-import type { HirBlock, HirExpr, HirFnDef, HirGlobalExpr, HirLocalExpr, HirProgram, HirStmt } from "./nodes.ts";
+import type { TypeInterner } from "../types/interner.ts";
+import type { HirBlock, HirExpr, HirFnDef, HirGlobalExpr, HirLocalExpr, HirLogicalExpr, HirProgram, HirStmt } from "./nodes.ts";
 import type { SolidEquals } from "./ops-solid.ts";
 import type { HostAttr } from "./ops-view.ts";
 import type { VueReactiveValueExpr, VueRefValueExpr, VueSfcInfo } from "./ops-vue.ts";
@@ -487,4 +488,14 @@ export function placeRoot(expr: HirExpr): HirPlaceRoot | null {
 
 export function isPlaceExpr(expr: HirExpr): boolean {
   return placeRoot(expr) !== null;
+}
+
+/**
+ * `x ?? null` and `x ?? undefined`: the value of `x` with another absent value. It holds the
+ * object that `x` holds and no other, so where `x` names a place, this names the same one.
+ */
+export function changesAbsence(types: TypeInterner, { op, left, right, ty }: HirLogicalExpr): boolean {
+  if (op !== "coalesce" || right.kind !== "literal" || (right.value.kind !== "none" && right.value.kind !== "null")) return false;
+  const [from, to] = [types.get(left.ty), types.get(ty)];
+  return from.kind === "option" && to.kind === "option" && from.inner === to.inner;
 }

@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
-import { type FileId, idOf, type TyId } from "../../../microts/compiler/support/ids.ts";
+import { type FileId, idOf, type ShapeId, type TyId } from "../../../microts/compiler/support/ids.ts";
 import { Interner, StringInterner } from "../../../microts/compiler/support/intern.ts";
 import { Span } from "../../../microts/compiler/support/span.ts";
 import { TypeInterner } from "../../../microts/compiler/types/interner.ts";
 import { compareLiterals, sortLiterals, type Words, tyWords, wordOps } from "../../../microts/compiler/types/keys.ts";
 import { expectKind, isInteger, isKind, isMirOnlyKind, isNonData, isNumeric, isPlaceOnly, type Ty } from "../../../microts/compiler/types/ty.ts";
-import { decl, def, field, literals, object, optional, recursive, sumId, unitId, variant } from "./helpers.ts";
+import { classDecl, decl, def, field, instance, literals, object, optional, recursive, sumId, unitId, variant } from "./helpers.ts";
 
 const shapeOf = (t: TypeInterner, id: TyId) => expectKind(t.get(id), "object").shape;
 
@@ -97,7 +97,8 @@ test("keys stay apart when all hashes collide", () => {
     { kind: "fixed", elem: a, len: 2 },
     { kind: "fixed", elem: b, len: 1 },
     { kind: "array", elem: a },
-    { kind: "option", inner: a },
+    { kind: "option", inner: a, absent: "undefined" },
+    { kind: "option", inner: a, absent: "null" },
     { kind: "task", result: a },
     { kind: "fn", params: [a], ret: b, async: false },
     { kind: "fn", params: [b], ret: a, async: false },
@@ -132,8 +133,48 @@ test("options normalise, also through intern", () => {
   expect(t.option(some)).toBe(some);
   expect(t.option(t.never)).toBe(t.unit);
   expect(t.option(t.unit)).toBe(t.unit);
-  const raw: Ty = { kind: "option", inner: some };
+  const raw: Ty = { kind: "option", inner: some, absent: "undefined" };
   expect(t.intern(raw)).toBe(some);
+});
+
+test("an option of each absent value has one nesting, with `undefined` outside", () => {
+  const t = new TypeInterner();
+  const nullable = t.option(t.str, "null");
+  const both = t.option(nullable);
+  expect(nullable).not.toBe(t.option(t.str));
+  expect(t.option(nullable, "null")).toBe(nullable);
+  expect(t.option(t.option(t.str), "null")).toBe(both);
+  expect(t.option(both, "null")).toBe(both);
+  expect(t.option(both)).toBe(both);
+  expect(t.intern({ kind: "option", inner: t.option(t.str), absent: "null" })).toBe(both);
+  expect(t.get(both)).toEqual({ kind: "option", inner: nullable, absent: "undefined" });
+});
+
+test("`null` and `undefined` alone take the absent value of an option that holds nothing else", () => {
+  const t = new TypeInterner();
+  expect(t.option(t.never, "null")).toBe(t.null);
+  expect(t.option(t.null, "null")).toBe(t.null);
+  expect(t.option(t.null)).toBe(t.option(t.unit, "null"));
+  expect(t.get(t.option(t.null))).toEqual({ kind: "option", inner: t.null, absent: "undefined" });
+});
+
+test("an option of a type that is not known is not known", () => {
+  const t = new TypeInterner();
+  expect(t.option(t.error)).toBe(t.error);
+  expect(t.option(t.error, "null")).toBe(t.error);
+});
+
+test("a substitution restores the nesting of the absent values", () => {
+  const t = new TypeInterner();
+  const open = t.option(t.param(def(0)), "null");
+  const at = (arg: TyId): TyId => t.substitute(open, new Map([[def(0), arg]]));
+  expect(at(t.str)).toBe(t.option(t.str, "null"));
+  expect(at(t.option(t.str))).toBe(t.option(t.option(t.str, "null")));
+  expect(at(t.option(t.str, "null"))).toBe(t.option(t.str, "null"));
+  expect(at(t.unit)).toBe(t.option(t.null));
+  expect(at(t.never)).toBe(t.null);
+  const box = object(t, [optional("value", open)]);
+  expect(t.fieldType(t.substitute(box, new Map([[def(0), t.option(t.i32)]])), "value")).toBe(t.option(t.option(t.i32, "null")));
 });
 
 test("invalid constructions are compiler bugs", () => {
@@ -294,10 +335,10 @@ test("recursive shapes are reserved, used, then defined", () => {
   expect(t.isShapeDefined(id)).toBe(false);
   expect(t.shapeNames(id)).toEqual(["Node"]);
   expect(() => t.shape(id)).toThrow("Node is reserved");
-  expect(() => t.containsParam(list)).toThrow(CompilerBug);
-  t.defineShape(id, [field("value", t.i32), field("children", list)]);
+  // The arguments of the declaration say which parameters the fields can have.
   expect(t.containsParam(list)).toBe(false);
-  expect(t.shape(id).recursive).toBe(true);
+  t.defineShape(id, [field("value", t.i32), field("children", list)]);
+  expect(t.shape(id).decl).toEqual(decl("Node"));
   expect(t.shape(id).declOrder).toEqual(["value", "children"]);
   expect(t.fieldType(self, "children")).toBe(list);
   expect(() => t.defineShape(id, [])).toThrow("already defined");
@@ -315,7 +356,55 @@ test("recursive shapes are nominal", () => {
   expect(t.reserveShape(decl("A", [t.i32]))).not.toBe(shapeOf(t, a));
   const structural = t.internShape([field("next", t.array(a))]);
   expect(t.object(structural)).not.toBe(a);
-  expect(t.shape(structural).recursive).toBe(false);
+  expect(t.shape(structural).decl).toBeUndefined();
+});
+
+test("the instances of two classes with the same fields have two types", () => {
+  const t = new TypeInterner();
+  const fields = [field("x", t.i32)];
+  const a = instance(t, classDecl("A", [], 1), fields);
+  const b = instance(t, classDecl("B", [], 2), fields);
+  const again = instance(t, classDecl("A", [], 3), fields);
+  expect(new Set([a, b, again, object(t, fields)]).size).toBe(4);
+  expect(t.object(t.reserveShape(classDecl("A", [], 1)))).toBe(a);
+  // A class and an alias that start at one place are two declarations.
+  expect(t.reserveShape(decl("A", [], 1))).not.toBe(shapeOf(t, a));
+});
+
+test("the facts of a class: its name, its private names, its declaration", () => {
+  const t = new TypeInterner();
+  const fields = [field("x", t.i32), field("#x", t.str)];
+  const named = shapeOf(t, instance(t, classDecl("A"), fields));
+  const anonymous = shapeOf(t, instance(t, { ...classDecl("(anonymous class)", [], 1), kind: "anonymous-class" }, fields));
+  const declared = shapeOf(t, recursive(t, "Node", () => fields));
+  const structural = t.internShape(fields);
+  const all = [named, anonymous, declared, structural];
+  expect(all.map((id) => t.isClass(id))).toEqual([true, true, false, false]);
+  expect(all.map((id) => t.className(id))).toEqual(["A", null, null, null]);
+  // In a record the name is that of a property.
+  expect(all.map((id) => t.isPrivate(id, "#x"))).toEqual([true, true, false, false]);
+  expect(all.map((id) => t.isPrivate(id, "x"))).toEqual([false, false, false, false]);
+  expect(all.map((id) => t.properties(id).map(({ name }) => name))).toEqual([["x"], ["x"], ["#x", "x"], ["#x", "x"]]);
+  const box = (arg: TyId): ShapeId => t.reserveShape(classDecl("Box", [arg], 2));
+  expect(t.isSameDeclaration(box(t.i32), box(t.str))).toBe(true);
+  expect(t.isSameDeclaration(box(t.i32), named)).toBe(false);
+  expect(t.isSameDeclaration(structural, structural)).toBe(false);
+});
+
+test("the fields of a reserved shape are completed when they are asked for", () => {
+  const t = new TypeInterner();
+  let runs = 0;
+  const id = t.reserveShape(classDecl("A"), () => {
+    runs += 1;
+    t.defineShape(id, [field("x", t.i32)]);
+  });
+  expect(t.containsParam(t.array(t.object(id)))).toBe(false);
+  expect(runs).toBe(0);
+  expect(t.fieldType(t.object(id), "x")).toBe(t.i32);
+  expect(t.shape(id).fields.length).toBe(1);
+  expect(runs).toBe(1);
+  const open = t.reserveShape(classDecl("B"), () => {});
+  expect(() => t.shape(open)).toThrow(CompilerBug);
 });
 
 test("a recursive union goes through a reserved member", () => {
@@ -401,8 +490,7 @@ test("a recursive shape without parameters passes through a substitution", () =>
   const mapping = new Map([[def(0), t.i32]]);
   const plain = recursive(t, "Plain", (self) => [field("children", t.array(self))]);
   expect(t.substitute(t.tuple([plain, T]), mapping)).toBe(t.tuple([plain, t.i32]));
-  const list = recursive(t, "List", (self) => [field("head", T), optional("tail", self)]);
-  expect(() => t.substitute(list, mapping)).toThrow("recursive shape List");
+  expect(() => recursive(t, "List", (self) => [field("head", T), optional("tail", self)])).toThrow("nominal shape List");
 });
 
 test("an instance of a generic recursive shape is found by declaration and arguments", () => {
@@ -484,7 +572,7 @@ test("the kinds of MIR are leaves that a substitution leaves alone", () => {
     const holder = t.tuple([leaf, t.param(def(0))]);
     expect(t.substitute(holder, mapping)).toBe(t.tuple([leaf, t.i32]));
     expect([...t.reachable(t.array(leaf))]).toEqual([t.array(leaf), leaf]);
-    expect(t.get(t.option(leaf))).toEqual({ kind: "option", inner: leaf });
+    expect(t.get(t.option(leaf))).toEqual({ kind: "option", inner: leaf, absent: "undefined" });
   }
 });
 

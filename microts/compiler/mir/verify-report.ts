@@ -59,7 +59,9 @@ export const MIR_RULES = {
   "match-exhaustive": "the arms of an exhaustive match cover every value of the scrutinee's type",
   "match-bind": "a bind names a part its pattern has, and its local has the type of that part; no part is bound twice",
   "unwrap-pattern": "the pattern of an unwrap is some or a variant",
-  "ref-binding": "a let declares a ref or mut local exactly when its value is a reference of that kind, and a reference is stored nowhere else",
+  "ref-binding":
+    "a let declares a ref or mut local exactly when its value is a reference of that kind; in the phase owned a ref local may be declared without a value, and an assignment of a shared reference to the whole local binds it; a reference is stored nowhere else",
+  "ref-bound-once": "no path binds a ref local twice",
   "sort-type": "a sort has an array or capacity buffer as its target, ref locals of the element type and a numeric result",
   "sort-target": "the body of a sort does not touch the target, by any name or through a call",
   "sort-result": "every path through the body of a sort ends at the end of the body with a result",

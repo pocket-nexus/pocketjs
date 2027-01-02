@@ -15,14 +15,18 @@ import { convert, unwrapAll } from "./coerce-convert.ts";
 import type { FnCx } from "./context.ts";
 import { hasEffect, lowerExpr, lowerOperands } from "./expr.ts";
 import { lowerReadObject, lowerReadPlace, variantNames } from "./place.ts";
-import { ifPresent, isPresent, not } from "./place-option.ts";
+import { hasValue, holdsNull, ifPresent, isPresent, not } from "./place-option.ts";
 import { projectTarget, readTarget, refOf, valueOf, withTarget } from "./targets.ts";
 
 export function lowerUnary(cx: FnCx, expr: HirUnaryExpr): Operand {
   const { op: operator, operand } = expr;
   switch (operator) {
     case "isSome":
-      return isPresent(cx, lowerReadPlace(cx, operand));
+      return hasValue(cx, lowerReadPlace(cx, operand));
+    case "isNull":
+      return holdsNull(cx, lowerReadPlace(cx, operand));
+    case "isUndefined":
+      return not(cx, isPresent(cx, lowerReadPlace(cx, operand)));
     case "not":
       return not(cx, lowerExpr(cx, operand));
     case "neg":
@@ -126,35 +130,51 @@ export function literalOf(cx: FnCx, expr: HirExpr): string | number | boolean | 
 // Options
 // ------------------------------------------------------------------------------------
 
-/** One side of a comparison of options. */
+/** One side of a comparison of options, or what an option on that side holds. */
 type Side =
   | { readonly kind: "absent" }
   /** A present value, such as the `3` of `x === 3`. */
-  | { readonly kind: "present"; readonly value: Operand }
-  | { readonly kind: "option"; readonly ref: PlaceRef };
+  | { readonly kind: "some"; readonly held: Side }
+  /** An option whose presence is known at run time. */
+  | { readonly kind: "option"; readonly ref: PlaceRef }
+  /** A value of a type that is no option. */
+  | { readonly kind: "value"; readonly value: Operand };
 
 function optionsEqual(cx: FnCx, left: HirExpr, right: HirExpr): Operand {
-  const a = side(cx, left, hasEffect(right));
+  const a = side(cx, left, hasEffect(cx, right));
   return sidesEqual(cx, a, side(cx, right, false));
 }
 
 /** `keep`: what is evaluated next can change the value. */
 function side(cx: FnCx, expr: HirExpr, keep: boolean): Side {
+  const { types } = cx.shared;
   const kept = (value: Operand) => (keep ? cx.keep(value) : value);
-  if (expr.kind === "literal" && expr.value.kind === "none") return { kind: "absent" };
+  const option = types.get(cx.ty(expr));
+  if (option.kind !== "option") return { kind: "value", value: kept(lowerExpr(cx, expr)) };
+  if (expr.kind === "literal") return { kind: "absent" };
   if (expr.kind === "coerce" && expr.how === "some") {
-    const option = cx.shared.types.get(cx.ty(expr));
-    return option.kind === "option" ? { kind: "present", value: kept(convert(cx, lowerExpr(cx, expr.value), option.inner)) } : bug("a present value of a type without an absent one");
+    const { inner } = option;
+    if (cx.ty(expr.value) === inner) return { kind: "some", held: side(cx, expr.value, keep) };
+    return { kind: "some", held: sideOf(cx, refOf(cx, operandValue(kept(convert(cx, lowerExpr(cx, expr.value), inner))))) };
   }
   const ref = lowerReadPlace(cx, expr);
   return { kind: "option", ref: keep ? refOf(cx, operandValue(cx.keep(valueOf(cx, ref)))) : ref };
 }
 
+/** What a location holds. */
+function sideOf(cx: FnCx, ref: PlaceRef): Side {
+  const isOption = cx.shared.types.get(ref.ty).kind === "option";
+  return isOption ? { kind: "option", ref } : { kind: "value", value: valueOf(cx, ref) };
+}
+
 function sidesEqual(cx: FnCx, a: Side, b: Side): Operand {
   const { f } = cx;
+  if (a.kind === "value" || b.kind === "value") {
+    return a.kind === "value" && b.kind === "value" ? valuesEqual(cx, a.value, b.value) : bug("a comparison of an option with a value that is none");
+  }
   if (a.kind !== "option") {
     if (b.kind === "option") return sidesEqual(cx, b, a);
-    return a.kind === "present" && b.kind === "present" ? operate(cx, "eq", a.value, b.value) : f.bool(a.kind === b.kind);
+    return a.kind === "some" && b.kind === "some" ? sidesEqual(cx, a.held, b.held) : f.bool(a.kind === b.kind);
   }
   if (b.kind === "absent") return not(cx, isPresent(cx, a.ref));
   const result = cx.slot(cx.shared.types.bool);
@@ -163,21 +183,23 @@ function sidesEqual(cx: FnCx, a: Side, b: Side): Operand {
     cx,
     a.ref,
     (payload) => {
-      const value = readTarget(cx, payload);
-      if (b.kind === "present") return set(operate(cx, "eq", value, b.value));
-      ifPresent(cx, b.ref, (other) => set(operate(cx, "eq", value, readTarget(cx, other))), () => set(f.bool(false)));
+      const held = sideOf(cx, payload);
+      if (b.kind === "some") return set(sidesEqual(cx, held, b.held));
+      ifPresent(cx, b.ref, (other) => set(sidesEqual(cx, held, sideOf(cx, other))), () => set(f.bool(false)));
     },
-    () => set(b.kind === "present" ? f.bool(false) : not(cx, isPresent(cx, b.ref))),
+    () => set(b.kind === "some" ? f.bool(false) : not(cx, isPresent(cx, b.ref))),
   );
   return op.read(result);
 }
 
+/** `null` is the only value of its type, so two of them are equal without a test. */
+function valuesEqual(cx: FnCx, a: Operand, b: Operand): Operand {
+  return operandType(a) === cx.shared.types.null ? cx.f.bool(true) : operate(cx, "eq", a, b);
+}
+
 /** Whether a location holds a constant of its type: a label of a `switch`. */
 export function equalsLabel(cx: FnCx, at: PlaceRef, label: HirExpr): Operand {
-  if (cx.shared.types.get(at.kind === "target" ? at.ty : cx.shared.types.option(at.payload.ty)).kind === "option") {
-    return sidesEqual(cx, { kind: "option", ref: at }, side(cx, label, false));
-  }
-  return operate(cx, "eq", valueOf(cx, at), lowerExpr(cx, label));
+  return sidesEqual(cx, sideOf(cx, at), side(cx, label, false));
 }
 
 /** The location inside every newtype around it. */

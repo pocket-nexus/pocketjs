@@ -27,7 +27,8 @@ const map: IntrinsicLowering = (cx, expr) => {
   const { types } = cx.shared;
   const out = cx.slot(cx.ty(expr), "out");
   const elem = elementOf(cx, out.ty);
-  const absent = elem === types.unit ? cx.f.unit() : types.get(elem).kind === "option" ? op.none(elem) : null;
+  const option = types.get(elem);
+  const absent = elem === types.unit ? cx.f.unit() : option.kind === "option" && option.absent === "undefined" ? op.none(elem) : null;
   overArray(cx, expr, (source, visitor) => {
     cx.f.assign(out, rv.rt("seq.withCapacity", [rtValue(cx, "seq.length", [op.read(source)], types.i32)], out.ty));
     eachElement(cx, visitor, source, absent === null ? {} : { removed: () => push(cx, out, absent) }, (visit) => {

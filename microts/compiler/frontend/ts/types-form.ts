@@ -7,8 +7,8 @@ import type { TyId } from "../../support/ids.ts";
 import type { TsProgram } from "../../syntax/program.ts";
 import type { WellKnownSymbols } from "../../syntax/wellknown.ts";
 import type { TypeInterner } from "../../types/interner.ts";
-import type { LiteralValue } from "../../types/keys.ts";
-import type { CellAccess, CellFlavor } from "../../types/ty.ts";
+import type { LiteralValue, ShapeDeclKind } from "../../types/keys.ts";
+import type { Absence, CellAccess, CellFlavor } from "../../types/ty.ts";
 
 export interface TypeEnv {
   readonly program: TsProgram;
@@ -37,7 +37,8 @@ export type TypeForm =
   | { readonly kind: "same"; readonly as: ts.Type }
   | { readonly kind: "array"; readonly elem: ts.Type }
   | { readonly kind: "tuple"; readonly elems: readonly ts.Type[] }
-  | { readonly kind: "option"; readonly inner: ts.Type }
+  /** `inner` beside the absent values. */
+  | { readonly kind: "option"; readonly inner: ts.Type; readonly absences: readonly Absence[] }
   /** Literal types. The values are in no particular order. */
   | { readonly kind: "enum"; readonly values: readonly LiteralValue[]; readonly name: string | null }
   | { readonly kind: "newtype"; readonly name: string; readonly base: ts.Type; readonly baseNode: ts.Node | null }
@@ -46,7 +47,8 @@ export type TypeForm =
   | { readonly kind: "cell"; readonly inner: ts.Type; readonly access: CellAccess; readonly flavor: CellFlavor }
   | { readonly kind: "task"; readonly result: ts.Type }
   | ObjectForm
-  | { readonly kind: "union"; readonly type: ts.UnionType; readonly name: string | null }
+  /** `members`: those of the type that have a value. */
+  | { readonly kind: "union"; readonly type: ts.UnionType; readonly members: readonly ts.Type[]; readonly name: string | null }
   | { readonly kind: "problem"; readonly problem: Problem };
 
 export interface FnForm {
@@ -71,7 +73,7 @@ export interface ObjectForm {
   readonly fields: readonly FieldForm[];
   /** The name of the alias, interface or class. Null for an instance of a generic one. */
   readonly name: string | null;
-  /** What gives the type its identity when it is recursive. Null for an anonymous type. */
+  /** What gives the type its identity when it is nominal: a class, or recursive. Null for an anonymous type. */
   readonly decl: ObjectDecl | null;
 }
 
@@ -93,6 +95,7 @@ export interface FieldForm {
 }
 
 export interface ObjectDecl {
+  readonly kind: ShapeDeclKind;
   /** The interface, class or alias; for an object type written as a member of a union alias, that literal. */
   readonly symbol: ts.Symbol;
   readonly name: string;
@@ -143,7 +146,7 @@ export function isLibraryObject(type: ts.Type, { program }: TypeEnv): boolean {
   return symbol?.declarations?.some((node) => program.program.isSourceFileDefaultLibrary(node.getSourceFile())) === true;
 }
 
-/** Equality up to the `undefined` that an optional position adds. */
+/** Equality up to the absent values, of which an optional position adds `undefined`. */
 export function samePresentType(a: ts.Type, b: ts.Type, checker: ts.TypeChecker): boolean {
   return a === b || checker.getNonNullableType(a) === checker.getNonNullableType(b);
 }

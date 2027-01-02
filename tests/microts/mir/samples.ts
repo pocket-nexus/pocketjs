@@ -5,11 +5,11 @@
 import { type ArmSpec, dep, op, proj, rv, via } from "../../../microts/compiler/mir/builder.ts";
 import { field } from "../types/helpers.ts";
 import { emptyDispose, emptyInit, type Sample, selfOf, start, uses } from "./samples-kit.ts";
-import { aliasSample, payloadsSample } from "./samples-refs.ts";
+import { aliasSample, pathsSample, payloadsSample } from "./samples-refs.ts";
 import { cellAccessSample, rowsSample } from "./samples-state.ts";
 
 export type { Sample } from "./samples-kit.ts";
-export { aliasSample, payloadsSample } from "./samples-refs.ts";
+export { aliasSample, pathsSample, payloadsSample } from "./samples-refs.ts";
 export { cellAccessSample, rowsSample } from "./samples-state.ts";
 
 /** Every sample by name, for tests that run over all of them. */
@@ -24,6 +24,7 @@ export const SAMPLES: readonly { readonly name: string; readonly build: () => Sa
   { name: "alias", build: aliasSample },
   { name: "owned", build: ownedSample },
   { name: "payloads", build: payloadsSample },
+  { name: "paths", build: pathsSample },
 ];
 
 /** Pure arithmetic: `norm` over floats and a recursive `factorial` over integers. */

@@ -3,7 +3,9 @@ import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import { bug } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
+import { ABSENCES, absencesOf, withAbsences } from "../../types/absence.ts";
 import { isInteger, isNumeric } from "../../types/ty.ts";
+import { answeredByType, withoutAbsences } from "./absence.ts";
 import { accessorType, callAccessor, isStaticAccessor } from "./calls.ts";
 import { coerceTo, fallbackOf } from "./coerce.ts";
 import { truthiness } from "./conditions.ts";
@@ -15,7 +17,7 @@ import { drop, isError, isOption, type NamedAccess, presentType, skipParens } fr
 import { type Arithmetic, applies, arithmetic, arithmeticOf, displayed, operationOf } from "./exprs-operators.ts";
 import { lowerUnused } from "./exprs-logical.ts";
 import { narrowTo } from "./narrow.ts";
-import { constantOf, lowerConstant, reportMismatch, toNumber } from "./numeric.ts";
+import { constantOf, literalsAs, lowerConstant, reportMismatch, toNumber } from "./numeric.ts";
 import { assignPattern } from "./patterns.ts";
 import { accessorOf, assignLength, isLengthOfArray, lowerPlace, rejectLength, skipTargetWrappers } from "./places.ts";
 import { type Reader, readerOf, runsCode, targetReader } from "./reread.ts";
@@ -150,7 +152,7 @@ function targetOf(cx: FnContext, node: ts.Expression, { repeatable, isDropped }:
   if (place === null) return null;
   // The checker has found the value to be present, or the author says so with `!`.
   const proof = ts.isNonNullExpression(skipParens(node)) ? "assert" : "flow";
-  const present = isOption(cx, place.ty) ? hir.narrow("some", proof, place, presentType(cx, place.ty)) : place;
+  const present = isOption(cx, place.ty) ? withoutAbsences(cx, place, ABSENCES, proof) : place;
   return {
     ty: present.ty,
     place: present,
@@ -227,7 +229,7 @@ function update(cx: FnContext, at: ts.Expression, operator: Arithmetic, to: Targ
     return isError(cx, result) ? result : write(coerceTo(cx, result, to.ty, at));
   }
   const number = toNumber(cx, value);
-  const operand = number === null ? null : (roundedTo(cx, number, to.ty) ?? number);
+  const operand = number === null ? null : (roundedTo(cx, number, to.ty) ?? literalsAs(cx, value, to.ty) ?? number);
   if (operand === null) return cx.unsupported(at, `\`${operator}=\` with a value of type ${program.typeText(value.ty)}`);
   if (operand.ty !== to.ty) return reportMismatch(cx, at, `the target of \`${operator}=\` holds ${program.typeText(to.ty)} and the value is ${program.typeText(operand.ty)}`, to.ty);
   return applies(cx, operator, to.ty, operand, at) ?? hir.assign(to.place, operationOf(operator), operand, cx.span(at));
@@ -299,10 +301,12 @@ function lowerLogicalAssignment(cx: FnContext, node: ts.BinaryExpression, expect
   if (place === null) return withoutTarget(cx, node);
   if (op === "coalesce" && place.kind !== "index") {
     // The target always holds a value; the right side never runs.
-    if (!isOption(cx, place.ty)) return lowerUnused(cx, node.right, place.ty) ?? place;
-    const value = lowerExpr(cx, node.right, presentType(cx, place.ty));
-    if (isError(cx, value)) return value;
-    return hir.assign(place, op, fallbackOf(cx, value, place.ty, node.right), span);
+    if (answeredByType(cx, place.ty, "either") === false) return lowerUnused(cx, node.right, place.ty) ?? place;
+    if (isOption(cx, place.ty)) {
+      const value = lowerExpr(cx, node.right, presentType(cx, place.ty));
+      if (isError(cx, value)) return value;
+      return hir.assign(place, op, fallbackOf(cx, value, place.ty, node.right), span);
+    }
   }
   if (op !== "coalesce" && place.ty === types.bool) {
     const value = check(cx, node.right, types.bool);
@@ -321,16 +325,16 @@ function lowerLogical(cx: FnContext, node: ts.BinaryExpression, op: LogicalOpera
   const { types, hir } = cx;
   const span = cx.span(node);
   const found = read();
-  if (op === "coalesce" && !isOption(cx, found.ty)) return lowerUnused(cx, node.right, found.ty) ?? found;
+  if (op === "coalesce" && answeredByType(cx, found.ty, "either") === false) return lowerUnused(cx, node.right, found.ty) ?? found;
   const cond = op === "coalesce" ? hir.unary("isSome", found, span) : truthiness(cx, found, node.left);
   const value = stores === null ? synth(cx, node.right) : check(cx, node.right, stores);
   if (isError(cx, cond) || isError(cx, value)) return isError(cx, cond) ? cond : value;
   const stored = write(value);
   if (isError(cx, stored)) return stored;
   const isKept = op !== "and";
-  const kept = isDropped ? hir.unitLit(span) : isKept && isOption(cx, found.ty) ? hir.narrow("some", "flow", read(), presentType(cx, found.ty)) : read();
+  const kept = isDropped ? hir.unitLit(span) : isKept && isOption(cx, found.ty) ? withoutAbsences(cx, read(), ABSENCES, "flow") : read();
   const written = isDropped ? drop(cx, stored) : stored;
-  const ty = isDropped ? types.unit : kept.ty === written.ty ? kept.ty : types.option(presentType(cx, found.ty));
+  const ty = isDropped ? types.unit : kept.ty === written.ty ? kept.ty : withAbsences(types, presentType(cx, found.ty), [...absencesOf(types, kept.ty), ...absencesOf(types, written.ty)]);
   const [a, b] = [coerceTo(cx, kept, ty, node), coerceTo(cx, written, ty, node)];
   const result = hir.expr("cond", { cond, then: isKept ? a : b, else: isKept ? b : a }, ty, span);
   return isDropped ? result : narrowTo(cx, result, cx.tsType(node), node);

@@ -6,13 +6,14 @@
  * loop included, so "not live" means "on no path".
  */
 
-import { unreachable } from "../support/assert.ts";
-import { BitSet } from "../support/bitset.ts";
+import { bug, unreachable } from "../support/assert.ts";
 import type { MirLocalId } from "../support/ids.ts";
+import { BitTree } from "./bit-tree.ts";
 import { type BackwardProblem, type BackwardResult, type Exit, solveBackward } from "./dataflow.ts";
-import { containsPlace, forgetLocal, indexLocals, writtenAlike } from "./dataflow-places.ts";
+import { containsPlace, forgetIndices, forgetLocal, indexLocals } from "./dataflow-places.ts";
 import type { MirBlock, MirFn, MirProgram, MirStmt, Place } from "./nodes.ts";
 import { placesOverlap } from "./place.ts";
+import { PlaceTree } from "./place-tree.ts";
 import { calleesOf } from "./verify-refs.ts";
 import { forEachDeclaredLocal, forEachPlace, type PlaceAccess, rvalueOf } from "./walk.ts";
 
@@ -21,49 +22,65 @@ import { forEachDeclaredLocal, forEachPlace, type PlaceAccess, rvalueOf } from "
 // ------------------------------------------------------------------------------------
 
 export interface LocalLivenessOptions {
-  /** Locals whose value a use of the given one needs too: what a reference was derived from. Default: none. */
-  readonly needs?: (local: MirLocalId) => readonly MirLocalId[];
   /** The local a statement uses each time its body starts again: a loop goes on to the next element through a reference. Default: none. */
   readonly iterates?: (loop: MirStmt) => MirLocalId | null;
+  /** The locals the states tell about. Default: all. */
+  readonly tracks?: (local: MirLocalId) => boolean;
+  readonly work?: WorkCounter;
 }
 
-export type LocalLiveness = BackwardResult<BitSet<MirLocalId>>;
+/** Counts the steps of a solution. The time it takes is in proportion to them. */
+export interface WorkCounter {
+  count(steps: number): void;
+}
+
+export type LocalLiveness = BackwardResult<BitTree<MirLocalId>>;
 
 /**
  * A write to a reference local is a write to what it names, and so a use of the local.
+ * An assignment that makes it name a place is none: the local is not live before it.
  * The body has to be present.
  */
-export function liveLocals(fn: MirFn, body: MirBlock, { needs = () => [], iterates = () => null }: LocalLivenessOptions = {}): LocalLiveness {
+export function liveLocals(fn: MirFn, body: MirBlock, { iterates = () => null, tracks = () => true, work }: LocalLivenessOptions = {}): LocalLiveness {
   const { locals } = fn;
-  const use = (state: BitSet<MirLocalId>, local: MirLocalId) => {
-    if (!state.set(local)) return;
-    for (const source of needs(local)) use(state, source);
-  };
   return solveBackward(body, {
-    bottom: () => new BitSet(locals.length),
+    bottom: () => new BitTree(locals.length),
     copy: (state) => state.clone(),
     join: (into, from) => into.unionWith(from),
-    exit: () => new BitSet(locals.length),
+    exit: () => new BitTree(locals.length),
     stmt: (stmt, state) => {
+      work?.count(1);
       if (stmt.kind === "let") state.clear(stmt.local);
       if (stmt.kind === "unwrap") for (const { local } of stmt.binds) state.clear(local);
       const uses: MirLocalId[] = [];
       forEachPlace(stmt, fn, ({ base, proj }, access) => {
-        if (base.kind !== "local") return;
-        const replaced = access === "write" && proj.length === 0 && locals.get(base.local).binding === "value";
+        if (base.kind !== "local" || !tracks(base.local)) return;
+        const replaced = access === "name" || (access === "write" && proj.length === 0 && locals.get(base.local).binding === "value");
         if (replaced) state.clear(base.local);
         else uses.push(base.local);
       });
-      for (const local of uses) use(state, local);
+      for (const local of uses) state.set(local);
     },
     enter: (stmt, block, state) => {
       for (const local of declaredFor(stmt, block)) state.clear(local);
     },
     turn: (loop, state) => {
       const local = iterates(loop);
-      if (local !== null) use(state, local);
+      if (local !== null) state.set(local);
     },
   });
+}
+
+/**
+ * The live locals, and those they need in turn: what a reference was derived from is in
+ * use as long as the reference. What a reference local that is declared without a value
+ * needs depends on the path, so the question is asked where the locals are live.
+ */
+export function withSources(live: Iterable<MirLocalId>, sources: (local: MirLocalId) => readonly MirLocalId[]): ReadonlySet<MirLocalId> {
+  const found = new Set(live);
+  // The iteration reaches what is added while it runs.
+  for (const local of found) for (const source of sources(local)) found.add(source);
+  return found;
 }
 
 /** The locals a statement declares for one of its blocks. */
@@ -89,6 +106,8 @@ export type StorageEffect =
 export interface StorageAccess {
   readonly place: Place;
   readonly effect: StorageEffect;
+  /** The reference locals the place is reached through. Default: none. */
+  readonly via?: readonly MirLocalId[];
 }
 
 /** What the statements of a function do to storage. */
@@ -122,6 +141,8 @@ export function plainStorage(program: MirProgram, fn: MirFn): StorageModel {
 function effectOf(access: PlaceAccess): StorageEffect {
   switch (access) {
     case "write":
+    // The places below a reference local stand for what it names from here on.
+    case "name":
       return "write";
     case "read":
     case "bind":
@@ -135,27 +156,70 @@ function effectOf(access: PlaceAccess): StorageEffect {
   }
 }
 
+/** Asks about a place as if what happens through the reference local did not happen. */
+export interface QueryWithout {
+  readonly place: Place;
+  readonly without: MirLocalId;
+}
+
+interface Entry {
+  readonly place: Place;
+  readonly without: MirLocalId | null;
+  readonly index: number;
+}
+
+/** The entries a read or a write of a place makes live. */
+interface Reached {
+  /** A read needs the places it overlaps, and a read of a length those around it alone. */
+  readonly read: BitTree;
+  readonly around: BitTree;
+  /** What is around a written part keeps its other parts. */
+  readonly outside: BitTree;
+}
+
+/** What an entry becomes when a local in it is forgotten. */
+interface Forgotten {
+  readonly index: number;
+  readonly general: number;
+}
+
 /**
  * Liveness of a fixed list of places. A place names its elements by the locals in its
  * index operands; going back over an assignment to such a local, the element is any one.
+ *
+ * One solution answers for all of them: a statement changes the entries of the places it
+ * touches, which the tree finds, and leaves the others alone.
  */
 export class PlaceLiveness {
-  private readonly table: Place[] = [];
-  private readonly result: BackwardResult<BitSet>;
+  private readonly table: Entry[] = [];
+  private readonly tree = new PlaceTree<Entry>();
+  private readonly byLocal = new Map<MirLocalId, Forgotten[]>();
+  private readonly leftOut = new Map<MirLocalId, Entry[]>();
+  private readonly reached = new PlaceTree<Reached>();
+  private readonly result: BackwardResult<BitTree>;
+  /** What is read after the function has returned. */
+  private readonly outliving: BitTree;
+  private readonly stores = new Map<MirStmt, readonly StorageAccess[]>();
 
   constructor(
     fn: MirFn,
     body: MirBlock,
     private readonly model: StorageModel,
     queries: readonly Place[],
+    without: readonly QueryWithout[] = [],
+    private readonly work?: WorkCounter,
   ) {
-    for (const place of queries) this.add(place);
-    const problem: BackwardProblem<BitSet> = {
-      bottom: () => new BitSet(this.table.length),
+    for (const place of queries) this.add(place, null);
+    for (const query of without) this.add(query.place, query.without);
+    this.outliving = new BitTree(this.table.length);
+    for (const { place, index } of this.table) if (model.outlives(place)) this.outliving.set(index);
+    const problem: BackwardProblem<BitTree> = {
+      bottom: () => new BitTree(this.table.length),
       copy: (state) => state.clone(),
       join: (into, from) => into.unionWith(from),
       exit: (by) => this.exit(by),
       stmt: (stmt, state) => {
+        work?.count(1);
         if (stmt.kind === "let") this.declare(stmt.local, state);
         if (stmt.kind === "unwrap") for (const { local } of stmt.binds) this.declare(local, state);
         for (const access of model.accesses(stmt).toReversed()) this.pass(access, fn, state);
@@ -168,72 +232,125 @@ export class PlaceLiveness {
   }
 
   /** After the statement has evaluated its operands and its value, and before it stores. */
-  afterValue(stmt: MirStmt, place: Place): boolean {
-    const state = this.result.within(stmt).clone();
-    for (const { place: written, effect } of this.model.accesses(stmt)) if (effect === "write") this.store(written, state);
-    return state.has(this.find(place));
+  afterValue(stmt: MirStmt, place: Place, without: MirLocalId | null = null): boolean {
+    const entry = this.find(place, without);
+    let live = this.result.within(stmt).has(entry.index);
+    for (const access of this.storesOf(stmt)) live = afterStore(access, entry) ?? live;
+    return live;
   }
 
   /** Between the own part of a statement and its blocks. */
   within(stmt: MirStmt, place: Place): boolean {
-    return this.result.within(stmt).has(this.find(place));
+    return this.result.within(stmt).has(this.find(place, null).index);
   }
 
-  entry(block: MirBlock, place: Place): boolean {
-    return this.result.entry(block).has(this.find(place));
+  entry(block: MirBlock, place: Place, without: MirLocalId | null = null): boolean {
+    return this.result.entry(block).has(this.find(place, without).index);
   }
 
-  private find(place: Place): number {
-    return this.table.findIndex((known) => writtenAlike(known, place));
+  private storesOf(stmt: MirStmt): readonly StorageAccess[] {
+    let stores = this.stores.get(stmt);
+    if (stores === undefined) this.stores.set(stmt, (stores = this.model.accesses(stmt).filter(({ effect }) => effect === "write")));
+    return stores;
+  }
+
+  private find(place: Place, without: MirLocalId | null): Entry {
+    return this.known(place, without) ?? bug("the liveness of a place that was not asked for");
+  }
+
+  private known(place: Place, without: MirLocalId | null): Entry | undefined {
+    return this.tree.at(place).find((entry) => entry.without === without);
   }
 
   /** Adds the place and what it becomes when the locals in it are forgotten. */
-  private add(place: Place): void {
-    if (this.table.some((known) => writtenAlike(known, place))) return;
-    this.table.push(place);
-    for (const local of indexLocals(place)) this.add(forgetLocal(place, local));
-  }
-
-  private exit(by: Exit): BitSet {
-    const state = new BitSet(this.table.length);
-    if (by !== "trap") this.table.forEach((place, i) => void (this.model.outlives(place) && state.set(i)));
-    return state;
-  }
-
-  private pass({ place, effect }: StorageAccess, fn: MirFn, state: BitSet): void {
-    if (effect === "write") {
-      this.store(place, state);
-      const { base, proj } = place;
-      if (base.kind === "local" && proj.length === 0 && fn.locals.get(base.local).binding === "value") this.forget(base.local, state);
-      return;
+  private add(place: Place, without: MirLocalId | null): Entry {
+    const known = this.known(place, without);
+    if (known !== undefined) return known;
+    const entry = { place, without, index: this.table.length };
+    this.table.push(entry);
+    this.tree.add(place, entry);
+    if (without !== null) {
+      const others = this.leftOut.get(without);
+      if (others === undefined) this.leftOut.set(without, [entry]);
+      else others.push(entry);
     }
-    this.table.forEach((known, i) => {
-      if (!placesOverlap(known, place)) return;
-      if (effect === "read" || known.proj.length <= place.proj.length) state.set(i);
-    });
+    for (const local of new Set(indexLocals(place))) {
+      const forgotten = { index: entry.index, general: this.add(forgetLocal(place, local), without).index };
+      const others = this.byLocal.get(local);
+      if (others === undefined) this.byLocal.set(local, [forgotten]);
+      else others.push(forgotten);
+    }
+    return entry;
   }
 
-  private store(written: Place, state: BitSet): void {
-    this.table.forEach((known, i) => {
-      if (containsPlace(written, known)) state.clear(i);
-      // What is around the written part keeps its other parts.
-      else if (known.proj.length < written.proj.length && placesOverlap(known, written)) state.set(i);
-    });
+  private exit(by: Exit): BitTree {
+    return by === "trap" ? new BitTree(this.table.length) : this.outliving.clone();
+  }
+
+  private pass(access: StorageAccess, fn: MirFn, state: BitTree): void {
+    const { place, effect, via } = access;
+    const reached = this.reachedFrom(place);
+    // Entries that leave the access out stay as they are.
+    const kept = (via ?? []).flatMap((local) => this.leftOut.get(local) ?? []).map(({ index }) => ({ index, live: state.has(index) }));
+    state.unionWith(effect === "write" ? reached.outside : effect === "length" ? reached.around : reached.read);
+    if (effect === "write") {
+      const inside = this.tree.within(place);
+      this.work?.count(inside.length);
+      for (const entry of inside) if (afterStore(access, entry) === false) state.clear(entry.index);
+    }
+    this.work?.count(1 + kept.length);
+    for (const { index, live } of kept) {
+      if (live) state.set(index);
+      else state.clear(index);
+    }
+    const { base, proj } = place;
+    if (effect === "write" && base.kind === "local" && proj.length === 0 && fn.locals.get(base.local).binding === "value") this.forget(base.local, state, via);
+  }
+
+  /** An element at a position a local holds may be any other one, so all such elements reach the same entries. */
+  private reachedFrom(place: Place): Reached {
+    const general = forgetIndices(place, (operand) => operand.kind !== "const");
+    let reached = this.reached.at(general)[0];
+    if (reached === undefined) {
+      const entries = this.tree.overlapping(general);
+      this.work?.count(entries.length);
+      const setOf = (holds: (entry: Entry) => boolean) => {
+        const set = new BitTree(this.table.length);
+        for (const entry of entries) if (holds(entry)) set.set(entry.index);
+        return set;
+      };
+      const { length } = place.proj;
+      reached = { read: setOf(() => true), around: setOf((entry) => entry.place.proj.length <= length), outside: setOf((entry) => entry.place.proj.length < length) };
+      this.reached.add(general, reached);
+    }
+    return reached;
   }
 
   /** The local has another value before this point. */
-  private forget(local: MirLocalId, state: BitSet): void {
-    this.table.forEach((known, i) => {
-      if (!indexLocals(known).includes(local)) return;
-      const general = forgetLocal(known, local);
-      if (state.has(this.table.findIndex((other) => writtenAlike(other, general)))) state.set(i);
-      else state.clear(i);
-    });
+  private forget(local: MirLocalId, state: BitTree, via: readonly MirLocalId[] | undefined): void {
+    for (const { index, general } of this.byLocal.get(local) ?? []) {
+      if (isLeftOut(via, this.table[index]?.without ?? null)) continue;
+      if (state.has(general)) state.set(index);
+      else state.clear(index);
+    }
   }
 
   /** Before its declaration the local does not exist, and as an index it had another value. */
-  private declare(local: MirLocalId, state: BitSet): void {
-    this.table.forEach(({ base }, i) => void (base.kind === "local" && base.local === local && state.clear(i)));
-    this.forget(local, state);
+  private declare(local: MirLocalId, state: BitTree): void {
+    // Every place below the local overlaps the whole of it, and no other place does.
+    for (const { index } of this.tree.below(local)) state.clear(index);
+    this.forget(local, state, undefined);
   }
+}
+
+/** Whether the place of the entry is live before a store when it is not read by the statement. Null when the store says nothing about it. */
+function afterStore({ place: written, via }: StorageAccess, { place, without }: Entry): boolean | null {
+  if (isLeftOut(via, without)) return null;
+  if (containsPlace(written, place)) return false;
+  // What is around the written part keeps its other parts.
+  return place.proj.length < written.proj.length && placesOverlap(place, written) ? true : null;
+}
+
+function isLeftOut(via: readonly MirLocalId[] | undefined, without: MirLocalId | null): boolean {
+  return without !== null && via?.includes(without) === true;
 }

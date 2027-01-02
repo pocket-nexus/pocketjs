@@ -8,7 +8,8 @@ import { unreachable } from "../support/assert.ts";
 import type { FnId, MirLocalId } from "../support/ids.ts";
 import type { MatchPattern, MirFn, MirProgram, MirStmt, Operand, Place, Projection, Rvalue } from "./nodes.ts";
 import type { RtOp, RtOpInfo } from "./rtops.ts";
-import { implicitWrites } from "./verify-args.ts";
+import { samePlace } from "./dataflow-places.ts";
+import { implicitWrites, mutOperands } from "./verify-args.ts";
 import { calleesOf } from "./verify-refs.ts";
 import { forEachPlace, forEachStmt, type PlaceAccess, rvalueOf } from "./walk.ts";
 
@@ -152,6 +153,7 @@ export function writes(access: PlaceAccess): boolean {
     case "read":
     case "bind":
     case "borrow":
+    case "name":
       return false;
     case "move":
     case "write":
@@ -163,7 +165,16 @@ export function writes(access: PlaceAccess): boolean {
   }
 }
 
-/** The state of the program a function and the functions it calls touch. */
+interface Lent {
+  readonly fn: FnId;
+  readonly param: number;
+  readonly place: Place;
+}
+
+/** A function that lends a part of its parameter to itself writes at any depth. Past this many steps the whole counts as written. */
+const DEPTH = 8;
+
+/** What functions touch: the state of the program, and the places they are lent for writing. */
 export class CallTouches {
   private readonly own = new Map<FnId, readonly Touch[]>();
   private readonly all = new Map<FnId, readonly Touch[]>();
@@ -190,6 +201,54 @@ export class CallTouches {
     return all;
   }
 
+  /**
+   * The places a statement touches. The argument for a `mut` parameter is written where the
+   * callee writes: a method that changes one field of its object leaves the others alone.
+   * The index operands below the argument are those of the callee.
+   */
+  at(fn: MirFn, stmt: MirStmt): readonly Touch[] {
+    const touches = touchesOf(this.program, fn, stmt, this.rtInfo);
+    const value = rvalueOf(stmt);
+    if (value?.kind !== "call") return touches;
+    const lent = mutOperands(this.program, value, this.rtInfo).flatMap(({ operand, index }) => (operand.kind === "const" ? [] : [{ fn: value.fn, param: index, place: operand.place }]));
+    const own = touches.map((touch) => (lent.some(({ place }) => place === touch.place) ? { ...touch, writes: false } : touch));
+    return [...own, ...this.writtenBelow(lent).map((place) => ({ place, writes: true }))];
+  }
+
+  private writtenBelow(lent: readonly Lent[]): readonly Place[] {
+    const found: Place[] = [];
+    const visited: Lent[] = [];
+    // The iteration visits what the callees pass on and is added while it runs.
+    const pending = [...lent];
+    for (const at of pending) {
+      if (visited.some((other) => other.fn === at.fn && other.param === at.param && samePlace(other.place, at.place))) continue;
+      visited.push(at);
+      const fn = this.program.fns.get(at.fn);
+      const param = fn.params[at.param];
+      if (fn.body === null || param === undefined || at.place.proj.length > DEPTH) {
+        found.push(at.place);
+        continue;
+      }
+      const referents = new Referents(this.program, fn);
+      const inCaller = (place: Place): Place | null => {
+        const { base, proj, ty } = referents.resolve(place) ?? place;
+        return base.kind === "local" && base.local === param ? { base: at.place.base, proj: [...at.place.proj, ...proj], ty } : null;
+      };
+      forEachStmt(fn.body, (stmt) => {
+        const value = rvalueOf(stmt);
+        const passed = value?.kind === "call" ? mutOperands(this.program, value, this.rtInfo) : [];
+        for (const { place, writes } of touchesOf(this.program, fn, stmt, this.rtInfo)) {
+          const target = writes ? inCaller(place) : null;
+          if (target === null) continue;
+          const inner = passed.find(({ operand }) => operand.kind !== "const" && operand.place === place);
+          if (value?.kind === "call" && inner !== undefined) pending.push({ fn: value.fn, param: inner.index, place: target });
+          else found.push(target);
+        }
+      });
+    }
+    return found;
+  }
+
   private direct(id: FnId): readonly Touch[] {
     let own = this.own.get(id);
     if (own === undefined) {
@@ -204,7 +263,7 @@ export class CallTouches {
     const referents = new Referents(this.program, fn);
     const found: Touch[] = [];
     forEachStmt(fn.body, (stmt) => {
-      for (const { place, writes } of touchesOf(this.program, fn, stmt, this.rtInfo)) {
+      for (const { place, writes } of this.at(fn, stmt)) {
         const target = referents.resolve(place);
         if (target !== null && (target.base.kind === "cell" || target.base.kind === "cap")) found.push({ place: target, writes });
       }

@@ -121,6 +121,12 @@ export interface HirFnDef {
   readonly ret: TyId;
   readonly async: boolean;
   readonly exported: boolean;
+  /**
+   * The function is the getter of an accessor property, so a call of it is written as a read of
+   * the property. The checker narrows such a property like a field, although each read runs the
+   * code again; `analysis/alias-narrowing.ts` decides whether the second read gives the same.
+   */
+  readonly getter?: true;
   readonly body: HirBlock;
   /** Present exactly when `role` is "sfc-setup". */
   readonly vue: VueSfcInfo | null;
@@ -234,7 +240,7 @@ export type HirStmt =
 
 /**
  * Declares a local. Type and mutability are in the local table. Destructuring is desugared
- * to several of these. With a null `init` a local of option type is absent and any other
+ * to several of these. With a null `init` a local whose type admits `undefined` holds that and any other
  * local has no value until it is assigned.
  */
 export interface HirLetStmt {
@@ -412,7 +418,12 @@ export type HirLiteral =
   /** `undefined` where the expected type is `void`. */
   | { readonly kind: "unit" }
   /** `undefined` where the expected type is `T | undefined`; the node's type is that option. */
-  | { readonly kind: "none" };
+  | { readonly kind: "none" }
+  /**
+   * `null`. The node's type is `null`, or an option that admits it. After monomorphisation an
+   * option of `undefined` that admits `null` holds it below a `some` coercion.
+   */
+  | { readonly kind: "null" };
 
 /**
  * A constant. The node's type is the literal's own type, or a newtype or `Cap` over it
@@ -465,11 +476,14 @@ export interface HirLambdaExpr extends HirExprBase {
 }
 
 /**
- * `isSome` tests an option of any type for a present value: `x !== undefined`, and the
- * presence part of a truthiness test. The frontend expands every other truthiness test
- * into comparisons (`n !== 0`, `s !== ""`), so a condition is always a `bool`.
+ * `isSome` tests a value of any type for presence, which is neither `undefined` nor `null`:
+ * `x != null`, and the presence part of a truthiness test. `isNull` and `isUndefined` test
+ * for one absent value. The question is that of the source and not of a position in the type,
+ * so an instance of a generic function answers it for its own type. The frontend expands
+ * every other truthiness test into comparisons (`n !== 0`, `s !== ""`), so a condition is
+ * always a `bool`.
  */
-export type HirUnaryOp = "not" | "neg" | "bitNot" | "isSome";
+export type HirUnaryOp = "not" | "neg" | "bitNot" | "isSome" | "isNull" | "isUndefined";
 
 export interface HirUnaryExpr extends HirExprBase {
   readonly kind: "unary";
@@ -590,9 +604,11 @@ export interface HirIndexExpr extends HirExprBase {
 /**
  * An optional chain `base?.rest`. `base` has an option type; when it holds a value the
  * value is bound to `binder` and `body` (the rest of the chain, which refers to the
- * binder) is evaluated. The binder names the object `base` holds, not a copy. The node's
- * type is an option: of the body's type, or the body's type itself when that is already
- * an option; it is `unit` when the body's type is `unit` (`props.onPress?.()`).
+ * binder) is evaluated. The binder names the object `base` holds, not a copy. Its type is
+ * that of `base` without the absent values that end the chain; after monomorphisation it is
+ * the inner type of the option. The chain yields `undefined` for either absent value: the
+ * node's type is an option of `undefined` of the body's type, or the body's type itself when
+ * that admits `undefined`; it is `unit` when the body's type is `unit` (`props.onPress?.()`).
  */
 export interface HirOptChainExpr extends HirExprBase {
   readonly kind: "optChain";
@@ -669,7 +685,7 @@ export interface HirAssignExpr extends HirExprBase {
  * below it follow from the operand's type and the node's type.
  */
 export type HirCoerceKind =
-  /** `T` to `option(T)`. */
+  /** `T` to `option(T)` of either absent value. The steps below it convert to the inner type of the option. */
   | "some"
   /** An integer type to a wider one that holds every value of the source. */
   | "int-widen"
@@ -720,7 +736,7 @@ export interface HirCoerceExpr extends HirExprBase {
 }
 
 export type HirNarrowKind =
-  /** `option(T)` to `T`. */
+  /** An option without one of the absent values it admits, or without both: `option(T)` to `T`. */
   | "some"
   /** A union to the object type of one member. */
   | "variant"
@@ -737,15 +753,23 @@ export type HirNarrowKind =
   | "map-array";
 
 /**
- * A conversion to a smaller type that holds because of control flow (`proof: "flow"`,
- * established by the checker's narrowing) or because the author asserts it with `!` or
- * `as` (`proof: "assert"`). A value outside the target type at run time is a trap.
+ * Why the value of a `narrow` is in the smaller type.
+ *
+ * - "flow": the checker's narrowing by the tests of the program.
+ * - "claim": the checker's narrowing where it can rest on a type predicate whose body does
+ *   not prove it. It holds as long as one by control flow does, and is tested at run time.
+ * - "assert": the author asserts it with `!` or `as`. It is tested at run time.
+ */
+export type HirNarrowProof = "flow" | "claim" | "assert";
+
+/**
+ * A conversion to a smaller type. A value outside the target type at run time is a trap.
  * A `narrow` of a place is a place.
  */
 export interface HirNarrowExpr extends HirExprBase {
   readonly kind: "narrow";
   readonly how: HirNarrowKind;
-  readonly proof: "flow" | "assert";
+  readonly proof: HirNarrowProof;
   readonly value: HirExpr;
 }
 

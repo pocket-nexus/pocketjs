@@ -86,7 +86,7 @@ export const HIR_CORE_RULES = [
   "local-scope",
   /**
    * A local whose `let` has no initialiser has a value on every path to a read in its own
-   * function. One of an option type holds an absent value until it is assigned.
+   * function. One whose type admits `undefined` holds that until it is assigned.
    */
   "local-unset",
   /** `globalInit` is a statement of the body of the init function of the module that declares the global. */

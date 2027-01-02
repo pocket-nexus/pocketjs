@@ -1,7 +1,8 @@
-// Which object types are recursive, and the identity such a type has.
+// Which object types are nominal, and the identity such a type has.
 //
-// A type on a cycle cannot be identified by its structure, so its declaration identifies
-// it. Whether that applies is a property of the declaration and not of the type lowering
+// The instances of a class are told apart by their class, whatever fields it has. A type
+// on a cycle cannot be identified by its structure, so its declaration identifies it.
+// Whether either applies is a property of the declaration and not of the type lowering
 // started from; otherwise one type would get a structural and a nominal shape.
 import ts from "typescript";
 import { bug } from "../../support/assert.ts";
@@ -28,11 +29,15 @@ export class RecursionQuery {
 
   constructor(private readonly forms: TypeForms) {}
 
-  /** The identity of a recursive object type. Null when its structure identifies it. */
+  /** The identity of a class or of a recursive object type. Null when its structure identifies it. */
   nominal(type: ts.Type, { decl }: ObjectForm): NominalIdentity | null {
-    if (decl === null || !(this.isRecursive(decl) || this.isCyclicInstance(type, decl))) return null;
+    if (decl === null || !(this.isNominal(decl) || this.isCyclicInstance(type, decl))) return null;
     const args = decl.args ?? this.argumentsOfUnion(type, decl);
     return args === null ? null : { decl, args };
+  }
+
+  private isNominal(decl: ObjectDecl): boolean {
+    return decl.kind !== "type" || this.isRecursive(decl);
   }
 
   /** Whether the declared type contains an instance of the same declaration. */
@@ -48,7 +53,7 @@ export class RecursionQuery {
   /**
    * The declared type of a mapped alias such as `Partial<T>` has no properties to search:
    * only an instance shows that a property of `P` leads back to `Partial<P>`. A cycle that
-   * passes through a recursive declaration is broken there and does not count: two
+   * passes through a nominal declaration is broken there and does not count: two
    * spellings of the instance, of which one is on the cycle, would be two types.
    */
   private isCyclicInstance(type: ts.Type, decl: ObjectDecl): boolean {
@@ -58,7 +63,7 @@ export class RecursionQuery {
       known = this.reaches(
         type,
         (other, form) => other === type || (form.kind === "object" && isSameInstance(form.decl, decl)),
-        (form) => form.kind !== "object" || form.decl === null || !this.isRecursive(form.decl),
+        (form) => form.kind !== "object" || form.decl === null || !this.isNominal(form.decl),
       );
       this.instances.set(type, known);
     }
@@ -127,7 +132,7 @@ function isSameInstance(a: ObjectDecl | null, b: ObjectDecl): boolean {
 
 /**
  * What must have an identity before the type can have one. Type arguments count even where
- * no property uses them: they are part of the identity of a recursive instance, so a type
+ * no property uses them: they are part of the identity of a nominal instance, so a type
  * that is an argument of one of its own parts cannot be identified by its structure.
  */
 function edgesOf(type: ts.Type, form: TypeForm): readonly ts.Type[] {

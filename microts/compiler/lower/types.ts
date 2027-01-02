@@ -171,6 +171,7 @@ export class TypeLowering {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":
@@ -258,7 +259,7 @@ export class TypeLowering {
       case "fn":
         return classes.kind === "fn" ? this.sumAt(classes.class, id, hint) : bug("a function type at a location without a closure class");
       case "option":
-        return t.option(inner(ty.inner));
+        return t.option(inner(ty.inner), ty.absent);
       case "array":
         return t.array(inner(ty.elem));
       case "fixed":
@@ -284,6 +285,7 @@ export class TypeLowering {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":
@@ -308,14 +310,14 @@ export class TypeLowering {
     const known = this.shapes.get(id);
     if (known !== undefined) return known;
     if (!this.hasFunction(t.object(id))) return t.object(id);
-    const { declOrder, recursive, decl, names, origin } = t.shape(id);
+    const { declOrder, decl, names, origin } = t.shape(id);
     const fields = () =>
       declOrder.map((name) => {
         const field = t.fieldOf(id, name) ?? bug(`shape ${id} has no property ${name}`);
         // `internShape` takes the option off an optional field.
         return { ...field, ty: this.map(t.valueType(field), this.fieldClasses(id, name), pascalCase(names[0] ?? "") + pascalCase(name)) };
       });
-    if (!recursive || decl === undefined) {
+    if (decl === undefined) {
       const [name] = names;
       const [span] = origin;
       const lowered = t.object(t.internShape(fields(), { ...(name !== undefined ? { name } : {}), ...(span !== undefined ? { origin: span } : {}) }));

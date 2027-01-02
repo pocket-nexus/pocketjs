@@ -6,6 +6,7 @@
 import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import type { DefId, TyId } from "../../support/ids.ts";
+import { absencesOf, presentPart, withAbsences } from "../../types/absence.ts";
 import type { FieldDef } from "../../types/defs.ts";
 import type { Slot } from "./calls-args.ts";
 import { changesNumber } from "./coerce-join.ts";
@@ -13,7 +14,7 @@ import { coerceTo, widenInferred } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
 import { lowerExpr } from "./dispatch.ts";
 import type { ExpectedFn, FnEntity } from "./entities.ts";
-import { isError, isFunctionSyntax, skipParens } from "./exprs-kit.ts";
+import { isError, isFunctionSyntax, presentType, skipParens } from "./exprs-kit.ts";
 import { lowerLambda } from "./lambdas.ts";
 import { isOpenNumber } from "./numeric.ts";
 import { functionRef, signatureOf } from "./signatures.ts";
@@ -217,7 +218,12 @@ export class Inference {
         if (other !== undefined) this.match(part, other, seen);
       });
     };
-    if (wanted.kind === "option") this.match(wanted.inner, given.kind === "option" ? given.inner : actual, seen);
+    if (wanted.kind === "option") {
+      // The absent values the pattern names are its own; an argument for the parameter below it has the others.
+      const own = absencesOf(types, pattern);
+      const others = absencesOf(types, actual).filter((absent) => !own.includes(absent));
+      this.match(presentPart(types, pattern), withAbsences(types, presentPart(types, actual), others), seen);
+    }
     else if (wanted.kind === "fn" && given.kind === "fn") all([...wanted.params, wanted.ret], [...given.params.slice(0, wanted.params.length), ...wanted.params.slice(given.params.length).map(() => types.never), given.ret]);
     else if (wanted.kind === "tuple" && given.kind === "tuple") all(wanted.elems, given.elems);
     else if (wanted.kind === "tuple" && given.kind === "fixed") all(wanted.elems, wanted.elems.map(() => given.elem));
@@ -225,8 +231,7 @@ export class Inference {
     else if (wanted.kind === "cell" && given.kind === "cell") this.match(wanted.inner, given.inner, seen);
     else if (wanted.kind === "task" && given.kind === "task") this.match(wanted.result, given.result, seen);
     else if (wanted.kind === "object" && given.kind === "object") {
-      const [a, b] = [types.shapeDecl(wanted.shape), types.shapeDecl(given.shape)];
-      if (a !== undefined && b !== undefined && a.name === b.name && a.span === b.span) all(a.args, b.args);
+      if (types.isSameDeclaration(wanted.shape, given.shape)) all(types.shapeDecl(wanted.shape)?.args ?? [], types.shapeDecl(given.shape)?.args ?? []);
       for (const field of types.shape(wanted.shape).fields) {
         const other = types.fieldOf(given.shape, field.name);
         if (other !== undefined) this.match(field.ty, other.ty, seen);
@@ -249,8 +254,7 @@ export function inferReference(cx: FnContext, fn: FnEntity, node: ts.Expression,
   const { types } = cx;
   const { typeParams, params, ret } = signatureOf(fn, node);
   const inference = new Inference(cx, fn, typeParams);
-  const wanted = expected === null ? null : types.get(expected);
-  const target = wanted?.kind === "option" ? wanted.inner : expected;
+  const target = expected === null ? null : presentType(cx, expected);
   if (target !== null) inference.unify(types.fn(params, ret), target);
   const typeArgs = inference.typeArgs(node);
   return typeArgs === null ? cx.poisoned(node) : functionRef(cx, fn, node, typeArgs);

@@ -3,9 +3,10 @@ import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import type { IntrinsicId } from "../../hir/intrinsics.ts";
 import { TypeQuery } from "../../hir/verify-types.ts";
-import type { LocalId, TyId } from "../../support/ids.ts";
+import type { TyId } from "../../support/ids.ts";
 import type { Span } from "../../support/span.ts";
 import { skipWrappers } from "../../syntax/ts-util.ts";
+import { presentPart } from "../../types/absence.ts";
 import { isNumeric, type Ty } from "../../types/ty.ts";
 import type { FnContext } from "./context.ts";
 
@@ -40,10 +41,9 @@ export function kindOf(cx: FnContext, ty: TyId): Ty["kind"] {
   return cx.types.get(ty).kind;
 }
 
-/** `T` of an option of `T`, and any other type itself. */
+/** The type of an optional value without `undefined` and `null`, and any other type itself. */
 export function presentType(cx: FnContext, ty: TyId): TyId {
-  const found = cx.types.get(ty);
-  return found.kind === "option" ? found.inner : ty;
+  return isOption(cx, ty) ? presentPart(cx.types, ty) : ty;
 }
 
 export function isOption(cx: FnContext, ty: TyId): boolean {
@@ -95,22 +95,12 @@ export function drop(cx: FnContext, value: HirExpr): HirExpr {
   return hir.expr("seq", { stmts: [hir.exprStmt(value)], value: unit }, types.unit, value.span);
 }
 
-/** `undefined` written as a constant, at the type `unit`. */
-export function isUnitLiteral(expr: HirExpr): boolean {
-  return expr.kind === "literal" && expr.value.kind === "unit";
-}
 
 export function negate(cx: FnContext, value: HirExpr): HirExpr {
   if (value.ty === cx.types.error) return value;
   return value.kind === "unary" && value.op === "not" ? value.operand : cx.hir.unary("not", value, value.span);
 }
 
-/** An optional chain: `build` makes the rest from the local that names the value `base` holds. */
-export function chain(cx: FnContext, base: HirExpr, build: (binder: HirExpr) => HirExpr, span: Span): HirExpr {
-  const { hir } = cx;
-  const binder: LocalId = cx.local({ name: "present", ty: presentType(cx, base.ty), mutable: false, origin: "binder", span: base.span });
-  return hir.optChain(base, binder, build(hir.localRef(binder, base.span)), span);
-}
 
 /** Whether the syntax creates a new object or function where it stands. */
 export function isAggregateSyntax(node: ts.Expression): boolean {

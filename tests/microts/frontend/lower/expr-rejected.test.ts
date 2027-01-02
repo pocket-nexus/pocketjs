@@ -3,12 +3,12 @@ import { test } from "bun:test";
 import { expectHir, lowerRejected } from "./kit.ts";
 
 test("an expression outside the language is one diagnostic", () => {
-  const lowered = lowerRejected(`export function f(a: i32, s: string, o: { x?: i32 }): i32 {
-    const b = null; // @error MT2001 "\`null\`"
+  const lowered = lowerRejected(`export function f(a: i32, s: string, o: { x?: i32 }, xs: i32[]): i32 {
+
     const c = 1n; // @error MT2001 "a BigInt literal"
     const d = /a/; // @error MT2001 "a regular expression"
     const e = typeof a; // @error MT2001 "\`typeof\`"
-    delete o.x; // @error MT2001 "\`delete\`"
+    delete xs[0]; // @error MT2001 "\`delete\`"
     const g = class {}; // @error MT2001 "a class expression"
     const i = import.meta; // @error MT2001 "\`import.meta\`"
     const k = [1, , 2]; // @error MT2001 "a hole"

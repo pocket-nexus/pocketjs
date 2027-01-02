@@ -13,6 +13,7 @@ import {
   closureSetSample,
   counterSample,
   ownedSample,
+  pathsSample,
   payloadsSample,
   rowsSample,
   type Sample,
@@ -322,6 +323,21 @@ fn @summary(_0:self: unitref<main>) -> str role=function caps=[%main shared] {
   let _3:next: &Job = call @first(&_2)
   let _4: str = rt text.format(&_1, &_3.name) : str
   return move _4
+}`);
+  });
+
+  test("a reference that each path binds", () => {
+    expect(printed(pathsSample(), "chosen")).toBe(`fn @chosen(_0:flag: bool, _1:xs: &[str], _2:ys: &[str]) -> i32 role=function {
+  let mut _3:made: str
+  let _4:text: &str
+  if copy _0 {
+    _4 = ref _1[0usize]
+  } else {
+    _3 = rt seq.join(&_2, ", ") : str
+    _4 = ref _3
+  }
+  let _5: i32 = rt text.length(&_4) : i32
+  return copy _5
 }`);
   });
 

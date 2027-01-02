@@ -16,7 +16,13 @@ import { ifPresent } from "./place-option.ts";
 import { readTarget } from "./targets.ts";
 
 export function lowerLiteral(cx: FnCx, expr: HirLiteralExpr): Operand {
-  return constant(cx, expr.value, cx.ty(expr));
+  const ty = cx.ty(expr);
+  return expr.value.kind === "null" ? nullAt(cx, ty) : constant(cx, expr.value, ty);
+}
+
+/** The one value of the type `null`, or the absent value of an option that has `null` for it. */
+export function nullAt(cx: FnCx, ty: TyId): Operand {
+  return ty === cx.shared.types.null ? op.constant({ kind: "unit" }, ty) : op.none(ty);
 }
 
 /** A constant of a type that can wrap the type of the literal. */
@@ -98,6 +104,8 @@ export function lowerArray(cx: FnCx, expr: HirArrayExpr): Operand {
   const isList = firstSpread < 0;
   const leading = isList ? expr.parts : expr.parts.slice(0, firstSpread);
   if (array.kind === "fixed") return isList ? cx.temp(ty, rv.fixed(ty, lowerOperands(cx, leading.map(valueOfPart)))) : bug("a fixed array with a spread");
+  // `[]` has the type of the empty tuple where no element type is known.
+  if (array.kind === "tuple") return lowerTupleOf(cx, ty, expr.parts.map(valueOfPart));
   const { elem } = expectKind(array, "array");
   if (isList) return cx.temp(ty, rv.array(elem, lowerOperands(cx, leading.map(valueOfPart))));
   return spreadArray(cx, ty, elem, leading, expr.parts.slice(firstSpread));
@@ -132,8 +140,11 @@ function appendAll(cx: FnCx, to: Place, from: Operand, elem: TyId): void {
 }
 
 export function lowerTuple(cx: FnCx, expr: HirTupleExpr): Operand {
-  const ty = cx.ty(expr);
-  const values = lowerOperands(cx, expr.elems);
+  return lowerTupleOf(cx, cx.ty(expr), expr.elems);
+}
+
+function lowerTupleOf(cx: FnCx, ty: TyId, elems: readonly HirExpr[]): Operand {
+  const values = lowerOperands(cx, elems);
   // A tuple whose elements have one type is a fixed array.
   return cx.temp(ty, cx.shared.types.get(ty).kind === "fixed" ? rv.fixed(ty, values) : rv.tuple(ty, values));
 }

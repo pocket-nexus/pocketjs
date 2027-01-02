@@ -6,23 +6,28 @@
  * array without reading its length again. The answer "can write" is always safe.
  *
  * A location is a path of property names below a root. An element and a property that a
- * run-time key selects are one step that meets every other step. A variable that names a part
+ * run-time key selects are one step that meets every other step. Two members of a union are
+ * one storage, so a write in one of them counts as a write of everything in the other one. A
+ * loop that writes the elements of an array through its variable holds the whole elements. A variable that names a part
  * of another object has the path of that object. The functions a call can run are part of the
  * code: what they write below a parameter counts as a write of the argument, and a variable of
- * theirs is no location of the caller. The alias analysis has shown that parameters, captured
- * variables and module-level bindings are disjoint wherever one of them is written.
+ * theirs is no location of the caller. The alias analysis has shown that what is written through
+ * a parameter, a captured variable or a module-level binding is no slot that is read through
+ * another one. They can lead to different parts of one array (`AliasFacts.sharesArray`), which
+ * matters to code that holds whole elements.
  */
 
 import { INTRINSICS } from "../hir/intrinsics.ts";
-import { type HirBlock, type HirCallExpr, type HirExpr, type HirFnDef, type HirIntrinsicExpr, type HirStmt, isCoreExpr } from "../hir/nodes.ts";
-import { type HirVisitor, walkBlock, walkExpr, walkFn } from "../hir/visit.ts";
+import { type HirBlock, type HirCallExpr, type HirExpr, type HirFieldExpr, type HirFnDef, type HirIntrinsicExpr, type HirStmt, isCoreExpr } from "../hir/nodes.ts";
+import { changesAbsence, type HirVisitor, walkBlock, walkExpr, walkFn } from "../hir/visit.ts";
 import type { PlaceBase } from "../mir/nodes.ts";
 import type { DefId, LocalId } from "../support/ids.ts";
 import { type Target, target } from "./binding.ts";
 import type { FnCx } from "./context.ts";
+import { variantOfMember } from "./place.ts";
 
-/** A property, or null for an element and for a property selected by a key. */
-type Step = string | null;
+/** A property, or null for an element and for a property selected by a key. A member of a union has no name where several have the property. */
+type Step = string | null | { readonly variant: string | null };
 
 interface AccessPath {
   readonly base: PlaceBase;
@@ -47,11 +52,13 @@ export interface Code {
   readonly block?: HirBlock;
   /** A variable of the code that the caller gives its value, such as the variable of a loop. */
   readonly own?: LocalId;
+  /** The location is an array whose whole elements are held: a write of any part of one counts, whatever name leads there. */
+  readonly holdsElements?: boolean;
 }
 
 /** Whether evaluating the code can write the location, a part of it or an object around it. */
-export function canWrite(cx: FnCx, { exprs = [], block, own }: Code, at: Target): boolean {
-  const scan = new WriteScan(cx, pathOf(cx, at));
+export function canWrite(cx: FnCx, { exprs = [], block, own, holdsElements = false }: Code, at: Target): boolean {
+  const scan = new WriteScan(cx, pathOf(cx, at), holdsElements);
   if (own !== undefined) scan.declare(own);
   for (const expr of exprs) scan.expr(expr);
   if (block !== undefined) scan.block(block);
@@ -63,11 +70,12 @@ function pathOf(cx: FnCx, { base, steps }: Target): AccessPath {
   const own: Step[] = [];
   for (const step of [...base.proj.map((proj) => ({ kind: "proj" as const, proj })), ...steps]) {
     if (step.kind === "key") own.push(null);
-    else if (step.kind === "member") own.push(step.name);
+    else if (step.kind === "member") own.push({ variant: null }, step.name);
     else if (step.proj.kind === "field") own.push(step.proj.name);
-    else if (step.proj.kind === "variantField") own.push(step.proj.field);
+    else if (step.proj.kind === "variant") own.push({ variant: step.proj.name });
+    else if (step.proj.kind === "variantField") own.push({ variant: step.proj.variant }, step.proj.field);
     else if (step.proj.kind === "index" || step.proj.kind === "tupleField") own.push(null);
-    // The payload of an option, a union and a newtype is stored in the value.
+    // The payload of an option and of a newtype is stored in the value.
   }
   const origin = base.base.kind === "local" ? cx.aliasOf(base.base.local) : null;
   if (origin === null) return { base: base.base, steps: own };
@@ -77,10 +85,18 @@ function pathOf(cx: FnCx, { base, steps }: Target): AccessPath {
 
 function overlaps(a: AccessPath, b: AccessPath): boolean {
   if (!sameBase(a.base, b.base)) return false;
-  return a.steps.every((step, i) => {
+  for (const [i, step] of a.steps.entries()) {
     const other = b.steps[i];
-    return other === undefined || step === null || other === null || step === other;
-  });
+    if (other === undefined) return true;
+    if (step === null || other === null) continue;
+    if (typeof step === "string" && typeof other === "string") {
+      if (step !== other) return false;
+      continue;
+    }
+    // Two views of one storage: the steps that follow cannot be compared.
+    if (typeof step === "string" || typeof other === "string" || step.variant !== other.variant) return true;
+  }
+  return true;
 }
 
 function sameBase(a: PlaceBase, b: PlaceBase): boolean {
@@ -101,7 +117,11 @@ class WriteScan {
     },
     leaveExpr: (expr) => this.leave(expr),
     enterStmt: (stmt) => {
-      if (stmt.kind === "forOf") this.bind(stmt.binder, () => below(this.path(stmt.iterable), null));
+      if (stmt.kind === "forOf") {
+        this.bind(stmt.binder, () => below(this.path(stmt.iterable), null));
+        const naming = this.cx.shared.alias.local(stmt.binder);
+        if (naming.kind === "alias" && naming.written) this.write(below(this.path(stmt.iterable), null));
+      }
       return !this.found;
     },
     leaveStmt: (stmt) => this.leaveStmt(stmt),
@@ -110,6 +130,7 @@ class WriteScan {
   constructor(
     private readonly cx: FnCx,
     private readonly at: AccessPath,
+    private readonly holdsElements: boolean,
   ) {}
 
   declare(local: LocalId): void {
@@ -135,10 +156,13 @@ class WriteScan {
   }
 
   private write(named: Named): void {
-    if (named !== "own") this.found ||= named === "unknown" || overlaps(named, this.at);
+    if (named === "own") return;
+    this.found ||= named === "unknown" || overlaps(named, this.at) || (this.holdsElements && this.cx.sharesArray(named.base, this.at.base));
   }
 
   private leave(expr: HirExpr): void {
+    // The object leaves its place.
+    if (this.cx.shared.alias.read(expr.id) !== "read") this.write(this.path(expr));
     switch (expr.kind) {
       case "assign":
         return this.write(this.path(expr.place));
@@ -224,22 +248,32 @@ class WriteScan {
     return pathOf(cx, binding.kind === "optional" ? binding.payload : binding);
   }
 
+  /** The object around a property. A union has the property in several members. */
+  private member({ object }: HirFieldExpr): Named {
+    const at = this.path(object);
+    return this.cx.shared.types.get(this.cx.ty(object)).kind === "union" ? below(at, { variant: null }) : at;
+  }
+
   /** The location an expression names. A new object is storage of its own. */
   private path(expr: HirExpr): Named {
     const { cx } = this;
     switch (expr.kind) {
       case "local":
         return this.local(expr.local);
-      case "global":
+      case "global": {
+        const place = cx.shared.alias.modulePlace(expr.def);
+        if (place !== null) return this.path(place);
         return cx.shared.closures.staticGlobal(expr.def) === null ? pathOf(cx, target(cx.shared.state.global(cx.f, expr.def))) : "own";
+      }
       case "field":
-        return below(this.path(expr.object), expr.name);
+        return below(this.member(expr), expr.name);
       case "index":
       case "tupleField":
       case "keyedField":
         return below(this.path(expr.object), null);
       case "narrow":
-        return expr.how === "some" || expr.how === "variant" || expr.how === "subunion" ? this.path(expr.value) : "own";
+        if (expr.how === "variant") return below(this.path(expr.value), { variant: variantOfMember(cx, cx.ty(expr.value), cx.ty(expr)) });
+        return expr.how === "some" || expr.how === "subunion" ? this.path(expr.value) : "own";
       case "coerce":
         return expr.how === "some" ? this.path(expr.value) : "own";
       case "assign":
@@ -248,6 +282,8 @@ class WriteScan {
         return this.path(expr.value);
       case "optChain":
         return this.path(expr.body);
+      case "logical":
+        return changesAbsence(cx.shared.types, expr) ? this.path(expr.left) : "own";
       case "call": {
         const result = cx.shared.alias.callResult(expr.id);
         if (result.kind === "value") return "own";

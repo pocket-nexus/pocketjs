@@ -9,6 +9,7 @@ import { Rvalues } from "./interp-rvalue.ts";
 import { trap } from "./interp-trap.ts";
 import { expectBool, expectItems, expectNumeric, expectText, isTagged, seq, UNIT, type Value, valuesEqual } from "./interp-value.ts";
 import type { MatchBind, MatchPattern, MirBlock, MirStmt, Operand, TrapReason } from "./nodes.ts";
+import { lateBindingOf } from "./walk.ts";
 
 type Of<K extends MirStmt["kind"]> = Extract<MirStmt, { readonly kind: K }>;
 
@@ -92,9 +93,9 @@ export class Body {
 
   private let(frame: Frame, { local, value }: Of<"let">): void {
     const { machine } = this;
-    if (value === null) return machine.declareValue(frame, local, undefined);
-    const result = this.rvalues.evaluate(frame, value);
     const { binding } = frame.fn.locals.get(local);
+    if (value === null) return binding === "ref" ? machine.declareUnbound(frame, local) : machine.declareValue(frame, local, undefined);
+    const result = this.rvalues.evaluate(frame, value);
     if (result.kind === "reference") {
       if (value.kind === "ref" && value.mutable !== (binding === "mut")) bug(`the local ${localName(frame.fn, local)} with the binding "${binding}" receives another kind of reference`);
       return machine.declareRef(frame, local, result.at);
@@ -103,13 +104,12 @@ export class Body {
     machine.declareValue(frame, local, result.value);
   }
 
-  /** A reference that is assigned to a whole reference local makes the local name another place; a value is stored in the place it names. */
-  private assign(frame: Frame, { place, value }: Of<"assign">): void {
+  /** A reference that is assigned to a whole reference local is what the local names; a value is stored in the place it names. */
+  private assign(frame: Frame, stmt: Of<"assign">): void {
     const { machine } = this;
-    if (value.kind === "ref") {
-      if (place.base.kind !== "local" || place.proj.length > 0) return bug("a reference is stored in a place");
-      return machine.declareRef(frame, place.base.local, this.machine.locate(frame, value.place));
-    }
+    const { place, value } = stmt;
+    const bound = lateBindingOf(stmt);
+    if (bound !== null) return machine.bindRef(frame, bound.local, machine.locate(frame, bound.place));
     const at = machine.locate(frame, place);
     machine.store(at, this.rvalues.value(frame, value));
   }
@@ -316,6 +316,8 @@ function trapText(reason: TrapReason): string {
       return "the asserted value is absent";
     case "assert-variant":
       return "the asserted value has another type";
+    case "narrowing-mismatch":
+      return "a type predicate stated another type";
     case "index-out-of-range":
       return "index out of range";
     case "recursion-limit":

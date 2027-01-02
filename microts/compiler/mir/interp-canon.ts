@@ -6,6 +6,7 @@
 import { bug, unreachable } from "../support/assert.ts";
 import type { TyId } from "../support/ids.ts";
 import { compareText, type LiteralValue } from "../types/keys.ts";
+import { expectKind } from "../types/ty.ts";
 import type { ValueTypes } from "./interp-types.ts";
 import { describeValue, expectItems, expectNumeric, expectText, expectValue, isTagged, type Value } from "./interp-value.ts";
 
@@ -17,6 +18,8 @@ export function canonText(value: Value, id: TyId, types: ValueTypes): string {
   switch (ty.kind) {
     case "unit":
       return ABSENT;
+    case "null":
+      return "null";
     case "bool":
       return String(value);
     case "int":
@@ -31,7 +34,7 @@ export function canonText(value: Value, id: TyId, types: ValueTypes): string {
     case "newtype":
       return canonText(expectValue(value, "newtype").value, types.interner.newtype(ty.def).base, types);
     case "option":
-      return isTagged(value, "none") ? ABSENT : canonText(expectValue(value, "some").value, ty.inner, types);
+      return isTagged(value, "none") ? ty.absent : canonText(expectValue(value, "some").value, ty.inner, types);
     case "array":
     case "fixed":
       return list(expectItems(value).map((item) => canonText(item, ty.elem, types)));
@@ -68,14 +71,17 @@ function list(items: readonly string[]): string {
 }
 
 function structText(value: Value, ty: TyId, types: ValueTypes): string {
+  const { interner } = types;
   const { fields } = expectValue(value, "struct");
+  const { shape } = expectKind(types.get(ty), "object");
   const parts = types
     .structFields(ty)
+    .filter((field) => !interner.isPrivate(shape, field.name))
     .map((field) => ({ name: field.name, text: canonText(fields.get(field.name) ?? bug(`a struct without its field "${field.name}"`), field.ty, types) }))
     .filter(({ text }) => text !== ABSENT)
     .sort((a, b) => compareText(a.name, b.name))
     .map(({ name, text }) => `${isIdentifier(name) ? name : JSON.stringify(name)}:${text}`);
-  return `{${parts.join(",")}}`;
+  return `${interner.className(shape) ?? ""}{${parts.join(",")}}`;
 }
 
 export function literalText(literal: LiteralValue): string {

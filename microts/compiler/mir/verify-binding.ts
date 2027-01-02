@@ -6,7 +6,7 @@ import type { MirLocalId } from "../support/ids.ts";
 import type { Binding, MirBlock, MirFn, MirProgram, MirStmt, Rvalue } from "./nodes.ts";
 import { mutOperands } from "./verify-args.ts";
 import type { VerifyContext } from "./verify-report.ts";
-import { forEachPlace, forEachStmt, rvalueOf } from "./walk.ts";
+import { forEachPlace, forEachStmt, lateBindingOf, rvalueOf } from "./walk.ts";
 
 export function checkBindings(cx: VerifyContext, fn: MirFn, body: MirBlock): void {
   const { program } = cx;
@@ -31,13 +31,19 @@ function bindingProblem(program: MirProgram, { locals }: MirFn, stmt: MirStmt): 
   switch (stmt.kind) {
     case "let": {
       const { binding } = locals.get(stmt.local);
+      if (binding === "ref" && stmt.value === null) return program.phase === "owned" ? null : `the reference local _${stmt.local} is declared without a place in the phase ${program.phase}`;
       const given = stmt.value === null ? "value" : bindingOf(program, stmt.value);
       if (binding === given) return null;
       const what = given === "value" ? "without a reference" : `with a reference for the binding "${given}"`;
       return `the local _${stmt.local} with the binding "${binding}" is declared ${what}`;
     }
-    case "assign":
-      return bindingOf(program, stmt.value) === "value" ? null : "a reference is stored in a place";
+    case "assign": {
+      const given = bindingOf(program, stmt.value);
+      if (given === "value") return null;
+      const bound = lateBindingOf(stmt);
+      if (bound === null || program.phase !== "owned" || locals.get(bound.local).binding !== "ref") return "a reference is stored in a place";
+      return given === "ref" ? null : `the local _${bound.local} with the binding "ref" is bound to an exclusive reference`;
+    }
     // A reference that a call returns can be dropped like any other result.
     case "eval":
       return stmt.value.kind === "ref" ? "a reference is made and not bound to a local" : null;

@@ -1,7 +1,8 @@
 // Options as locations: a test for a present value, and the two cases of one.
 
-import { proj } from "../mir/construct.ts";
+import { op, proj, rv } from "../mir/construct.ts";
 import type { Operand } from "../mir/nodes.ts";
+import { expectKind } from "../types/ty.ts";
 import type { PlaceRef, Target } from "./binding.ts";
 import type { FnCx } from "./context.ts";
 import { knownPresence, optionalOf, projectTarget } from "./targets.ts";
@@ -29,9 +30,29 @@ export function ifPresent(cx: FnCx, ref: PlaceRef, some: ((payload: Target) => v
   f.if_(at.present, () => some(at.payload), none ?? undefined);
 }
 
-/** Whether a location of option type holds a value, as a `bool`. */
+/** Whether a location of option type holds something, as a `bool`. An option inside the option can be absent. */
 export function isPresent(cx: FnCx, ref: PlaceRef): Operand {
   return optionalOf(cx, ref).present;
+}
+
+/** Whether a location of option type holds neither `undefined` nor `null`. */
+export function hasValue(cx: FnCx, ref: PlaceRef): Operand {
+  return belowOption(cx, ref, (inner) => isPresent(cx, inner));
+}
+
+/** Whether a location holds `null`. Its type is an option of `undefined` that admits `null`. */
+export function holdsNull(cx: FnCx, ref: PlaceRef): Operand {
+  return belowOption(cx, ref, (inner) => not(cx, isPresent(cx, inner)));
+}
+
+/** `test` answers for an option inside the option. A payload that is no option answers by being there. */
+function belowOption(cx: FnCx, ref: PlaceRef, test: (inner: Target) => Operand): Operand {
+  const { types } = cx.shared;
+  if (types.get(expectKind(types.get(ref.ty), "option").inner).kind !== "option") return isPresent(cx, ref);
+  const result = cx.slot(types.bool);
+  const set = (value: Operand) => cx.f.assign(result, rv.use(value));
+  ifPresent(cx, ref, (payload) => set(test(payload)), () => set(cx.f.bool(false)));
+  return op.read(result);
 }
 
 /** The negation of a `bool`. */

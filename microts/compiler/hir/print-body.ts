@@ -427,7 +427,8 @@ function literalText(value: HirLiteral): string {
     case "unit":
       return "undefined";
     case "none":
-      return "none";
+    case "null":
+      return value.kind;
     default:
       return unreachable(value, "literal");
   }
@@ -445,7 +446,7 @@ function isOperator(expr: HirExpr): boolean {
   );
 }
 
-const UNARY: Record<HirUnaryOp, string> = { not: "!", neg: "-", bitNot: "~", isSome: "isSome " };
+const UNARY: Record<HirUnaryOp, string> = { not: "!", neg: "-", bitNot: "~", isSome: "isSome ", isNull: "isNull ", isUndefined: "isUndefined " };
 
 const BINARY: Record<HirBinaryOp, string> = {
   add: "+",

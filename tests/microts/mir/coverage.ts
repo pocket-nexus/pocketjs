@@ -19,7 +19,7 @@ export const CLONE_REASONS = [
   "live-after-consume", "borrowed-source", "call-overlap", "loop-carried", "collect-from-borrow", "cell-snapshot", "row-item",
 ] as const satisfies readonly CloneReason[];
 export const TRAP_REASONS = [
-  "unreachable", "assert-present", "assert-variant", "index-out-of-range", "recursion-limit",
+  "unreachable", "assert-present", "assert-variant", "narrowing-mismatch", "index-out-of-range", "recursion-limit",
 ] as const satisfies readonly Exclude<TrapReason, "throw">[];
 
 export function coverageSample(): Sample {
@@ -251,7 +251,7 @@ class Coverage {
 
 function nominalTypes(b: MirBuilder) {
   const t = b.interner;
-  const pointShape = t.reserveShape({ name: "Point", span: Span.of(idOf<FileId>(0), 0, 1), args: [] });
+  const pointShape = t.reserveShape({ kind: "type", name: "Point", span: Span.of(idOf<FileId>(0), 0, 1), args: [] });
   t.defineShape(pointShape, [
     field("x", t.i32, { readonly: true }),
     optional("y-z", t.str),

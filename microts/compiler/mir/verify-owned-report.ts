@@ -14,6 +14,7 @@ export const OWNED_RULES = {
   "owned-move-source": "a value moves out of a local that holds it, and not out of an element, a reference, a capability or a static",
   "owned-use-after-move": "what has moved out of a place is not used before the place has a value again, and no part is stored in a value that has moved",
   "owned-live-reference": "while a reference is in use nothing writes, moves or exclusively borrows what it borrows, and nothing else uses what an exclusive one borrows",
+  "owned-outlives": "what a reference local names by a binding after its declaration is in scope at every use the binding reaches",
   "owned-operands": "the references a statement uses together, and the capabilities it hands over, do not overlap where one is exclusive",
   "owned-clone-reason": "the reason of a copy holds where the copy is made",
   "owned-downcast": "no place contains a downcast",

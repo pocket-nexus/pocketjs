@@ -3,15 +3,19 @@ import ts from "typescript";
 import type { HirArrayExpr, HirArrayPart, HirCoerceKind, HirExpr, HirObjectExpr, HirObjectPart } from "../../hir/nodes.ts";
 import { findCoercion, findNarrowing } from "../../hir/verify-coerce.ts";
 import type { ShapeId, TyId } from "../../support/ids.ts";
-import { isInteger, isNumeric } from "../../types/ty.ts";
+import { absencesOf } from "../../types/absence.ts";
+import { type Absence, isInteger, isNumeric, type Ty } from "../../types/ty.ts";
+import { absentAt, absentLiteral, absentValue, canBe, mapPresent, withoutAbsences } from "./absence.ts";
 import { wrapFunction } from "./adapt.ts";
+import { reportForeign } from "./coerce-class.ts";
 import { changesNumber, joinTypes, type Joined } from "./coerce-join.ts";
 import { truthiness } from "./conditions.ts";
 import type { FnContext } from "./context.ts";
 import type { ExpectedFn } from "./entities.ts";
-import { chain, drop, isOption, isUnitLiteral, presentType, queryOf } from "./exprs-kit.ts";
-import { constraintOf } from "./members.ts";
-import { constantAs, constantOfLiteral, toNumber } from "./numeric.ts";
+import { drop, isOption, presentType, queryOf } from "./exprs-kit.ts";
+import { constraintOf, readElement } from "./members.ts";
+import { constantAs, constantOfLiteral, literalsAs, toNumber } from "./numeric.ts";
+import { readerOf } from "./reread.ts";
 import { roundedTo } from "./rounding.ts";
 
 /**
@@ -31,14 +35,14 @@ export function coerceTo(cx: FnContext, value: HirExpr, expected: TyId, at: ts.N
   if (literal !== null) return literal;
   const rounded = roundedTo(cx, value, expected);
   if (rounded !== null) return coerceTo(cx, rounded, expected, at);
+  const number = literalsAs(cx, value, to.kind === "newtype" ? types.newtype(to.def).base : expected);
+  if (number !== null) return coerceTo(cx, number, expected, at);
 
   if (from.kind === "never") return hir.coerce("from-never", value, expected);
   if (to.kind === "never") return hir.narrow("never", "flow", value, expected);
   if (to.kind === "unit") return drop(cx, value);
-  if (from.kind === "unit" && to.kind === "option") {
-    const none = hir.none(expected, value.span);
-    return isUnitLiteral(value) ? none : hir.expr("seq", { stmts: [hir.exprStmt(value)], value: none }, expected, value.span);
-  }
+  const nothing = onlyAbsence(from.kind);
+  if (nothing !== null && canBe(cx, expected, nothing)) return absentAt(cx, value, nothing, expected);
   if (from.kind === "fn" && to.kind === "fn") {
     const wrapped = wrapFunction(cx, value, expected, at);
     return wrapped ?? reject(cx, value, expected, at);
@@ -53,15 +57,35 @@ export function coerceTo(cx: FnContext, value: HirExpr, expected: TyId, at: ts.N
   if (from.kind === "option") {
     // A callback that is asked a question may answer with any value, and an absent one is a no.
     if (to.kind === "bool") return truthiness(cx, value, at);
-    if (to.kind !== "option") return coerceTo(cx, hir.narrow("some", "flow", value, from.inner), expected, at);
+    const ruledOut = absencesOf(types, value.ty).filter((absent) => !canBe(cx, expected, absent));
+    if (ruledOut.length > 0) return coerceTo(cx, withoutAbsences(cx, value, ruledOut, cx.claims.proofAt(at)), expected, at);
     // The conversion of the value has no form of its own inside `map-option`.
-    const mapped = chain(cx, value, (present) => coerceTo(cx, present, to.inner, at), value.span);
+    const mapped = mapPresent(cx, value, expected, (present) => coerceTo(cx, present, presentType(cx, expected), at));
     return mapped.ty === expected || mapped.ty === types.error ? mapped : reject(cx, value, expected, at);
   }
   const narrowing = how === null ? findNarrowing(types, value.ty, expected) : null;
-  if (narrowing !== null) return hir.narrow(narrowing, "flow", value, expected);
+  if (narrowing !== null) return hir.narrow(narrowing, cx.claims.proofAt(at), value, expected);
   if (to.kind === "bool") return truthiness(cx, value, at);
-  return reject(cx, value, expected, at);
+  return elementwise(cx, value, expected, at) ?? reject(cx, value, expected, at);
+}
+
+/** A list of literal numbers as an array of a number type: `RATES as readonly number[]`. Each element converts on its own. */
+function elementwise(cx: FnContext, value: HirExpr, expected: TyId, at: ts.Node): HirExpr | null {
+  const { types, hir } = cx;
+  const source = types.get(value.ty);
+  const elem = types.elementType(expected);
+  const length = source.kind === "fixed" ? source.len : source.kind === "tuple" ? source.elems.length : null;
+  if (length === null || elem === undefined || !isNumeric(types.get(elem))) return null;
+  return cx.sequence(value.span, () => {
+    const again = readerOf(cx, value, true);
+    const items = Array.from({ length }, (_, i) => coerceTo(cx, readElement(cx, again(), i, at), elem, at));
+    return items.find((item) => item.ty === types.error) ?? hir.expr("array", { parts: items.map((item): HirArrayPart => ({ kind: "item", value: item })) }, expected, value.span);
+  });
+}
+
+/** The absent value a type of that kind consists of. */
+function onlyAbsence(kind: Ty["kind"]): Absence | null {
+  return kind === "unit" ? "undefined" : kind === "null" ? "null" : null;
 }
 
 /** A position, a length or a count: an integer of any type. Null for a value that is none. */
@@ -73,7 +97,7 @@ export function integerOf(cx: FnContext, value: HirExpr): HirExpr | null {
 /** The right side of `??=` on a place of the option type `ty`: a value that is always present has the type below the option. */
 export function fallbackOf(cx: FnContext, value: HirExpr, ty: TyId, at: ts.Node): HirExpr {
   const inner = presentType(cx, ty);
-  const canStayAbsent = isOption(cx, value.ty) || value.ty === cx.types.unit;
+  const canStayAbsent = absencesOf(cx.types, value.ty).length > 0;
   return coerceTo(cx, value, converts(cx, value.ty, inner) || !canStayAbsent ? inner : ty, at);
 }
 
@@ -103,7 +127,7 @@ export function retype(cx: FnContext, value: HirExpr, expected: TyId): HirExpr |
   }
   if (value.ty === expected && isLiteralTree(value)) return value;
   const to = types.get(expected);
-  if (to.kind === "option" && !isOption(cx, value.ty) && !isUnitLiteral(value)) {
+  if (to.kind === "option" && !isOption(cx, value.ty) && absentLiteral(cx, value) === null) {
     const inner = retype(cx, value, to.inner);
     return inner === null ? null : hir.coerce("some", inner, expected);
   }
@@ -126,9 +150,10 @@ function isLiteralTree(value: HirExpr): boolean {
   return value.kind === "literal" || value.kind === "object" || value.kind === "array";
 }
 
-/** The literal has every property the shape asks for and no other one. */
+/** The literal has every property the shape asks for and no other one. It is no instance of a class. */
 function retypeObject(cx: FnContext, value: HirObjectExpr, shape: ShapeId, expected: TyId): HirExpr | null {
   const { types, hir } = cx;
+  if (types.isClass(shape)) return null;
   const names = new Set<string>();
   const parts: HirObjectPart[] = [];
   for (const part of value.parts) {
@@ -158,7 +183,8 @@ function retypePart(cx: FnContext, value: HirExpr, expected: TyId): HirExpr | nu
   if (value.ty === expected) return value;
   const literal = retype(cx, value, expected);
   if (literal !== null) return literal;
-  if (isUnitLiteral(value) && isOption(cx, expected)) return hir.none(expected, value.span);
+  const nothing = absentLiteral(cx, value);
+  if (nothing !== null && canBe(cx, expected, nothing)) return absentValue(cx, nothing, expected, value.span);
   const how = converts(cx, value.ty, expected) ? conversionOf(cx, value.ty, expected) : null;
   return how === null || types.get(value.ty).kind === "never" ? null : hir.coerce(how, value, expected);
 }
@@ -168,6 +194,7 @@ function reject(cx: FnContext, value: HirExpr, expected: TyId, at: ts.Node): Hir
   // A part of one of the types was reported.
   const query = queryOf(cx);
   if (query.defect(value.ty) === "error" || query.defect(expected) === "error") return cx.poisoned(at);
+  if (reportForeign(cx, value.ty, expected, at)) return cx.poisoned(at);
   const from = program.typeText(value.ty);
   const to = program.typeText(expected);
   const number = types.get(presentType(cx, expected));

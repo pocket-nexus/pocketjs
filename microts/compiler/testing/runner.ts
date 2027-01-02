@@ -2,12 +2,21 @@
 // subprocess handling the guest and native runners share.
 
 import { availableParallelism } from "node:os";
+import { type ForceSet, forceText } from "../driver/force.ts";
 import { unreachable } from "../support/assert.ts";
 import type { CaseFunction, CaseMarker, ConformanceCase, HeadlessCase } from "./cases.ts";
 import { INIT, parseObservation } from "./observation.ts";
 import type { Observation } from "./observation.ts";
 
-export type RunnerName = "guest" | "interp" | "native";
+/**
+ * `interp` runs MIR of the phase "built", `interp-owned` MIR of the phase "owned". The order
+ * is that of the comparison: the first runner that took part has the expected observations.
+ */
+export const RUNNER_NAMES = ["guest", "interp", "interp-owned", "native"] as const;
+export type RunnerName = (typeof RUNNER_NAMES)[number];
+
+/** One column of a report: a runner, and the forms its compilation was forced to. */
+export type RunId = RunnerName | `${RunnerName} --force ${string}`;
 
 export type CaseOutcome =
   /** The case ran to its end. A trap is an observation, not a failure. */
@@ -19,8 +28,23 @@ export type CaseOutcome =
 
 export interface CaseRunner {
   readonly name: RunnerName;
+  /** The forms the compiler is forced to. Absent: the cases are compiled with its own choices. */
+  readonly force?: ForceSet;
   /** One outcome per case, by case name. */
   run(cases: readonly ConformanceCase[]): Promise<ReadonlyMap<string, CaseOutcome>>;
+}
+
+export function runIdOf({ name, force }: CaseRunner): RunId {
+  return force === undefined || force.size === 0 ? name : `${name} --force ${forceText(force)}`;
+}
+
+/** Why a case is not compiled with the forced forms of the runner. Null when it is. */
+export function exemptionOf({ force = new Set() }: CaseRunner, testCase: ConformanceCase): string | null {
+  const marker = testCase.kind === "headless" ? testCase.notForced : undefined;
+  if (marker === undefined || force.size === 0) return null;
+  if (marker.names === null) return `not forced: ${marker.reason}`;
+  const exempt = new Set([...marker.names].filter((name) => force.has(name)));
+  return exempt.size === 0 ? null : `not forced with ${forceText(exempt)}: ${marker.reason}`;
 }
 
 /** The functions a runner calls: the guest leaves out the native-only ones. */
@@ -67,6 +91,15 @@ async function runGuarded(run: (testCase: HeadlessCase) => CaseOutcome | Promise
 
 export function skipView(runner: RunnerName): CaseOutcome {
   return { kind: "skipped", reason: `the ${runner} runner does not mount components yet` };
+}
+
+/** Whether the compiler has the language of the case: a case that runs in the frame loop of a framework needs its dialect. */
+export function isCompiled(testCase: ConformanceCase): testCase is HeadlessCase {
+  return testCase.kind === "headless" && testCase.framework === undefined;
+}
+
+export function skipDialect(runner: RunnerName, { framework }: HeadlessCase): CaseOutcome {
+  return { kind: "skipped", reason: `the ${runner} runner has no ${framework} dialect yet` };
 }
 
 /**

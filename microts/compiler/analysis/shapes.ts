@@ -120,6 +120,7 @@ export class NominalLayouts {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":
@@ -249,6 +250,7 @@ class InlineStorage {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "int":
       case "usize":

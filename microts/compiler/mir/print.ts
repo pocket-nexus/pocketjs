@@ -34,9 +34,11 @@
  *   Program    = "mir" "phase=" Word "dialect=" Word { Decl } Entry { Fn }
  *   Decl       = Struct | Enum | Union | Newtype | Sum | Cap | Unit | Cell | Reaction
  *              | Task | Handler | Static | Extern | Export          printed in this order
- *   Struct     = [ "recursive" ] "struct" Ref "{" [ Field { "," Field } ] "}"
- *                a recursive shape is identified by its declaration, which is always
- *                numbered; every other shape by its fields
+ *   Struct     = [ Nominal ] "struct" Ref [ "of" String ] "{" [ Field { "," Field } ] "}"
+ *   Nominal    = "class" | "anonymous" | "recursive"
+ *                the shape of a class, of a class without a name, and of a recursive type: it is
+ *                identified by its declaration, which is always numbered, and "of" gives the
+ *                source name when it is not the name of the layout; every other shape by its fields
  *   Field      = [ "boxed" ] [ "readonly" ] [ "optional" ] Name ":" Type
  *                Type is the stored type: of an optional field, an option. "?" can be left
  *                out there, and "optional x: never" is stored as unit
@@ -82,8 +84,8 @@
  *                [ "runHandler=" FnRef ] [ "resumeTask=" FnRef ]
  *
  * Types
- *   Type       = Atom { "?" }              "?" is an option
- *   Atom       = "error" | "never" | "unit" | "bool" | "i8" … "u64" | "usize" | "f32" | "f64"
+ *   Type       = Atom { "?" [ "null" ] }   "?" is an option of undefined, "?null" one of null
+ *   Atom       = "error" | "never" | "unit" | "null" | "bool" | "i8" … "u64" | "usize" | "f32" | "f64"
  *              | "str" | "noderef" | "view" | "[" Type "]" | "[" Type ";" Int "]"
  *              | "(" [ Type { "," Type } ] ")" | "cap" "<" Type "," Int ">" | "task" "<" Type ">"
  *              | "unitref" "<" Ref ">" | "unitdata" "<" Ref ">" | "instance" | Name

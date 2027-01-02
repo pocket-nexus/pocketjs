@@ -123,3 +123,10 @@ test("the conversion functions and the whole division are intrinsics, by their d
      // CHECK-NEXT: const h#{{[0-9]+}}: boolean = val.equals({ x: 1 }, { x: 1 })`,
   );
 });
+
+// A question to the type checker for each part of the chain takes cubic time: more than a minute.
+test("a chain of two thousand operands", () => {
+  const chain = (operand: string, count: number): string => Array.from({ length: count }, () => operand).join(" + ");
+  accepted(lowerSource(`export function sum(a: i32): i32 { return ${chain("a", 2000)}; }
+  export function text(s: string): string { return ${chain("s", 1000)}; }`));
+}, 30_000);

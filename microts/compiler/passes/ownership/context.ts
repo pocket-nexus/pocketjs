@@ -9,6 +9,7 @@ import type { Binding, CapMode, MirBlock, MirFn, MirLocal, MirProgram, MirStmt, 
 import { makePlace, type PlaceEnv } from "../../mir/place.ts";
 import { printStmt } from "../../mir/print.ts";
 import { sumFieldTypes } from "../../mir/verify-report.ts";
+import { Work } from "./work.ts";
 
 export const PASS = "ownership";
 
@@ -19,6 +20,7 @@ export interface Body {
 }
 
 export class OwnershipContext {
+  readonly work = new Work();
   private readonly facts: TypeFacts;
   /** Parameters that hold a value in the source program and are passed by reference in the output. */
   private readonly lentParams = new Map<FnId, Set<MirLocalId>>();
@@ -114,4 +116,9 @@ export function isDowncast(step: Projection): step is Downcast {
     default:
       return unreachable(step, "projection");
   }
+}
+
+/** Naming the place can stop the program: an element that is not there, a payload of another case. */
+export function mayTrap({ proj }: Place): boolean {
+  return proj.some((step) => isDowncast(step) || step.kind === "index");
 }

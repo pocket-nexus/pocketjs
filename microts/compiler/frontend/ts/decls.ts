@@ -8,9 +8,11 @@ import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import { bug, unreachable } from "../../support/assert.ts";
 import type { LocalId, TyId } from "../../support/ids.ts";
+import { canBe } from "./absence.ts";
 import { classProblem, declareClass } from "./classes.ts";
 import type { FnContext, LocalInfo, ProgramContext } from "./context.ts";
 import type { Binding, DeclarationUnit, Entity, VariableEntity, VariableForm } from "./entities.ts";
+import { isOption } from "./exprs-kit.ts";
 import { symbolAt } from "./resolve.ts";
 import { declareFunction, defineFunction } from "./signatures.ts";
 import { lowerDeclarator } from "./stmts.ts";
@@ -196,14 +198,16 @@ function runUnit(unit: DeclarationUnit): void {
 
 /**
  * What a reference to the variable names. Lowers the declaration when that has not
- * happened. Null for a variable whose declaration was rejected, and for one that is asked
- * for while its own initialiser is being lowered; the second is reported.
+ * happened. Null for a variable whose declaration was rejected, and for one whose type is
+ * asked for while its own initialiser is being lowered; the second is reported.
  */
 export function bindingOf(program: ProgramContext, entity: VariableEntity, at: ts.Node): Binding | null {
   const { unit } = entity;
   if (entity.binding !== null || unit === null) return entity.binding;
   if (unit.state === "waiting") runUnit(unit);
   else if (unit.state === "running" && !entity.cyclic) {
+    const binding = bindAtCheckedType(unit);
+    if (binding !== null) return binding;
     entity.cyclic = true;
     program.error("MT2009", at, `the type of ${entity.name} depends on its own initialiser`, {
       labels: [{ span: program.span(unit.node), message: `${entity.name} has no type annotation` }],
@@ -211,6 +215,27 @@ export function bindingOf(program: ProgramContext, entity: VariableEntity, at: t
     });
   }
   return entity.binding;
+}
+
+/**
+ * `const stop = onTick(() => { stop(); })`: the initialiser refers to the variable, and its type
+ * does not depend on that function. The checker has found the type; it decides the one of the
+ * variable when it has no number in it, whose kind only the initialiser says. Null otherwise.
+ */
+function bindAtCheckedType({ cx, node, form }: DeclarationUnit): Binding | null {
+  if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name)) return null;
+  const type = cx.checker.getTypeAtLocation(node.name);
+  if ((type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) return null;
+  const decided = cx.inScope((lowering) => lowering.lowerDecided(type));
+  return decided === null || decided === cx.types.error ? null : bindVariable(cx, node.name, decided, form);
+}
+
+/** The binding a declaration has before its value is lowered, and its type. Null for one that gets its type from the value. */
+export function earlyBinding(cx: FnContext, name: ts.Identifier | ts.ExportAssignment | ts.PropertyDeclaration): { readonly binding: Binding; readonly ty: TyId } | null {
+  const { binding } = variableAt(cx, name);
+  if (binding === null) return null;
+  const { hir } = cx;
+  return { binding, ty: binding.kind === "local" ? hir.localInfo(binding.local).ty : hir.globalRef(binding.def, cx.span(name)).ty };
 }
 
 /** Makes the local or the global of a name a declaration binds. Its value follows with `initialise`. */
@@ -249,7 +274,7 @@ export function initialise(cx: FnContext, binding: Binding, value: HirExpr | nul
 
 /** What a module-level variable of type `ty` holds before its first assignment. Nothing proves that the functions that read it run later. */
 export function absentGlobal(cx: FnContext, ty: TyId, at: ts.Node): HirExpr {
-  if (cx.types.get(ty).kind === "option") return cx.hir.none(ty, cx.span(at));
+  if (isOption(cx, ty) && canBe(cx, ty, "undefined")) return cx.hir.none(ty, cx.span(at));
   if (ty === cx.types.error) return cx.poisoned(at);
   return cx.unsupported(at, `${ts.isPropertyDeclaration(at) ? "a static field" : "a module-level variable"} without an initial value`, "give it a value, or declare its type with `| undefined`");
 }

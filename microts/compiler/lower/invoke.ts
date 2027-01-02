@@ -92,7 +92,7 @@ function ready(cx: FnCx, abi: Exclude<ParamAbi, { readonly kind: "static" }>, ar
     }
     case "optional": {
       if (arg.kind === "operand" && arg.operand.kind === "const" && arg.operand.value.kind === "none") {
-        return { kind: "optional", abi, at: { kind: "optional", present: cx.f.bool(false), payload: placeholder(cx, abi.payload), stored: true } };
+        return { kind: "optional", abi, at: { kind: "optional", ty: abi.ty, present: cx.f.bool(false), payload: placeholder(cx, abi.payload), stored: true } };
       }
       return { kind: "optional", abi, at: optionalOf(cx, refOf(cx, arg)) };
     }

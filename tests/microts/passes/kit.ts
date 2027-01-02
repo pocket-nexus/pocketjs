@@ -6,7 +6,7 @@ import type { CapUse, MirPhase, MirProgram } from "../../../microts/compiler/mir
 import { formatParseError, parseMir } from "../../../microts/compiler/mir/parse.ts";
 import { printProgram } from "../../../microts/compiler/mir/print.ts";
 import { verifyMir, type VerifyOptions } from "../../../microts/compiler/mir/verify.ts";
-import type { PassContext } from "../../../microts/compiler/passes/lower-tasks.ts";
+import type { PassContext } from "../../../microts/compiler/passes/pass-context.ts";
 import { CompilerBug } from "../../../microts/compiler/support/assert.ts";
 import { fileCheck, formatFailures } from "../../../microts/compiler/testing/filecheck.ts";
 import type { TypeInterner } from "../../../microts/compiler/types/interner.ts";

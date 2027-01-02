@@ -5,7 +5,7 @@ import type { CapId, FnId, MirLocalId } from "../../support/ids.ts";
 import type { StorageAccess, StorageModel } from "../../mir/dataflow-live.ts";
 import type { CapUse, MatchBind, MirProgram, MirStmt, Place, RtStatic, Rvalue } from "../../mir/nodes.ts";
 import { rtOpInfo } from "../../mir/rtops.ts";
-import { forEachOperandInPlace, rvalueOf } from "../../mir/visit.ts";
+import { forEachOperandInPlace, lateBindingOf, rvalueOf } from "../../mir/visit.ts";
 import type { Aliases, Storage } from "./alias.ts";
 import type { Body, OwnershipContext } from "./context.ts";
 import type { CallEffects } from "./effects.ts";
@@ -23,13 +23,17 @@ export interface Access {
   readonly creates: readonly MirLocalId[];
   /** The parameter of the callee that names the place during the call. */
   readonly lentTo: { readonly callee: FnId; readonly param: number } | null;
+  /** The operand the access comes from. Null for a place the statement has besides its operands. */
+  readonly use: Use | null;
 }
 
 /** The accesses of the own part of a statement in the order of evaluation. What a callee does to its capabilities is not among them. */
 export function accessesOf(cx: OwnershipContext, body: Body, aliases: Aliases, stmt: MirStmt): readonly Access[] {
   const { fn } = body;
   const found: Access[] = [];
-  const add = (place: Place, rest: Plain & Partial<Pick<Access, "creates" | "lentTo">>) => void found.push({ storage: aliases.resolve(place), creates: [], lentTo: null, ...rest });
+  const add = (place: Place, rest: Plain & Partial<Pick<Access, "creates" | "lentTo" | "use">>) => {
+    for (const storage of aliases.at(place, stmt)) found.push({ storage, creates: [], lentTo: null, use: null, ...rest });
+  };
   const atoms = (place: Place) =>
     forEachOperandInPlace(place, (operand) => {
       if (operand.kind !== "const") add(operand.place, READ);
@@ -38,6 +42,7 @@ export function accessesOf(cx: OwnershipContext, body: Body, aliases: Aliases, s
   const value = rvalueOf(stmt);
   const called = value?.kind === "call" || value?.kind === "rt";
   const isLength = value?.kind === "rt" && (value.op === "seq.length" || value.op === "seq.capacity");
+  const made = stmt.kind === "let" ? stmt.local : lateBindingOf(stmt)?.local;
   if (stmt.kind === "assign") atoms(stmt.place);
   for (const use of usesOf(cx, fn, stmt)) {
     if (use.operand.kind === "const") continue;
@@ -47,8 +52,8 @@ export function accessesOf(cx: OwnershipContext, body: Body, aliases: Aliases, s
     const exclusive = isExclusive(use);
     if (stmt.kind === "forEach" && lends) {
       const creates = fn.locals.get(stmt.item).binding === "value" ? [] : [stmt.item];
-      add(place, { effect: "read", exclusive, held: false, creates });
-    } else add(place, { effect: isLength ? "length" : use.role === "mut" ? "update" : "read", exclusive, held: called && lends, lentTo: value?.kind === "call" && lends ? { callee: value.fn, param: use.index } : null });
+      add(place, { effect: "read", exclusive, held: false, creates, use });
+    } else add(place, { effect: isLength ? "length" : use.role === "mut" ? "update" : "read", exclusive, held: called && lends, lentTo: value?.kind === "call" && lends ? { callee: value.fn, param: use.index } : null, use });
   }
 
   const bound = (place: Place, binds: readonly MatchBind[]) => {
@@ -77,9 +82,10 @@ export function accessesOf(cx: OwnershipContext, body: Body, aliases: Aliases, s
     case "eval":
       if (value !== null) placeOf(value, (place, access) => {
         atoms(place);
-        add(place, access === UPDATE ? access : { ...access, creates: stmt.kind === "let" ? [stmt.local] : [] });
+        add(place, access === UPDATE ? access : { ...access, creates: made === undefined ? [] : [made] });
       });
-      if (stmt.kind === "assign") add(stmt.place, WRITE);
+      // A reference local that is bound stores nothing.
+      if (stmt.kind === "assign" && made === undefined) add(stmt.place, WRITE);
       break;
     case "if":
     case "loop":
@@ -97,7 +103,7 @@ export function accessesOf(cx: OwnershipContext, body: Body, aliases: Aliases, s
   return found;
 }
 
-type Plain = Omit<Access, "storage" | "creates" | "lentTo">;
+type Plain = Omit<Access, "storage" | "creates" | "lentTo" | "use">;
 const READ: Plain = { effect: "read", exclusive: false, held: false };
 const WRITE: Plain = { effect: "write", exclusive: true, held: false };
 const UPDATE: Plain = { effect: "update", exclusive: true, held: false };
@@ -169,26 +175,24 @@ export function calleeOf(stmt: MirStmt): FnId | null {
 
 /**
  * The storage behind every place a function reads and writes, with what its callees do to
- * the application state. What happens through the reference local `ignore` is left out.
+ * the application state. `accesses` are those of `accessesOf`.
  */
-export function storageModel(cx: OwnershipContext, body: Body, aliases: Aliases, effects: CallEffects, ignore: MirLocalId | null = null): StorageModel {
-  const { fn } = body;
+export function storageModel({ fn }: Body, effects: CallEffects, accesses: (stmt: MirStmt) => readonly Access[]): StorageModel {
   const known = new Map<MirStmt, readonly StorageAccess[]>();
   const collect = (stmt: MirStmt): readonly StorageAccess[] => {
     const callee = calleeOf(stmt);
     const called = callee === null ? [] : effects.of(callee).reads.map((place): StorageAccess => ({ place, effect: "read" }));
-    const own = accessesOf(cx, body, aliases, stmt)
-      .filter(({ storage }) => ignore === null || !storage.via.includes(ignore))
-      .map(({ storage, effect }): StorageAccess => ({ place: storage.place, effect: effect === "update" ? "read" : effect }));
+    const own = accesses(stmt).map(({ storage, effect }): StorageAccess => ({ place: storage.place, effect: effect === "update" ? "read" : effect, via: storage.via }));
     // The store of an assignment comes after the call that gives the value.
     return [...own.filter(({ effect }) => effect !== "write"), ...called, ...own.filter(({ effect }) => effect === "write")];
   };
+  const named = new Set(fn.params.filter((param) => fn.locals.get(param).binding !== "value"));
   return {
     accesses: (stmt) => {
-      let accesses = known.get(stmt);
-      if (accesses === undefined) known.set(stmt, (accesses = collect(stmt)));
-      return accesses;
+      let found = known.get(stmt);
+      if (found === undefined) known.set(stmt, (found = collect(stmt)));
+      return found;
     },
-    outlives: ({ base }) => base.kind !== "local" || (fn.params.includes(base.local) && fn.locals.get(base.local).binding !== "value"),
+    outlives: ({ base }) => base.kind !== "local" || named.has(base.local),
   };
 }

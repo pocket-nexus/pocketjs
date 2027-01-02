@@ -10,6 +10,8 @@ export function displayText(value: Value, id: TyId, types: ValueTypes): string {
   switch (ty.kind) {
     case "unit":
       return "undefined";
+    case "null":
+      return "null";
     case "bool":
       return String(value);
     case "int":
@@ -28,7 +30,7 @@ export function displayText(value: Value, id: TyId, types: ValueTypes): string {
     case "cap":
       return displayText(value, ty.inner, types);
     case "option":
-      return isTagged(value, "none") ? "undefined" : displayText(expectValue(value, "some").value, ty.inner, types);
+      return isTagged(value, "none") ? ty.absent : displayText(expectValue(value, "some").value, ty.inner, types);
     case "array":
     case "fixed":
       return joinText(value, () => ty.elem, ",", types);
@@ -54,10 +56,15 @@ export function displayText(value: Value, id: TyId, types: ValueTypes): string {
   }
 }
 
+/** `undefined` or `null`, which a type with both holds in an option of an option. */
+function isAbsent(value: Value): boolean {
+  return isTagged(value, "none") || isTagged(value, "unit") || (isTagged(value, "some") && isAbsent(value.value));
+}
+
 /** `Array.prototype.join`: an absent element is empty. */
 export function joinText(list: Value, elem: (index: number) => TyId, separator: string, types: ValueTypes): string {
   return expectItems(list)
-    .map((item, i) => (isTagged(item, "none") || isTagged(item, "unit") ? "" : displayText(item, elem(i), types)))
+    .map((item, i) => (isAbsent(item) ? "" : displayText(item, elem(i), types)))
     .join(separator);
 }
 

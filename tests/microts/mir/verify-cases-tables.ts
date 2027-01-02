@@ -346,7 +346,7 @@ export const TYPE_CASES: readonly Case[] = [
     name: "the struct of a recursive shape without fields",
     says: 'the shape of the struct "Node" is not defined',
     build: (k) => {
-      const shape = k.t.reserveShape({ name: "Node", span: NO_SPAN, args: [] });
+      const shape = k.t.reserveShape({ kind: "type", name: "Node", span: NO_SPAN, args: [] });
       k.b.addStruct({ shape, name: "Node", fields: [] });
       return k.finish();
     },

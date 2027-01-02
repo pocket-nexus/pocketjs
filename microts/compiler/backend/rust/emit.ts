@@ -22,7 +22,7 @@ import type { TypeInterner } from "../../types/interner.ts";
 import type { Attr, Item, RustFile } from "./ast.ts";
 import { attr, doc, file, meta, use, useGroup } from "./build-item.ts";
 import { staticDef } from "./emit-const.ts";
-import { EmitContext, type Prelude } from "./emit-context.ts";
+import { EmitContext, PRELUDE, type Prelude } from "./emit-context.ts";
 import { fnDef } from "./emit-fn.ts";
 import { nominalItems } from "./emit-nominal.ts";
 import { appItems, storageItems } from "./emit-state.ts";
@@ -78,10 +78,8 @@ function header(): readonly Attr[] {
   ];
 }
 
-const IMPORTS: readonly Prelude[] = ["Box", "String", "Vec", "vec"];
-
 function imports(prelude: ReadonlySet<Prelude>): readonly Item[] {
-  const used = IMPORTS.filter((name) => prelude.has(name));
+  const used = PRELUDE.filter((name) => prelude.has(name));
   const [only] = used;
   if (only === undefined) return [];
   return [use(used.length === 1 ? `${RUNTIME.crate}::${only}` : useGroup(RUNTIME.crate, ...used))];

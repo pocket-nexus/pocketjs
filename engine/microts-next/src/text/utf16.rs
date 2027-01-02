@@ -137,7 +137,7 @@ fn unit_at(text: &str, index: i32) -> Option<(u16, char, bool)> {
 pub fn char_code_at(text: &str, index: i32) -> i32 {
     match unit_at(text, index) {
         Some((unit, ..)) => i32::from(unit),
-        None => stop(Reason::IndexOutOfRange, ""),
+        None => stop(Reason::IndexOutOfRange),
     }
 }
 

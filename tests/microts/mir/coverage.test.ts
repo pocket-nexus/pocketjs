@@ -93,7 +93,7 @@ const BINARY: Kinds<MirBinaryOp> = {
   eq: true, ne: true, lt: true, le: true, gt: true, ge: true,
 };
 const TRAPS: Kinds<TrapReason> = {
-  unreachable: true, "assert-present": true, "assert-variant": true, "index-out-of-range": true, "recursion-limit": true, throw: true,
+  unreachable: true, "assert-present": true, "assert-variant": true, "narrowing-mismatch": true, "index-out-of-range": true, "recursion-limit": true, throw: true,
 };
 
 /** The kinds that occur in a program, per union. */

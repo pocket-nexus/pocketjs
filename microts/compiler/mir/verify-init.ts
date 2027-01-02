@@ -1,5 +1,6 @@
 /**
  * Definite initialisation: a forward dataflow over the structured body of a function.
+ * A reference local that is declared without a value gets one where it is bound to a place.
  *
  * Two sets of locals flow along every path: those that hold a value on all paths to a
  * point, and those that hold one on some path. A join intersects the first and unites
@@ -28,7 +29,10 @@ export interface LocalUse {
 export interface InitFacts {
   /** Uses of a local that has no value on some path to the use. */
   readonly uninitialised: readonly LocalUse[];
-  /** Assignments to a whole local that may hold a value already; any other one initialises it. */
+  /**
+   * Assignments to a whole local that may hold a value already; any other one initialises
+   * it. For a reference local, the bindings on a path that has passed another one.
+   */
   readonly overwrites: readonly LocalUse[];
   /** The `sortBy` statements whose body can end without a value in the result. */
   readonly openSorts: readonly MirStmt[];
@@ -220,7 +224,7 @@ class InitAnalysis {
       const { base } = place;
       if (base.kind !== "local" || state.all.has(base.local)) return;
       // A write below a local changes a part of a value that must be there.
-      if (access === "write" && place.proj.length === 0) return;
+      if (access === "name" || (access === "write" && place.proj.length === 0)) return;
       this.uninitialised.push({ local: base.local, stmt });
       // One report per cause: the code after the use counts the local as initialised.
       state.all.set(base.local);

@@ -11,7 +11,7 @@ import type { TyId } from "../../support/ids.ts";
 import { skipWrappers } from "../../syntax/ts-util.ts";
 import { isInteger, isNumeric, type TyOf } from "../../types/ty.ts";
 import type { FnContext } from "./context.ts";
-import { isAggregateSyntax, isTextType } from "./exprs-kit.ts";
+import { isAggregateSyntax, isInert, isTextType, presentType } from "./exprs-kit.ts";
 
 /** The value of an expression built from number literals, computed as JavaScript computes it. */
 export interface Constant {
@@ -115,8 +115,7 @@ function adoptable(cx: FnContext, expected: TyId | null): TyId | null {
 export function lowerConstant(cx: FnContext, node: ts.Expression, constant: Constant, expected: TyId | null): HirExpr {
   const { hir, types } = cx;
   const span = cx.span(node);
-  const closed = expected === null ? null : types.get(expected);
-  const members = closed?.kind === "option" ? types.get(closed.inner) : closed;
+  const members = expected === null ? null : types.get(presentType(cx, expected));
   // `1 | 2 | 3`, or a numeric enum: the literal is the member with the value.
   if (members?.kind === "enum" && types.enumDef(members.def).variants.includes(constant.value)) return hir.enumLit(members.def, constant.value, span);
   const ty = adoptable(cx, expected) ?? types[constant.natural];
@@ -194,9 +193,11 @@ export function hintFrom(cx: FnContext, ty: TyId, node: ts.Expression): TyId | n
   const found = types.get(ty);
   if (found.kind === "option") return hintFrom(cx, found.inner, node);
   if (isOpenNumber(node)) return adoptable(cx, ty) !== null || (found.kind === "enum" && types.enumDef(found.def).variants.some((variant) => typeof variant === "number")) ? ty : null;
-  if (isAggregateSyntax(node)) return found.kind === "bool" || found.kind === "unit" || found.kind === "error" ? null : ty;
+  if (isAggregateSyntax(node)) return found.kind === "bool" || found.kind === "unit" || found.kind === "null" || found.kind === "error" ? null : ty;
   return ts.isStringLiteralLike(skipWrappers(node)) && isTextType(cx, ty) ? ty : null;
 }
+
+const INT32: TyOf<"int"> = { kind: "int", bits: 32, signed: true };
 
 /** The constants an open number can be. Null for any other expression. */
 function openConstants(node: ts.Expression): readonly Constant[] | null {
@@ -218,7 +219,59 @@ export function toNumber(cx: FnContext, value: HirExpr): HirExpr | null {
   if (ty.kind === "enum" && types.enumDef(ty.def).variants.every((variant) => typeof variant === "number" && Number.isInteger(variant))) {
     return hir.coerce("enum-to-int", value, types.i32);
   }
-  return null;
+  return literalsAs(cx, value, types.f64);
+}
+
+/**
+ * A value of a literal number type, or of a union of them, at the number type `to`. Like the
+ * literal it stands for it has no number type a position could disagree with:
+ * `elapsed + HOLD.repeat` with `repeat: 0.085`. Null when `to` does not have one of the values,
+ * and for a value of any other type.
+ */
+export function literalsAs(cx: FnContext, value: HirExpr, to: TyId): HirExpr | null {
+  const { types, hir } = cx;
+  const { span } = value;
+  const ty = types.get(value.ty);
+  const target = types.get(to);
+  if (ty.kind !== "enum" || !isNumeric(target)) return null;
+  const members = types.enumDef(ty.def).variants.flatMap((variant) => {
+    const exact = typeof variant === "number" && Number.isInteger(variant) ? BigInt(variant) : null;
+    const literal = typeof variant === "number" ? constantAs(cx, { value: variant, exact, natural: "f64", isBits: false }, to, span) : null;
+    return literal === null ? [] : [{ variant, exact, literal }];
+  });
+  const [first, ...others] = members;
+  if (first === undefined || members.length !== types.enumDef(ty.def).variants.length) return null;
+  if (others.length === 0) return isInert(value) ? first.literal : hir.expr("seq", { stmts: [hir.exprStmt(value)], value: first.literal }, to, span);
+  if (members.every(({ exact }) => exact !== null)) {
+    const isSmall = members.every(({ exact }) => exact !== null && integerFits(exact, INT32));
+    const whole = hir.coerce("enum-to-int", value, target.kind === "float" ? (isSmall ? types.i32 : types.i64) : to);
+    return target.kind === "float" ? hir.coerce("int-to-float", whole, to) : whole;
+  }
+  return cx.sequence(span, () => {
+    const held = cx.temp(value, "number");
+    return others.reduce<HirExpr>((rest, { variant, literal }) => {
+      const cond = hir.binary("eq", hir.localRef(held, span), hir.enumLit(ty.def, variant, span), span);
+      return hir.expr("cond", { cond, then: literal, else: rest }, to, span);
+    }, first.literal);
+  });
+}
+
+/** Two operands, where one of a literal number type has the number type of the other. */
+export function besideLiterals(cx: FnContext, a: HirExpr, b: HirExpr): readonly [HirExpr, HirExpr] {
+  const at = (value: HirExpr, other: HirExpr): HirExpr => {
+    const ty = cx.types.get(other.ty);
+    return literalsAs(cx, value, ty.kind === "newtype" ? cx.types.newtype(ty.def).base : other.ty) ?? value;
+  };
+  return [at(a, b), at(b, a)];
+}
+
+/** The one of two number types to convert to: a float holds more values than an integer, and more bits hold more than fewer. */
+export function widerOf({ types }: FnContext, a: TyId, b: TyId): TyId {
+  const rank = (id: TyId): number => {
+    const ty = types.get(id);
+    return ty.kind === "float" ? 100 + ty.bits : ty.kind === "int" ? ty.bits : 0;
+  };
+  return rank(b) > rank(a) ? b : a;
 }
 
 /** Reports two number types that meet. `wanted` is the one the author converts to. */

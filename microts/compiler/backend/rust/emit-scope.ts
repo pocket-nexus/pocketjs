@@ -3,11 +3,11 @@
 import type { CapId, LabelId, MirLocalId } from "../../support/ids.ts";
 import type { CapMode, MirFn, MirLocal, MirStmt } from "../../mir/nodes.ts";
 import { definiteInit, type InitFacts } from "../../mir/verify-init.ts";
-import { calledFns, forEachPlace } from "../../mir/walk.ts";
-import type { Expr, Stmt } from "./ast.ts";
+import { bindsOf, calledFns, forEachPlace } from "../../mir/walk.ts";
+import type { Stmt } from "./ast.ts";
 import type { EmitContext } from "./emit-context.ts";
-import { returnType } from "./emit-types.ts";
 import { NameScope, snakeCase } from "./names.ts";
+import type { BodyFacts } from "./shape-effects.ts";
 
 /** The name of a local that has none in the source. */
 const TEMPORARY = "t";
@@ -21,10 +21,9 @@ export class FnScope {
   private readonly locals = new Map<MirLocalId, string>();
   private readonly mutated: ReadonlySet<MirLocalId>;
   private readonly init: InitFacts;
-  /** How many places start at each local. */
-  private readonly uses = new Map<MirLocalId, number>();
-  /** The values of the folded locals. */
-  readonly folded = new Map<MirLocalId, Expr>();
+  /** The reference locals that a loop or a pattern binds: each has the type of a reference to the stored value, `&String` or `&Vec<T>`. */
+  private readonly toStored = new Set<MirLocalId>();
+  readonly facts: BodyFacts = { moves: new WeakSet(), ordered: new WeakSet(), variables: new Set(), temporaries: new Set(), mutable: new Set(), stored: new Set(), shared: new Set(), exclusive: new Set(), origins: new Map() };
 
   constructor(
     readonly cx: EmitContext,
@@ -32,13 +31,12 @@ export class FnScope {
   ) {
     this.init = definiteInit(fn);
     // A local with the name of a function would hide it from the calls in its scope.
+    for (const { cap, mode } of fn.caps) (mode === "exclusive" ? this.facts.exclusive : this.facts.shared).add(cx.names.cap(cap));
     const taken = [...fn.caps.map(({ cap }) => cx.names.cap(cap)), ...Array.from(calledFns(fn), (id) => cx.names.fn(id))];
     this.names = new NameScope(taken);
     this.mutated = mutatedLocals(fn, this.init);
     for (const stmt of this.init.before.keys()) {
-      forEachPlace(stmt, fn, ({ base }) => {
-        if (base.kind === "local") this.uses.set(base.local, (this.uses.get(base.local) ?? 0) + 1);
-      });
+      for (const local of boundInPlace(stmt)) this.toStored.add(local);
     }
   }
 
@@ -54,23 +52,22 @@ export class FnScope {
   /** Names are given in the order of their first mention, which is the order of the source. */
   local(id: MirLocalId): string {
     let name = this.locals.get(id);
-    if (name === undefined) this.locals.set(id, (name = this.names.unique(snakeCase(this.info(id).name || TEMPORARY))));
+    if (name === undefined) {
+      const { name: source, binding, ty } = this.info(id);
+      this.locals.set(id, (name = this.names.unique(snakeCase(source || TEMPORARY))));
+      this.facts.variables.add(name);
+      if (source === "") this.facts.temporaries.add(name);
+      if (this.mutated.has(id)) this.facts.mutable.add(name);
+      const { kind } = this.cx.types.get(ty);
+      if (binding !== "value" && this.toStored.has(id) && (kind === "str" || kind === "array")) this.facts.stored.add(name);
+      if (binding !== "value") (binding === "mut" ? this.facts.exclusive : this.facts.shared).add(name);
+    }
     return name;
   }
 
-  /**
-   * The local of a `let` whose value can stand where the next statement uses it: one
-   * without a name in the source that is the whole operand of a `return` or an `if` and
-   * is used nowhere else. Null for any other pair of statements.
-   */
-  foldable(stmt: MirStmt, next: MirStmt | undefined): MirLocalId | null {
-    if (stmt.kind !== "let" || stmt.value === null || next === undefined) return null;
-    const { local } = stmt;
-    const { name, binding } = this.info(local);
-    const operand = next.kind === "if" ? next.cond : next.kind === "return" && this.fn.retRef === null && returnType(this.cx, this.fn, null) !== null ? next.value : null;
-    if (name !== "" || binding !== "value" || operand === null || (operand.kind !== "copy" && operand.kind !== "move")) return null;
-    const { base, proj } = operand.place;
-    return base.kind === "local" && base.local === local && proj.length === 0 && this.uses.get(local) === 1 ? local : null;
+  /** The variable of a "ref" local of a string or an array type is a slice: `&str` or `&[T]`. */
+  isSlice(id: MirLocalId): boolean {
+    return this.info(id).binding === "ref" && !this.toStored.has(id);
   }
 
   /** The variable of a local that holds a value needs `mut`. */
@@ -80,7 +77,10 @@ export class FnScope {
 
   /** A variable the program does not have. */
   temporary(name: string): string {
-    return this.names.unique(name);
+    const unique = this.names.unique(name);
+    this.facts.variables.add(unique);
+    this.facts.temporaries.add(unique);
+    return unique;
   }
 
   label(id: LabelId): string {
@@ -107,6 +107,13 @@ export class FnScope {
     this.before = outer.before;
     return { before, written };
   }
+}
+
+/** The locals a statement binds to parts of a value, for which Rust infers the type. */
+function boundInPlace(stmt: MirStmt): readonly MirLocalId[] {
+  if (stmt.kind === "match" || stmt.kind === "unwrap") return bindsOf(stmt).map(({ local }) => local);
+  if (stmt.kind === "forEach") return [stmt.item];
+  return stmt.kind === "sortBy" ? [stmt.a, stmt.b] : [];
 }
 
 /**

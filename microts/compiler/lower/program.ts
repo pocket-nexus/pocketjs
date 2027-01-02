@@ -26,6 +26,7 @@ import { rtOpInfo } from "../mir/rtops.ts";
 import { assertMirValid } from "../mir/verify.ts";
 import { usedRtOps } from "../mir/visit.ts";
 import { bug, unreachable } from "../support/assert.ts";
+import type { Diagnostics } from "../support/diag.ts";
 import type { DefId, FnId, TyId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import { type BoundFn, target } from "./binding.ts";
@@ -36,9 +37,9 @@ import { callFn, passedTo } from "./invoke.ts";
 import { ModuleState } from "./module.ts";
 import { settleMutability } from "./settle.ts";
 import type { Shared } from "./shared.ts";
-import { lowerBody } from "./stmt.ts";
+import { lowerBody, returned } from "./stmt.ts";
 import { TypeLowering } from "./types.ts";
-import { unsupported } from "./unsupported.ts";
+import { NotImplemented, unsupported } from "./unsupported.ts";
 
 export interface LowerInput {
   readonly mono: Monomorphic;
@@ -52,6 +53,17 @@ export function lowerToMir(input: LowerInput): MirProgram {
   return complete(prepare(input));
 }
 
+/** As `lowerToMir`. Null for a program with a construct the lowering has no code for, which is reported. */
+export function tryLowerToMir(input: LowerInput, diagnostics: Diagnostics): MirProgram | null {
+  try {
+    return lowerToMir(input);
+  } catch (error) {
+    if (!(error instanceof NotImplemented)) throw error;
+    error.report(diagnostics);
+    return null;
+  }
+}
+
 /** Lowers every function the roots reach and closes the program. */
 export function complete(shared: Shared): MirProgram {
   const { b, tys, state, instances, closureValues, types } = shared;
@@ -59,6 +71,7 @@ export function complete(shared: Shared): MirProgram {
   addExports(shared);
   do instances.drain();
   while (closureValues.drain());
+  instances.assertComplete();
   tys.finish();
   addServices(b);
   const program = b.finish({ init });
@@ -73,7 +86,7 @@ export function prepare({ mono, types, closures, alias }: LowerInput): Shared {
   const { program } = mono;
   const b = new MirBuilder(types, program.dialect);
   const tys = new TypeLowering(b, program, closures);
-  const state = new ModuleState(b, program, closures, tys);
+  const state = new ModuleState(b, program, closures, alias, tys);
   tys.collect(() => {
     state.declare();
     collectLocations(program, closures, tys);
@@ -139,7 +152,7 @@ function addExports(shared: Shared): void {
         break;
       case "externFn":
       case "externGlobal":
-        return unsupported(`the export of the extern definition "${name}"`);
+        return unsupported(`the export of the extern definition "${name}"`, def.span);
       case "typeParam":
         return bug("a type parameter is exported");
       default:
@@ -169,7 +182,7 @@ function exportedFn(shared: Shared, def: HirFnDef, callee: BoundFn): FnId {
   f.define(() => {
     const cx = new FnCx(shared, f, { kind: "value", ty: ret });
     const result = callFn(cx, instance.fn, passedTo(instance, def.params.map((_, i) => target(f.local(f.param(i))))));
-    f.ret(result.kind === "const" && result.value.kind === "unit" ? null : result);
+    f.ret(returned(cx, result));
   });
   return fn;
 }

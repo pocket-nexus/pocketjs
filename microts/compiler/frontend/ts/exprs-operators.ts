@@ -13,7 +13,7 @@ import { intrinsic, isNumberType, isTextType, negate, queryOf, skipParens, toTex
 import { lowerLogical } from "./exprs-logical.ts";
 import { lowerWide } from "./exprs.ts";
 import { narrowTo } from "./narrow.ts";
-import { constantOf, isOpenNumber, lowerConstant, openType, reportMismatch, toFloat, toNumber } from "./numeric.ts";
+import { besideLiterals, constantOf, isOpenNumber, lowerConstant, openType, reportMismatch, toFloat, toNumber, widerOf } from "./numeric.ts";
 import { besideIntegers, roundedTo } from "./rounding.ts";
 
 /** An arithmetic operator as the source writes it. */
@@ -103,7 +103,7 @@ export function lowerBinary(cx: FnContext, node: ts.BinaryExpression, expected: 
 
 function lowerArithmetic(cx: FnContext, node: ts.BinaryExpression, expected: TyId | null): HirExpr {
   const operator = arithmeticOf(node.operatorToken.kind) ?? bug(`${ts.SyntaxKind[node.operatorToken.kind]} is no arithmetic operator`);
-  if (operator === "+" && isText(cx.tsType(node))) return templateOf(cx, concatenated(cx, node), node);
+  if (operator === "+" && joinsText(cx, node)) return templateOf(cx, concatenated(cx, node), node);
   const constant = constantOf(node);
   if (constant !== null) return lowerConstant(cx, node, constant, expected);
   const hint = expected !== null && isNumberType(cx, expected) ? expected : null;
@@ -111,7 +111,30 @@ function lowerArithmetic(cx: FnContext, node: ts.BinaryExpression, expected: TyI
   return arithmetic(cx, operator, left, right, node);
 }
 
-/** The type of a value for the checker: whether `+` joins texts. */
+function isSum(node: ts.Expression): node is ts.BinaryExpression {
+  return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+}
+
+/**
+ * Whether the value is a text. For `a + b` this follows from the operands: the checker finds
+ * the type of a sum from all of the operands again each time it is asked.
+ */
+function joinsText(cx: FnContext, node: ts.Expression): boolean {
+  const { textSums } = cx.program;
+  const sums: ts.BinaryExpression[] = [];
+  let at = skipParens(node);
+  while (isSum(at) && !textSums.has(at)) {
+    sums.push(at);
+    at = skipParens(at.left);
+  }
+  let isJoined = textSums.get(at) ?? isText(cx.tsType(at));
+  for (const sum of sums.reverse()) {
+    isJoined = joinsText(cx, sum.right) || isJoined;
+    textSums.set(sum, isJoined);
+  }
+  return isJoined;
+}
+
 function isText(type: ts.Type): boolean {
   return (type.flags & ts.TypeFlags.StringLike) !== 0 || (type.isUnionOrIntersection() && type.types.some(isText));
 }
@@ -128,6 +151,11 @@ function operands(cx: FnContext, left: ts.Expression, right: ts.Expression, oper
     const wanted = isDivision ? types.f64 : (number?.ty ?? null);
     const constant = constantOf(node);
     const isBitwise = operator === "&" || operator === "|" || operator === "^";
+    if (constant !== null && constant.exact === null && number !== null && wanted !== null && isInteger(types.get(wanted))) {
+      const float = constant.natural === "i32" ? "f64" : constant.natural;
+      cx.error("MT2006", node, `${node.getText()} has a fraction and the other operand is ${cx.program.typeText(number.ty)}`, { help: `convert the other operand: \`${float}(…)\`` });
+      return cx.poisoned(node);
+    }
     // `flags & ~4` asks for the bits of `~4`; in `a + ~4` it is the number -5.
     if (constant !== null) return lowerConstant(cx, node, isBitwise ? constant : { ...constant, isBits: false }, wanted);
     return lowerExpr(cx, node, wanted);
@@ -146,12 +174,15 @@ export function arithmetic(cx: FnContext, operator: Arithmetic, a: HirExpr, b: H
   const span = cx.span(at);
   if (a.ty === types.error) return a;
   if (b.ty === types.error) return b;
-  const [wholeA = a, wholeB = b] = operator === "/" || operator === "**" ? [] : besideIntegers(cx, [a, b]);
+  const typed = besideLiterals(cx, a, b);
+  const [wholeA = typed[0], wholeB = typed[1]] = operator === "/" || operator === "**" ? [] : besideIntegers(cx, typed);
   const left = toNumber(cx, wholeA);
   const right = toNumber(cx, wholeB);
   if (left === null || right === null) {
     const value = left === null ? a : b;
-    return cx.unsupported(at, `\`${operator}\` on a value of type ${program.typeText(value.ty)}`, types.get(value.ty).kind === "param" ? "write the function for one number type" : undefined);
+    const { kind } = types.get(value.ty);
+    const help = kind === "param" ? "write the function for one number type" : kind === "never" ? "the operand does not return: write the call as a statement of its own" : kind === "bool" ? "convert it: `Number(…)` gives 0 or 1" : undefined;
+    return cx.unsupported(at, `\`${operator}\` on a value of type ${program.typeText(value.ty)}`, help);
   }
   const isWhole = isInteger(types.get(left.ty)) && isInteger(types.get(right.ty));
   if (operator === "/") {
@@ -164,8 +195,7 @@ export function arithmetic(cx: FnContext, operator: Arithmetic, a: HirExpr, b: H
     if (roundedTo(cx, right, left.ty) !== null && right.ty === types.f64) return hir.binary("div", toFloat(cx, left), right, span);
   }
   if (left.ty !== right.ty) {
-    const wanted = isInteger(types.get(left.ty)) && !isInteger(types.get(right.ty)) ? right.ty : left.ty;
-    return reportMismatch(cx, at, `the operands of \`${operator}\` are ${program.typeText(left.ty)} and ${program.typeText(right.ty)}`, wanted);
+    return reportMismatch(cx, at, `the operands of \`${operator}\` are ${program.typeText(left.ty)} and ${program.typeText(right.ty)}`, widerOf(cx, left.ty, right.ty));
   }
   const problem = applies(cx, operator, left.ty, right, at);
   if (problem !== null) return problem;
@@ -265,7 +295,7 @@ function lowerOrder(cx: FnContext, node: ts.BinaryExpression, op: HirCompareOp):
   if (b.ty === types.error) return b;
   const sign = ts.tokenToString(node.operatorToken.kind) ?? "";
   if (isTextType(cx, a.ty) && isTextType(cx, b.ty)) return hir.binary(op, toText(cx, a), toText(cx, b), cx.span(node));
-  const [wholeA = a, wholeB = b] = besideIntegers(cx, [a, b]);
+  const [wholeA = a, wholeB = b] = besideIntegers(cx, besideLiterals(cx, a, b));
   const left = toNumber(cx, wholeA);
   const right = toNumber(cx, wholeB);
   if (left === null || right === null) {
@@ -273,8 +303,7 @@ function lowerOrder(cx: FnContext, node: ts.BinaryExpression, op: HirCompareOp):
     return isParam ? hir.binary(op, a, b, cx.span(node)) : cx.unsupported(node, `\`${sign}\` on values of type ${program.typeText((left === null ? a : b).ty)}`, "compare numbers or strings");
   }
   if (left.ty === right.ty) return hir.binary(op, left, right, cx.span(node));
-  const wanted = isInteger(types.get(left.ty)) && !isInteger(types.get(right.ty)) ? right.ty : left.ty;
-  return reportMismatch(cx, node, `the operands of \`${sign}\` are ${program.typeText(left.ty)} and ${program.typeText(right.ty)}`, wanted);
+  return reportMismatch(cx, node, `the operands of \`${sign}\` are ${program.typeText(left.ty)} and ${program.typeText(right.ty)}`, widerOf(cx, left.ty, right.ty));
 }
 
 // ------------------------------------------------------------------------------------
@@ -295,7 +324,7 @@ export function lowerPrefix(cx: FnContext, node: ts.PrefixUnaryExpression, expec
   if (operator === ts.SyntaxKind.PlusToken) {
     if (number !== null) return number;
     if (isTextType(cx, value.ty)) return intrinsic(cx, "num.fromString", [toText(cx, value)], types.f64, span);
-    return cx.unsupported(node, `\`+\` before a value of type ${program.typeText(value.ty)}`, "compare the value, or convert it where it is made");
+    return cx.unsupported(node, `\`+\` before a value of type ${program.typeText(value.ty)}`, types.get(value.ty).kind === "bool" ? "convert it: `Number(…)` gives 0 or 1" : "compare the value, or convert it where it is made");
   }
   const sign = operator === ts.SyntaxKind.MinusToken ? "-" : "~";
   if (number === null) return cx.unsupported(node, `\`${sign}\` on a value of type ${program.typeText(value.ty)}`);
@@ -328,8 +357,7 @@ function partValue(cx: FnContext, node: ts.Expression): HirExpr {
 /** The operands of `a + b + c`, which is one text. A sum of numbers inside it is a part. */
 function concatenated(cx: FnContext, node: ts.Expression): readonly HirTemplatePart[] {
   const inner = skipParens(node);
-  const isJoin = ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.PlusToken && isText(cx.tsType(inner));
-  return isJoin ? [...concatenated(cx, inner.left), ...concatenated(cx, inner.right)] : textParts(cx, partValue(cx, inner), inner);
+  return isSum(inner) && joinsText(cx, inner) ? [...concatenated(cx, inner.left), ...concatenated(cx, inner.right)] : textParts(cx, partValue(cx, inner), inner);
 }
 
 /** A value as parts of a template: constant text and nested templates are merged. Reports a value without a text form. */

@@ -1,7 +1,7 @@
 // The Rust names of everything the tables of a program declare. Names are given in table
 // order, so the output of one program is always the same. Locals have a scope per function.
 
-import type { CapId, CellId, EnumId, FnId, NewtypeId, ShapeId, StaticId, SumId, UnionId, UnitId } from "../../support/ids.ts";
+import type { CapId, CellId, EnumId, FnId, NewtypeId, ShapeId, StaticId, SumId, TyId, UnionId, UnitId } from "../../support/ids.ts";
 import { bug } from "../../support/assert.ts";
 import type { HostExport, MirProgram } from "../../mir/nodes.ts";
 import { camelCase, NameScope, screamingCase, snakeCase } from "./names.ts";
@@ -32,10 +32,12 @@ export class ProgramNames {
   private readonly fns = new Map<FnId, string>();
   private readonly statics = new Map<StaticId, string>();
   private readonly methods = new Map<HostExport, string>();
+  private readonly tuples = new Map<TyId, string>();
+  private readonly typeScope = new NameScope(TYPE_NAMES, "camel");
 
   constructor(program: MirProgram) {
     const { types } = program;
-    const scope = new NameScope(TYPE_NAMES, "camel");
+    const scope = this.typeScope;
     for (const { shape, name, fields } of types.structs.values()) {
       this.structs.set(shape, { type: scope.unique(camelCase(name)), fields: snakeNames(fields.map((field) => field.name)) });
     }
@@ -91,6 +93,12 @@ export class ProgramNames {
   }
   sum(def: SumId): VariantNames {
     return known(this.sums.get(def), "sum", def);
+  }
+  /** The struct of a tuple that is declared. No table lists the tuples: each is named when it is first mentioned. */
+  tuple(id: TyId, length: number): string {
+    let name = this.tuples.get(id);
+    if (name === undefined) this.tuples.set(id, (name = this.typeScope.unique(`Tuple${length}`)));
+    return name;
   }
   /** The struct that holds the cells of one instance. */
   storage(unit: UnitId): string {

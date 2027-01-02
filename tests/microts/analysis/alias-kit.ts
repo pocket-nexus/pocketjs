@@ -80,6 +80,11 @@ export class Analysis {
     return this.exprs(text).some(({ id }) => this.aliases.facts.read(id) === "take");
   }
 
+  /** How each expression with exactly this source text obtains its value. */
+  reads(text: string): readonly string[] {
+    return [...new Set(this.exprs(text).map(({ id }) => this.aliases.facts.read(id)))].sort();
+  }
+
   /** How the object of each expression with exactly this source text is held while other code runs. */
   holds(text: string): readonly string[] {
     return [...new Set(this.exprs(text).map(({ id }) => this.aliases.facts.hold(id)))].sort();
@@ -98,6 +103,14 @@ export class Analysis {
   /** `MT7030 4: text at the primary span | 3: text at the first label`. */
   get errors(): readonly string[] {
     return this.aliases.diagnostics.map(({ code, primary, labels }) => [`${code} ${this.at(primary)}`, ...labels.slice(0, 1).map(({ span }) => this.at(span))].join(" | "));
+  }
+
+  get messages(): readonly string[] {
+    return this.aliases.diagnostics.map(({ message }) => message);
+  }
+
+  get helps(): readonly (string | null)[] {
+    return this.aliases.diagnostics.map(({ help }) => help ?? null);
   }
 
   private at(span: Span): string {

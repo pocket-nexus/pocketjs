@@ -25,7 +25,7 @@ export function elementOf(local: MirLocalId, usize: TyId): Projection {
 }
 
 /** The local whose value the operand of an index or unit projection is; null for a constant. */
-function localOf(operand: Operand): MirLocalId | null {
+export function localOf(operand: Operand): MirLocalId | null {
   return operand.kind !== "const" && operand.place.base.kind === "local" ? operand.place.base.local : null;
 }
 
@@ -91,6 +91,11 @@ function sameBase(a: PlaceBase, b: PlaceBase, same: SameAtom): boolean {
     default:
       return unreachable(a, "place base");
   }
+}
+
+/** The steps are written the same way. */
+export function stepsAlike(a: Projection, b: Projection): boolean {
+  return sameStep(a, b, sameAtom);
 }
 
 function sameStep(a: Projection, b: Projection | undefined, same: SameAtom): boolean {

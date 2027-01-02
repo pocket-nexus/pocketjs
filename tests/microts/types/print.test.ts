@@ -142,7 +142,7 @@ test("the order of construction does not show", () => {
     (t) => t.fn([t.tuple([t.str, t.i32])], t.cap(t.array(t.str), 3)),
     (t) => recursive(t, "Tree", (self) => [field("z", t.i32), field("kids", t.array(self))]),
     (t) => t.substitute(object(t, [field("y", t.param(def(0))), field("x", t.f32)]), new Map([[def(0), t.f32]])),
-    (t) => t.intern({ kind: "option", inner: t.option(t.str) }),
+    (t) => t.intern({ kind: "option", inner: t.option(t.str), absent: "undefined" }),
     (t) => t.option(t.str),
   ];
   const run = (order: readonly number[]) => {

@@ -17,7 +17,6 @@ fn @ops(_0:a: u8, _1:b: u8, _2:c: i64, _3:d: i64) -> u8 role=function {
   let _11:least: i32 = sub -2147483648i32, 1i32
   return copy _4
 }
-// CHECK: let sum: u8 = a.wrapping_add(b);
 // CHECK: let product: i64 = c.wrapping_mul(3);
 // CHECK: let negated: i64 = c.wrapping_neg();
 // CHECK: let left: u8 = a.wrapping_shl(b as u32);
@@ -25,6 +24,7 @@ fn @ops(_0:a: u8, _1:b: u8, _2:c: i64, _3:d: i64) -> u8 role=function {
 // CHECK: let logical: i64 = (c as u64).wrapping_shr(d as u32) as i64;
 // CHECK: let bits: u8 = a ^ 255
 // CHECK: let least: i32 = (-2147483648i32).wrapping_sub(1);
+// CHECK-NEXT: a.wrapping_add(b)
 `));
   });
 
@@ -37,10 +37,8 @@ fn @ops(_0:a: f64, _1:b: f64, _2:s: f32) -> bool role=function {
   let _6: bool = le copy _3, copy _5
   return copy _6
 }
-// CHECK: let x: f64 = a % b;
 // CHECK: let y: f32 = s / 3.0
-// CHECK: let z: f64 = -a;
-// CHECK-NEXT: x <= z
+// CHECK-NEXT: a % b <= -a
 `));
   });
 
@@ -78,8 +76,33 @@ fn @values(_0:xs: &mut [str], _1:text: &str) -> [str] role=function {
 // CHECK-NEXT: let copied: String = String::from(text);
 // CHECK-NEXT: let all: Vec<String> = xs.to_vec();
 // CHECK-NEXT: let first: &str = &xs[0];
-// CHECK-NEXT: microts::seq::push(xs, old);
+// CHECK-NEXT: xs.push(old);
 // CHECK-NEXT: all
+`));
+  });
+
+  test("a reference that each path binds has the value of the branches", () => {
+    expectRust(functions(`
+fn @chosen(_0:flag: bool, _1:xs: &[str], _2:ys: &mut [str]) -> i32 role=function {
+  let mut _3:made: str
+  let _4:text: &str
+  if copy _0 {
+    _4 = ref _1[0i32]
+  } else {
+    _3 = rt seq.join(&_2, ", ") : str
+    _4 = ref _3
+  }
+  let _5: i32 = rt text.length(&_4) : i32
+  return copy _5
+}
+// CHECK:      let made: String;
+// CHECK-NEXT: let text: &str = if flag {
+// CHECK-NEXT: &xs[0]
+// CHECK-NEXT: } else {
+// CHECK-NEXT: made = microts::
+// CHECK-NEXT: &made
+// CHECK-NEXT: };
+// CHECK-NEXT: microts::text::
 `));
   });
 
@@ -117,13 +140,12 @@ fn @text(_0:a: &str, _1:n: i32) -> str role=function caps=[%host exclusive] {
 `));
   });
 
-  test("an operand inside the place a call writes is read before the reference is made", () => {
+  test("an operand inside the place a method writes stands in the call, which reads it before the write", () => {
     expectRust(functions(`
 fn @grow(_0:xs: &mut [i32]) -> unit role=function {
   eval rt seq.push(&mut _0, copy _0[0i32]) : unit
 }
-// CHECK:      let value: i32 = xs[0];
-// CHECK-NEXT: microts::seq::push(xs, value);
+// CHECK: xs.push(xs[0]);
 `));
   });
 
@@ -170,8 +192,7 @@ fn @sign(_0:n: i32) -> i32 role=function {
 // CHECK:      if n < 0 {
 // CHECK-NEXT:     -1
 // CHECK-NEXT: } else {
-// CHECK-NEXT:     let zero: bool = n == 0;
-// CHECK-NEXT:     if zero {
+// CHECK-NEXT:     if n == 0 {
 // CHECK-NEXT:         return 0;
 // CHECK-NEXT:     }
 // CHECK-NEXT:     1
@@ -225,13 +246,34 @@ fn @each(_0:names: [str], _1:ns: &mut [i32]) -> unit role=function labels=5 {
   for 'l4 _8:back: i32 in reverse range(1i32, 4i32) {
   }
 }
-// CHECK:      for (i, name) in names.iter().enumerate() {
+// CHECK:      for (i, _) in names.iter().enumerate() {
 // CHECK-NEXT:     let i = i as i32;
 // CHECK:      for n in ns.iter().copied() {}
-// CHECK:      for (at, slot) in ns.iter_mut().enumerate() {
+// CHECK:      for slot in ns.iter_mut() {
 // CHECK-NEXT:     *slot = 0;
 // CHECK:      for own in names {}
-// CHECK:      for back in (1..4).rev() {}
+// CHECK:      for back in (1i32..4).rev() {}
+`));
+  });
+
+  test("a string a loop lends is matched through its text", () => {
+    expectRust(functions(`
+fn @commands(_0:list: &[str], _1:first: &str) -> unit role=function labels=1 {
+  for 'l0 _2:command: &str in each &_0 {
+    match _2 {
+      const "stop" => {
+        break 'l0
+      }
+    }
+  }
+  match _1 {
+    const "stop" => {
+      return
+    }
+  }
+}
+// CHECK: match command.as_str() {
+// CHECK: match first {
 `));
   });
 
@@ -242,7 +284,7 @@ fn @sort(_0:xs: &mut [i32]) -> unit role=function {
     _3 = sub copy _1, copy _2
   }
 }
-// CHECK: microts::seq::sort_by(xs, |a, b| (*a).wrapping_sub(*b));
+// CHECK: microts::seq::sort_by(xs, |a, b| a.wrapping_sub(*b));
 `));
   });
 
@@ -257,6 +299,31 @@ fn @early() -> i32 role=function {
 `));
   });
 
+  test("an array literal a loop goes through is no Vec, and an option with another value for none is unwrap_or", () => {
+    expectRust(functions(`
+fn @total(_0:more: i32?) -> i32 role=function labels=1 {
+  let mut _1:sum: i32 = 0i32
+  let _2: [i32] = array<i32>[1i32, 2i32]
+  for 'l0 _3:n: i32 in each &_2 {
+    _1 = add copy _1, copy _3
+  }
+  let mut _4: i32
+  match _0 exhaustive {
+    some (_5: i32) => {
+      _4 = copy _5
+    }
+    none => {
+      _4 = 7i32
+    }
+  }
+  let _6: i32 = add copy _1, copy _4
+  return copy _6
+}
+// CHECK:      for n in [1i32, 2] {
+// CHECK:      sum.wrapping_add(more.unwrap_or(7))
+`));
+  });
+
   test("a trap names its reason and message", () => {
     expectRust(functions(`
 fn @fail(_0:n: i32) -> i32 role=function {
@@ -267,8 +334,8 @@ fn @fail(_0:n: i32) -> i32 role=function {
   let _2:text: str = rt text.format("bad ", &_0) : str
   trap throw &_2
 }
-// CHECK: microts::trap::stop(microts::trap::Reason::Throw, "zero");
-// CHECK: microts::trap::stop(microts::trap::Reason::Throw, &text);
+// CHECK: microts::trap::throw("zero");
+// CHECK: microts::trap::throw(&microts::text::format(("bad ", &n)));
 `));
   });
 });
@@ -312,7 +379,7 @@ fn @own(_0:step: Step) -> str role=dispatch {
 }
 // CHECK:      fn read(step: &Step) -> i32 {
 // CHECK-NEXT:     match *step {
-// CHECK-NEXT:         Step::Add { by, ref label } => by,
+// CHECK-NEXT:         Step::Add { by, .. } => by,
 // CHECK-NEXT:         Step::Twice => 2,
 // CHECK-NEXT:         Step::Stop => 0,
 // CHECK:      fn write(step: &mut Step) {
@@ -366,7 +433,7 @@ fn @classify(_0:n: i32, _1:s: &str, _2:b: bool, _3:t: str) -> i32 role=function 
 // CHECK:          _ => {}
 // CHECK:      match s {
 // CHECK-NEXT:     "a" => {
-// CHECK:      match &t[..] {
+// CHECK:      match t.as_str() {
 // CHECK:      match b {
 // CHECK-NEXT:     true => 3,
 // CHECK-NEXT:     false => 4,
@@ -381,9 +448,9 @@ fn @present(_0:text: &str?, _1:own: str?) -> str role=function {
   unwrap some (_3:owned: str) = _1 else trap assert-present
   return move _3
 }
-// CHECK:      let Some(lent) = text else {
-// CHECK-NEXT:     microts::trap::stop(microts::trap::Reason::AssertPresent, "")
-// CHECK-NEXT: };
+// CHECK:      if text.is_none() {
+// CHECK-NEXT:     microts::trap::stop(microts::trap::Reason::AssertPresent)
+// CHECK-NEXT: }
 // CHECK-NEXT: let Some(owned) = own else {
 `));
     expectRust(functions(`
@@ -394,5 +461,139 @@ fn @certain(_0:only: Only) -> i32 role=function {
 // CHECK:      let Only::One { n } = only;
 // CHECK-NEXT: n
 `).replace("entry init", "sum Only closure-set { one { n: i32 } }\nentry init"));
+  });
+});
+
+describe("the form of a body", () => {
+  test("a value that is read before a write keeps its variable, and one that is not has none", () => {
+    expectRust(functions(`
+fn @exchange(_0:xs: &mut [i32]) -> i32 role=function {
+  let _1: i32 = copy _0[0i32]
+  let _2: i32 = copy _0[1i32]
+  _0[0i32] = copy _2
+  return copy _1
+}
+// CHECK:      let t: i32 = xs[0];
+// CHECK-NEXT: xs[0] = xs[1];
+// CHECK-NEXT: t
+`));
+  });
+
+  test("a write in place reads the place last, so the value of a compound assignment does not write it", () => {
+    expectRust(functions(`
+fn @next(_0:xs: &mut [f64]) -> f64 role=function {
+  _0[0i32] = 2.0f64
+  return 1.0f64
+}
+fn @sums(_0:xs: &mut [f64], _1:by: f64) -> unit role=function {
+  _0[0i32] = add copy _0[0i32], copy _1
+  let _2: f64 = copy _0[0i32]
+  let _3: f64 = call @next(&mut _0)
+  _0[0i32] = add copy _2, copy _3
+}
+// CHECK: fn sums
+// CHECK-NEXT: xs[0] += by;
+// CHECK-NEXT: xs[0] = xs[0] + next(xs);
+`));
+  });
+
+  test("calls keep their order", () => {
+    expectRust(functions(`
+fn @one(_0:n: i32) -> i32 role=function {
+  return copy _0
+}
+fn @both() -> i32 role=function {
+  let _0: i32 = call @one(1i32)
+  let _1: i32 = call @one(2i32)
+  let _2: i32 = sub copy _1, copy _0
+  return copy _2
+}
+// CHECK:      let t: i32 = one(1);
+// CHECK-NEXT: one(2).wrapping_sub(t)
+`));
+  });
+
+  test("a loop that begins with its exit is a while, and a comparison of floats is negated as a whole", () => {
+    expectRust(functions(`
+fn @run(mut _0:n: i32, _1:a: f64, _2:b: f64) -> i32 role=function labels=2 {
+  loop 'l0 {
+    let _3: bool = lt copy _0, 10i32
+    let _4: bool = not copy _3
+    if copy _4 {
+      break 'l0
+    }
+    _0 = add copy _0, 1i32
+  }
+  loop 'l1 {
+    let _5: bool = lt copy _1, copy _2
+    let _6: bool = not copy _5
+    if copy _6 {
+      _0 = 3i32
+    }
+    break 'l1
+  }
+  return copy _0
+}
+// CHECK:      while n < 10 {
+// CHECK-NEXT:     n = n.wrapping_add(1);
+// CHECK-NEXT: }
+// CHECK:      if !(a < b) {
+`));
+  });
+
+  test("the branches of an if give a variable its value, and conditions become one", () => {
+    expectRust(functions(`
+fn @pick(_0:a: bool, _1:n: i32) -> i32 role=function {
+  let mut _2: bool
+  if copy _0 {
+    let _3: bool = gt copy _1, 3i32
+    _2 = copy _3
+  } else {
+    _2 = false
+  }
+  let mut _4:size: i32
+  if copy _2 {
+    _4 = 1i32
+  } else {
+    _4 = 2i32
+  }
+  let _5: i32 = add copy _4, copy _4
+  return copy _5
+}
+// CHECK:      let size: i32 = if a && n > 3 { 1 } else { 2 };
+// CHECK-NEXT: size.wrapping_add(size)
+`));
+  });
+
+  test("a variable whose elements are only read through an exclusive reference is not mut", () => {
+    expectRust(functions(`
+fn @second(mut _0:xs: [i32]) -> i32 role=function {
+  let mut _1:ys: [i32] = array<i32>[1i32, 2i32]
+  let _2: &mut i32 = ref mut _1[1i32]
+  let _3: &mut i32 = ref mut _0[1i32]
+  let _4: i32 = add copy _2, copy _3
+  return copy _4
+}
+// CHECK:      fn second(xs: Vec<i32>) -> i32 {
+// CHECK-NEXT: let ys: Vec<i32> = vec![1, 2];
+// CHECK-NEXT: ys[1].wrapping_add(xs[1])
+`));
+  });
+
+  test("a second name is kept as long as the two values can differ", () => {
+    expectRust(functions(`
+fn @count(mut _0:n: i32) -> i32 role=function {
+  let _1: i32 = copy _0
+  let _2: i32 = mul copy _1, copy _1
+  let _3:before: i32 = copy _0
+  _0 = add copy _0, copy _2
+  let _4: i32 = mul copy _3, copy _3
+  let _5: i32 = sub copy _0, copy _4
+  return copy _5
+}
+// CHECK:      let before: i32 = n;
+// CHECK-NEXT: n = n.wrapping_add(n.wrapping_mul(n));
+// CHECK-NEXT: n.wrapping_sub(before.wrapping_mul(before))
+`));
   });
 });

@@ -63,13 +63,13 @@ export abstract class HirCloner {
   // Functions
 
   protected fn(def: HirFnDef, place: HirFnPlace): HirFnDef {
-    const { kind, name, module, span, role, async } = def;
+    const { kind, name, module, span, role, async, getter } = def;
     const params = def.params.map((param) => ({ local: this.local(param.local), span: param.span }));
     const ret = this.ty(def.ret);
     const macros = def.vue === null ? null : this.macros(def.vue);
     const body = this.block(def.body);
     const vue = macros === null || def.vue === null ? null : { ...macros, expose: def.vue.expose.map((e) => ({ name: e.name, value: this.expr(e.value), span: e.span })) };
-    return { kind, name, module, span, role, async, params, ret, body, vue, ...place };
+    return { kind, name, module, span, role, async, ...(getter === undefined ? {} : { getter }), params, ret, body, vue, ...place };
   }
 
   /** The declarations whose expressions are evaluated before the body. */

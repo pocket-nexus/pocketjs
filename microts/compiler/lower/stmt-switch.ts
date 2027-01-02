@@ -24,7 +24,7 @@ import type { FnCx } from "./context.ts";
 import { lowerExpr, lowerInto } from "./expr.ts";
 import { equalsLabel, insideNewtypes, isDiscriminant, literalOf, memberTagged } from "./expr-operators.ts";
 import { lowerReadObject, variantNames } from "./place.ts";
-import { lowerStmt } from "./stmt.ts";
+import { lowerScope, lowerStmt } from "./stmt.ts";
 import { readTarget, refOf } from "./targets.ts";
 import { unsupported } from "./unsupported.ts";
 
@@ -63,10 +63,13 @@ function statementsOf({ body }: HirSwitchClause): readonly HirStmt[] {
 function lowerClause(cx: FnCx, clauses: readonly HirSwitchClause[], index: number): void {
   const clause = clauses[index] ?? bug("a switch without the clause");
   const shared = sharedLocals(clauses);
-  for (const stmt of statementsOf(clause)) {
-    if (stmt.kind === "let" && shared.has(stmt.local)) initShared(cx, stmt.local, stmt.init);
-    else lowerStmt(cx, stmt);
-  }
+  const stmts = statementsOf(clause);
+  lowerScope(cx, stmts.filter((stmt) => stmt.kind !== "let" || !shared.has(stmt.local)), () => {
+    for (const stmt of stmts) {
+      if (stmt.kind === "let" && shared.has(stmt.local)) initShared(cx, stmt.local, stmt.init);
+      else lowerStmt(cx, stmt);
+    }
+  });
 }
 
 /** The clauses one after the other. The selection jumps to the start of one. */
@@ -152,7 +155,7 @@ function selection(cx: FnCx, stmt: HirSwitchStmt): Selection {
   if (byMember !== null) return byMember;
   const ref = refOf(cx, operandValue(lowerExpr(cx, stmt.scrutinee)));
   const inner = ref.kind === "target" ? insideNewtypes(cx, ref) : ref;
-  const kind = cx.shared.types.get(inner.kind === "target" ? inner.ty : inner.payload.ty).kind;
+  const { kind } = cx.shared.types.get(inner.ty);
   const isMatchable = kind === "int" || kind === "usize" || kind === "str" || kind === "bool" || kind === "enum";
   if (inner.kind !== "target" || inner.steps.length > 0 || !isMatchable) return selectInTurn(cx, stmt, ref);
   return selectConstant(cx, stmt, inner.base);
@@ -195,7 +198,8 @@ function selectConstant(cx: FnCx, stmt: HirSwitchStmt, scrutinee: Place): Select
 
 /** The value of a label. */
 function constantOf(cx: FnCx, test: HirExpr): MirConst {
-  if (test.kind === "literal") return test.value;
+
+  if (test.kind === "literal" && test.value.kind !== "null") return test.value;
   if (test.kind === "coerce" && test.how === "newtype-wrap") return constantOf(cx, test.value);
   const value = lowerExpr(cx, test);
   return value.kind === "const" ? value.value : bug("a label of a switch is a constant");

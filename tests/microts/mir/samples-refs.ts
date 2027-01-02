@@ -166,3 +166,26 @@ export function payloadsSample(): Sample {
   program.phase = "owned";
   return { types: t, program };
 }
+
+/** The phase "owned": a reference that each path binds to a place of its own. */
+export function pathsSample(): Sample {
+  const { types: t, b } = start();
+  const lent = (name: string) => ({ name, ty: t.array(t.str), binding: "ref" }) as const;
+  b.addFn({ name: "chosen", role: "function", params: [{ name: "flag", ty: t.bool }, lent("xs"), lent("ys")], ret: t.i32 }, (f, flag, xs, ys) => {
+    const made = f.let(t.str, null, "made", { mutable: true });
+    const text = f.let(t.str, null, "text", { binding: "ref" });
+    f.if_(
+      op.copy(f.local(flag)),
+      () => f.assign(f.local(text), rv.ref(f.local(xs, proj.index(op.int(0, t.usize))))),
+      () => {
+        f.assign(f.local(made), rv.rt("seq.join", [op.borrow(f.local(ys)), f.str(", ")], t.str));
+        f.assign(f.local(text), rv.ref(f.local(made)));
+      },
+    );
+    const size = f.let(t.i32, rv.rt("text.length", [op.borrow(f.local(text))], t.i32));
+    f.ret(op.copy(f.local(size)));
+  });
+  const program = b.finish({ init: emptyInit(b) });
+  program.phase = "owned";
+  return { types: t, program };
+}

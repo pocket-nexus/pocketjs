@@ -113,7 +113,7 @@ class Coercions {
       case "from-never":
         return false;
       case "some":
-        return target.kind === "option" && source.kind !== "option" && this.converts(from, target.inner);
+        return target.kind === "option" && !(source.kind === "option" && source.absent === target.absent) && this.converts(from, target.inner);
       case "int-widen":
         return isInteger(source) && isInteger(target) && holdsEvery(source, target);
       case "int-to-float":
@@ -149,7 +149,7 @@ class Coercions {
       case "to-view":
         return target.kind === "view" && q.isShown(from);
       case "map-option":
-        return source.kind === "option" && target.kind === "option" && this.converts(source.inner, target.inner);
+        return source.kind === "option" && target.kind === "option" && source.absent === target.absent && this.converts(source.inner, target.inner);
       case "map-array":
         return source.kind === "array" && target.kind === "array" && this.converts(source.elem, target.elem);
       case "map-fixed":
@@ -182,9 +182,14 @@ class Coercions {
   /**
    * Every property of the target comes from the source. An optional property the source
    * type does not have is absent in the result, as TypeScript assignability permits.
+   *
+   * A class takes the instances of the same class only, which can have other type
+   * arguments: a method runs on a value its class made. A record takes an instance of a
+   * class as it takes any object with the properties.
    */
   private shapeConverts(from: ShapeId, to: ShapeId): boolean {
     if (from === to) return true;
+    if (this.q.types.isClass(to) && !this.q.types.isSameDeclaration(from, to)) return false;
     if (this.assumed.some((pair) => pair.from === from && pair.to === to)) return true;
     const mark = this.assumed.length;
     this.assumed.push({ from, to });
@@ -236,7 +241,7 @@ function isNarrowing(q: TypeQuery, how: HirNarrowKind, from: TyId, to: TyId): bo
   const target = q.get(to);
   switch (how) {
     case "some":
-      return source.kind === "option" && source.inner === to;
+      return isPartOfOption(q, source, to);
     case "variant":
       return source.kind === "union" && target.kind === "object" && hasMember(q.types.unionDef(source.def), target.shape);
     case "subunion": {
@@ -257,6 +262,17 @@ function isNarrowing(q: TypeQuery, how: HirNarrowKind, from: TyId, to: TyId): bo
     default:
       return unreachable(how, "narrowing");
   }
+}
+
+/** Whether `to` is the option without one of its absent values or without both. */
+function isPartOfOption(q: TypeQuery, source: Ty, to: TyId): boolean {
+  if (source.kind !== "option") return false;
+  if (source.inner === to) return true;
+  const inner = q.get(source.inner);
+  // `T | null | undefined` is an option in an option. Without `null` it is `T | undefined`.
+  if (source.absent !== "undefined") return false;
+  if (inner.kind === "null") return q.is(to, "unit");
+  return inner.kind === "option" && (inner.inner === to || q.optionInner(to) === inner.inner);
 }
 
 function hasMember(union: UnionDef, shape: ShapeId): boolean {

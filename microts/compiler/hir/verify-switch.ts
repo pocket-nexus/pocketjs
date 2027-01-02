@@ -29,7 +29,10 @@ export function verifySwitch(cx: VerifyContext, stmt: HirSwitchStmt): void {
 }
 
 /** The value of a label, such that equal labels of one type are one value. */
-type Constant = string | number | bigint | boolean | undefined;
+type Constant = string | number | bigint | boolean | undefined | typeof NULL;
+
+/** The label `null`. The JavaScript value `null` stands for an expression that is no constant. */
+const NULL = Symbol("null");
 
 /**
  * Null for an expression that is no constant. A present value of an option has no literal
@@ -51,6 +54,8 @@ function literalValue(literal: HirLiteral): Constant {
     case "unit":
     case "none":
       return undefined;
+    case "null":
+      return NULL;
     default:
       return unreachable(literal, "literal");
   }
@@ -64,6 +69,8 @@ function valueCount(cx: VerifyContext, id: TyId): number | null {
       return 2;
     case "never":
       return 0;
+    case "null":
+      return 1;
     case "enum":
       return cx.types.enumDef(ty.def).variants.length;
     case "option": {

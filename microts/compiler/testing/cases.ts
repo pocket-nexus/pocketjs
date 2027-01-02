@@ -14,6 +14,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import ts from "typescript";
 import type { FrameworkId } from "../driver/app-config.ts";
 import { WELL_KNOWN_MODULES } from "../syntax/wellknown-modules.ts";
+import { type NotForced, notForcedMarker, refuseNotForced } from "./not-forced.ts";
 
 const HEADLESS_ENTRY = "main.ts";
 const VIEW_ENTRIES = ["App.tsx", "App.vue"] as const;
@@ -57,6 +58,7 @@ export interface HeadlessCase extends CaseFiles {
   readonly functions: readonly CaseFunction[];
   /** Exported variables read after each call. */
   readonly probes: readonly string[];
+  readonly notForced?: NotForced;
 }
 
 /** A component that is mounted and driven by the tape. */
@@ -180,6 +182,7 @@ function frameworkOf(entry: string): FrameworkId | undefined {
   // The set grows while it is iterated.
   for (const path of seen) {
     const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ESNext, false);
+    if (path !== entry) refuseNotForced(file, (position, message) => failAt(file, position, message));
     for (const { specifier, names } of runtimeImports(file)) {
       if (specifier.startsWith(".")) {
         const target = sourceFile(resolve(dirname(path), specifier));
@@ -249,12 +252,9 @@ function sourceFile(path: string): string | undefined {
   return [path, `${path}.ts`, join(path, "index.ts")].find((file) => /\.tsx?$/.test(file) && statSync(file, { throwIfNoEntry: false })?.isFile());
 }
 
-export interface HeadlessEntry {
-  readonly functions: readonly CaseFunction[];
-  readonly probes: readonly string[];
-}
+export type HeadlessEntry = Pick<HeadlessCase, "functions" | "probes" | "notForced">;
 
-/** Reads the case functions and the probe list from the text of an entry file. */
+/** Reads the case functions, the markers and the probe list from the text of an entry file. */
 export function parseHeadlessEntry(path: string, text: string): HeadlessEntry {
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
   const functions: CaseFunction[] = [];
@@ -297,7 +297,8 @@ export function parseHeadlessEntry(path: string, text: string): HeadlessEntry {
     }
   }
   if (functions.length === 0) fail(file, file, `the entry exports no function whose name starts with "${FUNCTION_PREFIX}"`);
-  return { functions, probes: probeList === undefined ? [] : readProbes(probeList, exported, file) };
+  const notForced = notForcedMarker(file, (position, message) => failAt(file, position, message));
+  return { functions, probes: probeList === undefined ? [] : readProbes(probeList, exported, file), ...(notForced === undefined ? {} : { notForced }) };
 }
 
 function checkCaseFunction(name: string, fn: ts.Node, file: ts.SourceFile): void {
@@ -367,6 +368,10 @@ function boundNames(name: ts.BindingName): readonly string[] {
 }
 
 function fail(file: ts.SourceFile, node: ts.Node, message: string): never {
-  const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
+  return failAt(file, node.getStart(file), message);
+}
+
+function failAt(file: ts.SourceFile, position: number, message: string): never {
+  const { line, character } = file.getLineAndCharacterOfPosition(position);
   throw new CaseFormatError(`${file.fileName}:${line + 1}:${character + 1}: ${message}`);
 }

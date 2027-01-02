@@ -20,6 +20,7 @@
  * a clone for it.
  */
 
+import type { HirExpr } from "../hir/nodes.ts";
 import type { DefId, ExprId, LocalId } from "../support/ids.ts";
 
 /** How a local, parameter, loop variable or binder of aggregate type holds its object. */
@@ -84,11 +85,26 @@ export type ReadKind =
   /** Reads the value; the place keeps it. */
   | "read"
   /** Takes the value out; the place is overwritten or removed before it is read again. */
-  | "take";
+  | "take"
+  /**
+   * The value of an assignment to an element (`xs[i] = xs[xs.length - 1]`), which appends when
+   * `i` is the length. It is a "take" where the assignment replaces an element, and a "read"
+   * where it appends: the elements that follow have other positions in the two cases.
+   */
+  | "takeToReplace";
+
+/** A variable of a function, or a module-level binding. */
+export type StorageName = { readonly kind: "local"; readonly local: LocalId } | { readonly kind: "global"; readonly def: DefId };
 
 export interface AliasFacts {
   /** For every local of the program. */
   local(local: LocalId): LocalAliasing;
+  /**
+   * The initialiser of a module-level constant that stands for the place its initialiser names
+   * (`const first = table.rows[0]!`): the constant has no storage, and a use of it is a use of
+   * that place. Null for a constant that holds a value.
+   */
+  modulePlace(def: DefId): HirExpr | null;
   /** The mode of a parameter of a function, method, constructor or lambda definition. */
   paramMode(fn: DefId, index: number): ParamMode;
   /**
@@ -108,6 +124,13 @@ export interface AliasFacts {
    * through a "mut" place, and its value is an aggregate for the analysis.
    */
   writesEnvironment(lambda: DefId): boolean;
+  /**
+   * Whether two names of one function can lead to one array of a caller, where something is
+   * written through one of them: `update(rows[0]!)` of a function that also runs over `rows`.
+   * No statement of the function reads a slot another name writes, but a loop that holds the
+   * whole elements of the array is not valid in it.
+   */
+  sharesArray(a: StorageName, b: StorageName): boolean;
   /** The result of a definition called directly. */
   result(fn: DefId): ResultAliasing;
   /**

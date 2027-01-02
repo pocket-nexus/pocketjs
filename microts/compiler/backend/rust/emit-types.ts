@@ -11,6 +11,14 @@ import type { EmitContext } from "./emit-context.ts";
 import { known } from "./emit-names.ts";
 import { RUNTIME } from "./runtime-abi.ts";
 
+/** The traits of `core` and those of the runtime crate are implemented for tuples up to this length. */
+const MAX_TUPLE = 12;
+
+/** A tuple that is longer than Rust's traits allow is declared as a struct without field names. */
+export function isWideTuple(ty: Ty): boolean {
+  return ty.kind === "tuple" && ty.elems.length > MAX_TUPLE;
+}
+
 /** The type of a value, a field or an element. */
 export function valueType(cx: EmitContext, id: TyId): Type {
   const ty = cx.types.get(id);
@@ -18,6 +26,7 @@ export function valueType(cx: EmitContext, id: TyId): Type {
     case "never":
       return rust.path("core::convert::Infallible");
     case "unit":
+    case "null":
       return rust.unit;
     case "bool":
       return rust.bool;
@@ -36,6 +45,7 @@ export function valueType(cx: EmitContext, id: TyId): Type {
     case "fixed":
       return rust.array(valueType(cx, ty.elem), ty.len);
     case "tuple":
+      if (isWideTuple(ty)) return rust.path(nominalName(cx, id));
       return ty.elems.length === 0 ? rust.unit : rust.tuple(...ty.elems.map((elem) => valueType(cx, elem)));
     case "option": {
       const inner = valueType(cx, ty.inner);
@@ -106,7 +116,7 @@ export function returnType(cx: EmitContext, { ret, retRef }: Pick<MirFn, "ret" |
   return type.kind === "unit" ? null : type;
 }
 
-/** The name of a struct, enum, union, newtype or sum. The output then declares it. */
+/** The name of a struct, enum, union, newtype, sum or wide tuple. The output then declares it. */
 export function nominalName(cx: EmitContext, id: TyId): string {
   cx.nominal.add(id);
   const ty = cx.types.get(id);
@@ -121,6 +131,8 @@ export function nominalName(cx: EmitContext, id: TyId): string {
       return cx.names.newtype(ty.def);
     case "sum":
       return cx.names.sum(ty.def).type;
+    case "tuple":
+      return cx.names.tuple(id, ty.elems.length);
     default:
       return bug(`a type of the kind "${ty.kind}" has no declaration`, { pass: "emit-rust" });
   }

@@ -18,8 +18,10 @@ import {
   type TaskDefId,
   type UnitId,
 } from "../support/ids.ts";
+import type { ShapeDeclKind } from "../types/keys.ts";
 import type { Token } from "./lex.ts";
 import { type Cursor, isKey } from "./parse-cursor.ts";
+import { NOMINAL_WORDS, SHAPE_DECL_KINDS } from "./parse-words.ts";
 
 /** A type declaration whose id the TypeInterner issues later. */
 export type StructPos = Id<"StructPos">;
@@ -33,8 +35,8 @@ export interface DeclSite {
   readonly head: Token;
   /** Token position after the name. */
   readonly rest: number;
-  /** A struct with the word `recursive`. */
-  readonly recursive: boolean;
+  /** What declares the shape of a struct that has a word of NOMINAL_WORDS. Null for any other declaration. */
+  readonly nominal: ShapeDeclKind | null;
 }
 
 /** The declarations of one kind, in text order. */
@@ -99,11 +101,11 @@ export function indexDecls(cursor: Cursor, recover: (run: () => void) => void): 
 
 function indexDecl(cursor: Cursor, index: DeclIndex): void {
   const head = cursor.peek();
-  const recursive = cursor.takeWord("recursive");
+  const nominal = SHAPE_DECL_KINDS.find((kind) => cursor.takeWord(NOMINAL_WORDS[kind])) ?? null;
   const token = cursor.peek();
   const keyword = token.kind === "identifier" ? token.text : "";
   if (!isKey(KEYWORDS, keyword)) return cursor.expected("a declaration");
-  if (recursive && keyword !== "struct") return cursor.expected('"struct"');
+  if (nominal !== null && keyword !== "struct") return cursor.expected('"struct"');
   cursor.next();
   const add = <I extends AnyId>(table: DeclTable<I>, readName: () => string = () => cursor.name("a name")) => {
     const at = cursor.peek();
@@ -112,7 +114,7 @@ function indexDecl(cursor: Cursor, index: DeclIndex): void {
     if (cursor.takePunct("#") && cursor.count("the position of the declaration") !== position) {
       cursor.fail(`this is ${table.what} #${position}: a number after a name is the position among the declarations of its kind`, at);
     }
-    table.add({ name, head, rest: cursor.position, recursive });
+    table.add({ name, head, rest: cursor.position, nominal });
   };
   switch (keyword) {
     case "struct":

@@ -235,7 +235,7 @@ export function placesOverlap(a: Place, b: Place): boolean {
 }
 
 /** A `cell` base is the storage that `cap(…).unit(instance).cell(cell)` names after the reactive lowering. */
-function storagePath(place: Place): readonly Projection[] {
+export function storagePath(place: Place): readonly Projection[] {
   const { base, proj } = place;
   if (base.kind !== "cell") return proj;
   return [{ kind: "unit", instance: base.instance }, { kind: "cell", cell: base.cell }, ...proj];
@@ -262,7 +262,8 @@ function basesOverlap(a: PlaceBase, b: PlaceBase): boolean {
  */
 type StepOrder = "may-equal" | "disjoint" | "unrelated";
 
-function compareSteps(a: Projection, b: Projection): StepOrder {
+/** For two steps after the same steps. */
+export function compareSteps(a: Projection, b: Projection): StepOrder {
   switch (a.kind) {
     case "field":
       return b.kind !== "field" ? "unrelated" : a.name === b.name ? "may-equal" : "disjoint";

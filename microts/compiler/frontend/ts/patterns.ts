@@ -14,8 +14,10 @@ import type { HirExpr } from "../../hir/nodes.ts";
 import { placeRoot } from "../../hir/visit.ts";
 import { assert } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
+import { canBe, isOpen, testAbsence, withoutAbsences } from "./absence.ts";
 import { callAccessor } from "./calls.ts";
 import { widenInferred } from "./coerce.ts";
+import { readTwice } from "./conditions.ts";
 import type { FnContext } from "./context.ts";
 import { bindLocal, bindVariable, initialise } from "./decls.ts";
 import { check } from "./dispatch.ts";
@@ -126,14 +128,22 @@ function deliver(cx: FnContext, { target, fallback }: PatternPart, value: HirExp
   give(cx, target, fallback === null ? value : withFallback(cx, value, fallback, target), mode);
 }
 
-/** `value`, or the default where it is absent. */
+/** `value`, or the default where it is `undefined`. */
 function withFallback(cx: FnContext, value: HirExpr, fallback: ts.Expression, target: PatternTarget): HirExpr {
   const { types, hir } = cx;
   const ty = types.get(value.ty);
   // An instance of a type parameter can be absent; the type lowering says whether this one can.
   if (ty.kind === "param" && cx.lowerType(cx.tsType(target.node), target.node) === types.error) return cx.poisoned(fallback);
-  if (ty.kind !== "option") return value;
-  return hir.expr("logical", { op: "coalesce", left: value, right: check(cx, fallback, ty.inner) }, ty.inner, value.span);
+  if (ty.kind !== "option" || !canBe(cx, value.ty, "undefined")) return value;
+  const { inner } = ty;
+  const { span } = value;
+  if (!isOpen(cx, inner) && !canBe(cx, inner, "null")) return hir.expr("logical", { op: "coalesce", left: value, right: check(cx, fallback, inner) }, inner, span);
+  // `null` selects no default, and `??` would take it for absent.
+  return readTwice(cx, value, (read) => {
+    const cond = testAbsence(cx, read(), "undefined", span);
+    const then = check(cx, fallback, inner);
+    return then.ty === types.error ? then : hir.expr("cond", { cond, then, else: withoutAbsences(cx, read(), ["undefined"], "flow") }, inner, span);
+  });
 }
 
 function give(cx: FnContext, target: PatternTarget, value: HirExpr, mode: Mode): void {
@@ -189,7 +199,7 @@ function takeItems(cx: FnContext, pattern: Pattern, items: readonly HirExpr[], m
   // For a source annotated as an array, the checker takes every element for optional.
   const source = cx.tsType(pattern.node);
   const isExact = !cx.checker.isArrayType(source);
-  const typed = (item: HirExpr): HirExpr => (isExact || item.ty === types.error || types.get(item.ty).kind === "option" ? item : hir.coerce("some", item, types.option(item.ty)));
+  const typed = (item: HirExpr): HirExpr => (isExact || item.ty === types.error || canBe(cx, item.ty, "undefined") ? item : hir.coerce("some", item, types.option(item.ty)));
   const isDirect = mode.kind !== "assign" && pattern.rest === null && pattern.parts.every(({ target, fallback }) => target.kind === "leaf" && fallback === null);
   if (isDirect) {
     for (const [position, item] of items.entries()) {
@@ -258,7 +268,7 @@ function restOfObject(cx: FnContext, { node, parts }: Pattern, source: Reader): 
     return cx.unsupported(node, `the rest of a value of type ${cx.program.typeText(first.ty)}`, "name the properties you need");
   }
   const taken = new Set(parts.map(({ key }) => key));
-  const fields = types.shape(ty.shape).fields.filter((field) => !taken.has(field.name));
+  const fields = types.properties(ty.shape).filter((field) => !taken.has(field.name));
   const shape = types.internShape(fields.map((field) => ({ ...field, readonly: false })));
   const span = cx.span(node);
   const values = fields.map(({ name }) => ({ kind: "field" as const, name, value: readProperty(cx, source(), name, node), span }));

@@ -12,6 +12,7 @@
  * A binding that stands for a function (`staticGlobal`) has no cell.
  */
 
+import type { AliasFacts, StorageName } from "../analysis/alias-facts.ts";
 import type { ClosureFacts } from "../analysis/closure-facts.ts";
 import type { HirExpr, HirModule, HirProgram, HirStmt } from "../hir/nodes.ts";
 import { type HirVisitor, walkExpr, walkFn, walkStmt } from "../hir/visit.ts";
@@ -29,11 +30,13 @@ export class ModuleState {
   private readonly units = new IdMap<ModuleId, UnitId>();
   private readonly globals = new IdMap<DefId, CellId>();
   private readonly locals = new IdMap<LocalId, CellId>();
+  private readonly names = new IdMap<CellId, StorageName>();
 
   constructor(
     private readonly b: MirBuilder,
     private readonly program: HirProgram,
     private readonly closures: ClosureFacts,
+    private readonly alias: AliasFacts,
     private readonly tys: TypeLowering,
   ) {}
 
@@ -47,6 +50,11 @@ export class ModuleState {
   /** The storage of a promoted variable. */
   promoted(f: FnBuilder, local: LocalId): Place {
     return this.storage(f, this.locals.tryGet(local) ?? bug(`the variable "${this.program.locals.get(local).name}" has no cell`));
+  }
+
+  /** The binding or variable whose storage the cell is. */
+  nameOf(cell: CellId): StorageName | null {
+    return this.names.tryGet(cell) ?? null;
   }
 
   cellOf(def: DefId): CellId {
@@ -111,16 +119,20 @@ export class ModuleState {
 
   private declareGlobal(unit: UnitId, id: DefId): void {
     const def = this.program.defs.get(id);
-    if (def.kind !== "global" || this.closures.staticGlobal(id) !== null) return;
-    this.globals.set(id, this.b.addCell({ name: def.name, unit, ty: this.tys.global(id), kind: { kind: "plain" }, span: def.span }));
+    if (def.kind !== "global" || this.closures.staticGlobal(id) !== null || this.alias.modulePlace(id) !== null) return;
+    const cell = this.b.addCell({ name: def.name, unit, ty: this.tys.global(id), kind: { kind: "plain" }, span: def.span });
+    this.globals.set(id, cell);
+    this.names.set(cell, { kind: "global", def: id });
   }
 
   private declarePromoted(id: LocalId): void {
     const { name, owner, span } = this.program.locals.get(id);
     const def = this.program.defs.get(owner);
-    if (def.kind !== "fn" || def.role !== "module-init") return unsupported(`the shared variable "${name}" of a component`);
+    if (def.kind !== "fn" || def.role !== "module-init") return unsupported(`the shared variable "${name}" of a component`, span);
     const unit = this.units.get(def.module);
-    this.locals.set(id, this.b.addCell({ name, unit, ty: this.tys.local(id), kind: { kind: "plain" }, span }));
+    const cell = this.b.addCell({ name, unit, ty: this.tys.local(id), kind: { kind: "plain" }, span });
+    this.locals.set(id, cell);
+    this.names.set(cell, { kind: "local", local: id });
   }
 
   /** The cells of a module that `setup` fills. A promoted variable can be read above its declaration by a hoisted function. */

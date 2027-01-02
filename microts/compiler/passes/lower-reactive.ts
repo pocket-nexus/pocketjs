@@ -16,7 +16,8 @@ import type { MirFn, MirProgram, Place } from "../mir/nodes.ts";
 import type { CapId, UnitId } from "../support/ids.ts";
 import { forEachStmt, mapPlaces, usedRtOps } from "../mir/visit.ts";
 import { computeEffects } from "../analysis/effects.ts";
-import { advancePhase, expectPhase, type PassContext, unsupported } from "./lower-tasks.ts";
+import { advancePhase, expectPhase, unsupported } from "./lower-tasks.ts";
+import type { PassContext } from "./pass-context.ts";
 
 const PASS = "lower-reactive";
 

@@ -30,12 +30,14 @@
 //!
 //! # Panics
 //!
-//! [`trap::stop`] is a panic. No other function panics on a value of its parameter types,
-//! with these exceptions: a result larger than the heap; an argument for which JavaScript
-//! throws (a radix outside 2..=36 in [`text::from_int_radix`], a negative count in
-//! [`text::repeat`], `digits` outside 0..=100 in [`text::to_fixed`]); an index outside the
-//! string in [`text::char_code_at`]; and a write past the capacity of a `heapless` buffer in
-//! a development build ([`seq::capacity_exceeded`]).
+//! [`trap::stop`] and [`trap::throw`] are panics. No other function panics on a value of its
+//! parameter types, with these exceptions: a result larger than the heap; an argument for
+//! which JavaScript throws (a radix outside 2..=36 in [`text::from_int_radix`], a negative
+//! count in [`text::repeat`], `digits` outside 0..=100 in [`text::to_fixed`]); an index
+//! outside the string in [`text::char_code_at`]; a write past the capacity of a
+//! `heapless` buffer in a development build ([`seq::capacity_exceeded`]); and in [`coll`] a
+//! position that is not one of the columns (`remove`, `take`, `unpin_take`) and a walk that is
+//! closed (`step`, `close`).
 //!
 //! # Targets without native 32-bit atomics
 //!
@@ -50,6 +52,7 @@ extern crate alloc;
 
 #[cfg(feature = "canon")]
 pub mod canon;
+pub mod coll;
 pub mod host;
 mod index;
 pub mod math;

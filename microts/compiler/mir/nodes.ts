@@ -89,7 +89,8 @@ export interface MirProgram {
   readonly reactions: IndexVec<ReactionId, ReactionDef>;
   readonly tasks: IndexVec<TaskDefId, TaskDef>;
   readonly handlers: IndexVec<HandlerId, HandlerDef>;
-  readonly fns: IndexVec<FnId, MirFn>;
+  /** A pass that removes functions puts a new table here: the ids are positions. */
+  fns: IndexVec<FnId, MirFn>;
   readonly statics: IndexVec<StaticId, MirStatic>;
   readonly externs: ExternModule[];
   readonly exports: HostExport[];
@@ -551,6 +552,15 @@ export type MirFnRole =
  * not. It turns a "value" parameter or local that is only read into "ref" where that
  * saves a copy. In the phase "owned" every remaining reference binding is a reference
  * of the output language.
+ *
+ * In the phase "owned" a "ref" local may be declared without a value. An assignment of a
+ * `ref` rvalue that is not mutable to the whole local then binds it: the local names that
+ * place from there on, and nothing is stored in what it names. Every path from the
+ * declaration to a use passes exactly one binding, and no path passes two. What a binding
+ * names outlives every use it reaches, and nothing writes, moves or exclusively borrows it
+ * while the local is in use and the binding reaches that point. Before the phase "owned" a
+ * reference has one place from its declaration on, because the ownership pass puts the
+ * place where the reference was. A "mut" local is declared with its place in every phase.
  */
 export type Binding = "value" | "ref" | "mut";
 
@@ -559,8 +569,8 @@ export interface MirLocal {
   ty: TyId;
   /**
    * Assigned after its initialisation, or mutated in place. False for a reference
-   * binding: it names one place from its declaration on, and an assignment to the local
-   * is a write to that place.
+   * binding: an assignment to the local is a write to the place it names, or, for a "ref"
+   * local declared without a value, the one binding of a path: see `Binding`.
    */
   mutable: boolean;
   binding: Binding;
@@ -811,7 +821,7 @@ export type Rvalue =
   | { readonly kind: "rt"; readonly op: RtOp; readonly tyArgs: readonly TyId[]; readonly statics: readonly RtStatic[]; readonly args: readonly Operand[]; readonly ty: TyId }
   /** Suspends until the wait settles; yields its result. Async functions before "tasks-lowered" only. */
   | { readonly kind: "await"; readonly wait: MirWait }
-  /** A reference to a place: the value of the `let` that declares a "ref" or "mut" local. */
+  /** A reference to a place: the value of the `let` that declares a "ref" or "mut" local, or of the `assign` that binds a "ref" local. */
   | { readonly kind: "ref"; readonly place: Place; readonly mutable: boolean }
   /** Yields the value of the place and leaves the default value of its type there. The type has a default. */
   | { readonly kind: "take"; readonly place: Place }
@@ -861,6 +871,8 @@ export type TrapReason =
   | "assert-present"
   /** An `as` assertion met a value outside the target type. */
   | "assert-variant"
+  /** A type predicate stated a type that the value does not have. */
+  | "narrowing-mismatch"
   /** A write to an array at an index beyond its length. */
   | "index-out-of-range"
   /** Recursion deeper than the configured limit. */
@@ -872,12 +884,14 @@ export type MirStmt =
   /**
    * Declares a local, with or without a value. A local is declared once, before every
    * use. A "ref" or "mut" local is declared with a `ref` rvalue, or with a `call` of a
-   * function that returns a reference.
+   * function that returns a reference. In the phase "owned" a "ref" local without a value
+   * is bound by an `assign` on each path: see `Binding`.
    */
   | { readonly kind: "let"; readonly local: MirLocalId; value: Rvalue | null; readonly span: Span }
   /**
    * Evaluates the rvalue, then stores it. A store to a cell that notifies does so after
    * the store. The place is evaluated first, which reads no state: see `Projection`.
+   * With a `ref` rvalue it stores nothing and binds the "ref" local `place` is: see `Binding`.
    */
   | { readonly kind: "assign"; place: Place; value: Rvalue; readonly span: Span }
   /** Evaluates for effect. */

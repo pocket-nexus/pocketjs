@@ -15,6 +15,17 @@ export function literalValueOf(type: ts.Type, checker: ts.TypeChecker): LiteralV
   return undefined;
 }
 
+/**
+ * Whether the type of a class field without an annotation is the one literal the checker
+ * gives it. `readonly kind = "circle"` has the type `"circle"`, which tells the members of a
+ * union apart. `readonly size = 3` is a number whose type its initialiser decides, and so is
+ * any literal in a field that can be assigned.
+ */
+export function isLiteralField(declaration: ts.PropertyDeclaration, type: ts.Type): boolean {
+  const isLiteral = type.isStringLiteral() || (type.flags & ts.TypeFlags.BooleanLiteral) !== 0;
+  return isLiteral && (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly) !== 0;
+}
+
 /** The values of a closed set of literals; null for any other type. */
 export function literalsOf(types: TypeInterner, id: TyId): readonly LiteralValue[] | null {
   const ty = types.get(id);
@@ -53,14 +64,17 @@ export interface Tag {
   readonly field: FieldForm;
 }
 
+/** Whether the field is stored at a literal type that has the value. The checker gives a field whose initialiser is a number the type of that number. */
+export type IsStored = (field: FieldForm, value: LiteralValue) => boolean;
+
 /**
  * The property that has one literal type in every member, with distinct values. Of several,
  * the one that is declared first, over all members: the order of the members has no
  * influence, so `A | B` and `B | A` are one type. Without one, a property whose values
  * repeat; null when no property qualifies.
  */
-export function discriminantOf(members: readonly ObjectForm[], checker: ts.TypeChecker): Discriminant | null {
-  const candidates = (members[0]?.fields ?? []).flatMap(({ name }) => candidate(name, members, checker));
+export function discriminantOf(members: readonly ObjectForm[], checker: ts.TypeChecker, isStored: IsStored): Discriminant | null {
+  const candidates = (members[0]?.fields ?? []).flatMap(({ name }) => candidate(name, members, checker, isStored));
   const [best] = candidates.sort(
     (a, b) => Number(b.distinct) - Number(a.distinct) || a.position - b.position || compareText(a.name, b.name),
   );
@@ -73,7 +87,7 @@ interface Candidate extends Discriminant {
   readonly position: number;
 }
 
-function candidate(name: string, members: readonly ObjectForm[], checker: ts.TypeChecker): readonly Candidate[] {
+function candidate(name: string, members: readonly ObjectForm[], checker: ts.TypeChecker, isStored: IsStored): readonly Candidate[] {
   const tags: Tag[] = [];
   let position = 0;
   for (const { fields } of members) {
@@ -81,7 +95,7 @@ function candidate(name: string, members: readonly ObjectForm[], checker: ts.Typ
     const field = fields[index];
     const value = field === undefined || field.optional ? undefined : literalValueOf(field.type, checker);
     // The value of an enum member can be `0 / 0`; its type has been reported.
-    if (field === undefined || value === undefined || (typeof value === "number" && !Number.isFinite(value))) return [];
+    if (field === undefined || value === undefined || !isStored(field, value) || (typeof value === "number" && !Number.isFinite(value))) return [];
     tags.push({ value, field });
     position += index;
   }

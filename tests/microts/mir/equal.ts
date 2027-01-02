@@ -135,6 +135,7 @@ class Comparison {
       case "error":
       case "never":
       case "unit":
+      case "null":
       case "bool":
       case "usize":
       case "str":
@@ -166,7 +167,7 @@ class Comparison {
       case "tuple":
         return b.kind === a.kind && all(a.elems, b.elems, this.ty);
       case "option":
-        return b.kind === a.kind && this.ty(a.inner, b.inner);
+        return b.kind === a.kind && a.absent === b.absent && this.ty(a.inner, b.inner);
       case "cap":
         return b.kind === a.kind && a.capacity === b.capacity && this.ty(a.inner, b.inner);
       case "task":
@@ -187,7 +188,8 @@ class Comparison {
       const [p, q] = [left.shape(x.shape), right.shape(y.shape)];
       return (
         all(x.fields, y.fields, (f, g) => f.name === g.name && f.boxed === g.boxed && this.ty(f.ty, g.ty)) &&
-        p.recursive === q.recursive &&
+        p.decl?.kind === q.decl?.kind &&
+        p.decl?.name === q.decl?.name &&
         all(p.declOrder, q.declOrder, is) &&
         all(p.fields, q.fields, (f, g) => f.name === g.name && f.optional === g.optional && f.readonly === g.readonly && this.ty(f.ty, g.ty))
       );

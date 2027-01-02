@@ -45,9 +45,9 @@ test("each function of a generic class has its own copies of the type parameters
 }`);
   accepted(lowered);
   expectHir(lowered.text, `
-// CHECK: constructor Box@{{[0-9]+}}<T@[[A:[0-9]+]]>(let value#{{[0-9]+}}: T@[[A]]): { value: T@[[A]] } {
-// CHECK: method Box.same@{{[0-9]+}}<T@[[B:[0-9]+]]>(this#{{[0-9]+}}: { value: T@[[B]] }, let other#{{[0-9]+}}: T@[[B]]): T@[[B]] {
-// CHECK: method Box.pick@{{[0-9]+}}<T@[[C:[0-9]+]], U@[[U:[0-9]+]]>(this#{{[0-9]+}}: { value: T@[[C]] }, let other#{{[0-9]+}}: U@[[U]]): U@[[U]] {
+// CHECK: constructor Box@{{[0-9]+}}<T@[[A:[0-9]+]]>(let value#{{[0-9]+}}: T@[[A]]): Box<T@[[A]]> {
+// CHECK: method Box.same@{{[0-9]+}}<T@[[B:[0-9]+]]>(this#{{[0-9]+}}: Box<T@[[B]]>, let other#{{[0-9]+}}: T@[[B]]): T@[[B]] {
+// CHECK: method Box.pick@{{[0-9]+}}<T@[[C:[0-9]+]], U@[[U:[0-9]+]]>(this#{{[0-9]+}}: Box<T@[[C]]>, let other#{{[0-9]+}}: U@[[U]]): U@[[U]] {
 // CHECK: function Box.of@{{[0-9]+}}(): i32 {
 `);
 });
@@ -61,7 +61,7 @@ export class Dog implements Named { name(): string { return "dog"; } }`);
 
 test("each member the language does not have is one diagnostic at its name", () => {
   lowerRejected(`export class Odd {
-  #hidden: i32 = 1; // @error MT2001 "\`#\` name"
+  "#hidden": i32 = 1; // @error MT2001 "quoted name starts with \`#\`"
   later!: i32; // @error MT2001 "\`!\` in the declaration of a field"
   many(a: i32): i32; // @error MT2001 "overloads"
   many(a: string): i32;
@@ -70,6 +70,24 @@ test("each member the language does not have is one diagnostic at its name", () 
   maybe?(): void; // @error MT2001 "optional method"
   accessor level: i32 = 1; // @error MT2001 "accessor"
 }`);
+});
+
+test("a private name is a member of its class, and a property of the same name is another one", () => {
+  const lowered = lowerSource(`export class Meter {
+  #level: i32 = 1;
+  level: i32 = 2;
+  #raise(by: i32): void { this.#level += by; }
+  run(): i32 { this.#raise(this.level); return this.#level; }
+}
+export function bare(meter: Meter): { level: i32 } { return { ...meter }; }`);
+  accepted(lowered);
+  expectHir(lowered.text, `
+// CHECK: method Meter.#raise@[[RAISE:[0-9]+]](this#{{[0-9]+}}: Meter, let by#{{[0-9]+}}: i32): void {
+// CHECK: method Meter.run@
+// CHECK: #raise@[[RAISE]](
+// CHECK: function bare@
+// CHECK-NOT: #level
+`);
 });
 
 test("a class is one definition of its module without a base", () => {

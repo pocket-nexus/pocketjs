@@ -142,15 +142,16 @@ fn @f() -> i32 role=function {
 }`,
       ["f"],
     ),
-    after: `fn @label(_0: &Item) -> unit role=function caps=[%other exclusive] {
-  ${O}.cell(label) = clone[borrowed-source](&_0.name)
+    after: `fn @label(_0: Item) -> unit role=function caps=[%other exclusive] {
+  ${O}.cell(label) = move _0.name
 }
 fn @f() -> i32 role=function caps=[%other exclusive] {
   let _0: Item = call @item("x", 1i32)
-  eval call @label(&_0)
-  return copy _0.n
+  let _1:part: i32 = copy _0.n
+  eval call @label(move _0)
+  return copy _1
 }`,
-    clones: ["label borrowed-source"],
+    clones: [],
   },
   {
     name: "an element that is stored elsewhere",

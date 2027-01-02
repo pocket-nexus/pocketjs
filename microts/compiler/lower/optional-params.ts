@@ -17,7 +17,7 @@ import type { Shared } from "./shared.ts";
 export function writtenAbi(shared: Shared, ty: TyId): ParamAbi {
   const option = shared.types.get(ty);
   if (option.kind !== "option") return { kind: "mut", ty };
-  return isInhabited(shared, option.inner, new Set()) ? { kind: "optional", mode: "mut", flag: "value", payload: option.inner } : { kind: "value", ty };
+  return isInhabited(shared, option.inner, new Set()) ? { kind: "optional", mode: "mut", flag: "value", ty, payload: option.inner } : { kind: "value", ty };
 }
 
 /** Whether the type has a value outside the sums in `open`. */
@@ -44,6 +44,7 @@ function isInhabited(shared: Shared, id: TyId, open: ReadonlySet<SumId>): boolea
       return b.types.sums.get(ty.def).variants.some(({ fields }) => every(fields.map((field) => field.ty), within));
     }
     case "unit":
+    case "null":
     case "bool":
     case "int":
     case "usize":
@@ -137,6 +138,7 @@ function placeholderValue(cx: FnCx, id: TyId, open: ReadonlySet<SumId>): ReturnT
       return null;
     case "error":
     case "unit":
+    case "null":
     case "bool":
     case "int":
     case "usize":

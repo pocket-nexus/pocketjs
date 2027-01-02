@@ -9,7 +9,7 @@ const f = typesFixture(`
   interface Row { id: i32 }
   function generic<T, O extends i32 | undefined, U extends T, E extends {}, N extends string | null, R extends Row, V extends E>(
     xs: T[], maybeT: T | undefined, maybeE: E | undefined, maybeR: R | undefined, o: O,
-    nonNullT: NonNullable<T>, emptyT: T & {}, nonNullO: NonNullable<O>, nonNullU: NonNullable<U>, listT: NonNullable<T>[],
+    nonNullT: NonNullable<T>, emptyT: T & {}, nonNullO: NonNullable<O>, nonNullU: NonNullable<U>, listT: NonNullable<T>[], listN: NonNullable<N>[],
     nonNullE: NonNullable<E>, emptyR: R & {}, nonNullN: NonNullable<N>, nonNullV: NonNullable<V>, plainT: T, orT: T | undefined,
   ) {
     if (maybeT !== undefined) { const comparedT = maybeT; }
@@ -33,13 +33,15 @@ const show = (name: string): string => {
   return printTy(f.types, ty, { paramName: (def) => parameters[def]?.name.text ?? "?" });
 };
 
-test.each(["nonNullT", "emptyT", "nonNullO", "nonNullU", "comparedT", "comparedO", "assertedT"])("%s is rejected", (name) => {
+test.each(["nonNullT", "emptyT", "nonNullO", "nonNullU", "nonNullN", "comparedT", "comparedO", "assertedT"])("%s is rejected", (name) => {
   expect(show(name)).toBe("<error>");
   expect(f.diagnostics().map((text) => text.slice(0, 6))).toEqual(["MT1045"]);
-  expect(f.session.diagnostics.all().at(-1)?.help).toMatch(/^constrain the parameter, as in `[TOU] extends \{\}`$/);
+  expect(f.session.diagnostics.all().at(-1)?.help).toMatch(/^constrain the parameter, as in `[TOUN] extends \{\}`$/);
 });
 
-test("the message names the parameter", () => {
+test("the message names the parameter and the absent value", () => {
+  show("listN");
+  expect(f.session.diagnostics.all().at(-1)?.message).toBe("`NonNullable<N>` is `N` without `null`, and `N` can be a type that contains `null`");
   show("listT");
   expect(f.session.diagnostics.all().at(-1)?.message).toBe(
     "`NonNullable<T>` is `T` without `undefined`, and `T` can be a type that contains `undefined`",
@@ -50,7 +52,7 @@ test("the message names the parameter", () => {
 test.each([
   ["nonNullE", "E"],
   ["emptyR", "R"],
-  ["nonNullN", "N"],
+
   ["nonNullV", "V"],
   ["comparedE", "E"],
   ["comparedR", "R"],

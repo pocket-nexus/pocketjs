@@ -33,10 +33,12 @@ export interface Target {
 
 /**
  * A location that exists only when `present` is true: an optional alias, and a parameter of
- * option type the callee writes through. The source sees a value of type `option(payload)`.
+ * option type the callee writes through.
  */
 export interface OptionalTarget {
   readonly kind: "optional";
+  /** The option the source sees. It holds the payload, and its absence is the one `present` tells. */
+  readonly ty: TyId;
   /** A constant, or a whole local of type bool. `p ??= v` on a stored location sets that local. */
   readonly present: Operand;
   /** Read only where `present` is true. */
@@ -103,6 +105,6 @@ export type ParamAbi =
   | { readonly kind: "mut"; readonly ty: TyId }
   /**
    * Two MIR parameters: the presence flag and the payload, a place for the mode "mut".
-   * `flag` is "mut" for a captured variable that the lambda can fill.
+   * `flag` is "mut" for a captured variable that the lambda can fill. `ty` is the option.
    */
-  | { readonly kind: "optional"; readonly mode: "value" | "mut"; readonly flag: "value" | "mut"; readonly payload: TyId };
+  | { readonly kind: "optional"; readonly mode: "value" | "mut"; readonly flag: "value" | "mut"; readonly ty: TyId; readonly payload: TyId };

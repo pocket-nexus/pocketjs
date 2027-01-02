@@ -6,6 +6,9 @@ export type FloatBits = 32 | 64;
 export type CellAccess = "read" | "write" | "readwrite";
 export type CellFlavor = "solid-signal" | "solid-memo" | "vue-ref" | "vue-shallow-ref" | "vue-computed" | "vue-reactive" | "context";
 
+/** The absent values of JavaScript. */
+export type Absence = "undefined" | "null";
+
 /**
  * The structure of one type. Values are owned by a TypeInterner and referred to by TyId;
  * two types are equal exactly when their ids are.
@@ -15,6 +18,8 @@ export type Ty =
   | { readonly kind: "never" }
   /** `void`, and `undefined` alone. */
   | { readonly kind: "unit" }
+  /** `null` alone. */
+  | { readonly kind: "null" }
   | { readonly kind: "bool" }
   | { readonly kind: "int"; readonly bits: IntBits; readonly signed: boolean }
   | { readonly kind: "usize" }
@@ -31,8 +36,13 @@ export type Ty =
   | { readonly kind: "fixed"; readonly elem: TyId; readonly len: number }
   /** Empty, or with at least two different element types: any other tuple is `fixed`. */
   | { readonly kind: "tuple"; readonly elems: readonly TyId[] }
-  /** `T | undefined`. The inner type is never an option, unit or never. */
-  | { readonly kind: "option"; readonly inner: TyId }
+  /**
+   * `T | undefined` or `T | null`. With both absent values `undefined` is the outer one, so a
+   * set of values has one type: `T | null | undefined` is an option of `undefined` around an
+   * option of `null`, and `null | undefined` is an option of `undefined` around `null`. The
+   * inner type is never unit or never, and is no option but in the first of these.
+   */
+  | { readonly kind: "option"; readonly inner: TyId; readonly absent: Absence }
   | { readonly kind: "object"; readonly shape: ShapeId }
   | { readonly kind: "union"; readonly def: UnionId }
   /** `Cap<string | T[], N>`. The inner type is str, an array or, in HIR, a type parameter. */

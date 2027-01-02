@@ -21,11 +21,11 @@ export type PassesOver = "missing" | "absent";
 /** What is wrong with the value of a property, or null. `sources` are in the order of evaluation. */
 export function propDefect(q: TypeQuery, field: Pick<FieldDef, "ty" | "optional">, sources: readonly PropSource[], passesOver: PassesOver): "type" | "absent" | null {
   const wanted = q.withoutOption(field.ty);
-  const admitsAbsent = q.is(field.ty, "option");
+  const admitsAbsent = q.optionInner(field.ty) !== null;
   if (sources.length === 0) return field.optional ? null : "absent";
   for (const { ty, optional } of sources.toReversed()) {
     if (q.withoutOption(ty) !== wanted) return "type";
-    const maybeAbsent = q.is(ty, "option");
+    const maybeAbsent = q.optionInner(ty) !== null;
     // This part gives the value and no earlier one is looked at.
     if (!optional && (!maybeAbsent || passesOver === "missing")) return maybeAbsent && !admitsAbsent && !field.optional ? "absent" : null;
   }

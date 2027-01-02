@@ -33,7 +33,8 @@ import { keyedTarget, knownPresence, memberTarget, optionalOf, projectTarget } f
 export interface PlaceAbi {
   readonly kind: "place";
   readonly root: PlaceRoot;
-  /** The steps below the root. Below a parameter that is passed as a flag and a payload they start at the payload. */
+  /** The root is a parameter that is passed as a flag and a payload: the steps start at the payload. */
+  readonly flagged: boolean;
   readonly steps: readonly PlaceStep[];
   readonly optional: boolean;
   /** The type of each returned index, in the order of the steps. */
@@ -58,7 +59,7 @@ export function resultAbi(shared: Shared, def: DefId, form: FnForm): ResultAbi {
   const indices = indexTypes(shared, ty, steps);
   const [only] = indices;
   const packed = only === undefined ? null : indices.length === 1 ? only : t.tuple(indices);
-  return { kind: "place", root, steps, optional, indices, ty: packed === null ? (optional ? t.bool : t.unit) : optional ? t.option(packed) : packed };
+  return { kind: "place", root, flagged, steps, optional, indices, ty: packed === null ? (optional ? t.bool : t.unit) : optional ? t.option(packed) : packed };
 }
 
 /** The type the steps start from. `flagged`: the parameter is passed as a presence flag and its payload. */
@@ -233,19 +234,20 @@ function tupleOf(kind: string, ty: TyId, items: readonly Operand[]): Rvalue {
 /**
  * The place a call of a place function denotes. `root` is the argument for the parameter
  * of the root, or the module-level binding; `returned` is the value of the call. The
- * indices are moved to locals here, so the place stays valid while the root does.
+ * indices are moved to locals here, so the place stays valid while the root does. `ty` is
+ * the type of the call.
  */
-export function placeOfCall(cx: FnCx, abi: PlaceAbi, root: PlaceRef, returned: Operand): PlaceRef {
+export function placeOfCall(cx: FnCx, abi: PlaceAbi, root: PlaceRef, returned: Operand, ty: TyId): PlaceRef {
   const from = root.kind === "optional" ? root.payload : root;
-  // The argument of a parameter that is passed as a value starts at its payload: an option is in no option.
-  const steps = root.kind === "optional" && abi.steps[0]?.kind === "some" ? abi.steps.slice(1) : abi.steps;
+  // The steps of a parameter that is passed as a value start at the option.
+  const steps = root.kind === "optional" && !abi.flagged && abi.steps[0]?.kind === "some" ? abi.steps.slice(1) : abi.steps;
   if (!abi.optional) return follow(cx, from, steps, unpack(cx, abi, returned, (operand) => cx.atom(operand, "index")));
   const { f } = cx;
   const t = cx.shared.types;
   const present = cx.slot(t.bool, "present");
   if (abi.indices.length === 0) {
     f.assign(present, rv.use(returned));
-    return { kind: "optional", present: op.read(present), payload: follow(cx, from, steps, []), stored: false };
+    return { kind: "optional", ty, present: op.read(present), payload: follow(cx, from, steps, []), stored: false };
   }
   if (returned.kind === "const") return bug("the result of a place function is not a constant");
   const indices = abi.indices.map((ty) => cx.slot(ty, "index"));
@@ -274,7 +276,7 @@ export function placeOfCall(cx: FnCx, abi: PlaceAbi, root: PlaceRef, returned: O
     ],
     { exhaustive: true },
   );
-  return { kind: "optional", present: op.read(present), payload: follow(cx, from, steps, indices.map(op.read)), stored: false };
+  return { kind: "optional", ty, present: op.read(present), payload: follow(cx, from, steps, indices.map(op.read)), stored: false };
 }
 
 function unpack(cx: FnCx, abi: PlaceAbi, packed: Operand, each: (operand: Operand, index: number) => Operand): readonly Operand[] {

@@ -4,10 +4,12 @@
 // written in two orders. The first place of the program that writes the set decides, not
 // the type that is lowered first. `ts.UnionType.types` has no usable order: the checker
 // sorts members by the order in which it created them, which depends on what it was asked.
+// The properties of a mapped type over a union have the order of that union.
 import ts from "typescript";
 import { aliasDeclarationOf } from "../../syntax/ts-util.ts";
-import { type LiteralValue, sortLiterals } from "../../types/keys.ts";
-import type { TypeEnv } from "./types-form.ts";
+import { compareLiterals, type LiteralValue, sortLiterals } from "../../types/keys.ts";
+import type { FieldForm, TypeEnv } from "./types-form.ts";
+import { type KeySource, keySourceOf } from "./types-internals.ts";
 import { rankIn, symbolsOf, withoutParentheses, WrittenSets, type WrittenUnion } from "./types-written.ts";
 
 export interface UnionOrder {
@@ -17,18 +19,31 @@ export interface UnionOrder {
   readonly declaredAt: number;
 }
 
+interface Library {
+  readonly file: ts.SourceFile;
+  readonly start: number;
+}
+
 const UNWRITTEN: UnionOrder = { compare: () => 0, declaredAt: Infinity };
 
 export class SourceOrder {
   private readonly application: WrittenSets;
-  private readonly applicationEnd: number;
-  /** Searched when a set is met that the application does not write. */
-  private libraries: WrittenSets | undefined;
+  private readonly libraries: readonly Library[];
+  /** The sets of the library files that were searched. */
+  private readonly searched = new Map<ts.SourceFile, WrittenSets>();
 
   constructor(private readonly env: TypeEnv) {
-    const files = this.files(true);
-    this.application = new WrittenSets(files, 0, env.checker);
-    this.applicationEnd = files.reduce((end, file) => end + file.end + 1, 0);
+    const { program } = env;
+    const files = program.program.getSourceFiles().filter((file) => !program.program.isSourceFileDefaultLibrary(file));
+    const own = files.filter((file) => program.isApplicationFile(file));
+    this.application = new WrittenSets(own, 0, env.checker);
+    let start = own.reduce((end, file) => end + file.end + 1, 0);
+    this.libraries = files.flatMap((file) => {
+      if (program.isApplicationFile(file)) return [];
+      const library = { file, start };
+      start += file.end + 1;
+      return [library];
+    });
   }
 
   /**
@@ -39,7 +54,15 @@ export class SourceOrder {
   literals(values: readonly LiteralValue[]): readonly LiteralValue[] {
     const sorted = sortLiterals(values);
     if (sorted.length < 2) return sorted;
-    return this.application.literals.get(sorted) ?? this.searchLibraries().literals.get(sorted) ?? sorted;
+    const own = this.application.literals.get(sorted);
+    if (own !== undefined) return own;
+    const texts = sorted.filter((value) => typeof value === "string");
+    for (const library of this.libraries) {
+      if (!texts.every((text) => library.file.text.includes(text))) continue;
+      const written = this.search(library).literals.get(sorted);
+      if (written !== undefined) return written;
+    }
+    return sorted;
   }
 
   /** The order of a union of object types. */
@@ -49,25 +72,49 @@ export class SourceOrder {
     return { compare: (a, b) => rankIn(written, a) - rankIn(written, b), declaredAt: written.declaredAt };
   }
 
+  /** The properties of an object type in the order of the source. */
+  fields(type: ts.Type, fields: readonly FieldForm[]): readonly FieldForm[] {
+    if (fields.length < 2 || !hasKeysOfUnion(type)) return fields;
+    const keys = this.keysOf(type);
+    const rank = ({ name }: FieldForm): number => keys.indexOf(name);
+    return [...fields].sort((a, b) => rank(a) - rank(b) || compareLiterals(a.name, b.name));
+  }
+
+  /** The names of the properties: for `Pick` in the order of the object they come from, for `Record` in that of the set of keys. */
+  private keysOf(type: ts.Type): readonly LiteralValue[] {
+    if (type.isIntersection()) return type.types.flatMap((part) => this.keysOf(part));
+    const { checker } = this.env;
+    const names = checker.getPropertiesOfType(type).map(({ name }) => name);
+    const keys: KeySource | null = keySourceOf(type);
+    if (keys === null) return names;
+    return keys.object === null ? this.literals(names) : this.keysOf(keys.object).filter((name) => typeof name === "string" && names.includes(name));
+  }
+
   private writtenUnion(type: ts.UnionType): WrittenUnion | undefined {
     const body = type.aliasSymbol === undefined ? undefined : aliasDeclarationOf(type.aliasSymbol)?.type;
     if (body !== undefined) {
-      const sets = this.env.program.isApplicationFile(body.getSourceFile()) ? this.application : this.searchLibraries();
-      const own = sets.byNode.get(withoutParentheses(body));
+      const file = body.getSourceFile();
+      const library = this.libraries.find((other) => other.file === file);
+      const sets = this.env.program.isApplicationFile(file) ? this.application : library && this.search(library);
+      const own = sets?.byNode.get(withoutParentheses(body));
       if (own !== undefined) return own;
     }
-    return findUnion(this.application, type) ?? findUnion(this.searchLibraries(), type);
+    const own = findUnion([this.application], type);
+    if (own !== undefined) return own;
+    // A file that writes the union declares a member, or has the names of the declarations of all of them.
+    const declared = type.types.map((member) => symbolsOf(member).flatMap((symbol) => symbol.declarations ?? []));
+    if (declared.some((nodes) => nodes.length === 0)) return undefined;
+    const writes = (file: ts.SourceFile): boolean =>
+      declared.every((nodes) => nodes.some((node) => node.getSourceFile() === file || nameAround(node).some((name) => file.text.includes(name))));
+    return findUnion(this.libraries.filter(({ file }) => writes(file)).map((library) => this.search(library)), type);
   }
 
-  private searchLibraries(): WrittenSets {
-    return (this.libraries ??= new WrittenSets(this.files(false), this.applicationEnd, this.env.checker));
-  }
-
-  private files(application: boolean): readonly ts.SourceFile[] {
-    const { program } = this.env;
-    return program.program
-      .getSourceFiles()
-      .filter((file) => !program.program.isSourceFileDefaultLibrary(file) && program.isApplicationFile(file) === application);
+  private search({ file, start }: Library): WrittenSets {
+    const known = this.searched.get(file);
+    if (known !== undefined) return known;
+    const sets = new WrittenSets([file], start, this.env.checker);
+    this.searched.set(file, sets);
+    return sets;
   }
 }
 
@@ -76,12 +123,27 @@ export class SourceOrder {
  * members share the symbols of the written ones, the first union over these symbols. For a
  * part of a union that is left by a comparison, the first union that has all its members.
  */
-function findUnion({ byType, byMember }: WrittenSets, type: ts.UnionType): WrittenUnion | undefined {
-  const exact = byType.get(type);
-  if (exact !== undefined) return exact;
+function findUnion(sets: readonly WrittenSets[], type: ts.UnionType): WrittenUnion | undefined {
+  for (const { byType } of sets) {
+    const exact = byType.get(type);
+    if (exact !== undefined) return exact;
+  }
   const [symbol] = type.types.flatMap(symbolsOf);
-  const candidates = ((symbol === undefined ? undefined : byMember.get(symbol)) ?? []).filter((written) =>
-    type.types.every((member) => rankIn(written, member) < written.groups.length),
-  );
+  if (symbol === undefined) return undefined;
+  const candidates = sets
+    .flatMap(({ byMember }) => byMember.get(symbol) ?? [])
+    .filter((written) => type.types.every((member) => rankIn(written, member) < written.groups.length));
   return candidates.find((written) => written.size === type.types.length) ?? candidates[0];
+}
+
+/** The name of the declaration, or of the one around an object type without a name. */
+function nameAround(node: ts.Node): readonly string[] {
+  for (let at: ts.Node | undefined = node; at !== undefined; at = at.parent) {
+    if ((ts.isTypeAliasDeclaration(at) || ts.isInterfaceDeclaration(at) || ts.isClassDeclaration(at)) && at.name !== undefined) return [at.name.text];
+  }
+  return [];
+}
+
+function hasKeysOfUnion(type: ts.Type): boolean {
+  return type.isIntersection() ? type.types.some(hasKeysOfUnion) : keySourceOf(type) !== null;
 }

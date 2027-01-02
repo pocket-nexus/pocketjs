@@ -5,11 +5,50 @@ the guest (the source on the stock framework, in Bun), on the MIR interpreter an
 code, and compares the observations line by line.
 
 ```
-bun microts/compiler/testing/conformance.ts tests/microts/conformance/core [--case name]... [--runner guest,interp]
+bun microts/compiler/testing/conformance.ts [suite directory] [--case name]... [--runner guest,interp,interp-owned,native]
+    [--force names]... [--force-random seed count]
 ```
 
-With one runner the command prints the observations. The exit code is 1 when a case fails
-or the suite has no case.
+The default suite is `core`, and the default runner is `guest`. With one runner the command prints the
+observations. The exit code is 1 when a case fails or the suite has no case.
+
+| Runner | What runs |
+|---|---|
+| `guest` | the source, in Bun |
+| `interp` | the MIR the lowering makes (phase `built`), in the interpreter |
+| `interp-owned` | the MIR the emitter gets (phase `owned`), in the interpreter, which then also checks the ownership rules |
+| `native` | the generated Rust; all directories are modules of one Cargo project, built once in `.pocket-build/microts-conformance/` |
+
+`MICROTS_TEST_JOBS` limits the number of case processes at a time (default 4).
+
+### Forced forms
+
+The compiler chooses a representation from what it proved about a program: an integer for a `number`, one owner for
+shared state. **A forced form replaces such a choice by the one that needs no proof**, so a wrong proof shows as a
+difference between two runs of one program. `microts/compiler/driver/force.ts` has the table of names, what each one
+does and the stage that reads it. A name that no stage reads yet has no effect.
+
+```
+bun microts/compiler/testing/conformance.ts --runner guest,interp,native --force numbers.f64,state.scope
+```
+
+compiles each case twice, without and with the two forms. The second run is a runner of its own with the name
+`interp --force numbers.f64,state.scope`, and both are compared with the guest. A second `--force` adds a second set.
+`--force-random <seed> <count>` adds sets drawn from the table; the name of the runner has the drawn set.
+The fuzzer (`microts/compiler/testing/fuzz/main.ts`) takes the same two options. `dump` takes one `--force`.
+
+```
+bun microts/compiler/testing/conformance.ts dump [suite directory] --phase built|owned --out <directory> [--case name]...
+```
+
+writes one `<case>.mir` per directory and lists the cases that stop before the phase, with the stage and
+the message. `bun microts/compiler/driver/main.ts build <file>.mir --out <directory>` runs the remaining
+stages on such a file. One program through every stage:
+
+```
+bun microts/compiler/driver/main.ts build tests/microts/conformance/core/strings/main.ts --out <directory> \
+  --emit hir,hir-mono,mir-built,mir-repr,mir-owned,clones,rust
+```
 
 ## Headless case: `main.ts`
 
@@ -147,12 +186,24 @@ with a button press in each frame, and compares the results and logs with those 
 
 ## Values
 
-A result or probe is a boolean, number, string, `undefined`, array or plain object.
-`-0` prints as `0`. Object keys are sorted, and keys with the value `undefined` are left out.
-A key that is not an identifier is written as a JSON string.
-`null`, functions, symbols, bigints and class instances (`Map`, `Date`, a promise) have no
-text and fail the case. An `f32` prints as the double of the same value, so `f32(0.1)` is
+A result or probe is a boolean, number, string, `undefined`, `null`, array, plain object or instance of a class.
+`-0` prints as `0`. Object keys are sorted. A key with the value `undefined` is left out, and a key with the value
+`null` is written. A key that is not an identifier is written as a JSON string.
+Functions, symbols, bigints and instances of a built-in class (`Map`, `Date`, a promise) or of a
+class that extends one have no text and fail the case. An `f32` prints as the double of the same value, so `f32(0.1)` is
 `0.10000000149011612` in all runners. `microts/compiler/testing/canon.ts` defines the format.
+
+An instance of a class prints as the name of the class and its own enumerable properties:
+`Point{x:1,y:2}`.
+
+- The name is the one in the declaration, also when the class has a static member `name`. An instance
+  of a class without a name (`export default class { … }`) prints as an object.
+- A `#` name is no property and is not printed. A field declared `private` is one and is printed.
+- Methods, accessors and static members belong to the class and are not printed.
+- An instance with a function in a field has no text, and a function that returns one is not exported.
+- The guest bundles the modules of a reactive case. The bundler gives the second of two classes with
+  one name another name, and a default-exported class without a name one. Such a case returns
+  instances of classes with different names.
 
 ## Markers
 
@@ -173,10 +224,42 @@ Differences that need a marker:
 - `f32` arithmetic whose result is not converted with `f32()`, and an inexact `f32` in text;
 - a write `xs[i] = v` beyond the length, which leaves holes on the guest. At the length it appends;
 - a write `xs[i] = v` at a negative index, which sets a property that is not an element on the guest;
+- the text of an instance that is stored at an object type: the guest keeps the instance, with its
+  class and all its fields, and the native value is an object with the fields of the type;
 - `xs[i]!` outside the array in a position where the guest goes on with `undefined`.
+- a value narrowed by a type predicate or an assertion function whose body does not test what its type states.
+  Native code tests the value where it gets the narrowed type and traps, the guest goes on;
+- the sign of zero: an integer has one zero, and `-a`, `a * b` and `a % b` give negative zero on the guest;
+- a literal at the type `f32`, such as `const a: f32 = 0.1`, or compared with an `f32`. The guest keeps the double;
+- a bitwise operator on `u32` operands, whose result is a `u32`. The guest gives a signed number;
+- `find`, `findIndex`, `findLast` and `findLastIndex` with a callback that shortens the array: the guest calls it
+  for the removed indices with `undefined`;
+- an object converted to a type with fewer properties, when its text shows them: the native value has the
+  properties of the type. A spread of an instance leaves out its `private` and `protected` fields for the same reason;
+- an optional property that is assigned `undefined` and then spread. Native code has one absent state for
+  an optional property, so the spread keeps the earlier value, and the guest replaces it. This holds for
+  `Partial<T>` too. A required property of the type `T | undefined` replaces the earlier value in both;
+- one half of a surrogate pair in text: a native string is UTF-8 and has U+FFFD in its place;
+- a variable that is read before its declaration ran: the guest throws, and native code reads the
+  value without content of the type (`0`, `""`, `undefined`). The name of the function starts with `case_trap_`.
 
 The elementary functions (`sin`, `exp`, …) may differ in the last digit. A case rounds their result
 before it returns it.
+
+### Case that is not forced
+
+A case that observes what a choice costs, such as the number of records that are alive or a limit that is reached,
+gives another result when the choice is replaced. A comment line before the first statement of `main.ts` exempts
+the whole case:
+
+- `// @not-forced: <reason>`: the case is compiled with no forced form.
+- `// @not-forced state.scope, binary.window: <reason>`: the case is compiled with every set that has none of these names.
+
+The marker in another place, in a block comment, in a module that `main.ts` imports, or with a letter directly
+behind `@not-forced` is an error of the case.
+
+The report then has the reason in the place of the run. The run without forced forms is compared as in every case. A
+case whose result differs and that observes no cost shows a defect and takes no marker.
 
 ## Types
 
@@ -196,9 +279,13 @@ An object, array or tuple is a reference. The corpus has the programs the compil
 | Directories | Program |
 |---|---|
 | `alias-*`, `arr-swap-objects`, `arr-remove-by-last`, `obj-parameters` | an object has a second name: a local, a parameter, another slot |
-| `place-*` | a function returns its argument, or a part of an argument or of a module-level variable, and the result is written |
+| `enum-key-assigned` | the key of a record is a variable or a field that a function assigns after the checker has narrowed it |
+| `list-next-node` | code that builds a list or a tree writes the node after the one it goes on to use |
+| `place-*` | a function returns its argument, or a part of an argument or of a module-level variable, and the result is written; in `place-module-constant` a module constant names a part of another one |
 | `temp-receiver`, `temp-argument`, `fn-default-mutated` | the object that is written is new and has no name |
 | `temp-alias` | a local names a new object, or a part of one |
+| `temp-part-and-whole` | one literal or one call keeps an object and reads a part of it |
+| `args-written-*`, `receiver-replaced` | a later argument writes the object, or assigns the variable, that an earlier argument or the receiver names |
 | `fn-optional-mutated` | the parameter that is written can be absent |
 | `mut-target-chosen` | the object that is written is chosen at run time, one place for each write |
 | `fn-static-*` | a callback that is called and not stored reads and writes the variables around it |
@@ -211,6 +298,9 @@ forms of negative programs and have their names, so a program that is added ther
 grew. `alias-kept-in-module` has the calls that keep an object and the calls that write what is kept.
 A function whose result is the same when an object is copied and when it is shared shows nothing:
 write through one name and read through another.
+
+`narrow-stability` has the narrowings of fields, elements, variables and accessors that hold across the
+code between the test and the use. `tests/microts/negative/core/narrowing-*` has those that do not.
 
 ## Pending cases
 

@@ -30,9 +30,11 @@ interface FlowEvents {
   /** `expr` reads a local on a path that gave it no value. */
   onUnset(expr: HirLocalExpr): void;
   onClause(stmt: HirSwitchStmt, clause: HirSwitchClause, completes: boolean): void;
+  /** No path leads to the statement. */
+  onUnreached(stmt: HirStmt): void;
 }
 
-const SILENT: FlowEvents = { isUnset: () => false, onUnset: () => {}, onClause: () => {} };
+const SILENT: FlowEvents = { isUnset: () => false, onUnset: () => {}, onClause: () => {}, onUnreached: () => {} };
 const NONE: State = new Set();
 
 /**
@@ -46,13 +48,21 @@ export function completesNormally(types: TypeInterner, stmts: readonly HirStmt[]
   return new Flow(types, SILENT).stmts(stmts, NONE) !== null;
 }
 
+/** The statements no path of `completesNormally` leads to, at every depth of the list. */
+export function unreachedStmts(types: TypeInterner, stmts: readonly HirStmt[]): ReadonlySet<HirStmt> {
+  const found = new Set<HirStmt>();
+  new Flow(types, { ...SILENT, onUnreached: (stmt) => void found.add(stmt) }).stmts(stmts, NONE);
+  return found;
+}
+
 /** Checks the paths of a function whose nodes form a tree. */
 export function verifyFlow(cx: VerifyContext, fn: HirFnDef): void {
   const { types } = cx;
   const flow = new Flow(types, {
+    ...SILENT,
     isUnset(id) {
       const local = cx.localAt(id);
-      return local !== null && cx.isSound(local.ty) && !cx.q.is(local.ty, "option") && local.ty !== types.unit;
+      return local !== null && cx.isSound(local.ty) && cx.q.optionInner(local.ty) === null && local.ty !== types.unit;
     },
     onUnset: (expr) => cx.expr(expr, "local-unset", false, `${cx.localAt(expr.local)?.name ?? expr.local} has a value on every path to the read`),
     onClause(stmt, clause, completes) {
@@ -81,6 +91,7 @@ class Flow {
   }
 
   private stmt(stmt: HirStmt, state: State, labels: readonly string[] = []): State {
+    if (state === null) this.events.onUnreached(stmt);
     switch (stmt.kind) {
       case "let":
         if (stmt.init !== null) return without(this.expr(stmt.init, state), stmt.local);

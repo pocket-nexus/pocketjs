@@ -4,7 +4,8 @@
  */
 
 import type { MirProgram } from "../mir/nodes.ts";
-import { advancePhase, expectPhase, type PassContext } from "./lower-tasks.ts";
+import { advancePhase, expectPhase } from "./lower-tasks.ts";
+import type { PassContext } from "./pass-context.ts";
 
 const PASS = "repr";
 

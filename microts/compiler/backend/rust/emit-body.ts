@@ -7,7 +7,7 @@ import type { LabelId } from "../../support/ids.ts";
 import type { MirBlock, MirStmt, Operand, Rvalue } from "../../mir/nodes.ts";
 import { rtOpInfo } from "../../mir/rtops.ts";
 import { coversEveryValue } from "../../mir/verify-match.ts";
-import { bindsOf, forEachStmt } from "../../mir/walk.ts";
+import { bindsOf, forEachStmt, lateBindingOf } from "../../mir/walk.ts";
 import type { Block, Expr, MatchArm, Stmt } from "./ast.ts";
 import {
   arm, assign, block, breakLoop, call, cast, closure, continueLoop, discard, forLoop, ifElse, letCond, letElse, letStmt, loop, match,
@@ -19,6 +19,7 @@ import { Rvalues } from "./emit-rvalue.ts";
 import type { FnScope } from "./emit-scope.ts";
 import { boundType, returnType } from "./emit-types.ts";
 import { RUNTIME, trapCall } from "./runtime-abi.ts";
+import { shapeBody } from "./shape.ts";
 
 type Of<K extends MirStmt["kind"]> = Extract<MirStmt, { readonly kind: K }>;
 
@@ -44,7 +45,7 @@ export class Body {
   }
 
   fnBody(body: MirBlock): Block {
-    return this.block(body, "last");
+    return shapeBody(this.block(body, "last"), this.scope.facts, this.scope.fn.retRef !== null);
   }
 
   // ---------------------------------------------------------------- blocks
@@ -55,13 +56,6 @@ export class Body {
     for (const [i, stmt] of stmts.entries()) {
       if (!scope.reachable(stmt)) break;
       const next = stmts[i + 1];
-      const folded = scope.foldable(stmt, next);
-      if (folded !== null) {
-        const { before, written } = scope.within(stmt, () => (stmt.kind === "let" && stmt.value !== null ? this.rvalues.expr(stmt.value) : scope.fail("no value")));
-        out.push(...before);
-        scope.folded.set(folded, written);
-        continue;
-      }
       const isLast = position === "last" && (next === undefined || !scope.reachable(next));
       const { before, written } = scope.within(stmt, () => (isLast ? this.last(stmt) : { stmts: this.stmt(stmt), tail: null }));
       out.push(...before, ...written.stmts);
@@ -119,8 +113,12 @@ export class Body {
     switch (stmt.kind) {
       case "let":
         return [this.letStmt(stmt)];
-      case "assign":
-        return [statement(assign(operands.place(stmt.place), this.rvalues.expr(stmt.value)))];
+      case "assign": {
+        const bound = lateBindingOf(stmt);
+        // A reference local gets its one value: what it names is not written.
+        const target = bound === null ? operands.place(stmt.place) : path(this.scope.local(bound.local));
+        return [statement(assign(target, this.rvalues.expr(stmt.value)))];
+      }
       case "eval":
         return this.evaluated(stmt.value);
       case "if":
@@ -252,8 +250,9 @@ export class Body {
   private forRange(stmt: Of<"forRange">): Stmt {
     const { operands, scope } = this;
     const { from, to } = stmt;
-    // One bound that is no constant gives the type of both.
-    const form = from.kind === "const" && to.kind === "const" ? "free" : "typed";
+    // A bound that is no constant gives the type of both. Of two constants one has it written:
+    // rustc does not look for the type of the variable when a method is called on it.
+    const form = from.kind === "const" && to.kind === "const" ? "receiver" : "typed";
     const bounds = range(operands.value(from, form), operands.value(to, "typed"));
     const variable = pat.bind(scope.local(stmt.local));
     const { body, label } = this.inside(stmt.label, "loop", stmt.body);

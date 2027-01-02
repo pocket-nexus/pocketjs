@@ -47,6 +47,26 @@ export function mappedSource(type: ts.Type, checker: ts.TypeChecker): ts.Type | 
   return (type as ts.Type & MappedParts).modifiersType;
 }
 
+/** Where a mapped type over a union takes its keys from. */
+export interface KeySource {
+  /** The object a `{ [K in Keys]: … }` with `Keys extends keyof S` takes the properties of. */
+  readonly object: ts.Type | null;
+}
+
+/** Null for a type that is no mapped type, and for one over `keyof S`, whose properties have the order of S. */
+export function keySourceOf(type: ts.Type): KeySource | null {
+  if ((type.flags & ts.TypeFlags.Object) === 0) return null;
+  // The flag test above establishes ObjectType.
+  if (((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) === 0) return null;
+  const node = type.getSymbol()?.declarations?.[0];
+  if (node === undefined || !ts.isMappedTypeNode(node)) return null;
+  const { constraint } = node.typeParameter;
+  if (constraint !== undefined && ts.isTypeOperatorNode(constraint)) return null;
+  const source = (type as ts.Type & MappedParts).modifiersType;
+  const hasSource = source !== undefined && (source.flags & ts.TypeFlags.Unknown) === 0 && node.nameType === undefined;
+  return { object: hasSource ? source : null };
+}
+
 /** Whether the keys of a mapped type still depend on a type parameter, as in `Partial<T>`. */
 export function hasUnresolvedKeys(type: ts.Type, checker: ts.TypeChecker): boolean {
   if ((type.flags & ts.TypeFlags.Object) === 0) return false;

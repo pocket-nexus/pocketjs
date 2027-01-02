@@ -1,12 +1,11 @@
 // Edits of a body the parts of the ownership pass have in common.
 
-import { assert } from "../../support/assert.ts";
 import type { MirLocalId } from "../../support/ids.ts";
 import { type Span } from "../../support/span.ts";
 import { op, rv } from "../../mir/construct.ts";
 import { containsPlace, indexLocals } from "../../mir/dataflow-places.ts";
 import type { MirBlock, MirFn, MirStmt, Operand, Place, Projection, Rvalue } from "../../mir/nodes.ts";
-import { forEachNestedBlock, forEachStmt, mapPlaces, rewriteBlock } from "../../mir/visit.ts";
+import { forEachPlace, forEachStmt, mapPlaces, rewriteBlock } from "../../mir/visit.ts";
 import { localPlace, newLocal } from "./context.ts";
 
 export type Let = Extract<MirStmt, { readonly kind: "let" }>;
@@ -32,9 +31,33 @@ export function insertBefore(block: MirBlock, find: (stmt: MirStmt) => readonly 
 
 /** Puts the place in front of the projections of every place that starts at the local. */
 export function substitute(fn: MirFn, block: MirBlock, local: MirLocalId, by: Place): void {
-  forEachStmt(block, (stmt) => {
-    mapPlaces(stmt, fn, (place) => (place.base.kind === "local" && place.base.local === local ? { base: by.base, proj: [...by.proj, ...place.proj], ty: place.ty } : place));
-  });
+  const names = new Substitution();
+  names.add(local, by);
+  names.apply(fn, block);
+}
+
+/** Places that stand for locals. A place can start at a local another one stands for. */
+export class Substitution {
+  private readonly places = new Map<MirLocalId, Place>();
+
+  add(local: MirLocalId, by: Place): void {
+    this.places.set(local, by);
+  }
+
+  /** The place in terms of the locals that stay. */
+  of(place: Place): Place {
+    let at = place;
+    while (at.base.kind === "local") {
+      const by = this.places.get(at.base.local);
+      if (by === undefined) break;
+      at = { base: by.base, proj: [...by.proj, ...at.proj], ty: place.ty };
+    }
+    return at;
+  }
+
+  apply(fn: MirFn, block: MirBlock): void {
+    if (this.places.size > 0) forEachStmt(block, (stmt) => mapPlaces(stmt, fn, (place) => this.of(place)));
+  }
 }
 
 /** Gives every place at or below `part` the local as its new start, in the block and the blocks inside it. */
@@ -51,14 +74,18 @@ export function replaceIndex(fn: MirFn, stmt: MirStmt, from: MirLocalId, by: Ope
 
 /** The place with the operand in place of the local wherever it selects something. */
 export function withIndex(place: Place, from: MirLocalId, by: Operand): Place {
-  const swap = (operand: Operand) => (operand.kind !== "const" && isLocal(operand.place, from) ? by : operand);
+  return withIndices(place, new Map([[from, by]]));
+}
+
+/** The same for several locals at once: an operand that comes in is not replaced again. */
+export function withIndices(place: Place, by: ReadonlyMap<MirLocalId, Operand>): Place {
+  const swap = (operand: Operand): Operand => {
+    if (operand.kind === "const" || operand.place.base.kind !== "local" || operand.place.proj.length > 0) return operand;
+    return by.get(operand.place.base.local) ?? operand;
+  };
   const step = (at: Projection): Projection => (at.kind === "index" ? { kind: "index", index: swap(at.index) } : at.kind === "unit" ? { kind: "unit", instance: swap(at.instance) } : at);
   const { base } = place;
   return { ...place, base: base.kind === "cell" ? { ...base, instance: swap(base.instance) } : base, proj: place.proj.map(step) };
-}
-
-function isLocal({ base, proj }: Place, local: MirLocalId): boolean {
-  return base.kind === "local" && base.local === local && proj.length === 0;
 }
 
 /**
@@ -78,27 +105,44 @@ export function pinned(fn: MirFn, place: Place, changes: (local: MirLocalId) => 
   return { before, place: at };
 }
 
-/** The block that holds the statement itself, and the position in it. */
-export function locate(block: MirBlock, stmt: MirStmt): { readonly block: MirBlock; readonly at: number } {
-  const found = find(block, stmt);
-  assert(found !== null, "the statement is not in the body");
-  return found;
-}
+/**
+ * Statements to add around others and to replace, collected while a part of the pass goes over
+ * a body and made in one pass over it. An edit can name a statement another edit adds.
+ */
+export class Edits {
+  private readonly before = new Map<MirStmt, MirStmt[]>();
+  private readonly after = new Map<MirStmt, MirStmt[]>();
+  private readonly instead = new Map<MirStmt, readonly MirStmt[]>();
 
-function find(block: MirBlock, stmt: MirStmt): { readonly block: MirBlock; readonly at: number } | null {
-  const at = block.stmts.indexOf(stmt);
-  if (at >= 0) return { block, at };
-  for (const other of block.stmts) {
-    let found: ReturnType<typeof find> = null;
-    forEachNestedBlock(other, (nested) => void (found ??= find(nested, stmt)));
-    if (found !== null) return found;
+  /** Right before the statement: what was added there earlier comes first. */
+  insertBefore(stmt: MirStmt, ...added: readonly MirStmt[]): void {
+    const known = this.before.get(stmt);
+    if (known === undefined) this.before.set(stmt, [...added]);
+    else known.push(...added);
   }
-  return null;
-}
 
-export function replaceStmt(body: MirBlock, stmt: MirStmt, by: readonly MirStmt[]): void {
-  const { block, at } = locate(body, stmt);
-  block.stmts.splice(at, 1, ...by);
+  /** Right after the statement: what was added there earlier comes last. */
+  insertAfter(stmt: MirStmt, ...added: readonly MirStmt[]): void {
+    this.after.set(stmt, [...added, ...(this.after.get(stmt) ?? [])]);
+  }
+
+  /** `by` does not have the statement itself. */
+  replace(stmt: MirStmt, by: readonly MirStmt[]): void {
+    this.instead.set(stmt, by);
+  }
+
+  /** Nothing is left to do afterwards. */
+  apply(block: MirBlock): void {
+    if (this.before.size + this.after.size + this.instead.size === 0) return;
+    rewriteBlock(block, (stmt) => this.expand(stmt));
+    for (const edits of [this.before, this.after, this.instead]) edits.clear();
+  }
+
+  private expand(stmt: MirStmt): readonly MirStmt[] {
+    const all = (list: readonly MirStmt[] = []) => list.flatMap((each) => this.expand(each));
+    const instead = this.instead.get(stmt);
+    return [...all(this.before.get(stmt)), ...(instead === undefined ? [stmt] : all(instead)), ...all(this.after.get(stmt))];
+  }
 }
 
 /** The statements of a body at the moment, so that a rewrite can change the body while it goes over them. */
@@ -106,4 +150,16 @@ export function statements(block: MirBlock): readonly MirStmt[] {
   const found: MirStmt[] = [];
   forEachStmt(block, (stmt) => void found.push(stmt));
   return found;
+}
+
+/** A local that is written after its declaration, or lent for writing. */
+export function markMutable(fn: MirFn): void {
+  if (fn.body === null) return;
+  forEachStmt(fn.body, (stmt) =>
+    forEachPlace(stmt, fn, ({ base }, access) => {
+      if (base.kind !== "local" || (access !== "write" && access !== "readWrite" && access !== "borrowMut")) return;
+      const local = fn.locals.get(base.local);
+      if (local.binding === "value") local.mutable = true;
+    }),
+  );
 }

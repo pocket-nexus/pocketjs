@@ -11,7 +11,7 @@ import { array, binary, cast, index, lit, method, neg, not, ty as rust } from ".
 import { enumIntegers } from "./emit-nominal.ts";
 import type { Operands } from "./emit-place.ts";
 import type { FnScope } from "./emit-scope.ts";
-import { scalarType } from "./runtime-abi.ts";
+import { castTo, scalarType } from "./runtime-abi.ts";
 
 type Of<K extends Rvalue["kind"]> = Extract<Rvalue, { readonly kind: K }>;
 type Integer = TyOf<"int" | "usize">;
@@ -20,10 +20,11 @@ export function unaryExpr(scope: FnScope, operands: Operands, { op, value }: Of<
   const ty = scope.cx.types.get(operandType(value));
   switch (op) {
     case "not":
+      return not(operands.value(value));
     case "bitNot":
-      return not(operands.value(value, op === "not" ? "typed" : "receiver"));
+      return inWidth(ty, not(operands.value(value, "receiver")));
     case "neg":
-      return isInteger(ty) ? method(operands.value(value, "receiver"), "wrapping_neg") : neg(operands.value(value));
+      return isInteger(ty) ? inWidth(ty, method(operands.value(value, "receiver"), "wrapping_neg")) : neg(operands.value(value));
     default:
       return unreachable(op, "unary operator");
   }
@@ -65,12 +66,27 @@ export function binaryExpr(scope: FnScope, operands: Operands, { op, left, right
   }
 }
 
+/** The comparison with its operands exchanged. */
+const MIRRORED: Partial<Record<BinaryOp, BinaryOp>> = { "==": "==", "!=": "!=", "<": ">", ">": "<", "<=": ">=", ">=": "<=" };
+
 const ORDER = { lt: "<", le: "<=", gt: ">", ge: ">=" } as const;
 
 function integerExpr(scope: FnScope, operands: Operands, op: MirBinaryOp, left: Operand, right: Operand, ty: Integer): Expr {
-  const wrapping = (name: string) => method(operands.value(left, "receiver"), name, operands.value(right));
-  // Two constants without a type would be of the type `i32`.
-  const plain = (rustOp: BinaryOp) => binary(operands.value(left, "free"), rustOp, operands.value(right, right.kind === "const" && left.kind !== "const" ? "typed" : "free"));
+  const wrapping = (name: string) => inWidth(ty, method(operands.value(left, "receiver"), name, operands.value(right)));
+  const shifted = (name: string) => {
+    const value = operands.value(left, "receiver");
+    const count = shiftCount(operands, right, ty);
+    return ty.kind === "usize" ? cast(method(cast(value, rust.u32), name, count), rust.usize) : method(value, name, count);
+  };
+  // Of two constants without a type each would be an `i32`. Any other operand gives the type of both.
+  const form = left.kind === "const" && right.kind === "const" ? "free" : "typed";
+  const plain = (rustOp: BinaryOp) => {
+    // The constant stands on the right.
+    const swapped = left.kind === "const" && right.kind !== "const" ? MIRRORED[rustOp] : undefined;
+    const result = swapped === undefined ? binary(operands.value(left, form), rustOp, operands.value(right, form)) : binary(operands.value(right, form), swapped, operands.value(left, form));
+    scope.facts.ordered.add(result);
+    return result;
+  };
   switch (op) {
     case "add":
       return wrapping("wrapping_add");
@@ -79,12 +95,11 @@ function integerExpr(scope: FnScope, operands: Operands, op: MirBinaryOp, left: 
     case "mul":
       return wrapping("wrapping_mul");
     case "shl":
-      return method(operands.value(left, "receiver"), "wrapping_shl", shiftCount(operands, right, ty));
+      return shifted("wrapping_shl");
     case "shr":
-      return method(operands.value(left, "receiver"), "wrapping_shr", shiftCount(operands, right, ty));
+      return shifted("wrapping_shr");
     case "ushr": {
-      const signed = ty.kind === "int" && ty.signed;
-      if (!signed) return method(operands.value(left, "receiver"), "wrapping_shr", shiftCount(operands, right, ty));
+      if (ty.kind === "usize" || !ty.signed) return shifted("wrapping_shr");
       const bits = cast(operands.value(left, "receiver"), rust[`u${ty.bits}`]);
       return cast(method(bits, "wrapping_shr", shiftCount(operands, right, ty)), rust[`i${ty.bits}`]);
     }
@@ -109,6 +124,11 @@ function integerExpr(scope: FnScope, operands: Operands, op: MirBinaryOp, left: 
     default:
       return unreachable(op, "binary operator");
   }
+}
+
+/** The low 32 bits of a `usize`, which are its value on a target whose `usize` is wider. */
+function inWidth(ty: Ty, value: Expr): Expr {
+  return ty.kind === "usize" ? castTo(value, ty) : value;
 }
 
 /** The methods take the count modulo the width of the value, so the low 32 bits of a count decide. */
@@ -145,18 +165,13 @@ function precedes(a: LiteralValue, b: LiteralValue): boolean {
   return a < b;
 }
 
-/**
- * `as` between integers keeps the low bits, and from a float truncates and saturates. A
- * `usize` counts as a 32-bit integer, whatever the target's is: the program behaves the
- * same on every target.
- */
 export function castExpr(scope: FnScope, operands: Operands, { value, to }: Of<"cast">): Expr {
   const { types } = scope.cx;
   const from = types.get(operandType(value));
   const target = types.get(to);
   const given = operands.value(value, "receiver");
   if (operandType(value) === to) return given;
-  return target.kind === "usize" && !fitsU32(from) ? cast(cast(given, rust.u32), rust.usize) : cast(given, scalarType(target));
+  return fitsU32(from) ? cast(given, scalarType(target)) : castTo(given, target);
 }
 
 function fitsU32(ty: Ty): boolean {

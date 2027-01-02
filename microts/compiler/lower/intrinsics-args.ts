@@ -16,7 +16,7 @@ import { type Arg, operandValue, plainPlace, type Target } from "./binding.ts";
 import type { FnCx } from "./context.ts";
 import { keepAcross, lowerExpr } from "./expr.ts";
 import type { IntrinsicLowering } from "./intrinsics.ts";
-import { lowerObject, lowerPlace, lowerReadObject, lowerReadPlace, type PlaceUse } from "./place.ts";
+import { lowerObject, lowerReadObject, placeFor, type PlaceUse } from "./place.ts";
 import { valueOf, withTarget } from "./targets.ts";
 
 /** The end of a range that has none in the source: the largest `i32`. */
@@ -36,7 +36,7 @@ export function lowerArgs(cx: FnCx, { op: name, args }: HirIntrinsicExpr, place:
   const { mutates }: IntrinsicInfo = INTRINSICS[name];
   return args.map((expr, i) => {
     if (place(i) && cx.shared.tys.isAggregate(cx.ty(expr))) {
-      const ref = mutates.includes(i) ? lowerPlace(cx, expr) : lowerReadPlace(cx, expr);
+      const ref = placeFor(cx, expr, mutates.includes(i) ? "name" : "read");
       return ref.kind === "target" ? ref : operandValue(valueOf(cx, ref));
     }
     return operandValue(keepAcross(cx, lowerExpr(cx, expr), args.slice(i + 1)));

@@ -76,3 +76,30 @@ export function case_capture_is_computed_once(): i32[] {
   const shifted = (value: i32): i32 => value + base;
   return [shifted(1), shifted(2), computed];
 }
+
+interface Handlers {
+  first: () => i32;
+  second?: () => i32;
+}
+
+const base: Handlers = { first: () => 4 };
+let handlers: Handlers = base;
+const firstHandler = (): (() => i32) => {
+  const { first } = handlers;
+  return first;
+};
+const secondHandler = (of: Handlers): (() => i32) | undefined => {
+  const found = of.second;
+  return found;
+};
+
+// The function returns what a field holds at the call, by the name of a variable.
+export function case_read_from_a_field(): i32[] {
+  const before = firstHandler();
+  const offset = before();
+  handlers = { first: () => offset + 1, second: () => offset + 2 };
+  const second = secondHandler(handlers);
+  const out = [before(), firstHandler()(), second === undefined ? 0 : second(), secondHandler(base) === undefined ? 1 : 0];
+  handlers = { first: () => 4 };
+  return out;
+}

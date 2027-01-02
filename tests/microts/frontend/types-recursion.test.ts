@@ -29,7 +29,7 @@ const SOURCE = `
   interface Twin { value: i32; kids: Twin[] } declare const twin: Twin;
 `;
 
-const isRecursive = (f: TypesFixture, name: string): boolean => f.types.shape(f.shape(f.lower(name))).recursive;
+const isNominal = (f: TypesFixture, name: string): boolean => f.types.shape(f.shape(f.lower(name))).decl !== undefined;
 
 describe("recursive declarations", () => {
   const f = typesFixture(SOURCE);
@@ -52,14 +52,14 @@ describe("recursive declarations", () => {
   ])("%s is nominal", (name, printed) => {
     f.lower("term"); // names the union inside Neg
     expect(f.show(name, EXPAND)).toBe(printed);
-    expect(isRecursive(f, name)).toBe(true);
+    expect(isNominal(f, name)).toBe(true);
     expect(f.diagnostics()).toEqual([]);
   });
 
   test("a type that only mentions a recursive one is structural", () => {
-    for (const name of ["user", "boxI", "boxQ"]) expect([name, isRecursive(f, name)]).toEqual([name, false]);
+    for (const name of ["user", "boxI", "boxQ"]) expect([name, isNominal(f, name)]).toEqual([name, false]);
     expect(f.show("boxQ", EXPAND)).toBe("{ value: Q }");
-    expect(isRecursive(f, "q")).toBe(true);
+    expect(isNominal(f, "q")).toBe(true);
   });
 
   test("two recursive declarations with one structure are two types", () => {
@@ -107,7 +107,7 @@ test("the shapes do not depend on the type lowering starts from", () => {
     const f = typesFixture(SOURCE);
     for (const name of order) f.lower(name);
     expect(f.diagnostics()).toEqual([]);
-    return names.map((name) => [name, f.show(name, EXPAND), f.types.get(f.lower(name)).kind === "object" && isRecursive(f, name)]);
+    return names.map((name) => [name, f.show(name, EXPAND), f.types.get(f.lower(name)).kind === "object" && isNominal(f, name)]);
   };
   expect(shown([...names].reverse())).toEqual(shown(names));
 });

@@ -47,6 +47,32 @@ describe("canon", () => {
     test(`value ${i}: ${JSON.stringify(text)}`, () => expect(canon(value)).toBe(text));
   }
 
+  test("an instance of a class starts with the name in the declaration", () => {
+    class Point {
+      static count = 0;
+      readonly #secret = 1;
+      y = 2;
+      x: number | undefined = undefined;
+      get sum(): number { return this.y + this.#secret; }
+    }
+    class Named { static name = "other"; inner = new Point(); }
+    class Derived extends Point { z = [new Named()]; }
+    const Variable = class { a = 1; };
+    const Alias = class Inner { a = 1; };
+    expect(canon(new Point())).toBe("Point{y:2}");
+    expect(canon([new Named()])).toBe("[Named{inner:Point{y:2}}]");
+    expect(canon(new Derived())).toBe("Derived{y:2,z:[Named{inner:Point{y:2}}]}");
+    // The name of a variable is not one of the class.
+    expect(canon(new Variable())).toBe("{a:1}");
+    expect(canon(new Alias())).toBe("Inner{a:1}");
+  });
+
+  test("null has a text, and its key is written", () => {
+    expect(canon(null)).toBe("null");
+    expect(canon([1, null, undefined])).toBe("[1,null,undefined]");
+    expect(canon({ b: null, a: undefined, c: "null" })).toBe('{b:null,c:"null"}');
+  });
+
   test("the same object in two fields is not a cycle", () => {
     const shared = [1];
     expect(canon({ a: shared, b: shared })).toBe("{a:[1],b:[1]}");
@@ -60,11 +86,9 @@ describe("canon", () => {
   const cyclic: unknown[] = [];
   cyclic.push({ self: cyclic });
   const unsupported: readonly (readonly [string, unknown, string])[] = [
-    ["null", { a: [1, null] }, "null has no canonical text (at value.a[1])"],
     ["a function", canon, "a function has no canonical text (at value)"],
     ["a symbol", Symbol("s"), "a symbol has no canonical text (at value)"],
     ["a bigint", 1n, "a bigint has no canonical text (at value)"],
-    ["a class instance", new (class P {})(), "an instance of a class"],
     ["a map", new Map(), "an instance of a class"],
     ["a promise", Promise.resolve(1), "an instance of a class"],
     ["a boxed number", Object(1), "an instance of a class"],

@@ -3,7 +3,7 @@
 import { assert, unreachable } from "../support/assert.ts";
 import type { MatchBind, MirBlock, MirStmt, MirWait, Operand, Place, PlaceBase, Projection, Rvalue } from "./nodes.ts";
 import { isAtom } from "./place.ts";
-import { accessOf, accessOfBinds, bindsOf, forEachNestedBlock, type LocalTable, type PlaceAccess } from "./walk.ts";
+import { accessOf, accessOfBinds, accessOfTarget, bindsOf, forEachNestedBlock, type LocalTable, type PlaceAccess } from "./walk.ts";
 
 /** Both functions receive a node whose nested operands and places are mapped already. */
 interface Mapper {
@@ -103,7 +103,7 @@ function mapStmt(stmt: MirStmt, m: Mapper): void {
     case "assign": {
       const place = mapInsidePlace(stmt.place, m);
       stmt.value = mapRvalue(stmt.value, m);
-      stmt.place = m.place(place, "write");
+      stmt.place = m.place(place, accessOfTarget(stmt.value));
       return;
     }
     case "eval":

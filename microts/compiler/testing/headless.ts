@@ -1,59 +1,49 @@
-// Compiles the headless entries of a directory with the front half of the compiler. All
-// entries are files of one TypeScript program, which is most of the work of a compilation.
-// Each entry has a session of its own, so its output does not depend on the other entries.
+// Compiles the headless entries of a directory. All entries are files of one TypeScript
+// program, which is most of the work of a compilation. Each entry has a session of its own,
+// so its output does not depend on which entries were compiled before it.
 
-import { fileURLToPath } from "node:url";
+import type { AppSettings } from "../driver/app-config.ts";
+import { type Compilation, compile } from "../driver/compile.ts";
+import type { CompileOptions } from "../driver/options.ts";
 import { resolvePath, toPosix } from "../driver/paths.ts";
 import { Session } from "../driver/session.ts";
 import { nodeSourceHost } from "../driver/source-host-node.ts";
-import { memorySourceHost, type SourceHost } from "../driver/source-host.ts";
-import { compileToMir, type FrontOutput } from "../lower/front.ts";
-import type { Diagnostic } from "../support/diag.ts";
+import type { SourceHost } from "../driver/source-host.ts";
+import type { SharedProgram } from "../driver/stages-front.ts";
+import { bug } from "../support/assert.ts";
+import { renderDiagnostic } from "../support/diag.ts";
 import type { SourceMap } from "../support/span.ts";
-import { createProgram, TS_PROGRAM, type TsProgram } from "../syntax/program.ts";
-
-/** Global JSX types of the framework, which std refers to. No import leads to this file. */
-const JSX_TYPES = toPosix(fileURLToPath(new URL("../../../framework/src/jsx.d.ts", import.meta.url)));
-
-export interface HeadlessCompilation {
-  /** Null when the program is rejected. */
-  readonly output: FrontOutput | null;
-  /** What was reported for this entry. An error of TypeScript in any of the files is one of every entry. */
-  readonly diagnostics: readonly Diagnostic[];
-}
+import { createProgram } from "../syntax/program.ts";
 
 export class HeadlessPrograms {
-  /** Resolves the spans of every compilation. */
-  readonly sources: SourceMap;
-  private readonly root: string;
   private readonly host: SourceHost;
-  private readonly shared: Session;
-  private readonly program: TsProgram;
+  private readonly shared: SharedProgram;
 
-  /** `entries` are absolute paths of files below `rootDir`. */
+  /** `entries` are absolute paths of files below `rootDir`; there is at least one. */
   constructor(rootDir: string, entries: readonly string[], host: SourceHost = nodeSourceHost()) {
-    this.root = resolvePath("/", toPosix(rootDir));
-    this.host = memorySourceHost({ [this.component]: "export {};" }, { base: host });
-    this.shared = this.openSession();
-    this.sources = this.shared.sources;
-    this.program = createProgram(this.shared, [...entries, JSX_TYPES]);
+    const [first = bug("a program has an entry")] = entries;
+    const session = new Session({ app: { rootDir: resolvePath("/", toPosix(rootDir)), entry: first, entryKind: "headless", framework: "solid" }, host });
+    this.host = host;
+    this.shared = { session, program: createProgram(session, entries) };
   }
 
-  /** Throws CompilerBug when a stage breaks an invariant. */
-  compile(entry: string): HeadlessCompilation {
-    if (this.program.reportTsDiagnostics()) return { output: null, diagnostics: this.shared.diagnostics.all() };
-    const session = this.openSession();
-    session.provide(TS_PROGRAM, this.program);
-    const output = compileToMir(session, this.program, { kind: "headless", file: entry });
-    return { output, diagnostics: session.diagnostics.all() };
+  /** Resolves the spans of every compilation. */
+  get sources(): SourceMap {
+    return this.shared.session.sources;
   }
 
-  /** A session has a component as its entry. A headless program has none, so this file exists in memory only. */
-  private get component(): string {
-    return `${this.root}/App.tsx`;
+  /**
+   * Compiles one entry, with the verifiers on. An error of TypeScript in any of the files is
+   * one of every entry. Files the program embeds are relative to the directory of the entry.
+   */
+  compile(entry: string, options: Partial<CompileOptions> = {}, app: AppSettings = {}): Compilation {
+    return compile({ entry, host: this.host, app, options: { verify: true, ...options }, shared: this.shared });
   }
+}
 
-  private openSession(): Session {
-    return new Session({ app: { rootDir: this.root, entry: this.component, framework: "solid" }, host: this.host, options: { verify: true } });
-  }
+/** Why a compilation has no result: the stage that stopped it and what was reported. Null when it did not stop early. */
+export function failureOf({ session, result: { outcome } }: Compilation): string | null {
+  if (outcome.kind === "complete" || outcome.kind === "stopAfter") return null;
+  const reported = session.diagnostics.sorted().map((diagnostic) => renderDiagnostic(diagnostic, session.sources));
+  return [`the compiler stops in the stage "${outcome.after ?? "configuration"}":`, ...reported].join("\n");
 }

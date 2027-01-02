@@ -16,6 +16,7 @@ import { checkClones } from "./verify-owned-clones.ts";
 import { checkModes } from "./verify-owned-modes.ts";
 import { checkMoves } from "./verify-owned-moves.ts";
 import { OwnedNames } from "./verify-owned-names.ts";
+import { checkOutlives } from "./verify-owned-scope.ts";
 import { OwnedContext, type OwnedIssue } from "./verify-owned-report.ts";
 
 export { OWNED_RULES, type OwnedIssue, type OwnedRule } from "./verify-owned-report.ts";
@@ -30,6 +31,7 @@ export function verifyOwned(program: MirProgram, types: TypeInterner): readonly 
     checkModes(cx, names);
     checkMoves(cx, names);
     checkBorrows(cx, names);
+    checkOutlives(cx, names);
     checkClones(cx, names);
   }
   return cx.issues;

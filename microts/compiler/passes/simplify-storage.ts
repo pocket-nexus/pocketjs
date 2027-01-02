@@ -76,6 +76,11 @@ export class StorageModel {
     return this.fn.locals.get(local).binding !== "value";
   }
 
+  /** Whether a use of one place can be a use of the other. Nothing writes a static, so sharing one does not count. */
+  mayShare(a: Place, b: Place): boolean {
+    return this.mayAlias(a, b);
+  }
+
   /** Whether a write to `written` can change what a read of `read` yields. */
   private mayAlias(written: Place, read: Place): boolean {
     const a = rootLocal(written);
@@ -103,6 +108,8 @@ export class StorageModel {
         case "borrow":
           return;
         case "write":
+        // What is read below a reference local is another place afterwards.
+        case "name":
           return visit(place, true);
         case "bind":
         case "move":

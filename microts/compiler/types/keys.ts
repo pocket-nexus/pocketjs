@@ -28,6 +28,7 @@ export function tyWords(ty: Ty, sym: SymOf): Words {
     case "error":
     case "never":
     case "unit":
+    case "null":
     case "bool":
     case "usize":
     case "str":
@@ -57,7 +58,7 @@ export function tyWords(ty: Ty, sym: SymOf): Words {
     case "tuple":
       return [kind, ...ty.elems];
     case "option":
-      return [kind, ty.inner];
+      return [kind, ty.inner, Number(ty.absent === "null")];
     case "cap":
       return [kind, ty.inner, ty.capacity];
     case "fn":
@@ -89,10 +90,17 @@ export function shapeWords(fields: readonly FieldKey[], sym: SymOf): Words {
 }
 
 /**
- * What identifies a recursive object type: the place that declares it and the type
- * arguments it is used with.
+ * What a declaration that identifies a shape declares. An instance of a class is a value of
+ * that class and of no other: nothing but `new` makes one. A `type` is an interface or an
+ * alias, whose values are records of its fields wherever they come from; it is identified by
+ * its declaration only where it is recursive and has no structure to identify it by.
  */
+export type ShapeDeclKind = "type" | "class" | "anonymous-class";
+
+/** What identifies a nominal object type: the place that declares it and the type arguments it is used with. */
 export interface ShapeDecl {
+  readonly kind: ShapeDeclKind;
+  /** For an anonymous class the name its type has in messages. */
   readonly name: string;
   /** The declaration; for a merged interface its first one. */
   readonly span: Span;
@@ -100,8 +108,13 @@ export interface ShapeDecl {
   readonly args: readonly TyId[];
 }
 
-export function nominalShapeWords({ name, span, args }: ShapeDecl, sym: SymOf): Words {
-  return [NOMINAL, sym(name), span.file, span.start, span.end, ...args];
+export function nominalShapeWords({ kind, name, span, args }: ShapeDecl, sym: SymOf): Words {
+  return [NOMINAL, sym(kind), sym(name), span.file, span.start, span.end, ...args];
+}
+
+/** Whether two shapes are instances of one declaration, with any arguments. */
+export function isSameDeclaration(a: ShapeDecl, b: ShapeDecl): boolean {
+  return a.kind === b.kind && a.name === b.name && a.span.file === b.span.file && a.span.start === b.span.start && a.span.end === b.span.end;
 }
 
 /** The value of a literal type: a variant of an enum or the tag of a union member. */

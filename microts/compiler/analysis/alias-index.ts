@@ -47,6 +47,39 @@ export function isExact({ lo, hi }: Term): boolean {
   return lo === hi;
 }
 
+export function atLeast(value: number): Index {
+  return [{ base: ORIGIN, lo: value, hi: Infinity }];
+}
+
+/**
+ * The value of a variable on a path that it takes only with such a value. Where no value is
+ * left the path never runs, and the index stays as it is.
+ */
+export function bounded(index: Index, { kind, value }: { readonly kind: "least" | "most" | "not"; readonly value: number }): Index {
+  const { lo, hi } = termOf(index, ORIGIN) ?? { lo: -Infinity, hi: Infinity };
+  const next: Term = {
+    base: ORIGIN,
+    lo: kind === "least" ? Math.max(lo, value) : kind === "not" && lo === value ? lo + 1 : lo,
+    hi: kind === "most" ? Math.min(hi, value) : kind === "not" && hi === value ? hi - 1 : hi,
+  };
+  return next.lo > next.hi || (next.lo === -Infinity && next.hi === Infinity) ? index : withTerm(index, ORIGIN, next);
+}
+
+/** The position is not below 0. Also for the last element: where the array is empty there is none. */
+export function isNotNegative(index: Index): boolean {
+  return index.some((t) => (t.base === ORIGIN ? t.lo >= 0 : t.base === END && t.hi <= 0));
+}
+
+/**
+ * The element at a position that counts from the end of the array when it is negative
+ * (`xs.at(i)`, the start of `splice`). Unknown unless the sign is known.
+ */
+export function fromEitherEnd(index: Index): Index {
+  if (isNotNegative(index)) return index;
+  const at = termOf(index, ORIGIN);
+  return at !== undefined && at.hi < 0 ? [{ base: END, lo: -1 - at.hi, hi: -1 - at.lo }] : UNKNOWN;
+}
+
 /** Both indices are the same position in every execution. */
 export function mustEqual(a: Index, b: Index): boolean {
   return a.some((t) => {
@@ -61,6 +94,11 @@ export function mayEqual(a: Index, b: Index): boolean {
     const u = termOf(b, t.base);
     return u === undefined || (t.lo <= u.hi && u.lo <= t.hi);
   });
+}
+
+/** The index `a` allows each position that `b` allows. An equal term is not enough: each other term of `a` is a statement too. */
+export function includes(a: Index, b: Index): boolean {
+  return a.every((t) => b.some((u) => u.base === t.base && t.lo <= u.lo && u.hi <= t.hi));
 }
 
 export function sameTerms(a: Index, b: Index): boolean {

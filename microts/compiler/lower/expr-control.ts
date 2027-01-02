@@ -7,6 +7,7 @@ import type { HirCondExpr, HirExpr, HirLogicalExpr, HirOptChainExpr } from "../h
 import { rv } from "../mir/construct.ts";
 import type { Place } from "../mir/nodes.ts";
 import { unreachable } from "../support/assert.ts";
+import { convert } from "./coerce-convert.ts";
 import type { FnCx } from "./context.ts";
 import { lowerEffect, lowerExpr, lowerInto, readRef } from "./expr.ts";
 import { lowerReadPlace } from "./place.ts";
@@ -63,8 +64,7 @@ function logical(cx: FnCx, { op: operator, left, right }: HirLogicalExpr, into: 
         first,
         (payload) => {
           // The analysis knows the read of the left side by its node.
-          const value = readRef(cx, payload, left);
-          f.assign(into, payload.ty === into.ty ? rv.use(value) : rv.some(into.ty, value));
+          f.assign(into, rv.use(convert(cx, readRef(cx, payload, left), into.ty)));
         },
         () => lowerInto(cx, right, into),
       );

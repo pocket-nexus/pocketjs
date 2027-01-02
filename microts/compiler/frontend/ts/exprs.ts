@@ -3,6 +3,7 @@ import ts from "typescript";
 import type { HirExpr } from "../../hir/nodes.ts";
 import { unreachable } from "../../support/assert.ts";
 import type { TyId } from "../../support/ids.ts";
+import { absentValue, canBe, retested } from "./absence.ts";
 import { lowerCall, lowerNew } from "./calls.ts";
 import { inferReference } from "./calls-generic.ts";
 import { lowerThis } from "./classes.ts";
@@ -10,15 +11,17 @@ import { expectedFn } from "./coerce.ts";
 import type { FnContext } from "./context.ts";
 import { lowerExpr } from "./dispatch.ts";
 import { lowerAs, lowerNonNull, lowerSatisfies } from "./exprs-assert.ts";
+import { lowerDelete } from "./exprs-delete.ts";
 import { lowerChain } from "./exprs-chain.ts";
 import { lowerArrayLiteral } from "./exprs-array.ts";
-import { isError, type NamedAccess } from "./exprs-kit.ts";
+import { isError, type NamedAccess, presentType } from "./exprs-kit.ts";
 import { lowerConditional } from "./exprs-logical.ts";
 import { lowerElementAccess, lowerPropertyAccess } from "./exprs-members.ts";
 import { lowerObjectLiteral } from "./exprs-object.ts";
 import { lowerBinary, lowerPostfix, lowerPrefix, lowerTemplate } from "./exprs-operators.ts";
 import type { JsxNode } from "./hooks.ts";
 import { builtinReference } from "./intrinsics.ts";
+import { libraryAlternative } from "./library-help.ts";
 import { lowerLambda } from "./lambdas.ts";
 import { narrowReference } from "./narrow.ts";
 import { lowerNumber } from "./numeric.ts";
@@ -36,6 +39,7 @@ export const EXPRESSIONS: ExprTable = new Map([
   expression(ts.SyntaxKind.NoSubstitutionTemplateLiteral, ts.isNoSubstitutionTemplateLiteral, lowerText),
   expression(ts.SyntaxKind.TrueKeyword, ts.isExpression, (cx, node) => cx.hir.bool(true, cx.span(node))),
   expression(ts.SyntaxKind.FalseKeyword, ts.isExpression, (cx, node) => cx.hir.bool(false, cx.span(node))),
+  expression(ts.SyntaxKind.NullKeyword, ts.isExpression, (cx, node, expected) => cx.hir.nullLit(expected !== null && canBe(cx, expected, "null") ? expected : cx.types.null, cx.span(node))),
   expression(ts.SyntaxKind.Identifier, ts.isIdentifier, lowerReference),
   expression(ts.SyntaxKind.ThisKeyword, ts.isExpression, lowerThis),
   expression(ts.SyntaxKind.TemplateExpression, ts.isTemplateExpression, lowerTemplate),
@@ -75,12 +79,12 @@ export const EXPRESSIONS: ExprTable = new Map([
   expression(ts.SyntaxKind.JsxFragment, ts.isJsxFragment, lowerJsx),
 
   // Rejected
-  rejectedExpression(ts.SyntaxKind.NullKeyword, "`null`", "use `undefined` for an absent value"),
+
   rejectedExpression(ts.SyntaxKind.BigIntLiteral, "a BigInt literal", "use a number of type `i64` or `u64`"),
   rejectedExpression(ts.SyntaxKind.RegularExpressionLiteral, "a regular expression", "use the methods of strings, such as `includes`, `indexOf` and `split`"),
   rejectedExpression(ts.SyntaxKind.TaggedTemplateExpression, "a tagged template", "call the function with arguments"),
   expression(ts.SyntaxKind.TypeOfExpression, ts.isTypeOfExpression, lowerTypeOf),
-  rejectedExpression(ts.SyntaxKind.DeleteExpression, "`delete`", "assign `undefined` to an optional property"),
+  expression(ts.SyntaxKind.DeleteExpression, ts.isDeleteExpression, lowerDelete),
   rejectedExpression(ts.SyntaxKind.AwaitExpression, "`await`", "asynchronous functions are not available in this version of the compiler"),
   rejectedExpression(ts.SyntaxKind.YieldExpression, "`yield`", "return an array, or pass each value to a callback"),
   rejectedExpression(ts.SyntaxKind.ClassExpression, "a class expression", "declare the class with a name in a module"),
@@ -90,7 +94,7 @@ export const EXPRESSIONS: ExprTable = new Map([
   // The array literal and the call that hold a spread, and the calls of `import`, lower these themselves.
   rejectedExpression(ts.SyntaxKind.SpreadElement, "a spread here", "write the elements"),
   rejectedExpression(ts.SyntaxKind.ImportKeyword, "`import(…)`", "import the module at the top of the file"),
-  rejectedExpression(ts.SyntaxKind.PrivateIdentifier, "a `#` name", "use the modifier `private`"),
+  rejectedExpression(ts.SyntaxKind.PrivateIdentifier, "a test for a `#` name", "test a property of the value, or call a method"),
   rejectedExpression(ts.SyntaxKind.OmittedExpression, "an array literal with a hole", "write `undefined` at the position"),
   expression(ts.SyntaxKind.VoidExpression, ts.isVoidExpression, (cx, node) =>
     cx.sequence(cx.span(node), () => {
@@ -106,7 +110,7 @@ export const EXPRESSIONS: ExprTable = new Map([
  */
 export function lowerWide(cx: FnContext, node: ts.Expression): HirExpr {
   if (ts.isParenthesizedExpression(node)) return lowerWide(cx, node.expression);
-  if (ts.isOptionalChain(node)) return lowerExpr(cx, node, null);
+  if (ts.isOptionalChain(node)) return retested(cx, lowerExpr(cx, node, null));
   if (ts.isIdentifier(node)) return lowerName(cx, node, resolve(cx, node), null, true);
   if (ts.isPropertyAccessExpression(node)) return lowerPropertyAccess(cx, node, null, true);
   return ts.isElementAccessExpression(node) ? lowerElementAccess(cx, node, null, true) : lowerExpr(cx, node, null);
@@ -135,7 +139,7 @@ export function lowerName(cx: FnContext, node: ts.Identifier | NamedAccess, to: 
     case "enumMember":
       return enumMember(cx, node, to.value, expected);
     case "undefined":
-      return expected !== null && types.get(expected).kind === "option" ? hir.none(expected, span) : hir.unitLit(span);
+      return absentValue(cx, "undefined", expected !== null && canBe(cx, expected, "undefined") ? expected : types.unit, span);
     case "wellKnown": {
       if (isForeignApi(cx, to.api, node)) return cx.poisoned(node);
       const value = cx.program.hooks?.reference(cx, node, to.api) ?? null;
@@ -144,7 +148,7 @@ export function lowerName(cx: FnContext, node: ts.Identifier | NamedAccess, to: 
     case "rejected":
       return cx.poisoned(node);
     case "library":
-      return builtinReference(cx, node, expected) ?? cx.unsupported(node, `${node.getText()} as a value`);
+      return builtinReference(cx, node, expected) ?? cx.unsupported(node, `${node.getText()} as a value`, libraryAlternative(cx, node));
     case "class":
       return cx.unsupported(node, `the class ${node.getText()} as a value`, "create an instance with `new`, or pass a function that does");
     case "enum":
@@ -155,7 +159,7 @@ export function lowerName(cx: FnContext, node: ts.Identifier | NamedAccess, to: 
     case "property":
     case "typeParam":
     case "unknown":
-      return builtinReference(cx, node, expected) ?? cx.unsupported(node, `${node.getText()} as a value`);
+      return builtinReference(cx, node, expected) ?? cx.unsupported(node, `${node.getText()} as a value`, libraryAlternative(cx, node));
     default:
       return unreachable(to, "denotation");
   }
@@ -164,8 +168,7 @@ export function lowerName(cx: FnContext, node: ts.Identifier | NamedAccess, to: 
 /** A member has the type of its enum: its own type holds one value, and a variable that starts with it holds others later. */
 function enumMember(cx: FnContext, node: ts.Expression, value: string | number | boolean | null, expected: TyId | null): HirExpr {
   const { types, hir, checker } = cx;
-  const wanted = expected === null ? null : types.get(expected);
-  const closed = wanted?.kind === "option" ? types.get(wanted.inner) : wanted;
+  const closed = expected === null ? null : types.get(presentType(cx, expected));
   if (value !== null && closed?.kind === "enum" && types.enumDef(closed.def).variants.includes(value)) return hir.enumLit(closed.def, value, cx.span(node));
   const ty = types.get(cx.lowerType(checker.getBaseTypeOfLiteralType(cx.tsType(node)), node));
   return value === null || ty.kind !== "enum" ? cx.poisoned(node) : hir.enumLit(ty.def, value, cx.span(node));
@@ -173,17 +176,19 @@ function enumMember(cx: FnContext, node: ts.Expression, value: string | number |
 
 function lowerText(cx: FnContext, node: ts.StringLiteral | ts.NoSubstitutionTemplateLiteral, expected: TyId | null): HirExpr {
   const { types, hir } = cx;
-  const wanted = expected === null ? null : types.get(expected);
-  const closed = wanted?.kind === "option" ? types.get(wanted.inner) : wanted;
+  const closed = expected === null ? null : types.get(presentType(cx, expected));
   if (closed?.kind === "enum" && types.enumDef(closed.def).variants.includes(node.text)) return hir.enumLit(closed.def, node.text, cx.span(node));
   return hir.str(node.text, cx.span(node));
 }
 
-/** Rejected, unless the operand has no type: that was reported where the operand was declared. */
+/**
+ * Rejected, unless the operand has no type: that was reported where the operand was declared.
+ * A comparison of it with a string is a test of its own.
+ */
 function lowerTypeOf(cx: FnContext, node: ts.TypeOfExpression): HirExpr {
   const operand = lowerExpr(cx, node.expression, null);
   if (isError(cx, operand)) return operand;
-  return cx.unsupported(node, "`typeof`", "every value has one type; use a union with a discriminant property where it differs");
+  return cx.unsupported(node, "`typeof`", "compare it with a string, as in `typeof x === \"undefined\"`; a union says with a discriminant property which member it holds");
 }
 
 function lowerJsx(cx: FnContext, node: JsxNode): HirExpr {

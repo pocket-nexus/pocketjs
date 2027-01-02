@@ -23,14 +23,17 @@ export function fnDef(cx: EmitContext, fn: MirFn): FnItem | null {
   const scope = new FnScope(cx, fn);
   if (fn.async) return scope.fail("an async function, which the task lowering replaces");
   const caps = fn.caps.map(({ cap, mode }) => fnParam(cx.names.cap(cap), capType(cx, cap, mode, retRef?.kind === "cap" && retRef.cap === cap ? RETURNED : null)));
+  // Names are given to the parameters first. Which of them are `mut` is known when the body is complete.
+  for (const local of fn.params) scope.local(local);
+  const written = cx.body(() => new Body(scope).fnBody(body));
   const params = fn.params.map((local): FnParam => {
     const { ty, binding } = scope.info(local);
     const name = scope.local(local);
     const lifetime = retRef?.kind === "param" && retRef.local === local ? RETURNED : null;
-    return fnParam(scope.mutable(local) ? pat.bindMut(name) : name, boundType(cx, ty, binding, lifetime));
+    return fnParam(scope.facts.mutable.has(name) ? pat.bindMut(name) : name, boundType(cx, ty, binding, lifetime));
   });
   const lent: Generics = generics(retRef === null ? [] : [param.lifetime(RETURNED)]);
-  return fnItem(cx.names.fn(fn.id), [...caps, ...params], new Body(scope).fnBody(body), { generics: lent, ...result(returnType(cx, fn, RETURNED)) });
+  return fnItem(cx.names.fn(fn.id), [...caps, ...params], written, { generics: lent, ...result(returnType(cx, fn, RETURNED)) });
 }
 
 /** The reference of a capability: the storage of a unit, or the host. */
