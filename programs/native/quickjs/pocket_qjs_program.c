@@ -426,6 +426,10 @@ uint32_t pocket_qjs_program_native_flags(PocketQjsProgram *s) {
 uint32_t pocket_qjs_program_width(PocketQjsProgram *s) { return ready(s) ? pocket_native_program_width(s->program) : 0; }
 uint32_t pocket_qjs_program_height(PocketQjsProgram *s) { return ready(s) ? pocket_native_program_height(s->program) : 0; }
 uint32_t pocket_qjs_program_stride(PocketQjsProgram *s) { return ready(s) ? pocket_native_program_stride(s->program) : 0; }
+uint64_t pocket_qjs_program_damage_pixels(PocketQjsProgram *s) { return ready(s) ? pocket_native_program_damage_pixels(s->program) : 0; }
+int pocket_qjs_program_damage_bounds(PocketQjsProgram *s, int32_t bounds_xyxy[4]) {
+  return ready(s) && pocket_native_program_damage_bounds(s->program, bounds_xyxy);
+}
 size_t pocket_qjs_program_length(PocketQjsProgram *s) { return ready(s) ? pocket_native_program_length(s->program) : 0; }
 
 void pocket_qjs_program_destroy(PocketQjsProgram *s) {
