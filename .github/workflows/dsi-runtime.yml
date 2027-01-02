@@ -1,0 +1,74 @@
+name: Nintendo DSi native program
+# The DSi program (programs/dsi): its host tests (the portable units, the
+# composition over the native program, and the bundle slot's repack), the generic
+# ROM cross-compiled with the pinned devkitARM image, and the symbols its ELF defines.
+on:
+  pull_request:
+    paths: &paths
+      - ".bun-version"
+      - ".github/workflows/dsi-runtime.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "programs/dsi/**"
+      - "platforms/dsi/**"
+      - "programs/native/**"
+      - "hosts/nintendo-dsi/**"
+      - "hosts/index.ts"
+      - "hosts/ids.ts"
+      - "tests/dsi-minimal.test.ts"
+      - "tests/repack-dsi.test.ts"
+      - "tests/fixtures/dsi-minimal/**"
+      - "tools/build/**"
+      - "tools/repack/**"
+      - "tools/check-dsi-symbols.ts"
+      - "tools/test-dsi-minimal.ts"
+      - "tools/pocket.ts"
+      - "tools/cli/**"
+      - "tools/quickjs-vendor.ts"
+      - "engine/runtime/**"
+      - "programs/sdk/archive/**"
+      - "engine/guest-quickjs/**"
+      - "engine/core/**"
+      - "engine/spec/**"
+      - "engine/drivers/**"
+      - "engine/raster/**"
+      - "engine/package/**"
+      - "engine/render/**"
+      - "contracts/**"
+  push:
+    branches: [main]
+    paths: *paths
+permissions:
+  contents: read
+concurrency:
+  group: dsi-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Install pinned native toolchains
+        run: |
+          rustup toolchain install "$(bun -e 'import { RUST_TOOLCHAINS } from "./tools/build/toolchains/rust.ts"; console.log(RUST_TOOLCHAINS.dsi)')" --profile minimal --component rust-src
+          docker pull "$(bun -e 'import { DSI_CONTAINER_IMAGE } from "./tools/build/dsi/native.ts"; console.log(DSI_CONTAINER_IMAGE)')"
+      - name: Host tests for the portable code, the composition and the bundle slot
+        run: bun test tests/dsi-minimal.test.ts tests/repack-dsi.test.ts
+      - name: Build the generic runtime
+        run: bun tools/pocket.ts build --target dsi --generic --out .pocket-build/validation/dsi-ci/minimal
+      - name: Verify the linked program's symbols
+        run: |
+          image="$(bun -e 'import { DSI_CONTAINER_IMAGE } from "./tools/build/dsi/native.ts"; console.log(DSI_CONTAINER_IMAGE)')"
+          docker run --rm -v "$PWD:/repo" "$image" /opt/devkitpro/devkitARM/bin/arm-none-eabi-nm --defined-only /repo/.pocket-build/validation/dsi-ci/minimal/native/objects/nintendo-dsi.elf > .pocket-build/validation/dsi-ci/minimal.nm
+          bun tools/check-dsi-symbols.ts .pocket-build/validation/dsi-ci/minimal.nm
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dsi-native-program
+          path: .pocket-build/validation/dsi-ci
