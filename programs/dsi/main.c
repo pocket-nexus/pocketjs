@@ -72,6 +72,10 @@ int main(void) {
 
 /* A failure is logged to stderr (no console on the DS, so this is for harnesses) and
  * shows a yellow top screen until START. */
+/* The application's natives: the generated bindings define install() when the ROM carries
+ * them (APP_NATIVE and APP_GEN in the Makefile); without them the guest sees no native. */
+__attribute__((weak)) void install(JSContext *ctx) { (void)ctx; }
+
 static void fail(const char *message) {
   fprintf(stderr, "%s\n", message);
   uint16_t *top = bgGetGfxPtr(3);
@@ -117,6 +121,7 @@ __attribute__((used, noinline)) int host_main(void) {
   if (!js_context) goto done;
   guest = pocket_guest_quickjs_attach(js_context, POCKET_QJS_CANONICAL);
   if (!guest) goto done;
+  install(js_context);
 
   pocket_dsi_poll_input(&input);
   dsi_display_set(&parts.primary, POCKET_DISPLAY_ROLE_PRIMARY, WIDTH, HEIGHT, POCKET_DISPLAY_ROLE_PRIMARY);
