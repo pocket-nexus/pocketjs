@@ -8,7 +8,7 @@ import { PROFILES } from "../../../microts/compiler/testing/fuzz/profiles.ts";
 import { randomProgram } from "../../../microts/compiler/testing/fuzz/program.ts";
 import { printProgram } from "../../../microts/compiler/testing/fuzz/tree.ts";
 
-const sourceOf = (seed: number): string => printProgram(randomProgram(seed), "source");
+const sourceOf = (seed: number): string => printProgram(randomProgram(seed));
 
 test("a seed gives one program", () => {
   const first = Array.from({ length: 60 }, (_, seed) => sourceOf(seed));
@@ -19,7 +19,7 @@ test("a seed gives one program", () => {
 });
 
 test("a profile changes the program of a seed", () => {
-  expect(new Set(PROFILES.map((profile) => printProgram(randomProgram(7, profile), "source"))).size).toBe(PROFILES.length);
+  expect(new Set(PROFILES.map((profile) => printProgram(randomProgram(7, profile)))).size).toBe(PROFILES.length);
 });
 
 test("TypeScript accepts every program", () => {

@@ -6,10 +6,10 @@
 import type { MirLocalId } from "../../support/ids.ts";
 import { liveLocals, type LocalLiveness, withSources } from "../../mir/dataflow-live.ts";
 import type { MirBlock, MirStmt } from "../../mir/nodes.ts";
-import { forEachNestedBlock, forEachStmt } from "../../mir/visit.ts";
+import { bindsOf, forEachNestedBlock, forEachStmt } from "../../mir/visit.ts";
 import type { Access } from "./access.ts";
 import type { Aliases, Storage } from "./alias.ts";
-import { type Body, localPlace, type OwnershipContext } from "./context.ts";
+import { type Body, isDowncast, localPlace, type OwnershipContext } from "./context.ts";
 import type { Layout } from "./layout.ts";
 
 /** A reference in use over a stretch of the program. */
@@ -49,6 +49,7 @@ export class Lending {
           this.loans.set(local, storages.map((storage) => ({ local, storage, exclusive: true })));
         }
       }
+      if (stmt.kind === "match" && this.opensForWriting(stmt)) for (const { local } of bindsOf(stmt)) this.loans.set(local, (this.loans.get(local) ?? []).map((loan) => ({ ...loan, exclusive: true })));
       if (stmt.kind !== "forEach" || stmt.source.kind === "const" || this.givesElements(stmt)) return;
       iterated.set(stmt, stmt.item);
       if (!this.loans.has(stmt.item)) for (const storage of aliases.at(stmt.source.place, stmt)) this.lend(stmt.item, storage, false);
@@ -63,6 +64,15 @@ export class Lending {
       const item = iterated.get(stmt);
       forEachNestedBlock(stmt, (nested) => this.enclose(nested, item === undefined ? items : [...items, item], iterated));
     }
+  }
+
+  /**
+   * The match looks at something inside a payload, and an arm writes to it. The payload is
+   * opened before the match, for all its arms: what any of them binds is part of something
+   * that is lent for writing.
+   */
+  private opensForWriting(stmt: Extract<MirStmt, { readonly kind: "match" }>): boolean {
+    return stmt.scrutinee.proj.some(isDowncast) && bindsOf(stmt).some(({ local }) => this.body.fn.locals.get(local).binding === "mut");
   }
 
   /** The loop owns the array and gives its elements to the body. */

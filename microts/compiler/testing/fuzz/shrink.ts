@@ -29,7 +29,7 @@ export async function shrink(program: Program, judge: Judging, isSame: (verdict:
   const end = performance.now() + budgetMs;
   /** The edits that keep the cause, each on its own. */
   const successes = async (base: Program, edits: readonly Edit[], seen: Set<string>): Promise<readonly Edit[]> => {
-    const { length } = printProgram(base, "source");
+    const { length } = printProgram(base);
     const tried = edits.map((edit) => ({ edit, job: jobOf(applyEdits(base, [edit])) })).filter(({ job: { source } }) => source.length < length && !seen.has(source) && seen.add(source));
     const found: Edit[] = [];
     let at = 0;
@@ -63,8 +63,8 @@ export async function shrink(program: Program, judge: Judging, isSame: (verdict:
 
   let current = program;
   const seen = new Set<string>();
-  for (let before = ""; before !== printProgram(current, "source"); ) {
-    before = printProgram(current, "source");
+  for (let before = ""; before !== printProgram(current); ) {
+    before = printProgram(current);
     for (const pass of PASSES) {
       // An edit that failed fails again after another edit as a rule, so a pass goes on where
       // it was. The outer loop tries the earlier edits again.

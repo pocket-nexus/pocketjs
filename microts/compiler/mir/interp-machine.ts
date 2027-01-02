@@ -20,6 +20,7 @@ import type { CellId, MirLocalId, StaticId, UnitId } from "../support/ids.ts";
 import type { TypeInterner } from "../types/interner.ts";
 import { describeLocation, type Location, readAt, Slot, slotLocation, type Step, UnitInstance, writeAt } from "./interp-memory.ts";
 import { type Loan, Ownership, type Site } from "./interp-ownership.ts";
+import { DEFAULT_STEP_LIMIT, StepBudget } from "./interp-steps.ts";
 import { MirTrap, trap } from "./interp-trap.ts";
 import { SINGLETON_SLOT, ValueTypes } from "./interp-types.ts";
 import { expectIndex, expectValue, seq, type Value } from "./interp-value.ts";
@@ -36,7 +37,7 @@ export interface InterpHost {
 }
 
 export interface InterpOptions {
-  /** Statements, loop turns and calls of one run. Default: 20 million. */
+  /** Steps of one run. Default: `DEFAULT_STEP_LIMIT`; interp-steps.ts says what a step is. */
   readonly stepLimit?: number;
   /** Nested calls. Default: 1000. */
   readonly depthLimit?: number;
@@ -44,7 +45,6 @@ export interface InterpOptions {
   readonly readBytes?: (path: string) => Uint8Array;
 }
 
-const DEFAULT_STEP_LIMIT = 20_000_000;
 const DEFAULT_DEPTH_LIMIT = 1000;
 
 /**
@@ -75,9 +75,8 @@ export class Machine {
   readonly ownership: Ownership | null;
   private readonly instances = new Map<UnitId, UnitInstance[]>();
   private readonly statics = new Map<StaticId, Location>();
-  private readonly stepLimit: number;
+  readonly steps: StepBudget;
   private readonly depthLimit: number;
-  private steps = 0;
   private depth = 0;
   private site: Site | null = null;
 
@@ -89,7 +88,7 @@ export class Machine {
   ) {
     this.types = new ValueTypes(program, interner);
     this.ownership = program.phase === "owned" ? new Ownership(() => this.site, (site) => this.showSite(site)) : null;
-    this.stepLimit = options.stepLimit ?? DEFAULT_STEP_LIMIT;
+    this.steps = new StepBudget(options.stepLimit ?? DEFAULT_STEP_LIMIT);
     this.depthLimit = options.depthLimit ?? DEFAULT_DEPTH_LIMIT;
     for (const unit of program.units) {
       const singleton = unit.storage.kind === "singleton" ? [this.newInstance(unit.id)] : [];
@@ -101,7 +100,7 @@ export class Machine {
 
   /** Starts a run from outside the program. The run before may have ended in a trap. */
   reset(): void {
-    this.steps = 0;
+    this.steps.reset();
     this.depth = 0;
     this.site = null;
     for (const instances of this.instances.values()) {
@@ -114,8 +113,7 @@ export class Machine {
   }
 
   tick(): void {
-    this.steps += 1;
-    if (this.steps > this.stepLimit) trap("step-limit", `the program runs for more than ${this.stepLimit} steps`);
+    this.steps.spend(1);
   }
 
   begin(fn: MirFn, stmt: MirStmt): void {
@@ -123,16 +121,18 @@ export class Machine {
     this.tick();
   }
 
-  /** Runs a call; the calling statement is the running one again afterwards. */
-  nested<T>(run: () => T): T {
-    const { site } = this;
+  /** Enters a call and returns the calling statement, which `leave` makes the running one again. */
+  enter(): Site | null {
     this.tick();
     this.depth += 1;
     if (this.depth > this.depthLimit) trap("recursion-limit", `more than ${this.depthLimit} nested calls`);
-    const result = run();
+    return this.site;
+  }
+
+  /** The end of a call. A call that stops with an error does not come here: `reset` starts the next run. */
+  leave(caller: Site | null): void {
     this.depth -= 1;
-    this.site = site;
-    return result;
+    this.site = caller;
   }
 
   locateTrap(caught: MirTrap): void {
@@ -185,7 +185,7 @@ export class Machine {
   store(at: Location, value: Value): void {
     this.assertWritable(at);
     this.ownership?.write(at);
-    writeAt(at, value);
+    this.write(at, value);
   }
 
   /** Stores `value` and returns what was there. */
@@ -193,8 +193,12 @@ export class Machine {
     this.assertWritable(at);
     this.ownership?.exchange(at);
     const old = readAt(at);
-    writeAt(at, value);
+    this.write(at, value);
     return old;
+  }
+
+  private write(at: Location, value: Value): void {
+    writeAt(at, value, (elements) => this.steps.pass(elements));
   }
 
   assertWritable(at: Location): void {

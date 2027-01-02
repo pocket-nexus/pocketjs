@@ -1,5 +1,6 @@
 //! `parseInt`, `parseFloat` and `Number(text)`.
 
+use super::decimal::Literal;
 use crate::text::borrowed::{trim, trim_start};
 
 /// `parseInt(text, radix)`. Radix 0 stands for an absent radix: 16 after a `0x` prefix,
@@ -90,8 +91,7 @@ fn wide_integer(head: u64, rest: impl Iterator<Item = u32>, base: u32) -> f64 {
 /// `parseFloat(text)`: the longest prefix that is a decimal literal or `Infinity`, after
 /// leading white space. NaN without digits.
 ///
-/// The conversion is `core`'s `f64::from_str`, which is correctly rounded for a literal of
-/// any length and adds 20 KB of flash on thumbv8m.
+/// The result is the double nearest to the literal, for a literal of any length.
 pub fn parse_float(text: &str) -> f64 {
     let (negative, unsigned) = sign(trim_start(text));
     let (value, _) = decimal_prefix(unsigned);
@@ -103,8 +103,7 @@ pub fn parse_float(text: &str) -> f64 {
 /// The literal is a decimal one or `Infinity`, with an optional sign, or digits after `0x`,
 /// `0o` or `0b` without a sign. A text of white space is 0. Every other text is NaN, also
 /// one with a literal at its start (`12px`) or with numeric separators (`1_000`). The
-/// conversions are those of [`parse_float`] and [`parse_int`]: 22 KB of flash on thumbv8m, of
-/// which 1 KB is added to a program that calls both.
+/// conversions are those of [`parse_float`] and [`parse_int`].
 pub fn from_string(text: &str) -> f64 {
     let text = trim(text);
     if text.is_empty() {
@@ -137,34 +136,11 @@ fn decimal_prefix(unsigned: &str) -> (f64, &str) {
     if let Some(rest) = unsigned.strip_prefix("Infinity") {
         return (f64::INFINITY, rest);
     }
-    let bytes = unsigned.as_bytes();
-    let run = |from: usize| {
-        bytes
-            .iter()
-            .skip(from)
-            .take_while(|b| b.is_ascii_digit())
-            .count()
-    };
-    let whole = run(0);
-    let mut end = whole;
-    let mut fraction = 0;
-    if bytes.get(end) == Some(&b'.') {
-        fraction = run(end + 1);
-        end += 1 + fraction;
+    match Literal::prefix(unsigned.as_bytes()) {
+        // The literal ends after an ASCII character, so the rest is a text.
+        Some((literal, end)) => (literal.value(), unsigned.get(end..).unwrap_or("")),
+        None => (f64::NAN, unsigned),
     }
-    if whole + fraction == 0 {
-        return (f64::NAN, unsigned);
-    }
-    if matches!(bytes.get(end), Some(b'e' | b'E')) {
-        let signed = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
-        let exponent = run(end + 1 + signed);
-        if exponent > 0 {
-            end += 1 + signed + exponent;
-        }
-    }
-    let (literal, rest) = unsigned.split_at(end);
-    // The prefix is a valid literal of `f64::from_str`, so the fallback is not taken.
-    (literal.parse().unwrap_or(f64::NAN), rest)
 }
 
 /// Splits off one leading sign; true for `-`.

@@ -11,11 +11,12 @@ import type { LocalId } from "../support/ids.ts";
 import type { PlaceStep } from "./alias-facts.ts";
 import { changedCondition, type Condition, conditionOf, containsWhen, isRemoved, mapCondition, mergeConditions, sameCondition } from "./alias-conditions.ts";
 import type { Change } from "./alias-edits.ts";
-import { afterAssignment, bounded, hull, type Index, isExact, sameTerms, UNKNOWN, widened } from "./alias-index.ts";
+import { afterAssignment, bounded, hull, type Index, isExact, ORIGIN, sameTerms, term, UNKNOWN, widened, withTerm } from "./alias-index.ts";
 import { appendedPath, changedPath } from "./alias-moves.ts";
 import type { Bound } from "./alias-ops.ts";
 import { contains, isExactPath, isSameSlot, mapIndices, mergePaths, type Path, type PathSpace, relate, type Root, samePath, sameSkeleton, type Tail, upTo } from "./alias-paths.ts";
-import { type Cause, type Dup, hashPair, INDEXED, innerOf, isImplied, isSamePair, limited, MANY, PairIndex, PairsByRoots, type Share, shortest, store, type StoredDup, widenedPair } from "./alias-pairs.ts";
+import { type Cause, type Dup, hashPair, INDEXED, innerOf, isImplied, isSamePair, limited, MANY, PairIndex, PairsByShape, type Share, shortest, store, type StoredDup, widenedPair } from "./alias-pairs.ts";
+import { SlotNumbers } from "./alias-slot-numbers.ts";
 
 /** A name that holds no value: the place it stands for. */
 export interface Alias {
@@ -71,6 +72,8 @@ export class State {
   /** What is known of integer variables, relative to constants and to each other. */
   ints = new Map<LocalId, Index>();
   lengths = new Map<LocalId, Length>();
+  /** What is known of integers in slots, relative to constants and to integer variables. */
+  private numbers = new SlotNumbers();
   /** The positions variables got an element from. The array can have changed since. */
   private elements = new Map<LocalId, Index>();
   /** Slots of the caller that have another value than at the entry, on every path. */
@@ -89,6 +92,7 @@ export class State {
     out.aliases = new Map(this.aliases);
     out.ints = new Map(this.ints);
     out.lengths = new Map(this.lengths);
+    out.numbers = this.numbers.clone();
     out.elements = new Map(this.elements);
     out.replaced = [...this.replaced];
     out.moved = [...this.moved];
@@ -194,6 +198,7 @@ export class State {
       if (array === null) this.lengths.delete(local);
       else if (array !== length.array) this.lengths.set(local, { ...length, array });
     }
+    this.numbers.move((path) => map(path, null));
     const replaced = this.replaced.flatMap((path) => map(path, null) ?? []);
     if (replaced.length !== this.replaced.length || replaced.some((path, i) => path !== this.replaced[i])) this.replaced = withoutRepeats(replaced);
     for (const group of this.followed) {
@@ -220,15 +225,16 @@ export class State {
 
   /** The slot gets another value. `outer`: it is a slot of the caller. */
   replace(slot: Path, outer: boolean): void {
-    this.forgetLengths(slot);
+    this.forgetNumbers(slot);
     if (!isExactPath(slot)) return;
     this.filterDups(({ a, b, when }) => !contains(slot, a) && !contains(slot, b) && (when === null || (!containsWhen(slot, a, when) && !containsWhen(slot, b, when))));
     if (!outer || this.isReplaced(slot)) return;
     this.replaced = [...this.replaced.filter((path) => !contains(slot, path)).slice(1 - MOST_REPLACED), slot];
   }
 
-  /** The arrays at and below the slot are others now. */
-  forgetLengths(slot: Path): void {
+  /** The arrays at and below the slot are others now, and so are the integers. */
+  forgetNumbers(slot: Path): void {
+    this.numbers.forget(slot);
     for (const [local, { array }] of this.lengths) if ((relate(slot, array)?.above ?? null) !== null) this.lengths.delete(local);
   }
 
@@ -242,8 +248,9 @@ export class State {
     for (const local of this.ints.keys()) if (!isLive(local)) this.ints.delete(local);
     for (const local of this.lengths.keys()) if (!isLive(local)) this.lengths.delete(local);
     for (const local of this.elements.keys()) if (!isLive(local)) this.elements.delete(local);
-    if (this.pairs.length === 0) return;
     const named = new Set([...this.aliases.values()].map(({ path }) => path.root));
+    this.numbers.prune((root) => isUsed(root) || named.has(root));
+    if (this.pairs.length === 0) return;
     this.filterDups(({ a, b }) => (isUsed(a.root) || named.has(a.root)) && (isUsed(b.root) || named.has(b.root)));
   }
 
@@ -301,12 +308,29 @@ export class State {
     const own = this.ints.get(local) ?? UNKNOWN;
     for (const [other, known] of this.ints) if (other !== local) this.setInt(other, index(known));
     for (const [element, at] of this.elements) this.setElement(element, index(at));
+    this.numbers.assign(index);
     const step = value.find((t) => t.base === local);
     this.setInt(local, step === undefined ? value : own.map(({ base, lo, hi }) => ({ base, lo: lo + step.lo, hi: hi + step.hi })));
     const before = this.lengths.get(local);
     if (length !== null) this.lengths.set(local, length);
     else if (step !== undefined && before !== undefined) this.lengths.set(local, { ...before, offset: before.offset + step.lo });
     else this.lengths.delete(local);
+  }
+
+  /**
+   * The temporary, which nothing else assigns, gets the integer in the slot. It names the value
+   * from here on where no constant and no other such temporary does.
+   */
+  snapshot(temporary: LocalId, slot: Path): void {
+    this.setIndex(temporary, UNKNOWN, null);
+    const value = this.numbers.at(slot);
+    this.setInt(temporary, value);
+    if (!value.some((t) => isExact(t) && (t.base === ORIGIN || this.paths.isTemporary(t.base as LocalId)))) this.numbers.set(slot, withTerm(value, temporary, term(temporary, 0)));
+  }
+
+  /** The slot has got the integer. */
+  setNumber(slot: Path, value: Index): void {
+    this.numbers.set(slot, value);
   }
 
   /** The path goes on only where the variable has such a value. */
@@ -335,7 +359,7 @@ export class State {
   join(other: State, widen: boolean): void {
     // Two states that come from one have most of their pairs in common.
     const known = new Set<Dup>(this.pairs);
-    const groups = widen ? new PairsByRoots(this.pairs) : null;
+    const groups = widen ? new PairsByShape(this.pairs) : null;
     for (const dup of other.dups) if (!known.has(dup)) this.joinDup(dup, groups);
     this.limitPairs();
     for (const [local, alias] of other.aliases) {
@@ -351,6 +375,7 @@ export class State {
       const next = other.lengths.get(local);
       if (next === undefined || next.offset !== offset || !samePath(next.array, array)) this.lengths.delete(local);
     }
+    this.numbers.join(other.numbers, widen);
     this.replaced = withoutRepeats([...this.replaced.filter((path) => other.isReplaced(path)), ...other.replaced.filter((path) => this.isReplaced(path))]);
     for (const array of other.moved) if (!this.moved.some((path) => samePath(path, array))) this.moved.push(array);
   }
@@ -374,10 +399,9 @@ export class State {
   }
 
   /** `groups` are the pairs of this state; where there are some, positions that move become intervals. */
-  private joinDup(dup: Dup, groups: PairsByRoots | null): void {
-    const near = groups?.at(dup) ?? [];
-    if (near.some((i) => isImplied(this.pairs[i], dup))) return;
-    for (const at of near) {
+  private joinDup(dup: Dup, groups: PairsByShape | null): void {
+    if (groups?.someAbove(dup, (i) => isImplied(this.pairs[i], dup)) === true) return;
+    for (const at of groups?.same(dup) ?? []) {
       const own = this.pairs[at];
       if (own === undefined || !isSamePair(own, dup, sameSkeleton)) continue;
       const next = widenedPair(own, dup);
@@ -403,6 +427,7 @@ export class State {
       sameTables(this.ints, other.ints, sameTerms) &&
       sameTables(this.elements, other.elements, sameTerms) &&
       sameTables(this.lengths, other.lengths, (a, b) => a.offset === b.offset && samePath(a.array, b.array)) &&
+      this.numbers.sameAs(other.numbers) &&
       samePaths(this.replaced, other.replaced) &&
       samePaths(this.moved, other.moved)
     );

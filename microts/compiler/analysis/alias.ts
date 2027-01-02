@@ -2,7 +2,7 @@
 // and the programs for which neither gives the results of JavaScript.
 //
 //   graph      HIR of a function as operations on objects       alias-build*.ts, alias-ops.ts
-//   paths      names of slots, positions in arrays              alias-paths.ts, alias-slot-types.ts, alias-index.ts
+//   paths      names of slots, positions in arrays              alias-paths.ts, alias-slot-types.ts, alias-index.ts, alias-slot-numbers.ts
 //   moves      what an edit of an array does to positions       alias-edits.ts, alias-edit-places.ts, alias-moves.ts, alias-conditions.ts
 //   flow       pairs of slots that hold one object              alias-pairs.ts, alias-state.ts, alias-transfer.ts, alias-flow.ts
 //   calls      summaries of functions, and their effect         alias-summary.ts, alias-cover.ts, alias-calls.ts, alias-call-*.ts, alias-solve.ts
@@ -28,7 +28,9 @@
 //   "is equal in every execution" wherever one is dropped. An operation that moves elements,
 //   an assignment to an integer variable and a call rewrite every position they can change:
 //   those in pairs, in aliases, and in the slots that the operation itself has read and not
-//   yet stored. What is not known becomes an interval or "any position". A path whose end is
+//   yet stored. An integer that is stored in a field is a position too, from the read on that gave
+//   it: two reads of one field give one position when nothing between them can write the field
+//   (`alias-slot-numbers.ts`). What is not known becomes an interval or "any position". A path whose end is
 //   unknown stands for everything below it.
 // - *Writes.* At a write, every pair with a side at or above the written object gives a slot
 //   that now holds an old value, and the program is accepted only when no path from there

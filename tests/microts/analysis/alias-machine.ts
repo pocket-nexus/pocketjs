@@ -278,6 +278,10 @@ export class Machine {
     if (first === undefined) return unsupported(expr.op);
     if (expr.op === "arr.find") return this.load(this.find(expr, frame), expr.id);
     if (expr.op === "arr.at") return this.load(this.at(expr, frame), expr.id);
+    if (expr.op === "num.imod") {
+      const [left, right] = [this.value(first, frame), second === undefined ? null : this.value(second, frame)];
+      return typeof left === "number" && typeof right === "number" ? left % right : unsupported("a remainder of something else");
+    }
     const array = this.held(first, frame);
     const argument = (arg: HirExpr | undefined): Value => (arg === undefined ? unsupported(expr.op) : this.value(arg, frame));
     switch (expr.op) {

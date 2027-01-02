@@ -266,11 +266,20 @@ export function forEachExpr(block: Block, fn: (expr: Expr) => void): void {
   visit(block);
 }
 
-/** The first name of every path of a body, in expressions, macro calls and types. */
-export function forEachRoot(body: Block, fn: (name: string) => void): void {
-  const inPath = ({ qself, segments }: Path): void => {
+/** The calls of an expression that is no block. */
+export function forEachCall(expr: Expr, fn: (call: Expr) => void): void {
+  const visit: Mapper = (each) => {
+    if (each.kind === "call") fn(each);
+    return mapParts(each, visit);
+  };
+  visit(expr);
+}
+
+/** The first name of every path of a body, in expressions, macro calls and types. Macros have names of their own. */
+export function forEachRoot(body: Block, fn: (name: string, isMacro: boolean) => void): void {
+  const inPath = ({ qself, segments }: Path, isMacro = false): void => {
     const [first] = segments;
-    if (first !== undefined) fn(first.name);
+    if (first !== undefined) fn(first.name, isMacro);
     if (qself !== null) inType(qself.ty);
     for (const { args } of segments) for (const arg of args?.kind === "angle" ? args.args : []) if (arg.kind === "type") inType(arg.ty);
   };
@@ -299,7 +308,7 @@ export function forEachRoot(body: Block, fn: (name: string) => void): void {
     }
   };
   forEachExpr(body, (expr) => {
-    if (expr.kind === "path" || expr.kind === "macro" || expr.kind === "struct") inPath(expr.path);
+    if (expr.kind === "path" || expr.kind === "macro" || expr.kind === "struct") inPath(expr.path, expr.kind === "macro");
     if (expr.kind === "cast") inType(expr.ty);
     if (expr.kind === "block") for (const stmt of expr.stmts) if (stmt.kind === "let" && stmt.ty !== null) inType(stmt.ty);
   });

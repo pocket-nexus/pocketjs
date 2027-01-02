@@ -14,14 +14,17 @@ export type Result = { readonly kind: "value"; readonly value: Value } | { reado
 /** How control leaves a block. Null: at its end. */
 export type Completion = null | { readonly kind: "break" | "continue"; readonly label: LabelId } | { readonly kind: "return"; readonly result: Result };
 
-export type RunBlock = (frame: Frame, block: MirBlock) => Completion;
+/** Runs the statements of a body. */
+export interface BodyRunner {
+  run(frame: Frame, block: MirBlock): Completion;
+}
 
 export const valueResult = (value: Value): Result => ({ kind: "value", value });
 
 export class Calls {
   constructor(
     private readonly machine: Machine,
-    private readonly runBlock: RunBlock,
+    private readonly body: BodyRunner,
   ) {}
 
   call(frame: Frame, id: FnId, args: readonly Operand[]): Result {
@@ -71,14 +74,15 @@ export class Calls {
     if (fn.role === "extern") return laterWave(`the extern function "${fn.name}"`, "extern module");
     if (fn.async) return laterWave(`the async function "${fn.name}" in the phase ${this.machine.program.phase}`, "task");
     const body = fn.body ?? bug(`the function "${fn.name}" has no body`);
-    return this.machine.nested(() => {
-      const frame = new Frame(fn);
-      // The lists have one length: `call` and `callWithValues` test it.
-      for (const [i, param] of fn.params.entries()) frame.locals[param] = args[i];
-      const result = this.resultOf(fn, this.runBlock(frame, body));
-      this.machine.closeScope(frame, 0);
-      return result.kind === "value" || fn.retRef === null ? result : { kind: "reference", at: this.returned(fn, fn.retRef, frame, result.at) };
-    });
+    const caller = this.machine.enter();
+    const frame = new Frame(fn);
+    // The lists have one length: `call` and `callWithValues` test it.
+    for (const [i, param] of fn.params.entries()) frame.locals[param] = args[i];
+    const result = this.resultOf(fn, this.body.run(frame, body));
+    this.machine.closeScope(frame, 0);
+    const given: Result = result.kind === "value" || fn.retRef === null ? result : { kind: "reference", at: this.returned(fn, fn.retRef, frame, result.at) };
+    this.machine.leave(caller);
+    return given;
   }
 
   private resultOf(fn: MirFn, completion: Completion): Result {

@@ -264,3 +264,65 @@ export function case_removed_where_present(): string {
   moved.push(before);
   return `${text(moved)} | ${text(list)}`;
 }
+
+class Line {
+  readonly items: Point[] = [{ x: 1, y: 0 }, { x: 2, y: 0 }, { x: 3, y: 0 }];
+  at: i32 = 0;
+  lookups: i32 = 0;
+
+  private advance(by: i32): void {
+    if (by > 0) this.at = this.at + by;
+  }
+
+  takeThen(next: i32): Point {
+    const at = this.at;
+    const item = this.items[at]!;
+    this.at = next;
+    this.items[at] = { x: 9, y: 9 };
+    return item;
+  }
+
+  takeAfter(by: i32): Point {
+    this.advance(by);
+    const item = this.items[this.at]!;
+    this.items[this.at] = { x: 9, y: 9 };
+    return item;
+  }
+
+  find(among: Point[]): Point[] {
+    this.lookups = 1;
+    among[1]!.x = 7;
+    return [among[0]!, this.items[2]!];
+  }
+}
+
+export function case_position_field_written(): string {
+  const line = new Line();
+  const item = line.takeThen(1);
+  item.x = 5;
+  return `${item.x} ${line.items[0]!.x} ${line.at}`;
+}
+
+export function case_position_field_written_by_call(): string {
+  const line = new Line();
+  const item = line.takeAfter(1);
+  item.x = 5;
+  return `${item.x} ${line.items[1]!.x} ${line.at}`;
+}
+
+export function case_kept_through_two_arguments(): i32 {
+  const line = new Line();
+  const found = line.find(line.items);
+  found[0]!.x = 9;
+  return found[1]!.x;
+}
+
+/** The new object is stored under the name that writes it. */
+export function case_written_through_old_field(): string {
+  const place: Point = { x: 2, y: 0 };
+  const player = { at: { x: 1, y: 0 } as Point };
+  const scene: { at: Point }[] = [player];
+  scene[0]!.at = place;
+  scene[0]!.at.x = 9;
+  return text(scene.map(({ at }) => at));
+}

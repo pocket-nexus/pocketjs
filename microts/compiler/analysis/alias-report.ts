@@ -24,6 +24,7 @@ interface Report {
 }
 
 const FILL_HELP = "create one object per position: `Array.from({ length: n }, () => …)`";
+const POSITION_HELP = "bind the position to a `const`, and use that to read the element and to replace it: two computed positions are not known to be one";
 const COPY_HELP = "write the object before it gets its second name, or give one of the names a copy of its own (`copy` of the standard library)";
 
 export function reportViolations(solution: Solution, diagnostics: Diagnostics): void {
@@ -91,7 +92,7 @@ function describeStale(solution: Solution, names: Names, write: WriteRecord, { o
   if (demotion !== undefined && cause.local !== null && solution.context.paths.isTemporary(cause.local)) return describeHeld(names, demotion.write, demotion.write.path, cause.span);
   if (demotion !== undefined && cause.local !== null && !cause.width) {
     const name = names.local(cause.local);
-    return describeLostPlace(names, name, demotion.write, cause, write, `do this after the last use of \`${name}\`, or make \`${name}\` a copy`);
+    return describeLostPlace(names, name, demotion.write, cause, write, cause.isComputed && demotion.write.effect === "slot" ? POSITION_HELP : `do this after the last use of \`${name}\`, or make \`${name}\` a copy`);
   }
   if (refused !== undefined && !cause.width) {
     const { name } = solution.context.program.defs.get(refused.name.def);
@@ -121,7 +122,7 @@ function describeStale(solution: Solution, names: Names, write: WriteRecord, { o
     primary: write.span,
     message: message(),
     labels: [...labels, ...insideLabel(write)],
-    help: cause.width ? "make the function generic (`<T extends …>`), or use the type with all properties for both names" : cause.origin === "filled" ? FILL_HELP : defaultHelp(names, stale, cause) ?? COPY_HELP,
+    help: cause.width ? "make the function generic (`<T extends …>`), or use the type with all properties for both names" : cause.origin === "filled" ? FILL_HELP : defaultHelp(names, stale, cause) ?? (cause.isComputed ? POSITION_HELP : COPY_HELP),
     made: cause.span,
   };
 }

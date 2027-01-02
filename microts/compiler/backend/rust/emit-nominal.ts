@@ -10,6 +10,7 @@ import { arm, binary, block, call, field, fieldPat, init, lit, macroCall, match,
 import { attr, constItem, data, derive, enumItem, fieldDef, fn, fnParam, implTrait, macroItem, self, struct, tupleField, variant } from "./build-item.ts";
 import { canonical } from "./emit-canon.ts";
 import type { EmitContext } from "./emit-context.ts";
+import { textExpr } from "./emit-const.ts";
 import { boxOf, nominalName, valueType } from "./emit-types.ts";
 import { RUNTIME } from "./runtime-abi.ts";
 
@@ -111,7 +112,7 @@ class EnumDecl {
 
   private literals(): Item {
     const { values, variants } = this;
-    const nameOf = match(SELF, values.map((value, i) => arm(pat.path(`Self::${variants[i] ?? ""}`), lit.str(String(value)))));
+    const nameOf = match(SELF, values.map((value, i) => arm(pat.path(`Self::${variants[i] ?? ""}`), textExpr(String(value)))));
     const items: AssocItem[] = [
       constItem("FIRST", rust.self, path(`Self::${variants[0] ?? ""}`)),
       fn("name", [], block([], nameOf), { self: self.value, ret: rust.ref(rust.str, "static") }),
@@ -150,7 +151,7 @@ function structItems(cx: EmitContext, id: TyId): readonly Item[] {
   if (cx.needs.has("canon", id)) {
     // A private name is no property of the instance.
     const entries = fields.reduce<Expr>(
-      (to, part, i) => (cx.types.isPrivate(shape, part.name) ? to : method(to, "field", lit.str(part.name), canonical(cx, part.ty, ref(own[i] ?? SELF), cx.boxedField(part)))),
+      (to, part, i) => (cx.types.isPrivate(shape, part.name) ? to : method(to, "field", textExpr(part.name), canonical(cx, part.ty, ref(own[i] ?? SELF), cx.boxedField(part)))),
       call(`${RUNTIME.objectWriter}::new`),
     );
     const className = cx.types.className(shape);

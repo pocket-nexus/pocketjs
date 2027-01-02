@@ -4,14 +4,15 @@ import { renderDiagnostic } from "../../support/diag.ts";
 import type { DiagCode } from "../../support/codes.ts";
 import { type ForceSet, forceText } from "../../driver/force.ts";
 import { unreachable } from "../../support/assert.ts";
+import { caseUnit } from "../case-unit.ts";
 import type { Batch } from "./batch.ts";
-import { type GuestOutcome, MOST_TICKS, runGuest } from "./guest-script.ts";
-import { FEW_STEPS, type InterpOutcome, MOST_STEPS, runInterp } from "./interp-run.ts";
+import { type GuestOutcome, runGuest } from "./guest-script.ts";
+import { type InterpOutcome, runInterp, stepsFor } from "./interp-run.ts";
 import type { Job } from "./job.ts";
-import { toOwned } from "./stages.ts";
+import { runSeeded, type Seeded, seededKind } from "./seeded.ts";
+import { type Stage, toOwned } from "./stages.ts";
 
-/** How far a program is taken. Each stage includes the ones before it. */
-export type Stage = "built" | "owned" | "native";
+export type { Stage } from "./stages.ts";
 
 /** The ways in which a program shows a defect. */
 export type DefectClass =
@@ -21,7 +22,7 @@ export type DefectClass =
   | "trap"
   /** A stage of the compiler or the interpreter broke an invariant. */
   | "crash"
-  /** The compiler gives no answer within the time limit. */
+  /** The stage gives no answer within the time limit. */
   | "hang"
   /** Accepted with the choices of the compiler, and rejected with forced forms. */
   | "rejected";
@@ -30,45 +31,101 @@ export type Verdict =
   /** All runs agree. `trapped`: they agree on the trap that ends the program. */
   | { readonly kind: "equal"; readonly trapped: boolean }
   | { readonly kind: "rejected"; readonly code: DiagCode; readonly message: string; readonly rendered: string }
-  /** The program is outside of the language or too large, so its runs are not compared. */
+  /** The run on the guest has no end or leaves the language, so the runs are not compared. "no end": the program is not compiled either. */
   | { readonly kind: "excluded"; readonly reason: string }
   /** A defect of the generator. */
   | { readonly kind: "ill-typed"; readonly errors: readonly string[] }
   /** `force`: the forced forms, as the command line takes them, when the program has no defect without them. */
   | { readonly kind: "defect"; readonly class: DefectClass; readonly stage: Stage; readonly detail: string; readonly force?: string };
 
-/** Judges the program at the position `i` of the batch. `stage`: "native" is judged as "owned" here; `native-batch.ts` has the rest. */
-export function judge(batch: Batch, i: number, job: Job, stage: Stage, force: ForceSet = new Set()): Verdict {
+/** What a judgement is doing: running the program on the guest, or in a stage. */
+export type Activity = "guest" | Stage;
+
+export interface JudgeHooks {
+  /** Is called before each activity starts. The type check belongs to "built". */
+  readonly enter?: (activity: Activity) => void;
+  readonly seeded?: Seeded | null;
+}
+
+/** A program whose run on the guest has no end: at every stage, and whatever the compiler makes of it. */
+export const NO_END = { kind: "excluded", reason: "no end" } as const satisfies Verdict;
+
+/**
+ * Judges the program at the position `i` of the batch. The guest runs first: it decides which
+ * case functions the other runs call, and a program without an end is not compiled. The stage
+ * "native" ends with the emitter here; `native-batch.ts` has the build and the native run.
+ */
+export function judge(batch: Batch, i: number, job: Job, stage: Stage, force: ForceSet = new Set(), { enter = () => {}, seeded = null }: JudgeHooks = {}): Verdict {
+  enter("built");
+  const errors = batch.errorsOf(i);
+  if (errors.length > 0) return { kind: "ill-typed", errors };
+  enter("guest");
+  let guest: GuestOutcome;
+  try {
+    guest = runGuest(job);
+  } catch (error) {
+    return { kind: "ill-typed", errors: [`the script of the guest does not parse: ${describeError(error)}`] };
+  }
+  if (guest.kind === "excluded" && guest.reason === "no end") return NO_END;
+
+  const crashed = (at: Stage, error: unknown): Verdict => ({ kind: "defect", class: "crash", stage: at, detail: describeError(error) });
+  /** Runs the program in its present phase. */
+  const interpret = (at: Stage): Verdict => {
+    const outcome = runInterp(mir, types, guest.cases, stepsFor(guest.ticks));
+    const isSeeded = outcome.kind === "observed" && seededKind(seeded, at, job.source) === "different";
+    return compare(guest, isSeeded ? { ...outcome, lines: outcome.lines.map((line) => `${line} seeded`) } : outcome, job, at);
+  };
+
+  enter("built");
+  try {
+    runSeeded(seeded, "built", job.source);
+  } catch (error) {
+    return crashed("built", error);
+  }
   const compiled = batch.compile(i, force);
   switch (compiled.kind) {
     case "ill-typed":
       return compiled;
     case "crashed":
-      return { kind: "defect", class: "crash", stage: "built", detail: describeError(compiled.error) };
+      return crashed("built", compiled.error);
     case "rejected": {
       const [first] = compiled.diagnostics;
-      if (first === undefined) return { kind: "defect", class: "crash", stage: "built", detail: "rejected without a diagnostic" };
+      if (first === undefined) return crashed("built", "rejected without a diagnostic");
       return { kind: "rejected", code: first.code, message: first.message, rendered: renderDiagnostic(first, batch.sources) };
     }
     case "accepted":
       break;
+    default:
+      return unreachable(compiled, "compilation");
   }
-  const guest = runGuest(job);
-  const { mir, types } = compiled.built.unit;
-  const steps = guest.kind === "excluded" ? FEW_STEPS : MOST_STEPS;
-  const built = compare(guest, runInterp(mir, types, job.cases, steps), job, "built");
+  const { unit, session } = compiled.built;
+  const { mir, types } = unit;
+  const built = interpret("built");
   if (built.kind !== "equal" || stage === "built") return built;
+
+  enter("owned");
   try {
+    runSeeded(seeded, "owned", job.source);
     toOwned(compiled.built);
   } catch (error) {
-    return { kind: "defect", class: "crash", stage: "owned", detail: describeError(error) };
+    return crashed("owned", error);
   }
-  return compare(guest, runInterp(mir, types, job.cases, steps), job, "owned");
+  const owned = interpret("owned");
+  if (owned.kind !== "equal" || stage === "owned") return owned;
+
+  enter("native");
+  try {
+    runSeeded(seeded, "native", job.source);
+    caseUnit(unit, session, { name: "program", functions: guest.cases, probes: [] });
+  } catch (error) {
+    return crashed("native", error);
+  }
+  return owned;
 }
 
-/** Whether there are values that a further run can be compared with. */
+/** Whether the program is compiled again with forced forms. */
 export function isCompared(verdict: Verdict): boolean {
-  return verdict.kind === "equal" || verdict.kind === "excluded";
+  return verdict.kind === "equal" || (verdict.kind === "excluded" && verdict.reason !== NO_END.reason);
 }
 
 /** The verdict on a program that was compiled again with forced forms. `plain` is the one without them. */
@@ -91,19 +148,21 @@ export function withForced(plain: Verdict, forced: Verdict, force: ForceSet): Ve
 function compare(guest: GuestOutcome, actual: InterpOutcome, job: Job, stage: Stage): Verdict {
   if (actual.kind === "crashed") return { kind: "defect", class: "crash", stage, detail: describeError(actual.error) };
   if (guest.kind === "excluded") {
-    // An object that contains itself has no end on the guest. A compiled program that ends
-    // has made a copy of it, unless the guest only ran out of its budget.
-    const endless = actual.kind === "observed" && !actual.isTrap && (guest.reason === "cycle" || guest.reason === "no end");
-    const again = endless ? runGuest(job, { mostTicks: MOST_TICKS * 50 }) : guest;
-    if (again.kind === "excluded") return endless && again.reason !== "too large" ? { kind: "defect", class: "different", stage, detail: `the guest has ${again.reason}; compiled: ${actual.lines.join("\n")}` } : { kind: "excluded", reason: guest.reason };
-    return { kind: "excluded", reason: "slow" };
+    // An object that contains itself has no text. A compiled program that gives one has made a copy of the object.
+    const isCopied = guest.reason === "cycle" && actual.kind === "observed" && !actual.isTrap;
+    return isCopied ? { kind: "defect", class: "different", stage, detail: `JavaScript: a result that contains itself\ncompiled:   ${actual.lines.join("\n")}` } : { kind: "excluded", reason: guest.reason };
   }
   if (actual.kind === "no end") return { kind: "defect", class: "different", stage, detail: "the compiled program does not end" };
-  const verdict = compareLines(guest.lines, actual.lines, actual.message ?? guest.message, stage);
+  return compareRun(guest, actual.lines, actual.message, job, stage);
+}
+
+/** Compares the observations of a compiled program, up to its first trap, with those of the guest. */
+export function compareRun(guest: Extract<GuestOutcome, { readonly kind: "observed" }>, lines: readonly string[], message: string | null, job: Job, stage: Stage): Verdict {
+  const verdict = compareLines(guest.lines, lines, message ?? guest.message, stage);
   if (verdict.kind === "equal" || !guest.isTrap) return verdict;
   // `x!` whose value is not used need not trap. The program then has the values of plain JavaScript.
-  const plain = runGuest(job, { unchecked: true });
-  return plain.kind === "observed" && compareLines(plain.lines, actual.lines, null, stage).kind === "equal" ? { kind: "equal", trapped: plain.isTrap } : verdict;
+  const plain = runGuest({ guest: job.guest, cases: guest.cases }, { unchecked: true });
+  return plain.kind === "observed" && compareLines(plain.lines, lines, null, stage).kind === "equal" ? { kind: "equal", trapped: plain.isTrap } : verdict;
 }
 
 /** Compares the observations of two runs. A run ends with its first trap. */
@@ -115,9 +174,9 @@ export function compareLines(expected: readonly string[], actual: readonly strin
   return { kind: "defect", class: isTrap(want) || isTrap(got) ? "trap" : "different", stage, detail };
 }
 
-const isTrap = (line: string | undefined): boolean => line?.startsWith("trap ") ?? false;
+export const isTrap = (line: string | undefined): boolean => line?.startsWith("trap ") ?? false;
 
-function describeError(error: unknown): string {
+export function describeError(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   const site = (error.stack ?? "").split("\n").map((line) => line.trim()).find((line) => line.startsWith("at ") && line.includes("/microts/compiler/") && !line.includes("support/assert.ts"));
   return site === undefined ? error.message : `${error.message}\n${site.replace(/\(.*\/microts\/compiler\//, "(microts/compiler/")}`;

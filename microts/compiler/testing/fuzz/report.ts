@@ -2,6 +2,7 @@
 
 import { unreachable } from "../../support/assert.ts";
 import type { Stage, Verdict } from "./oracle.ts";
+import { type Seeded, seededText } from "./seeded.ts";
 
 /** Two verdicts with one key are likely to have one cause. */
 export function causeOf(verdict: Verdict): string {
@@ -59,6 +60,13 @@ export function shapeOf(source: string): string {
     .trim();
 }
 
+/** The area of the compiler that owns a stage. Its name is the first part of the name of a report. */
+const AREAS: Readonly<Record<Stage, string>> = { built: "front", owned: "own", native: "back" };
+
+/** What the names of the reports of an area start with. */
+export const reportPrefix = (stage: Stage): string => `${AREAS[stage]}-fuzz-`;
+export const REPORT_PREFIXES: readonly string[] = Object.values(AREAS).map((area) => `${area}-fuzz-`);
+
 export type DefectVerdict = Extract<Verdict, { readonly kind: "defect" }>;
 
 export interface Report {
@@ -71,18 +79,27 @@ export interface Report {
   readonly profile: string;
   /** The path of the program beside the report. */
   readonly file: string;
+  /** The time for a stage, when it is not that of the command. */
+  readonly timeoutMs?: number;
+  readonly seeded?: Seeded;
 }
 
 const EXPECTED: Readonly<Record<DefectVerdict["class"], string>> = {
   different: "The compiler accepted the program, so each function gives the value it has in JavaScript, where every name of an object shows every write to it. A program for which that cannot be proven is rejected with a diagnostic.",
   trap: "An accepted program traps exactly where JavaScript throws. (`x!` on an absent value and a write outside of an array trap natively too; the fuzzer counts these as traps of both.)",
-  crash: "A program the frontend accepts is compiled, or rejected with a diagnostic at the span that causes it. An internal error is a defect.",
-  hang: "The compiler ends for every program, in a time that fits the size of the program.",
+  crash: "A program the frontend accepts is compiled, or rejected with a diagnostic at the span that causes it, and the native program ends as the source does. An internal error is a defect.",
+  hang: "Each stage ends for every program, in a time that fits the size of the program.",
   rejected: "A program the compiler accepts with its own choices is accepted with every form that a test can force: a forced form replaces a choice, and the language is the same.",
 };
 
-export function reportText({ class: name, source, verdict, isReduced, seed, profile, file }: Report): string {
-  return `# front-fuzz: ${name}
+export function reportText({ class: name, source, verdict, isReduced, seed, profile, file, timeoutMs, seeded }: Report): string {
+  const options = [
+    `--file ${file} --stage ${verdict.stage}`,
+    ...(verdict.force === undefined ? [] : [`--force ${verdict.force}`]),
+    ...(timeoutMs === undefined ? [] : [`--timeout ${timeoutMs}`]),
+    ...(seeded === undefined ? [] : [`--seeded ${shellWord(seededText(seeded))}`]),
+  ];
+  return `# ${AREAS[verdict.stage]}-fuzz: ${name}
 
 Found by the source-level fuzzer (seed ${seed}, profile ${profile})${isReduced ? ", then reduced" : " and not reduced"}. Stage: \`${verdict.stage}\`${verdict.force === undefined ? "" : `, with the forced forms \`${verdict.force}\` and not without them`}.
 
@@ -95,7 +112,7 @@ ${source.trim()}
 ## 2. Command
 
 \`\`\`
-.pocket-build/validation/microts-rewrite/scratch/heavy.sh 120 bun microts/compiler/testing/fuzz/main.ts --file ${file} --stage ${verdict.stage}${verdict.force === undefined ? "" : ` --force ${verdict.force}`}
+.pocket-build/validation/microts-rewrite/scratch/heavy.sh 120 bun microts/compiler/testing/fuzz/main.ts ${options.join(" ")}
 \`\`\`
 
 ## 3. What happened
@@ -110,8 +127,8 @@ ${EXPECTED[verdict.class]}
 `;
 }
 
+const shellWord = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+
 export function isDefect(verdict: Verdict): verdict is DefectVerdict {
   return verdict.kind === "defect";
 }
-
-export const STAGES: readonly Stage[] = ["built", "owned", "native"];

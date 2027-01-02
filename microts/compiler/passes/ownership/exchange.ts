@@ -79,7 +79,7 @@ function leavesAlone(cx: OwnershipContext, body: Body, aliases: Aliases, stmt: M
   const { fn } = body;
   const selectors = indexLocals(place);
   const callee = calleeOf(stmt);
-  if (callee !== null && effects.of(callee).writes.some((written) => placesOverlap(written, source.place))) return false;
+  if (callee !== null && effects.writesState(callee, source.place)) return false;
   let keeps = true;
   forEachDeclaredLocal(stmt, (local) => void (keeps &&= !selectors.includes(local)));
   for (const { storage, effect, exclusive, creates } of accessesOf(cx, body, aliases, stmt)) {

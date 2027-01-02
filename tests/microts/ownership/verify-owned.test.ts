@@ -17,6 +17,17 @@ interface RuleCase {
   readonly says: string;
 }
 
+const TAKEN_BESIDE_WRITTEN = [
+  "match _0 exhaustive {",
+  "  variant Run (item = _1: &mut Item) => {",
+  "    _1.n = 1i32",
+  "  }",
+  "  variant Done (last = _2: Item) => {",
+  "    eval call @use(move _2)",
+  "  }",
+  "}",
+];
+
 const RULES: readonly RuleCase[] = [
   {
     rule: "owned-mode",
@@ -52,6 +63,13 @@ const RULES: readonly RuleCase[] = [
     valid: f("", `let _0: Item = take ${M}.cell(current)`),
     invalid: f("", `let _0: Item = move ${M}.cell(current)`),
     says: "storage that has to keep it",
+  },
+  {
+    rule: "owned-move-source",
+    name: "no arm moves a payload out of a reference that another arm writes through",
+    valid: f("mut _0: Job", ...TAKEN_BESIDE_WRITTEN),
+    invalid: f("_0: &mut Job", ...TAKEN_BESIDE_WRITTEN),
+    says: "moves out of",
   },
   {
     rule: "owned-use-after-move",

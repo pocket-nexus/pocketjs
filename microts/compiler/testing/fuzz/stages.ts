@@ -1,7 +1,17 @@
-// The passes from MIR in the phase "built" to owned MIR, which are the stages of the driver.
+// The stages a program is taken through, and the passes from MIR in the phase "built" to
+// owned MIR, which are the stages of the driver.
 
 import type { Session } from "../../driver/session.ts";
 import { mirStagesFrom, type MirUnit } from "../../driver/stages-mir.ts";
+
+/**
+ * How far a program is taken, in order. Each stage includes the ones before it.
+ * - "built": the compiler up to MIR of the phase "built", and that MIR in the interpreter.
+ * - "owned": the passes up to the phase "owned", and that MIR in the interpreter.
+ * - "native": the emitter, rustc and the native program.
+ */
+export const STAGES = ["built", "owned", "native"] as const;
+export type Stage = (typeof STAGES)[number];
 
 /** A program in the phase "built" and the session that compiled it. */
 export interface Built {

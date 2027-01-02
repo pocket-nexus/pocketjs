@@ -10,7 +10,8 @@ import type { MatchArm, MirStmt, Place } from "../../mir/nodes.ts";
 import { project } from "../../mir/place.ts";
 import { forEachStmt } from "../../mir/visit.ts";
 import { payloadStep } from "./alias.ts";
-import { type Body, type OwnershipContext, setBinding } from "./context.ts";
+import { type Body, localPlace, type OwnershipContext, setBinding } from "./context.ts";
+import { Edits, letValue } from "./edit.ts";
 import type { Flow } from "./flow.ts";
 import type { Flows } from "./flows.ts";
 import { usesOf } from "./uses.ts";
@@ -26,7 +27,7 @@ export function takeOwnership(cx: OwnershipContext, body: Body, flows: Flows): v
 }
 
 /** What makes a local the owner of its value. */
-type Change = () => void;
+type Change = (edits: Edits) => void;
 
 function takeRound(cx: OwnershipContext, body: Body, flows: Flows): boolean {
   const flow = flows.now;
@@ -46,7 +47,9 @@ function takeRound(cx: OwnershipContext, body: Body, flows: Flows): boolean {
     if (stmt.kind !== "match") continue;
     for (const arm of stmt.arms) for (const { local } of arm.binds) own(local, stmt.scrutinee, () => ownBind(cx, flow, stmt, arm, local, consumed.has(local)));
   }
-  for (const change of changes) change();
+  const edits = new Edits();
+  for (const change of changes) change(edits);
+  edits.apply(body.block);
   return changes.length > 0;
 }
 
@@ -88,10 +91,28 @@ function ownBind(cx: OwnershipContext, flow: Flow, stmt: Extract<MirStmt, { read
   if (!isConsumed || !flow.isStable(local)) return null;
   const part = project(cx.env(fn), stmt.scrutinee, payloadStep(arm.pattern, bind.field));
   const given = flow.give(part, { kind: "entry", stmt, block: arm.body }, { ignore: local });
-  if (given?.how !== "move") return null;
+  if (given?.how !== "move") return ownTaken(flow, stmt, local);
   const scrutinee = { ...given.place, proj: given.place.proj.slice(0, -1), ty: stmt.scrutinee.ty };
   return () => {
     stmt.scrutinee = scrutinee;
     own();
+  };
+}
+
+/**
+ * The value around the payload leaves its storage before the match, and the payload leaves
+ * the value. An absence that is taken leaves itself behind, so its arm can read the storage.
+ */
+function ownTaken(flow: Flow, stmt: Extract<MirStmt, { readonly kind: "match" }>, local: MirLocalId): Change | null {
+  const { scrutinee, span } = stmt;
+  const ways = stmt.arms.filter(({ pattern }) => pattern.kind !== "none").map(({ body: block }) => flow.give(scrutinee, { kind: "entry", stmt, block }, { ignore: local }));
+  const [way] = ways;
+  if (way === undefined || way === null || !ways.every((each) => each?.how === "take")) return null;
+  return (edits) => {
+    const { fn } = flow.body;
+    const held = letValue(fn, "taken", scrutinee.ty, rv.take(way.place), span);
+    stmt.scrutinee = localPlace(fn, held.local);
+    setBinding(fn, local, "value");
+    edits.insertBefore(stmt, held);
   };
 }

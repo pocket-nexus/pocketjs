@@ -8,7 +8,7 @@ import { constructorParams, factoryName, fieldTag, fresh, value } from "./exprs.
 import { type Profile, PROFILES } from "./profiles.ts";
 import { showFunctions, showOf } from "./show.ts";
 import { functionBody, isPlain, prefixOf, statements } from "./stmts.ts";
-import { type Block, block, type Expr, expr, type Item, item, list, type Program, type Stmt, stmt, variant } from "./tree.ts";
+import { type Block, block, type Expr, expr, type Item, item, list, type Program, type Stmt, stmt } from "./tree.ts";
 import { arrayOf, BOOL, type Field, I32, isAggregate, optionOf, record, STR, text, type Ty, UNIT } from "./types.ts";
 
 /** The program of a seed. Without a profile, the seed selects one. */
@@ -26,7 +26,7 @@ export function randomProgram(seed: number, profile: Profile = PROFILES[seed % P
   return {
     seed,
     profile: profile.name,
-    stmts: [stmt(variant('import type { i32 } from "@pocketjs/framework/solid/std";\n', "")), ...types, ...cx.helpers, ...showFunctions(cx), ...classes, ...state, ...functions, ...cases],
+    stmts: [stmt('import type { i32 } from "@pocketjs/framework/solid/std";\n'), ...types, ...cx.helpers, ...showFunctions(cx), ...classes, ...state, ...functions, ...cases],
     simplest: simplestValues(cx),
     cases: names,
   };
@@ -218,10 +218,10 @@ function caseFunction(cx: Context, name: string): Stmt {
     if (objects.length > 0 && choices.chance(25)) {
       const { ty, expr: source } = choices.pick(objects);
       body.push(stmt("return [[", list(texts), "], ", source, "];"));
-      return stmt(variant("export ", ""), `function ${name}(): [string[], ${text(ty)}] `, block(body, true));
+      return stmt(`export function ${name}(): [string[], ${text(ty)}] `, block(body));
     }
     body.push(stmt("return [", list(texts), "];"));
-    return stmt(variant("export ", ""), `function ${name}(): string[] `, block(body, true));
+    return stmt(`export function ${name}(): string[] `, block(body));
   });
 }
 

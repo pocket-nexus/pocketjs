@@ -59,6 +59,19 @@ const REFUSED: readonly (readonly [text: string, flags: string, code: string, ma
   ["\\é", "u", "MT2503", "\\é", "é"],
   ["[\\w--a&&b]", "v", "MT2503", "&&", "[[\\w--a]&&b]"],
   ["[[a]&&[^&&b]]", "v", "MT2503", "&&", "[[a]&&[^\\&b]]"],
+  // After `&&` a third `&` is an operand for no engine.
+  ["[a&&&]", "v", "MT2501", "&", "[a&&\\&]"],
+  ["[\\w&&&b]", "v", "MT2501", "&", "[\\w&&b]"],
+  ["[\\w--a&&&b]", "v", "MT2501", "&", "[[\\w--a]&&b]"],
+  // The guest loses track of an operation in a class that stands after another member.
+  ["[[x][a&&y]]", "v", "MT2503", "&&", "[[a&&y][x]]"],
+  ["[\\w[a--[y]]]", "v", "MT2503", "--", "[[a--[y]]\\w]"],
+  ["[\\p{L}[^[a&&[b]]]]", "v", "MT2503", "&&", "[\\p{L}[^[[a]&&[b]]]]"],
+  ["[x-z[\\w&&y]]", "v", "MT2503", "&&", "[x-z[[\\w]&&y]]"],
+  // The guest lets a nested negated class hold the empty text.
+  ["[^\\q{ab}]", "v", "MT2501", "[^\\q{ab}]", "[^\\q{a|b}]"],
+  ["[^\\q{}]", "v", "MT2501", "[^\\q{}]", "[^\\q{a}]"],
+  ["[x[^\\q{}]]", "v", "MT2503", "[^\\q{}]", "[x[^\\q{a}]]"],
   ["a{70000}", "", "MT2504", "{70000}", "a{60000}"],
 ];
 
@@ -68,6 +81,22 @@ test.each(REFUSED)("/%s/%s is refused with %s", (text, flags, code, marked, acce
   expect(issue).toMatchObject({ code, severity: "error" });
   expect(text.slice(issue?.range.start, issue?.range.end)).toBe(marked);
   expect(issuesOf(admitLiteral(accepted, flags))).toEqual([]);
+});
+
+test("classes of the flag v: every two members with a nested class around or beside them", () => {
+  const members = ["a", "\\w", "[b]", "a-c", "\\q{a|K}", "\\q{}", "\\q{ab}", "[\\q{}]", "&", "\\&", "-"];
+  const inner = members.flatMap((a) => [a, ...members.flatMap((b) => ["", "&&", "--"].map((operator) => a + operator + b))]);
+  const texts = inner.flatMap((text) => [`[${text}]`, `[^${text}]`, `[[${text}]]`, ...members.flatMap((member) => [`[${member}[${text}]]`, `[[${text}]${member}]`, `[${member}&&[${text}]]`])]);
+  const differences: string[] = [];
+  let accepted = 0;
+  for (const text of texts) {
+    const codes = issuesOf(admitLiteral(text, "v")).map((issue) => issue.code);
+    const guest = guestAccepts(text, "v");
+    if (codes.length === 0) accepted++;
+    if (guest ? codes.includes("MT2501") : codes.length === 0) differences.push(`${text}: guest ${guest ? "accepts" : "refuses"}, parser ${codes.join(" ")}`);
+  }
+  expect(differences).toEqual([]);
+  expect(accepted).toBeGreaterThan(1000);
 });
 
 test("groups are numbered by their opening parenthesis", () => {

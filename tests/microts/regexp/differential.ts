@@ -3,7 +3,7 @@
 
 import { costOf, planDirect } from "../../../microts/compiler/regexp/direct.ts";
 import { factsOf, type PatternFacts } from "../../../microts/compiler/regexp/facts.ts";
-import { childrenOf, groupsIn } from "../../../microts/compiler/regexp/matcher.ts";
+import { childrenOf } from "../../../microts/compiler/regexp/matcher.ts";
 import { parseFlags } from "../../../microts/compiler/regexp/flags.ts";
 import { constantText, parsePattern } from "../../../microts/compiler/regexp/parse.ts";
 import { resolvePattern } from "../../../microts/compiler/regexp/resolve.ts";
@@ -75,8 +75,10 @@ export interface MatchCounts {
   /** Patterns, and searches in them, that also ran the plan of the direct form. */
   readonly direct: number;
   readonly directCases: number;
-  /** Searches of the machine over the encoded table that ended within its limit of retries. */
+  /** Searches of the machine over the table without a plan that ended within its limit of retries. */
   readonly tableCases: number;
+  /** The same over the table that keeps the decisions of the direct plan. */
+  readonly plannedCases: number;
   readonly differences: readonly string[];
 }
 
@@ -143,6 +145,7 @@ export function compareMatches(seed: number, count: number, texts: number): Matc
   let direct = 0;
   let directCases = 0;
   let tableCases = 0;
+  let plannedCases = 0;
   const differences: string[] = [];
   for (let round = 0; round < count; round++) {
     const flags = drawFlags(draw);
@@ -161,10 +164,12 @@ export function compareMatches(seed: number, count: number, texts: number): Matc
     const cost = plan.kind === "plan" ? costOf(root, plan, !facts.anchored) : undefined;
     const planned = plan.kind === "plan" ? new PlanMatcher(resolved, root, plan, facts.anchored) : undefined;
     if (planned !== undefined) direct++;
-    const table = encodeTable(root, result.syntax.groups.length, resolved.points);
-    if (table.kind === "tooLarge") throw new Error(`${show(text, flags)} has no table`);
-    const kept = new Set(groupsIn(root));
-    const machine = new TableMachine(table.bytes, { equal: caseEquality(resolved.points), maxRetries: 100_000 });
+    // Without the plan, and with the decisions of the plan that the program gets.
+    const encoded = [encodeTable(root, resolved.points), ...(plan.kind === "plan" ? [encodeTable(root, resolved.points, plan)] : [])];
+    const machines = encoded.map((table) => {
+      if (table.kind === "tooLarge") throw new Error(`${show(text, flags)} has no table`);
+      return { table, machine: new TableMachine(table.bytes, { equal: caseEquality(resolved.points), maxRetries: 100_000 }) };
+    });
     for (let i = 0; i < texts; i++) {
       const input = drawText(draw, root, 14);
       const from = draw(3) === 0 ? draw(input.length + 1) : 0;
@@ -178,10 +183,12 @@ export function compareMatches(seed: number, count: number, texts: number): Matc
       const where = `${show(text, flags)} on ${show(input, "")} from ${from}`;
       if (guest !== shownResult(ours)) differences.push(`${where}: guest ${guest}, specification ${shownResult(ours)}`);
       if (ours.kind === "match") differences.push(...brokenFacts(facts, ours.groups, input, from).map((fact) => `${where}: ${fact}`));
-      const byTable = machine.match(input, from, result.syntax.groups.length, kept);
-      if (byTable !== "limit") {
-        tableCases++;
-        if (shown(byTable) !== guest) differences.push(`${where}: guest ${guest}, table ${shown(byTable)}`);
+      for (const [i, { table, machine }] of machines.entries()) {
+        const byTable = machine.match(input, from, result.syntax.groups.length, table.groups);
+        if (byTable === "limit") continue;
+        if (i === 0) tableCases++;
+        else plannedCases++;
+        if (shown(byTable) !== guest) differences.push(`${where}: guest ${guest}, table ${i === 0 ? "without" : "with"} the plan ${shown(byTable)}`);
       }
       if (planned === undefined || cost === undefined) continue;
       planned.steps = 0;
@@ -194,7 +201,7 @@ export function compareMatches(seed: number, count: number, texts: number): Matc
       if (!cost.counted && planned.retries > ways) differences.push(`${where}: ${planned.retries} retries are not counted`);
     }
   }
-  return { patterns, cases, limited, direct, directCases, tableCases, differences };
+  return { patterns, cases, limited, direct, directCases, tableCases, plannedCases, differences };
 }
 
 export interface GrowthCounts {
@@ -205,7 +212,8 @@ export interface GrowthCounts {
 
 /**
  * Checks the degree that the cost of a direct plan promises: on a text of twice the length the
- * matcher reads at most 2 to that power as many characters, with room for the lower terms.
+ * matcher reads at most 2 to that power as many characters, with room for the lower terms. The
+ * table of the same plan keeps the degree, and its stack does not grow with the text.
  */
 export function checkGrowth(seed: number, count: number): GrowthCounts {
   const draw = random(seed);
@@ -225,22 +233,37 @@ export function checkGrowth(seed: number, count: number): GrowthCounts {
     const { anchored } = factsOf(resolved);
     const { degree } = costOf(resolved.root, plan, !anchored);
     const matcher = new PlanMatcher(resolved, resolved.root, plan, anchored);
+    const table = encodeTable(resolved.root, resolved.points, plan);
+    if (table.kind === "tooLarge") throw new Error(`${show(text, flags)} has no table`);
+    const machine = new TableMachine(table.bytes, { equal: caseEquality(resolved.points), maxRetries: 10_000_000 });
     for (let i = 0; i < 4; i++) {
       const unit = drawText(draw, resolved.root, 5) || "a";
       const head = draw(2) === 0 ? drawText(draw, resolved.root, 5) : "";
       const end = pick(draw, ["", "!", "\n", "a"]);
+      const textOf = (length: number): string => head + unit.repeat(Math.ceil(length / unit.length)).slice(0, length) + end;
       const stepsAt = (length: number): number => {
         matcher.steps = 0;
-        matcher.match(head + unit.repeat(Math.ceil(length / unit.length)).slice(0, length) + end, 0);
+        matcher.match(textOf(length), 0);
         return matcher.steps;
       };
+      const tableAt = (length: number): { readonly steps: number; readonly peak: number } => {
+        if (machine.match(textOf(length), 0, result.syntax.groups.length, table.groups) === "limit") differences.push(`${show(text, flags)}: the table reaches the limit`);
+        return { steps: machine.steps, peak: machine.peak };
+      };
+      const where = `${show(text, flags)} degree ${degree} on ${show(head, "")} ${show(unit, "")}* ${show(end, "")}`;
       const [once, twice] = [stepsAt(60), stepsAt(120)];
+      const [shorter, longer] = [tableAt(60), tableAt(120)];
       cases++;
-      if (twice > once * 2 ** degree * 1.25 + 400) differences.push(`${show(text, flags)} degree ${degree} on ${show(head, "")} ${show(unit, "")}* ${show(end, "")}: ${once} steps, then ${twice}`);
+      if (twice > once * 2 ** degree * 1.25 + 400) differences.push(`${where}: ${once} steps, then ${twice}`);
+      if (longer.steps > shorter.steps * 2 ** degree * 1.25 + 800) differences.push(`${where}: ${shorter.steps} steps of the table, then ${longer.steps}`);
+      if (longer.peak > shorter.peak + STACK_NOISE) differences.push(`${where}: ${shorter.peak} entries on the stack, then ${longer.peak}`);
     }
   }
   return { patterns, cases, differences };
 }
+
+/** How many entries two texts of one shape can differ by where the stack does not grow. */
+const STACK_NOISE = 6;
 
 export interface HoleCounts {
   readonly patterns: number;
@@ -268,9 +291,8 @@ export function compareHoles(seed: number, count: number, texts: number): HoleCo
     patterns++;
     const resolved = resolvePattern(result.syntax, tables);
     const spec = new SpecMatcher(result.syntax, tables);
-    const table = encodeTable(resolved.root, result.syntax.groups.length, resolved.points);
+    const table = encodeTable(resolved.root, resolved.points);
     if (table.kind === "tooLarge") throw new Error(`${show(text, flags)} has no table`);
-    const kept = new Set(groupsIn(resolved.root));
     for (let i = 0; i < texts; i++) {
       const values = holes.map(() => pick(draw, HOLE_TEXTS));
       let source = "";
@@ -286,7 +308,7 @@ export function compareHoles(seed: number, count: number, texts: number): HoleCo
       const guest = guestMatch(source, flags, input, from);
       const where = `${show(source, flags)} on ${show(input, "")} from ${from}`;
       if (guest !== shownResult(ours)) differences.push(`${where}: guest ${guest}, specification ${shownResult(ours)}`);
-      const byTable = new TableMachine(table.bytes, { equal: caseEquality(resolved.points), maxRetries: 100_000, holes: values }).match(input, from, result.syntax.groups.length, kept);
+      const byTable = new TableMachine(table.bytes, { equal: caseEquality(resolved.points), maxRetries: 100_000, holes: values }).match(input, from, result.syntax.groups.length, table.groups);
       if (byTable !== "limit" && shown(byTable) !== guest) differences.push(`${where}: guest ${guest}, table ${shown(byTable)}`);
     }
   }

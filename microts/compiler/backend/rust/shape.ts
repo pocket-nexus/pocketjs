@@ -18,7 +18,7 @@ import { Folding, type Line } from "./shape-fold.ts";
 import { withoutUnusedMut, withoutUnusedParts } from "./shape-pattern.ts";
 import { polished } from "./shape-polish.ts";
 import { mentions, Renaming } from "./shape-rename.ts";
-import { Values } from "./shape-value.ts";
+import { testOf, Values } from "./shape-value.ts";
 
 /** Afterwards `facts.mutable` has the variables that are written in the result. */
 export function shapeBody(body: Block, facts: BodyFacts, returnsRef: boolean): Block {
@@ -68,7 +68,7 @@ class Shape {
   /** A `let … else` that binds nothing is a test. */
   private tested(stmt: Stmt): Stmt {
     if (stmt.kind !== "letElse") return stmt;
-    const test = this.values.test(letCond(stmt.pat, stmt.init));
+    const test = testOf(letCond(stmt.pat, stmt.init));
     return test === null ? stmt : { kind: "expr", expr: ifElse(this.values.negated(test), stmt.orElse), semi: false };
   }
 
@@ -132,7 +132,7 @@ class Shape {
   /** `if let Some(_) = value` asks `value.is_some()`. Another pattern without a name stays one where it reads as well. */
   private condition(cond: Cond, isNegated: boolean): Cond {
     if (cond.kind !== "letCond") return cond.kind === "unary" && cond.op === "!" ? this.values.negated(cond.expr) : cond;
-    const test = this.values.test(cond);
+    const test = testOf(cond);
     return test !== null && (isNegated || test.kind === "methodCall") ? test : cond;
   }
 

@@ -1,13 +1,17 @@
 // Matcher -> table of the shared machine, and the parts of the machine that the table uses.
+//
+// A pattern that has a direct plan keeps the decisions of the plan: where the generated function
+// would not come back to a choice, the table drops it with a bar. So a table asks the machine
+// for the work of the direct form, and its stack does not grow with the text.
 
 import { unreachable } from "../support/assert.ts";
-import { cannotFail } from "./direct.ts";
+import { cannotFail, type ChoiceMatcher, type DirectPlan } from "./direct.ts";
 import { ANY_EDGE, areApart, type Edge, firstEdge, joinEdges, startSet } from "./edges.ts";
 import { isAnchored } from "./facts.ts";
-import { canBeEmpty, groupsIn, type GroupSpan, type Matcher, type RepeatMatcher } from "./matcher.ts";
-import { type CharSet, onlyMember, WORD_CHARS, equalSets } from "./sets.ts";
+import { canBeEmpty, groupsIn, type Matcher, type RepeatMatcher } from "./matcher.ts";
+import { type CharSet, isSubset, onlyMember, WORD_CHARS, equalSets } from "./sets.ts";
 import {
-  BACKWARD, encodeSet, HeaderFlag, MAX_REGISTERS, MAX_TABLE_BYTES, NO_BOUND, Op, RunMode, word,
+  BACKWARD, encodeSet, HeaderFlag, LoopMode, MAX_HOLES, MAX_REGISTERS, MAX_TABLE_BYTES, NO_BOUND, Op, RunMode, word,
 } from "./table-format.ts";
 
 /**
@@ -40,20 +44,24 @@ export interface PatternTable {
   readonly bytes: Uint8Array;
   /** In the order of `FEATURES`. */
   readonly features: readonly Feature[];
-  /** Without groups in the matcher two, otherwise 2i and 2i+1 for the start and the end of group i; counters follow. */
+  /** The groups that have registers, in ascending order. References in the table name a group by its place here, from 1. */
+  readonly groups: readonly number[];
+  /** Two for the match, two for the start and the end of each of `groups`, then the counters. */
   readonly registers: number;
 }
 
 export type TableResult = PatternTable | { readonly kind: "tooLarge"; readonly limit: string };
 
-/** `root` holds only the groups that the program reads; `groups` counts all of the pattern. */
-export function encodeTable(root: Matcher, groups: number, points: boolean): TableResult {
-  const encoder = new Encoder(root, groups, points);
+/** `root` holds only the groups that the program reads. `plan` is its direct plan, when it has one. */
+export function encodeTable(root: Matcher, points: boolean, plan?: DirectPlan): TableResult {
+  const groups = groupsIn(root).toSorted((a, b) => a - b);
+  const encoder = new Encoder(root, groups, points, plan);
   const bytes = encoder.encode();
   if (bytes.length > MAX_TABLE_BYTES) return { kind: "tooLarge", limit: `${MAX_TABLE_BYTES} bytes` };
-  if (encoder.registers > MAX_REGISTERS) return { kind: "tooLarge", limit: `${MAX_REGISTERS} positions of groups and counters` };
+  if (encoder.registers > MAX_REGISTERS) return { kind: "tooLarge", limit: `${MAX_REGISTERS} positions of groups that are read and counters` };
+  if (encoder.holes > MAX_HOLES) return { kind: "tooLarge", limit: `${MAX_HOLES} run-time texts` };
   const features = FEATURES.filter((feature) => encoder.features.has(feature));
-  return { kind: "table", bytes: Uint8Array.from(bytes), features, registers: encoder.registers };
+  return { kind: "table", bytes: Uint8Array.from(bytes), features, groups, registers: encoder.registers };
 }
 
 /** What follows a part; unknown inside a lookbehind, which runs towards the start. */
@@ -66,14 +74,20 @@ interface Place {
 class Encoder {
   readonly features = new Set<Feature>();
   registers: number;
+  holes = 0;
   private readonly root: Matcher;
   private readonly points: boolean;
+  private readonly plan: DirectPlan | undefined;
+  /** The place of each group among the registers, from 1. */
+  private readonly slots: ReadonlyMap<number, number>;
   private readonly bytes: number[] = [];
 
-  constructor(root: Matcher, groups: number, points: boolean) {
+  constructor(root: Matcher, groups: readonly number[], points: boolean, plan: DirectPlan | undefined) {
     this.root = root;
     this.points = points;
-    this.registers = groupsIn(root).length === 0 ? 2 : 2 * (groups + 1);
+    this.plan = plan;
+    this.slots = new Map(groups.map((index, i) => [index, i + 1]));
+    this.registers = 2 * (groups.length + 1);
     if (points) this.features.add("points");
   }
 
@@ -108,26 +122,15 @@ class Encoder {
         return this.set(node.set, direction);
       case "sequence":
         return this.sequence(node.items, place);
-      case "choice": {
-        const ends: number[] = [];
-        node.arms.forEach((arm, i) => {
-          if (i === node.arms.length - 1) return this.node(arm, place);
-          this.emit(Op.split);
-          const other = this.hole();
-          this.node(arm, place);
-          this.emit(Op.jump);
-          ends.push(this.hole());
-          this.fill(other);
-        });
-        for (const end of ends) this.fill(end);
-        return;
-      }
+      case "choice":
+        return this.choice(node, place);
       case "group": {
         this.features.add("groups");
-        const [first, second] = place.backward ? [1, 0] : [0, 1];
-        this.emit(Op.save, 2 * node.index + first);
+        const start = 2 * this.slot(node.index);
+        const [first, second] = place.backward ? [start + 1, start] : [start, start + 1];
+        this.emit(Op.save, first);
         this.node(node.body, place);
-        this.emit(Op.save, 2 * node.index + second);
+        this.emit(Op.save, second);
         return;
       }
       case "repeat":
@@ -153,13 +156,40 @@ class Encoder {
         this.features.add("references");
         if (node.fold !== undefined) this.features.add("caseTables");
         const folded = node.fold !== undefined ? 1 : 0;
-        if (node.kind === "reference") this.emit(Op.reference | direction, folded, node.groups.length, ...node.groups);
-        else this.emit(Op.hole | direction, folded, node.hole);
+        if (node.kind === "reference") this.emit(Op.reference | direction, folded, node.groups.length, ...node.groups.map((index) => this.slot(index)));
+        else {
+          this.holes = Math.max(this.holes, node.hole + 1);
+          this.emit(Op.hole | direction, folded, node.hole);
+        }
         return;
       }
       default:
         return unreachable(node, "matcher");
     }
+  }
+
+  /** The groups of a reference are all in the matcher. */
+  private slot(group: number): number {
+    const slot = this.slots.get(group);
+    if (slot === undefined) throw new Error(`group ${group} has no registers`);
+    return slot;
+  }
+
+  private choice(node: ChoiceMatcher, place: Place): void {
+    const decision = this.plan?.decisions.get(node);
+    const final = decision?.kind === "armByNext" || decision?.kind === "firstArm";
+    const arms = decision?.kind === "armByNext" ? decidingFirst(node.arms, decision.starts) : node.arms;
+    const ends: number[] = [];
+    arms.forEach((arm, i) => {
+      if (i === arms.length - 1) return this.node(arm, place);
+      this.emit(final ? Op.bar : Op.split);
+      const other = this.hole();
+      this.node(arm, place);
+      this.emit(final ? Op.commit : Op.jump);
+      ends.push(this.hole());
+      this.fill(other);
+    });
+    for (const end of ends) this.fill(end);
   }
 
   private set(set: CharSet, direction: number): void {
@@ -184,30 +214,123 @@ class Encoder {
   }
 
   private run(node: RepeatMatcher, set: CharSet, place: Place): void {
-    const { min, max, lazy } = node;
-    const apart = !place.backward && areApart({ set, bound: false }, place.after);
-    const least = lazy && place.sure;
-    const keep = min === max || apart || place.sure;
-    const mode = keep ? RunMode.keep : lazy ? RunMode.lazy : RunMode.giveBack;
-    if (mode === RunMode.lazy) this.features.add("lazy");
-    if (mode === RunMode.giveBack) this.features.add("giveBack");
-    if (least && !apart && min === 0) return;
-    const most = least && !apart ? min : max;
-    this.emit(Op.run | (place.backward ? BACKWARD : 0), mode, ...word(min), ...count(most), ...encodeSet(set, this.points));
+    const { min, max } = node;
+    const mode = this.runMode(node, set, place);
+    if (mode === "least" && min === 0) return;
+    if (mode === "lazy") this.features.add("lazy");
+    if (mode === "giveBack") this.features.add("giveBack");
+    const most = mode === "least" ? min : max;
+    this.emit(Op.run | (place.backward ? BACKWARD : 0), RunMode[mode === "least" ? "keep" : mode], ...word(min), ...count(most), ...encodeSet(set, this.points));
+  }
+
+  private runMode(node: RepeatMatcher, set: CharSet, place: Place): "least" | "keep" | "lazy" | "giveBack" {
+    const decision = this.plan?.decisions.get(node);
+    switch (decision?.kind) {
+      case "least":
+        return "least";
+      case "takeMore":
+        return "lazy";
+      case "giveBack":
+        return "giveBack";
+      case "exact":
+      case "whileNext":
+      case "untilFailure":
+        return "keep";
+      default: {
+        if (node.min === node.max || (!place.backward && areApart({ set, bound: false }, place.after))) return "keep";
+        if (place.sure) return node.lazy ? "least" : "keep";
+        return node.lazy ? "lazy" : "giveBack";
+      }
+    }
   }
 
   private repeat(node: RepeatMatcher, place: Place): void {
+    const again = node.max > 1 ? joinEdges(firstEdge(node.body, place.after), place.after) : place.after;
+    const inner: Place = { after: again, sure: false, backward: place.backward };
+    const decision = this.plan?.decisions.get(node);
+    switch (decision?.kind) {
+      case "least":
+      case "exact":
+        return this.iterations(node, inner);
+      case "whileNext":
+      case "untilFailure":
+        return this.finalLoop(node, inner);
+      case "giveBack": {
+        // One choice for the whole loop. Without room for the width each iteration is a choice.
+        if (node.max === 1 || decision.width > MAX_WIDTH) return this.openLoop(node, inner, true);
+        const counter = this.finalCountedLoop(node, inner);
+        this.features.add("giveBack");
+        return this.emit(Op.giveBack, counter, ...word(node.min), ...word(decision.width));
+      }
+      case "takeMore":
+        return this.openLoop(node, inner, true);
+      default:
+        return this.openLoop(node, inner, false);
+    }
+  }
+
+  /** The least count of iterations, each with one way to succeed. */
+  private iterations(node: RepeatMatcher, inner: Place): void {
+    const { body, min } = node;
+    if (min === 0) return;
+    if (min === 1) return this.node(body, inner);
+    const counter = this.register();
+    this.emit(Op.zero, counter);
+    const head = this.bytes.length;
+    this.emit(Op.loop, counter, LoopMode.greedy, ...word(min), ...word(min));
+    const exit = this.hole();
+    this.emit(Op.enter, counter);
+    this.clear(body);
+    this.part(body, inner, true);
+    this.emit(Op.jump, ...word(head));
+    this.fill(exit);
+  }
+
+  /** Iterations until one fails, without a choice that stays. */
+  private finalLoop(node: RepeatMatcher, inner: Place): void {
+    const { body, min, max } = node;
+    if (min > 1 || (max !== Infinity && max !== 1)) {
+      this.finalCountedLoop(node, inner);
+      return;
+    }
+    this.emit(Op.bar);
+    const exit = this.hole();
+    const head = this.bytes.length;
+    if (max !== 1) this.clear(body);
+    this.node(body, inner);
+    this.emit(max === 1 ? Op.commit : Op.again);
+    const next = this.hole();
+    this.fill(next, max === 1 ? this.bytes.length : head);
+    // A first iteration that fails fails the loop when it needs one.
+    if (min === 0) this.fill(exit);
+  }
+
+  /** Returns the register that holds the count of iterations afterwards. */
+  private finalCountedLoop(node: RepeatMatcher, inner: Place): number {
+    const counter = this.register();
+    this.emit(Op.zero, counter);
+    const head = this.bytes.length;
+    this.emit(Op.loop, counter, LoopMode.final, ...word(node.min), ...count(node.max));
+    const exit = this.hole();
+    this.emit(Op.enter, counter);
+    this.clear(node.body);
+    this.node(node.body, inner);
+    this.emit(Op.commit, ...word(head));
+    this.fill(exit);
+    return counter;
+  }
+
+  /** Each iteration leaves a choice. `final`: the iteration itself leaves none. */
+  private openLoop(node: RepeatMatcher, inner: Place, final: boolean): void {
     const { body, min, max, lazy } = node;
     const empty = canBeEmpty(body);
-    const again = max > 1 ? joinEdges(firstEdge(body, place.after), place.after) : place.after;
-    const inner: Place = { after: again, sure: false, backward: place.backward };
     if (lazy) this.features.add("lazy");
     const split = lazy ? Op.splitLazy : Op.split;
     if (min === 1 && max === Infinity && !empty) {
       // body, then a choice between going on and the body again
       const head = this.bytes.length;
-      this.clear(node.groups, body);
-      this.node(body, inner);
+      this.clear(body);
+      this.part(body, inner, final);
       this.emit(split);
       const exit = this.hole();
       this.emit(Op.jump, ...word(head));
@@ -218,26 +341,54 @@ class Encoder {
       const head = this.bytes.length;
       this.emit(split);
       const exit = this.hole();
-      this.clear(node.groups, body);
+      this.clear(body);
       if (empty) this.emit(Op.save, mark);
-      this.node(body, inner);
+      this.part(body, inner, final);
       if (empty) this.emit(Op.moved, mark);
       if (max !== 1) this.emit(Op.jump, ...word(head));
       return this.fill(exit);
     }
-    this.features.add("counted");
     const counter = this.register();
     this.emit(Op.zero, counter);
     const head = this.bytes.length;
-    this.emit(Op.loop, counter, lazy ? 1 : 0, ...word(min), ...count(max));
+    this.emit(Op.loop, counter, lazy ? LoopMode.lazy : LoopMode.greedy, ...word(min), ...count(max));
     const exit = this.hole();
     this.emit(Op.enter, counter);
-    this.clear(node.groups, body);
+    this.clear(body);
     if (empty) this.emit(Op.save, mark);
-    this.node(body, inner);
+    this.part(body, inner, final);
     if (empty) this.emit(Op.notEmpty, mark, counter, ...word(min));
     this.emit(Op.jump, ...word(head));
     this.fill(exit);
+  }
+
+  /** `final`: the choices of the part are dropped at its end. */
+  private part(node: Matcher, place: Place, final: boolean): void {
+    if (!final || !this.leavesChoice(node)) return this.node(node, place);
+    this.emit(Op.bar, 0, 0);
+    this.node(node, place);
+    this.emit(Op.commit);
+    const next = this.hole();
+    this.fill(next);
+  }
+
+  /** Whether choices of a part with a plan can be on the stack after its success. */
+  private leavesChoice(node: Matcher): boolean {
+    const decision = this.plan?.decisions.get(node)?.kind;
+    switch (node.kind) {
+      case "sequence":
+        return node.items.some((item) => this.leavesChoice(item));
+      case "choice":
+        // All but the last in the table end with `commit`.
+        return (decision !== "armByNext" && decision !== "firstArm") || node.arms.some((arm) => this.leavesChoice(arm));
+      case "group":
+        return this.leavesChoice(node.body);
+      case "repeat":
+        if (decision === "least") return node.min === 1 && this.leavesChoice(node.body);
+        return decision !== "exact" && decision !== "whileNext" && decision !== "untilFailure";
+      default:
+        return false;
+    }
   }
 
   private register(): number {
@@ -245,11 +396,28 @@ class Encoder {
     return this.registers++;
   }
 
-  /** Unsets the groups of the body that are kept. */
-  private clear(span: GroupSpan, body: Matcher): void {
-    if (groupsIn(body).length > 0) this.emit(Op.clear, 2 * span.before + 2, 2 * span.after + 1);
+  /** Unsets the groups of the body that are kept. Their registers follow each other. */
+  private clear(body: Matcher): void {
+    const slots = groupsIn(body).map((index) => this.slot(index));
+    if (slots.length > 0) this.emit(Op.clear, 2 * Math.min(...slots), 2 * Math.max(...slots) + 1);
   }
 }
+
+/**
+ * The next character decides between these arms, so at most one leads to a match and their order
+ * is free. The table takes the first that succeeds. An arm that can succeed before a character
+ * that only the other arms allow comes last: it read nothing, and what follows it will fail.
+ */
+function decidingFirst(arms: readonly Matcher[], starts: readonly Edge[]): readonly Matcher[] {
+  const decides = arms.map((arm, i) => {
+    const [free, start] = [firstEdge(arm, ANY_EDGE), starts[i] ?? ANY_EDGE];
+    return isSubset(free.set, start.set) && (start.bound || !free.bound);
+  });
+  return [...arms.filter((_, i) => decides[i] === true), ...arms.filter((_, i) => decides[i] !== true)];
+}
+
+/** The largest step of `giveBack`. */
+const MAX_WIDTH = 0xffff;
 
 function count(value: number): readonly [number, number] {
   return word(value === Infinity ? NO_BOUND : value);

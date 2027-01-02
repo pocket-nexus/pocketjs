@@ -2,7 +2,7 @@
 // runs over bytes of UTF-8; this one runs over an array of characters.
 
 import { unreachable } from "../../../microts/compiler/support/assert.ts";
-import { BACKWARD, HeaderFlag, namedSets, NO_BOUND, Op, RunMode, SetFlag } from "../../../microts/compiler/regexp/table-format.ts";
+import { BACKWARD, HeaderFlag, LoopMode, namedSets, NO_BOUND, Op, RunMode, SetFlag } from "../../../microts/compiler/regexp/table-format.ts";
 import { type CharSet, complement, has, LINE_ENDS, MAX_POINT, MAX_UNIT, union, WORD_CHARS } from "../../../microts/compiler/regexp/sets.ts";
 import type { GroupPositions } from "../../../microts/compiler/regexp/spec-matcher.ts";
 
@@ -10,6 +10,8 @@ const UNSET = -1;
 
 type Entry =
   | { readonly kind: "choice"; readonly pc: number; readonly at: number }
+  /** A choice that `commit` finds; `pc` is 0 when a failure passes it over. */
+  | { readonly kind: "bar"; readonly pc: number; readonly at: number }
   | { readonly kind: "undo"; readonly register: number; readonly value: number }
   /** A run that can take `left` more steps of `step` characters before it goes on at `pc`. */
   | { readonly kind: "run"; readonly pc: number; readonly at: number; readonly step: number; readonly left: number; readonly set: CharSet | undefined }
@@ -25,6 +27,10 @@ export interface MachineOptions {
 
 export class TableMachine {
   retries = 0;
+  /** Instructions, and characters read by runs and comparisons. */
+  steps = 0;
+  /** The most entries that the stack had. */
+  peak = 0;
   private readonly code: Uint8Array;
   private readonly options: MachineOptions;
   private readonly points: boolean;
@@ -43,8 +49,8 @@ export class TableMachine {
     [this.start, this.entry] = (flags & HeaderFlag.start) !== 0 ? this.setAt(2) : [undefined, 2];
   }
 
-  /** "limit" above the allowed number of retries. Of `groups` groups, those in `kept` have registers. */
-  match(text: string, from: number, groups: number, kept: ReadonlySet<number>): readonly GroupPositions[] | undefined | "limit" {
+  /** "limit" above the allowed number of retries. Of `groups` groups, those of `kept` have registers, in this order. */
+  match(text: string, from: number, groups: number, kept: readonly number[]): readonly GroupPositions[] | undefined | "limit" {
     const offsets: number[] = [];
     const chars: number[] = [];
     for (let at = 0; at < text.length; ) {
@@ -56,6 +62,8 @@ export class TableMachine {
     offsets.push(text.length);
     this.chars = chars;
     this.retries = 0;
+    this.steps = 0;
+    this.peak = 0;
     const anchored = (this.byte(0) & HeaderFlag.anchored) !== 0;
     for (let start = offsets.findLastIndex((offset) => offset <= from); start <= chars.length; start++) {
       if (anchored && start > 0) return undefined;
@@ -65,8 +73,9 @@ export class TableMachine {
       if (end === undefined) continue;
       const found: GroupPositions[] = [[offsets[start] ?? 0, offsets[end] ?? 0]];
       for (let index = 1; index <= groups; index++) {
-        const [first, last] = [this.registers[2 * index] ?? UNSET, this.registers[2 * index + 1] ?? UNSET];
-        found.push(!kept.has(index) || first < 0 || last < 0 ? undefined : [offsets[first] ?? 0, offsets[last] ?? 0]);
+        const slot = kept.indexOf(index) + 1;
+        const [first, last] = [this.registers[2 * slot] ?? UNSET, this.registers[2 * slot + 1] ?? UNSET];
+        found.push(slot === 0 || first < 0 || last < 0 ? undefined : [offsets[first] ?? 0, offsets[last] ?? 0]);
       }
       return found;
     }
@@ -118,8 +127,27 @@ export class TableMachine {
   }
 
   private store(register: number, value: number): void {
-    this.stack.push({ kind: "undo", register, value: this.registers[register] ?? UNSET });
+    this.remember(register, this.registers[register] ?? UNSET);
     this.registers[register] = value;
+  }
+
+  /** Keeps an old value for the newest choice, unless it has an older one or there is no choice. */
+  private remember(register: number, value: number): void {
+    for (let i = this.stack.length - 1; i >= 0; i--) {
+      const entry = this.stack[i];
+      if (entry?.kind !== "undo") {
+        this.stack.push({ kind: "undo", register, value });
+        return;
+      }
+      if (entry.register === register) return;
+    }
+  }
+
+  /** Drops the newest entry of this kind and the choices above it; their old values stay for what is below. */
+  private dropTo(kind: "bar" | "look"): void {
+    const bottom = this.stack.findLastIndex((entry) => entry.kind === kind);
+    if (bottom < 0) throw new Error(`no ${kind} on the stack`);
+    for (const entry of this.stack.splice(bottom)) if (entry.kind === "undo") this.remember(entry.register, entry.value);
   }
 
   private run(start: number): number | undefined | "limit" {
@@ -131,6 +159,8 @@ export class TableMachine {
       if (state === undefined || state === "limit") return state;
       const [pc, at] = state;
       if (this.byte(pc) === Op.match) return at;
+      this.steps++;
+      this.peak = Math.max(this.peak, this.stack.length);
       state = this.step(pc, at);
     }
   }
@@ -145,6 +175,9 @@ export class TableMachine {
           break;
         case "choice":
           return [entry.pc, entry.at];
+        case "bar":
+          if (entry.pc !== 0) return [entry.pc, entry.at];
+          break;
         case "look":
           if (entry.negated) return [entry.to, entry.at];
           break;
@@ -180,6 +213,7 @@ export class TableMachine {
         const most = mode === RunMode.lazy ? min : max;
         let count = 0;
         for (; count < most && has(set, beside(at)); count++) at += step;
+        this.steps += count;
         if (count < min) return undefined;
         if (mode === RunMode.giveBack && count > min) this.stack.push({ kind: "run", pc: next, at, step: -step, left: count - min, set: undefined });
         if (mode === RunMode.lazy && max > min) this.stack.push({ kind: "run", pc: next, at, step, left: max - min, set });
@@ -236,9 +270,11 @@ export class TableMachine {
         return [pc + 2, at];
       case Op.loop: {
         const count = this.registers[this.byte(pc + 1)] ?? 0;
-        const [lazy, min, max, exit] = [this.byte(pc + 2) === 1, this.word(pc + 3), this.bound(pc + 5), this.word(pc + 7)];
-        if (count < min) return [pc + 9, at];
+        const [mode, min, max, exit] = [this.byte(pc + 2), this.word(pc + 3), this.bound(pc + 5), this.word(pc + 7)];
         if (count >= max) return [exit, at];
+        if (mode === LoopMode.final) this.stack.push({ kind: "bar", pc: count < min ? 0 : exit, at });
+        if (count < min || mode === LoopMode.final) return [pc + 9, at];
+        const lazy = mode === LoopMode.lazy;
         this.stack.push({ kind: "choice", pc: lazy ? pc + 9 : exit, at });
         return [lazy ? exit : pc + 9, at];
       }
@@ -251,6 +287,21 @@ export class TableMachine {
       }
       case Op.moved:
         return this.registers[this.byte(pc + 1)] === at ? undefined : [pc + 2, at];
+      case Op.bar:
+        this.stack.push({ kind: "bar", pc: this.word(pc + 1), at });
+        return [pc + 3, at];
+      case Op.commit:
+        this.dropTo("bar");
+        return [this.word(pc + 1), at];
+      case Op.again:
+        this.dropTo("bar");
+        this.stack.push({ kind: "bar", pc: pc + 3, at });
+        return [this.word(pc + 1), at];
+      case Op.giveBack: {
+        const left = (this.registers[this.byte(pc + 1)] ?? 0) - this.word(pc + 2);
+        if (left > 0) this.stack.push({ kind: "run", pc: pc + 6, at, step: -this.word(pc + 4), left, set: undefined });
+        return [pc + 6, at];
+      }
       default:
         throw new Error(`no instruction ${code} at ${pc}`);
     }
@@ -261,17 +312,17 @@ export class TableMachine {
     const bottom = this.stack.findLastIndex((entry) => entry.kind === "look");
     const look = this.stack[bottom];
     if (look?.kind !== "look") throw new Error("lookEnd outside a lookaround");
-    const inside = this.stack.splice(bottom).filter((entry) => entry.kind === "undo");
     if (!look.negated) {
-      this.stack.push(...inside);
+      this.dropTo("look");
       return [look.to, look.at];
     }
-    for (const entry of inside.reverse()) if (entry.kind === "undo") this.registers[entry.register] = entry.value;
+    for (const entry of this.stack.splice(bottom).reverse()) if (entry.kind === "undo") this.registers[entry.register] = entry.value;
     return undefined;
   }
 
   private literal(expected: readonly number[], folded: boolean, backward: boolean, next: number, at: number): readonly [pc: number, at: number] | undefined {
     const start = backward ? at - expected.length : at;
+    this.steps += expected.length;
     if (start < 0 || start + expected.length > this.chars.length) return undefined;
     const same = (a: number, b: number): boolean => a === b || (folded && this.options.equal(a, b));
     if (!expected.every((char, i) => same(char, this.char(start + i)))) return undefined;

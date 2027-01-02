@@ -4,7 +4,7 @@ import { unreachable } from "../../support/assert.ts";
 import { callOf, callsYielding } from "./calls.ts";
 import type { Context, Variable } from "./context.ts";
 import { bool } from "./exprs.ts";
-import { type Expr, expr, type Stmt, stmt, variant } from "./tree.ts";
+import { type Expr, expr, type Stmt, stmt } from "./tree.ts";
 import { costOf, I32, isAggregate, isSame, type Step, text, type Ty } from "./types.ts";
 
 export interface Place {
@@ -20,8 +20,8 @@ export interface Place {
 
 const MOST_STEPS = 4;
 
-/** `x!`. On the guest the operator checks, as native code does. */
-export const present = (ty: Ty, value: Expr): Expr => expr(text(ty), variant("", "$some("), value, variant("!", ")"));
+/** `x!` */
+export const present = (ty: Ty, value: Expr): Expr => expr(text(ty), value, "!");
 
 /** A place of the type. `target`: the place is assigned. Null: there is none. */
 export function place(cx: Context, ty: Ty, target = false): Place | null {
@@ -159,8 +159,8 @@ export function predicate(cx: Context, elem: Ty): Expr {
   );
 }
 
-/** The assignment of a place. On the guest a write beyond the length stops, as native code does. */
+/** The assignment of a place. */
 export function assign({ expr: target, element: at }: Place, value: Expr): Stmt {
   if (at === null) return stmt(target, " = ", value, ";");
-  return stmt(variant("", "$set("), at.array, variant("[", ", "), at.index, variant("] = ", ", "), value, variant(";", ");"));
+  return stmt(at.array, "[", at.index, "] = ", value, ";");
 }

@@ -15,7 +15,11 @@ export type Event =
   | { readonly kind: "read"; readonly path: Path; readonly isPart: boolean }
   /** A callee gets the place: an object has to be there, and the reads of the callee are events of their own. */
   | { readonly kind: "pass"; readonly path: Path }
-  /** Something below the object at the path is written: a value that was taken out of a place above it left nothing to write to. */
+  /**
+   * The object at the path is written, so each slot at or above the path is used to find it: a
+   * value that was taken out of one left nothing to write to, and an old value in one leads to
+   * another object.
+   */
   | { readonly kind: "into"; readonly path: Path }
   /** A function of the program runs. What it reads of the objects of this one are events of their own. */
   | { readonly kind: "call" }
@@ -43,8 +47,8 @@ export type Future =
 /**
  * What a question about a slot asks. "value": whether the value it has is used again, so that
  * it has to stay there. "sharing": whether the name is in use, which any read of a part of the
- * variable shows as long as the slot has not been overwritten: an object that is written must
- * have no other name in use.
+ * variable shows as long as the slot has not been overwritten, and so does a write of an object
+ * that is reached through the slot: an object that is written must have no other name in use.
  */
 export type Question = "value" | "sharing";
 
@@ -118,7 +122,7 @@ export class EventLog {
         case "pass":
           return question === "value" && relate(at, event.path) !== null ? "read" : at;
         case "into":
-          return question === "value" && relate(at, event.path)?.above != null ? "read" : at;
+          return relate(at, event.path)?.above != null ? "read" : at;
         case "call":
           return at.root.kind === "opaque" ? "read" : at;
         case "use":

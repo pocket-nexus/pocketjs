@@ -127,6 +127,14 @@ export interface VerifyOptions {
   readonly capabilities?: boolean;
   /** The description of a runtime operation. Default: the table of rtops.ts. */
   readonly rtInfo?: (op: RtOp) => RtOpInfo;
+  /** Receives what the verifier did. */
+  readonly statistics?: VerifyStatistics;
+}
+
+/** The size of work that can grow faster than the program. A test bounds it, which a time would not do on every machine. */
+export interface VerifyStatistics {
+  /** What the searches through the calls looked at: see `CallTouches.visited`. */
+  visited: number;
 }
 
 /** What every part of the verifier works on. */

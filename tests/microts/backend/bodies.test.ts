@@ -1,7 +1,7 @@
 // Statements and right-hand sides.
 
-import { describe, test } from "bun:test";
-import { expectRust, functions, withState } from "./kit.ts";
+import { describe, expect, test } from "bun:test";
+import { emitted, expectRust, functions, withState } from "./kit.ts";
 
 describe("operators", () => {
   test("integer arithmetic wraps at the width of its type, and shifts take the count modulo the width", () => {
@@ -479,6 +479,48 @@ fn @exchange(_0:xs: &mut [i32]) -> i32 role=function {
 `));
   });
 
+  test("the order of two texts is asked for, not compared with a number", () => {
+    expectRust(functions(`
+fn @below(_0:a: &str, _1:b: &str) -> bool role=function {
+  let _2: i32 = rt text.compare(&_0, &_1) : i32
+  let _3: bool = lt copy _2, 0i32
+  return copy _3
+}
+fn @sign(_0:a: &str, _1:b: &str) -> i32 role=function {
+  let _2: i32 = rt text.compare(&_0, &_1) : i32
+  return copy _2
+}
+// CHECK: microts::text::compare(a, b).is_lt()
+// CHECK: microts::text::compare(a, b) as i32
+`));
+  });
+
+  test("an if that holds only another one asks both conditions, unless one has an else", () => {
+    expectRust(functions(`
+fn @both(_0:xs: &mut [i32], _1:a: bool, _2:b: bool) -> unit role=function {
+  if copy _1 {
+    if copy _2 {
+      eval rt seq.push(&mut _0, 1i32) : unit
+    }
+  }
+  if copy _1 {
+    if copy _2 {
+      eval rt seq.push(&mut _0, 2i32) : unit
+    } else {
+      eval rt seq.push(&mut _0, 3i32) : unit
+    }
+  }
+}
+// CHECK: if a && b {
+// CHECK-NEXT: xs.push(1);
+// CHECK-NEXT: }
+// CHECK-NEXT: if a {
+// CHECK-NEXT: if b {
+// CHECK-NEXT: xs.push(2);
+// CHECK-NEXT: } else {
+`));
+  });
+
   test("a write in place reads the place last, so the value of a compound assignment does not write it", () => {
     expectRust(functions(`
 fn @next(_0:xs: &mut [f64]) -> f64 role=function {
@@ -495,6 +537,140 @@ fn @sums(_0:xs: &mut [f64], _1:by: f64) -> unit role=function {
 // CHECK-NEXT: xs[0] += by;
 // CHECK-NEXT: xs[0] = xs[0] + next(xs);
 `));
+  });
+
+  test("a condition that is compared with a boolean is the condition, and lent where nothing writes it", () => {
+    expectRust(functions(`
+fn @switch(_0:xs: &mut [bool]) -> str role=function {
+  _0[0i32] = false
+  return "s"
+}
+fn @shown(_0:xs: &mut [bool], _1:on: bool) -> str role=function {
+  let _2: bool = eq copy _1, true
+  let _3: bool = ne true, copy _1
+  let _4: bool = ne copy _0[0i32], false
+  let _5: str = call @switch(&mut _0)
+  let _6: str = rt text.format(&_2, &_3, &_4, &_5) : str
+  return move _6
+}
+// CHECK: fn shown
+// CHECK-NEXT: let t_3: bool = xs[0];
+// CHECK-NEXT: microts::text::format((&on, &!on, &t_3, &switch(xs)))
+`));
+  });
+
+  test("two parts of an exclusive reference are lent together, and not beside the object it names", () => {
+    expectRust(functions(`
+fn @both(_0:outer: &mut Outer) -> str role=function {
+  let _1:r: &mut Rec = ref mut _0.rec
+  _1.x = 1i32
+  let _2: i32 = copy _1.x
+  let _3: i32 = copy _1.y
+  let _4: str = rt text.format(&_2, " ", &_3) : str
+  return move _4
+}
+fn @beside(_0:outer: &mut Outer) -> str role=function {
+  let _1:r: &mut Rec = ref mut _0.rec
+  _1.x = 1i32
+  let _2: i32 = copy _1.x
+  let _3: str = rt text.format(&_2, " ", &_0.rec.y) : str
+  return move _3
+}
+// CHECK: fn both
+// CHECK: microts::text::format((&r.x, " ", &r.y))
+// CHECK: fn beside
+// CHECK: let t: i32 = r.x;
+// CHECK-NEXT: microts::text::format((&t, " ", &outer.rec.y))
+`).replace("entry init", "struct Rec { x: i32, y: i32 }\nstruct Outer { rec: Rec }\nentry init"));
+  });
+
+  test("an element is not looked up behind a write that stays, or a report", () => {
+    expectRust(withState(`
+fn @store(_0:xs: &[i32], _1:i: i32) -> i32 role=function caps=[%main exclusive] {
+  let _2: i32 = copy _0[copy _1]
+  cap(%main).unit(singleton<main>).cell(count) = 2i32
+  return copy _2
+}
+fn @own(_0:xs: &[i32], _1:i: i32) -> i32 role=function {
+  let mut _2:n: i32 = 1i32
+  let _3: i32 = copy _0[copy _1]
+  _2 = add copy _2, copy _1
+  let _4: i32 = add copy _2, copy _2
+  let _5: i32 = add copy _4, copy _3
+  return copy _5
+}
+// CHECK: fn store
+// CHECK-NEXT: let t: i32 = xs[i as usize];
+// CHECK-NEXT: main.count = 2;
+// CHECK-NEXT: t
+// CHECK: fn own
+// CHECK: n = n.wrapping_add(i);
+// CHECK-NEXT: n.wrapping_add(n).wrapping_add(xs[i as usize])
+`));
+  });
+
+  test("a value that only needs memory moves over calls and writes, and a call of the program does not", () => {
+    expectRust(withState(`
+fn @noted(_0:text: &str) -> i32 role=function caps=[%host exclusive] {
+  eval rt host.log(&_0) : unit
+  return 1i32
+}
+fn @entry(_4:n: i32) -> Entry role=function caps=[%main exclusive, %host exclusive] {
+  let _0: str = rt text.format("a", &_4) : str
+  let _1: str? = make some str? { move _0 }
+  let _2: i32 = call @noted("b")
+  cap(%main).unit(singleton<main>).cell(count) = 2i32
+  let _3: Entry = make struct Entry { note = move _1, size = copy _2, tags = none:[str]? }
+  return move _3
+}
+fn @tags(_0:given: [str]?) -> [str] role=function {
+  let mut _1: [str]
+  match _0 exhaustive {
+    some (_2:payload: [str]) => {
+      _1 = move _2
+    }
+    none => {
+      _1 = array<str>[]
+    }
+  }
+  return move _1
+}
+// CHECK: fn entry
+// CHECK-NEXT: let t_3: i32 = noted(host, "b");
+// CHECK-NEXT: main.count = 2;
+// CHECK-NEXT: Entry { note: Some(microts::text::format(("a", &n))), size: t_3, tags: None }
+// CHECK: fn tags
+// CHECK-NEXT: given.unwrap_or_default()
+`, "struct Entry { note: str?, size: i32, tags: [str]? }"));
+  });
+
+  test("a length is asked for elements only in a type that holds it", () => {
+    expectRust(functions(`
+fn @empty(_0:xs: &[i32]) -> [bool] role=function {
+  let _1: i32 = rt seq.length(&_0) : i32
+  let _2: bool = eq copy _1, 0i32
+  let _3: i32 = rt seq.length(&_0) : i32
+  let _4: u8 = cast<u8>(copy _3)
+  let _5: bool = eq copy _4, 0u8
+  let _6: i32 = rt seq.length(&_0) : i32
+  let _7: i64 = cast<i64>(copy _6)
+  let _8: bool = gt copy _7, 0i64
+  let _9: [bool] = array<bool>[copy _2, copy _5, copy _8]
+  return move _9
+}
+// CHECK: vec![xs.is_empty(), xs.len() as i32 as u8 == 0, !xs.is_empty()]
+`));
+  });
+
+  test("a variable with the name of a macro imports nothing", () => {
+    const output = emitted(functions(`
+fn @doubled(_0:vec: i32) -> i32 role=function {
+  let _1: i32 = add copy _0, copy _0
+  return copy _1
+}
+`));
+    expect(output).toContain("vec.wrapping_add(vec)");
+    expect(output).not.toContain("use microts");
   });
 
   test("calls keep their order", () => {

@@ -10,10 +10,10 @@ import type { PatternIssue } from "./issues.ts";
 import { keepGroups, type Matcher, type ResolvedPattern } from "./matcher.ts";
 import { encodeTable, type PatternTable } from "./table.ts";
 import type { TextRange } from "./syntax.ts";
+import type { RegExpNeeds } from "./uses.ts";
 
-export interface FormOptions {
-  /** The groups that the program reads. The others leave no trace in the matcher. */
-  readonly groups: ReadonlySet<number>;
+/** `groups`: those that the program reads; the others leave no trace in the matcher. */
+export interface FormOptions extends Pick<RegExpNeeds, "groups" | "searches"> {
   /** `table`: the program asks for the table form of every pattern. Default `auto`. */
   readonly form?: "auto" | "table";
   /** The limit of retries of the target. Default 1,000,000. */
@@ -34,6 +34,7 @@ export interface DirectForm {
   readonly root: Matcher;
   readonly plan: DirectPlan;
   readonly cost: DirectCost;
+  readonly ambiguity: Ambiguity;
   readonly reason: FormReason;
 }
 
@@ -48,22 +49,22 @@ export interface TableForm {
 export type FormResult = DirectForm | TableForm | { readonly kind: "refused"; readonly issue: PatternIssue };
 
 export function chooseForm(pattern: ResolvedPattern, options: FormOptions): FormResult {
-  const { groups, form = "auto", maxRetries = DEFAULT_MAX_RETRIES } = options;
+  const { groups, searches, form = "auto", maxRetries = DEFAULT_MAX_RETRIES } = options;
   const root = keepGroups(pattern.root, groups);
   const plan = planDirect(root);
+  const ambiguity = findAmbiguity(root, maxRetries, plan.kind === "plan" ? plan : undefined);
   if (plan.kind === "plan" && form === "auto") {
-    const cost = costOf(root, plan, !isAnchored(root) && !pattern.syntax.flags.sticky);
-    return { kind: "direct", root, plan, cost, reason: directReason(plan, cost) };
+    const cost = costOf(root, plan, searches && !isAnchored(root));
+    return { kind: "direct", root, plan, cost, ambiguity, reason: directReason(plan, cost) };
   }
-  const table = encodeTable(root, pattern.syntax.groups.length, pattern.points);
+  const table = encodeTable(root, pattern.points, plan.kind === "plan" ? plan : undefined);
   if (table.kind === "tooLarge") {
     const range = { start: 0, end: pattern.syntax.source.text.length };
     return { kind: "refused", issue: { code: "MT2503", severity: "error", range, message: `this pattern needs more than ${table.limit} in its table`, help: "split it into several patterns" } };
   }
-  // A pattern that the direct form matches takes polynomial time in either form.
-  if (plan.kind === "plan") return { kind: "table", root, table, ambiguity: { kind: "none" }, reason: { text: "the option regexp.form asks for tables" } };
+  if (plan.kind === "plan") return { kind: "table", root, table, ambiguity, reason: { text: "the option regexp.form asks for tables" } };
   const { node, reason } = plan.blocker;
-  return { kind: "table", root, table, ambiguity: findAmbiguity(root, maxRetries), reason: { text: blockText(reason), range: rangeOf(node) } };
+  return { kind: "table", root, table, ambiguity, reason: { text: blockText(reason), range: rangeOf(node) } };
 }
 
 function rangeOf({ start, end }: TextRange): TextRange {
@@ -135,14 +136,17 @@ export function blockText(reason: BlockReason): string {
   }
 }
 
-/** The warning about time, for a pattern in table form. */
+/** The warning about time. */
 export function ambiguityIssue(ambiguity: Ambiguity): PatternIssue | undefined {
-  if (ambiguity.kind !== "exponential") return undefined;
+  if (ambiguity.kind === "none") return undefined;
   return {
     code: "MT2508",
     severity: "warning",
     range: rangeOf(ambiguity.node),
-    message: "this repetition can match one text in exponentially many ways; on a text that does not match, the search ends in the trap `regexp-limit`",
+    message:
+      ambiguity.kind === "unknown"
+        ? "this repetition is too large for the compiler to tell whether it can match one text in many ways; if it can, the search ends in the trap `regexp-limit` on a text that does not match"
+        : "this repetition can match one text in so many ways that on a text that does not match, the search ends in the trap `regexp-limit`",
     help: "let each iteration start with a character that cannot continue the one before, or drop the inner repetition: `(?:a+)+` matches what `a+` matches",
   };
 }

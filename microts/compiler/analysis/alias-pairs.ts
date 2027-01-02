@@ -6,7 +6,7 @@ import type { Span } from "../support/span.ts";
 import { type Condition, mergeConditions, sameCondition } from "./alias-conditions.ts";
 import type { Origin } from "./alias-ops.ts";
 import { UNKNOWN } from "./alias-index.ts";
-import { hashPath, mapIndices, mergePaths, type Path, PathPairs, type PathSpace, relate, type Root, samePath, sameSkeleton, standsFor, type Tail, upTo } from "./alias-paths.ts";
+import { hashPath, mapIndices, mergePaths, type Path, PathPairs, type PathSpace, relate, samePath, sameSkeleton, standsFor, type Tail, upTo, withStep } from "./alias-paths.ts";
 
 /** Where and how the second name of an object was made. */
 export interface Cause {
@@ -18,6 +18,17 @@ export interface Cause {
   readonly width: boolean;
   /** The place in a callee that made it; `span` is then the call. */
   readonly inside: Span | null;
+  /** The object was read at a position that cannot be told from another one. */
+  readonly isComputed: boolean;
+}
+
+export function causeAt(span: Span, origin: Origin, local: LocalId | null = null): Cause {
+  return { span, origin, local, width: false, inside: null, isComputed: false };
+}
+
+/** The cause of a name of an object that has got another one from `before`. */
+export function following(cause: Cause, before: Cause): Cause {
+  return { ...cause, width: cause.width || before.width, isComputed: cause.isComputed || before.isComputed };
 }
 
 export interface Dup {
@@ -96,33 +107,49 @@ export class PairIndex {
 }
 
 /**
- * The positions of the pairs of one list by their two roots, in either order. Only pairs with
- * the same two roots can stand for each other or become one.
+ * The positions of the pairs of one list by the steps of their two paths without the positions
+ * of elements, in either order. Only pairs with the same steps can become one. A pair that
+ * stands for another one has the same steps too, or a deep path that ends earlier.
  */
-export class PairsByRoots {
-  private readonly positions = new Map<Root, Map<Root, number[]>>();
+export class PairsByShape {
+  private readonly positions = new Map<number, number[]>();
+  /** Some pair has a deep path. */
+  private hasDeep = false;
 
   constructor(pairs: readonly Dup[] = []) {
     pairs.forEach((pair, i) => this.add(pair, i));
   }
 
-  add(pair: Dup, position: number): void {
-    const [first, second] = rootsOf(pair);
-    const seconds = this.positions.get(first) ?? new Map<Root, number[]>();
-    this.positions.set(first, seconds);
-    const own = seconds.get(second);
-    if (own === undefined) seconds.set(second, [position]);
+  add({ a, b }: Dup, position: number): void {
+    const key = (lastOf(shapes(a)) + lastOf(shapes(b))) | 0;
+    const own = this.positions.get(key);
+    if (own === undefined) this.positions.set(key, [position]);
     else own.push(position);
+    this.hasDeep ||= a.deep || b.deep;
   }
 
-  at(pair: Dup): readonly number[] {
-    const [first, second] = rootsOf(pair);
-    return this.positions.get(first)?.get(second) ?? [];
+  /** The pairs that have the same steps, in the order of the list. */
+  same({ a, b }: Dup): readonly number[] {
+    return this.positions.get((lastOf(shapes(a)) + lastOf(shapes(b))) | 0) ?? [];
+  }
+
+  /** Whether a pair that can stand for the given one passes the test. */
+  someAbove(pair: Dup, test: (position: number) => boolean): boolean {
+    if (!this.hasDeep) return this.same(pair).some(test);
+    const [lefts, rights] = [shapes(pair.a), shapes(pair.b)];
+    return lefts.some((left) => rights.some((right) => this.positions.get((left + right) | 0)?.some(test) === true));
   }
 }
 
-function rootsOf({ a, b }: Dup): readonly [Root, Root] {
-  return a.root.id <= b.root.id ? [a.root, b.root] : [b.root, a.root];
+/** The numbers of the root and of every prefix up to the whole path. */
+function shapes({ root, steps }: Path): readonly number[] {
+  const out = [root.id];
+  for (const step of steps) out.push(withStep(out.at(-1) ?? root.id, step));
+  return out;
+}
+
+function lastOf(numbers: readonly number[]): number {
+  return numbers.at(-1) ?? 0;
 }
 
 /** Another name for something at or below a path. */
@@ -186,9 +213,7 @@ export function widenedPair(own: Dup, other: Dup): Dup {
  */
 export class WidenedPairs {
   private readonly list: Dup[] = [];
-  /** By a number that is the same for the pairs that become one, in either order. */
-  private readonly places = new Map<number, number[]>();
-  private readonly byRoots = new PairsByRoots();
+  private readonly byShape = new PairsByShape();
 
   constructor(pairs: readonly Dup[] = []) {
     for (const pair of pairs) this.add(pair);
@@ -198,21 +223,17 @@ export class WidenedPairs {
     return this.list;
   }
 
-  /** Whether the list says more than before. */
-  add(dup: Dup): boolean {
-    if (this.byRoots.at(dup).some((i) => isImplied(this.list[i], dup))) return false;
-    const hash = (hashPath(dup.a, false) + hashPath(dup.b, false)) | 0;
-    const places = this.places.get(hash) ?? [];
-    for (const at of places) {
+  /** The pair of the list that now stands for the given one; null when the list said it before. */
+  add(dup: Dup): Dup | null {
+    if (this.byShape.someAbove(dup, (i) => isImplied(this.list[i], dup))) return null;
+    for (const at of this.byShape.same(dup)) {
       const own = this.list[at];
       if (own === undefined || !isSamePair(own, dup, sameSkeleton)) continue;
       const next = widenedPair(own, dup);
       this.list[at] = next;
-      return next !== own;
+      return next === own ? null : next;
     }
-    const added = this.list.push(dup) - 1;
-    this.places.set(hash, [...places, added]);
-    this.byRoots.add(dup, added);
-    return true;
+    this.byShape.add(dup, this.list.push(dup) - 1);
+    return dup;
   }
 }

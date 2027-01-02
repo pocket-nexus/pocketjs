@@ -10,9 +10,8 @@ import type { CloneReason, MirBlock, MirStmt, Place, Rvalue } from "./nodes.ts";
 import { placesOverlap } from "./place.ts";
 import type { OwnedContext } from "./verify-owned-report.ts";
 import { handedOver, type OwnedNames } from "./verify-owned-names.ts";
-import { CallTouches } from "./verify-reach.ts";
+import type { Touch } from "./verify-reach.ts";
 import { calleesOf } from "./verify-refs.ts";
-import { rtOpInfo } from "./rtops.ts";
 import { forEachDeclaredLocal, forEachNestedBlock, forEachPlace, forEachStmt, rvalueOf } from "./walk.ts";
 
 interface Copy {
@@ -37,7 +36,6 @@ export function checkClones(cx: OwnedContext, names: OwnedNames): void {
 
 class Reasons {
   private readonly liveness: PlaceLiveness;
-  private readonly calls: CallTouches;
   /** The loops around each statement, and around each declaration. */
   private readonly around = new Map<MirStmt, readonly MirStmt[]>();
   private readonly declared = new Map<MirLocalId, readonly MirStmt[]>();
@@ -53,7 +51,6 @@ class Reasons {
     copies: readonly Copy[],
   ) {
     const { fn, body } = names;
-    this.calls = new CallTouches(cx.program, rtOpInfo);
     const queries = copies.flatMap(({ source }) => {
       const storage = names.storage(source);
       return [storage, ...wholes(storage)];
@@ -139,7 +136,7 @@ class Reasons {
 
   private isWrittenWhile(local: MirLocalId, storage: Place): boolean {
     return (this.inUse.get(local) ?? []).some((stmt) => {
-      let writes = this.calledFrom(rvalueOf(stmt)).some((touched) => placesOverlap(touched, storage));
+      let writes = this.calledFrom(rvalueOf(stmt)).some((touch) => touch.writes && this.cx.calls.meets(touch, storage));
       forEachPlace(stmt, this.names.fn, (place, access) => {
         const isWrite = access === "write" || access === "readWrite" || (access === "borrowMut" && rvalueOf(stmt)?.kind !== "ref");
         writes ||= isWrite && placesOverlap(this.names.storage(place), storage);
@@ -148,9 +145,9 @@ class Reasons {
     });
   }
 
-  private calledFrom(value: Rvalue | null): readonly Place[] {
+  private calledFrom(value: Rvalue | null): readonly Touch[] {
     const callees = value === null ? [] : calleesOf(value);
-    return callees.flatMap((callee) => this.calls.of(callee).flatMap(({ place, writes }) => (writes ? [place] : [])));
+    return callees.flatMap((callee) => this.cx.calls.of(callee));
   }
 
   private isRowItem({ proj }: Place): boolean {

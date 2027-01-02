@@ -3,6 +3,7 @@
 
 import { bug } from "../../support/assert.ts";
 import { intSpec } from "../interp-num.ts";
+import { MOST_UNITS } from "../interp-steps.ts";
 import { trap } from "../interp-trap.ts";
 import { expectIndex, expectNumeric, expectText, expectValue, optional, seq, UNIT, type Value } from "../interp-value.ts";
 import { assertCapacity, assertFits } from "./capacity.ts";
@@ -24,9 +25,8 @@ export function formatted(args: readonly Value[], use: RtUse, first: number): st
 }
 
 /** A count of code units, limited to what a program can hold. */
-const LONGEST = 2 ** 28;
 function assertLength(units: number): void {
-  if (units > LONGEST) trap("runtime", `a string of ${units} code units does not fit in memory`);
+  if (units > MOST_UNITS) trap("runtime", `a string of ${units} code units does not fit in memory`);
 }
 
 function repeat(value: string, count: number): string {

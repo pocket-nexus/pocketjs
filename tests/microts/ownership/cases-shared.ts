@@ -331,7 +331,7 @@ fn @visit.in_kids() -> unit role=function caps=[%main exclusive] labels=1 {
   ${M}.cell(root).kids[0i32].n = add copy ${M}.cell(root).kids[0i32].n, copy ${M}.cell(root).n
   let _1:length: usize = rt seq.length(&${M}.cell(root).kids[0i32].kids) : usize
   for 'l0 _2:position: usize in range(0usize, copy _1) {
-    let _0: &mut Tree = ref mut ${M}.cell(root).kids[0i32].kids[copy _2]
+    let _0: &Tree = ref ${M}.cell(root).kids[0i32].kids[copy _2]
     let mut _3:outside: Tree = take ${M}.cell(root).kids[0i32].kids[copy _2]
     eval call @visit(&mut _3)
     ${M}.cell(root).kids[0i32].kids[copy _2] = move _3
@@ -370,7 +370,7 @@ fn @visit.in_kids() -> unit role=function caps=[%main exclusive] labels=1 {
   ${M}.cell(root).kids[0i32].n = add copy ${M}.cell(root).kids[0i32].n, copy _0
   let _2:length: usize = rt seq.length(&${M}.cell(root).kids[0i32].kids) : usize
   for 'l0 _3:position: usize in range(0usize, copy _2) {
-    let _1: &mut Tree = ref mut ${M}.cell(root).kids[0i32].kids[copy _3]
+    let _1: &Tree = ref ${M}.cell(root).kids[0i32].kids[copy _3]
     let mut _4:outside: Tree = clone[borrowed-source](&${M}.cell(root).kids[0i32].kids[copy _3])
     eval call @visit(&mut _4)
     ${M}.cell(root).kids[0i32].kids[copy _3] = move _4
@@ -413,7 +413,7 @@ fn @visit.in_kids(_1:around: &mut Tree) -> unit role=function labels=1 {
   _1.kids[0i32].m = add copy _1.kids[0i32].m, 1i32
   let _2:length: usize = rt seq.length(&_1.kids[0i32].kids) : usize
   for 'l0 _3:position: usize in range(0usize, copy _2) {
-    let _0: &mut Tree = ref mut _1.kids[0i32].kids[copy _3]
+    let _0: &Tree = ref _1.kids[0i32].kids[copy _3]
     let mut _4:outside: Tree = take _1.kids[0i32].kids[copy _3]
     eval call @visit(&mut _1, &mut _4)
     _1.kids[0i32].kids[copy _3] = move _4

@@ -22,6 +22,8 @@ export type IndexExpr =
   | { readonly kind: "least"; readonly value: number }
   /** A position that counts from the end when it is negative. */
   | { readonly kind: "eitherEnd"; readonly position: IndexExpr }
+  /** The value of an expression that is none of these: it cannot be told from another one. */
+  | { readonly kind: "computed" }
   | { readonly kind: "unknown" };
 
 export type RefStep =
@@ -104,6 +106,8 @@ export interface StoreOp extends OpBase {
   readonly fill: boolean;
   /** The slot is new: nothing names what it held. */
   readonly init: boolean;
+  /** The integer the slot gets, where a later read of it can be a position. */
+  readonly number?: IndexExpr;
 }
 
 /** A closure value gets a captured variable in its environment. */
@@ -119,6 +123,13 @@ export interface SetIndexOp extends OpBase {
   readonly kind: "setIndex";
   readonly local: LocalId;
   readonly value: IndexExpr;
+}
+
+/** A temporary gets the integer, or the member of an enum, that a place holds now. Nothing else assigns the temporary. */
+export interface SnapshotOp extends OpBase {
+  readonly kind: "snapshot";
+  readonly local: LocalId;
+  readonly place: Ref;
 }
 
 /** What a comparison with a constant says about a variable. */
@@ -248,7 +259,7 @@ export interface MarkOp extends OpBase {
   readonly owner: DefId;
 }
 
-export type Op = MarkOp | ReadOp | FreshOp | CopyOp | BindOp | StoreOp | CaptureOp | SetIndexOp | BoundOp | ElementOp | PresentOp | HoldOp | EditOp | ArgOp | CallOp | ReturnOp | SortingOp;
+export type Op = MarkOp | ReadOp | FreshOp | CopyOp | BindOp | StoreOp | CaptureOp | SetIndexOp | SnapshotOp | BoundOp | ElementOp | PresentOp | HoldOp | EditOp | ArgOp | CallOp | ReturnOp | SortingOp;
 
 export interface Block {
   readonly ops: Op[];

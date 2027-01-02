@@ -3,10 +3,11 @@
 // arises so, and the shorter one with the same value.
 
 import type { BinaryOp, Expr, IfExpr } from "./ast.ts";
-import { array, call, lit, method, not, ref } from "./build.ts";
+import { array, binary, call, lit, method, not, ref } from "./build.ts";
 import { isPath, mapParts, type Mapper, variableOf } from "./rust-walk.ts";
 import { typesOperands } from "./shape-effects.ts";
-import { onlyValue, present } from "./shape-value.ts";
+import { isPlace } from "./shape-fold.ts";
+import { onlyValue, present, testOf } from "./shape-value.ts";
 
 export const polished: Mapper = (expr) => {
   const inner = mapParts(expr, polished);
@@ -14,7 +15,7 @@ export const polished: Mapper = (expr) => {
     case "unary":
       return inner.op === "!" && inner.expr.kind === "unary" && inner.expr.op === "!" ? inner.expr.expr : inner;
     case "binary":
-      return emptiness(inner.op, inner.left, inner.right) ?? truth(inner.op, inner.left, inner.right) ?? inner;
+      return emptiness(inner.op, inner.left, inner.right) ?? order(inner.op, inner.left, inner.right) ?? inner;
     case "methodCall":
       return dereferenced(inner);
     case "call":
@@ -22,10 +23,12 @@ export const polished: Mapper = (expr) => {
     case "cast":
       return wholeFloat(inner) ?? inner;
     case "if":
-      return present(inner) ?? truthValue(inner) ?? inner;
+      return present(inner) ?? truthValue(inner) ?? nested(inner) ?? inner;
     case "for":
       return uncounted({ ...inner, iter: looped(inner.iter) });
     case "ref":
+      // Folding decided that a value is lent here. A place in its stead would be borrowed.
+      if (expr.kind === "ref" && isPlace(inner.expr) && !isPlace(expr.expr)) return expr;
       return (inner.mutable ? null : borrowedText(inner.expr)) ?? inner;
     default:
       return inner;
@@ -53,15 +56,21 @@ function emptiness(op: BinaryOp, left: Expr, right: Expr): Expr | null {
   return limit !== 1n ? null : op === "<" ? empty : op === ">=" ? not(empty) : null;
 }
 
-/** A condition that is compared with a boolean is the condition or its negation. */
-function truth(op: BinaryOp, left: Expr, right: Expr): Expr | null {
-  if ((op !== "==" && op !== "!=") || right.kind !== "lit" || right.lit.kind !== "bool") return null;
-  return right.lit.value === (op === "==") ? left : not(left);
+const ORDER: Partial<Record<BinaryOp, string>> = { "==": "is_eq", "!=": "is_ne", "<": "is_lt", "<=": "is_le", ">": "is_gt", ">=": "is_ge" };
+
+/** The number an order of two texts stands for is compared with zero: the order answers that itself. */
+function order(op: BinaryOp, left: Expr, right: Expr): Expr | null {
+  if (left.kind !== "cast" || left.expr.kind !== "call" || !isPath(left.expr.callee, "microts", "text", "compare")) return null;
+  const name = ORDER[op];
+  return name !== undefined && right.kind === "lit" && right.lit.kind === "int" && right.lit.value === 0n ? method(left.expr, name) : null;
 }
 
-/** The array or text whose length the expression is, in any integer type. */
+/** The types of 8 and 16 bits do not hold every length. */
+const NARROW: ReadonlySet<string> = new Set(["i8", "u8", "i16", "u16"]);
+
+/** The array or text whose length the expression is, in a type that holds it. */
 function lengthOf(expr: Expr): Expr | null {
-  if (expr.kind === "cast") return lengthOf(expr.expr);
+  if (expr.kind === "cast") return expr.ty.kind === "path" && !NARROW.has(expr.ty.path.segments[0]?.name ?? "") ? lengthOf(expr.expr) : null;
   return expr.kind === "methodCall" && expr.name === "len" ? expr.receiver : null;
 }
 
@@ -78,7 +87,8 @@ function sized(expr: Extract<Expr, { readonly kind: "call" }>): Expr | null {
   const [count] = expr.args;
   if (count === undefined || !isPath(expr.callee, "microts", "seq", "with_capacity")) return null;
   if (count.kind === "lit" && count.lit.kind === "int") return count.lit.value === 0n ? call("Vec::new") : call("Vec::with_capacity", lit.int(count.lit.value));
-  return count.kind === "cast" && lengthOf(count) !== null ? call("Vec::with_capacity", count.expr) : null;
+  const counted = lengthOf(count);
+  return counted === null ? null : call("Vec::with_capacity", method(counted, "len"));
 }
 
 /** The functions of the runtime that are lent an array as a slice, with the positions of the operands. */
@@ -130,11 +140,20 @@ function withoutVec(iter: Expr): Expr {
 
 /** `if test { true } else { false }` */
 function truthValue({ cond, then, orElse }: IfExpr): Expr | null {
-  if (cond.kind === "letCond" || orElse?.kind !== "block") return null;
+  if (orElse?.kind !== "block") return null;
   const given = onlyValue(then);
   const other = onlyValue(orElse);
   if (given?.kind !== "lit" || given.lit.kind !== "bool" || other?.kind !== "lit" || other.lit.kind !== "bool" || given.lit.value === other.lit.value) return null;
-  return given.lit.value ? cond : not(cond);
+  const test = testOf(cond);
+  return test && (given.lit.value ? test : not(test));
+}
+
+/** An `if` that holds another one alone, where neither has an `else`, asks both conditions. */
+function nested({ cond, then, orElse }: IfExpr): Expr | null {
+  const [only] = then.stmts;
+  const inner = then.stmts.length === 0 ? then.tail : then.stmts.length === 1 && then.tail === null && only?.kind === "expr" ? only.expr : null;
+  if (orElse !== null || then.label !== null || inner?.kind !== "if" || inner.orElse !== null || cond.kind === "letCond" || inner.cond.kind === "letCond") return null;
+  return { ...inner, cond: binary(cond, "&&", inner.cond) };
 }
 
 function elementsOf(expr: Expr): readonly Expr[] | null {

@@ -23,7 +23,7 @@ export class FnScope {
   private readonly init: InitFacts;
   /** The reference locals that a loop or a pattern binds: each has the type of a reference to the stored value, `&String` or `&Vec<T>`. */
   private readonly toStored = new Set<MirLocalId>();
-  readonly facts: BodyFacts = { moves: new WeakSet(), ordered: new WeakSet(), variables: new Set(), temporaries: new Set(), mutable: new Set(), stored: new Set(), shared: new Set(), exclusive: new Set(), origins: new Map() };
+  readonly facts: BodyFacts = { moves: new WeakSet(), ordered: new WeakSet(), plain: new WeakSet(), variables: new Set(), temporaries: new Set(), mutable: new Set(), stored: new Set(), shared: new Set(), exclusive: new Set(), origins: new Map() };
 
   constructor(
     readonly cx: EmitContext,

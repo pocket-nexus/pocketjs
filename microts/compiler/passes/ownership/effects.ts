@@ -8,11 +8,12 @@ import type { FnId } from "../../support/ids.ts";
 import { type Graph, stronglyConnectedComponents } from "../../support/graph.ts";
 import { forgetIndices } from "../../mir/dataflow-places.ts";
 import type { MirFn, Place } from "../../mir/nodes.ts";
+import { type PassedOn, PartUses, type PlaceUses } from "../../mir/part-uses.ts";
+import { PlaceTree } from "../../mir/place-tree.ts";
 import { calledFns, forEachStmt, rvalueOf } from "../../mir/visit.ts";
 import { accessesOf } from "./access.ts";
 import { Aliases } from "./alias.ts";
 import { bodyOf, type OwnershipContext, rootLocal } from "./context.ts";
-import { outermost, ParamParts, type ParamUse, type PassedOn } from "./param-parts.ts";
 
 /**
  * An index operand that is no constant means nothing in another function, so the position
@@ -21,14 +22,14 @@ import { outermost, ParamParts, type ParamUse, type PassedOn } from "./param-par
 export interface StateEffect {
   /** What the function needs the content of. A write of a part needs the other parts. */
   readonly reads: readonly Place[];
-  readonly writes: readonly Place[];
+  readonly writes: PlaceUses;
   /** What the function reads or writes itself. What is around a part it writes is not among it. */
   readonly touches: readonly Place[];
 }
 
 interface ParamEffect {
-  readonly written: ParamUse;
-  readonly used: ParamUse;
+  readonly written: PlaceUses;
+  readonly used: PlaceUses;
 }
 
 /** The effects of the statements of one function, and what it leaves to the functions it calls. */
@@ -37,8 +38,7 @@ interface Direct {
   /** What is around each part that is written. */
   readonly around: readonly Place[];
   /** Rooted at a capability or at a parameter that names a place. */
-  readonly writes: readonly Place[];
-  readonly passed: readonly PassedOn[];
+  readonly writes: PlaceUses;
   /** By the position of the parameter. */
   readonly params: readonly ParamEffect[];
   readonly callees: readonly FnId[];
@@ -47,18 +47,18 @@ interface Direct {
 export class CallEffects {
   private readonly direct = new Map<FnId, Direct>();
   private readonly all = new Map<FnId, StateEffect>();
-  private readonly writtenParts = new ParamParts((fn, param) => this.direct.get(fn)?.params[param]?.written ?? null);
-  private readonly usedParts = new ParamParts((fn, param) => this.direct.get(fn)?.params[param]?.used ?? null);
+  private readonly written: PartUses;
+  private readonly used: PartUses;
 
-  constructor(private readonly cx: OwnershipContext) {}
+  constructor(private readonly cx: OwnershipContext) {
+    const count = (work: number) => cx.work.count(work);
+    this.written = new PartUses((fn, param) => this.direct.get(fn)?.params[param]?.written ?? null, count);
+    this.used = new PartUses((fn, param) => this.direct.get(fn)?.params[param]?.used ?? null, count);
+  }
 
   /** Records the function as it is at the moment; later rewrites keep what it does. What calls a new function is recorded before the effects of either are asked for. */
   add(fn: MirFn): void {
-    if (this.direct.has(fn.id)) {
-      this.all.clear();
-      this.writtenParts.clear();
-      this.usedParts.clear();
-    }
+    if (this.direct.has(fn.id)) this.all.clear();
     this.direct.set(fn.id, this.collect(fn));
   }
 
@@ -88,25 +88,36 @@ export class CallEffects {
       const members = nodes.flatMap((i) => open[i] ?? []);
       const direct = members.flatMap((fn) => this.direct.get(fn) ?? []);
       const called = [...new Set(direct.flatMap(({ callees }) => callees))].flatMap((callee) => this.all.get(callee) ?? []);
-      const lent = direct.flatMap(({ passed }) => passed).filter(({ place }) => isState(place)).flatMap(({ place, callee, param }) => this.written(callee, param, place));
       const read = direct.flatMap((each) => each.reads).filter(isState);
       const reads = [...read, ...direct.flatMap((each) => each.around).filter(isState), ...called.flatMap((each) => each.reads)];
-      const writes = [...direct.flatMap((each) => each.writes).filter(isState), ...lent, ...called.flatMap((each) => each.writes)];
-      this.cx.work.count(reads.length + writes.length);
-      const effect = { reads: outermost(reads), writes: outermost(writes), touches: outermost([...read, ...writes, ...called.flatMap((each) => each.touches)]) };
+      const written = [...direct, ...called].map((each) => each.writes);
+      const writes = written.flatMap(({ places }) => places).filter(isState);
+      const passed = written.flatMap((each) => each.passed).filter(({ place }) => isState(place));
+      this.cx.work.count(reads.length + writes.length + passed.length);
+      // A place that is lent is among `read`.
+      const effect = {
+        reads: outermost(reads),
+        writes: { places: outermost(writes), passed: unlike(passed) },
+        touches: outermost([...read, ...writes, ...called.flatMap((each) => each.touches)]),
+      };
       for (const fn of members) this.all.set(fn, effect);
     }
-    return this.all.get(id) ?? { reads: [], writes: [], touches: [] };
+    return this.all.get(id) ?? { reads: [], writes: { places: [], passed: [] }, touches: [] };
   }
 
-  /** What the function writes of the place it is lent for the parameter. */
-  written(id: FnId, param: number, place: Place): readonly Place[] {
-    return this.writtenParts.of(id, param, place);
+  /** The function, or one it calls, writes the place as a part of the state. */
+  writesState(id: FnId, place: Place): boolean {
+    return this.written.meets(this.of(id).writes, place);
   }
 
-  /** What the function reads or writes of the place it is lent for the parameter. */
-  used(id: FnId, param: number, place: Place): readonly Place[] {
-    return this.usedParts.of(id, param, place);
+  /** The function writes the place, which may share storage with `lent`, through the parameter that is lent. */
+  writesLent(lent: PassedOn, place: Place): boolean {
+    return this.written.meets({ places: [], passed: [lent] }, place);
+  }
+
+  /** The same for a place the function reads or writes. */
+  usesLent(lent: PassedOn, place: Place): boolean {
+    return this.used.meets({ places: [], passed: [lent] }, place);
   }
 
   private collect(fn: MirFn): Direct {
@@ -117,7 +128,7 @@ export class CallEffects {
     const passed: PassedOn[] = [];
     const callees = [...calledFns(fn)];
     // What a function without a body does to an argument is not known.
-    if (body === null) return { reads, around, writes, passed, params: [], callees };
+    if (body === null) return { reads, around, writes: { places: writes, passed }, params: [], callees };
     const params = new Map(fn.params.map((local) => [local, { written: { places: [] as Place[], passed: [] as PassedOn[] }, used: { places: [] as Place[], passed: [] as PassedOn[] } }]));
     const ofParam = (place: Place) => {
       const root = rootLocal(place);
@@ -146,11 +157,33 @@ export class CallEffects {
         }
       }
     });
-    return { reads, around, writes, passed, params: fn.params.flatMap((local) => params.get(local) ?? []), callees };
+    return { reads, around, writes: { places: writes, passed }, params: fn.params.flatMap((local) => params.get(local) ?? []), callees };
   }
 }
 
 /** The place is in the state of the application. */
 function isState({ base }: Place): boolean {
   return base.kind === "cap";
+}
+
+/** Without the places that are part of another one in the list. */
+function outermost(places: readonly Place[]): readonly Place[] {
+  const kept = new PlaceTree<Place>();
+  return places
+    .toSorted((a, b) => a.proj.length - b.proj.length)
+    .filter((place) => {
+      if (kept.around(place)) return false;
+      kept.add(place, place);
+      return true;
+    });
+}
+
+/** Without the repetitions. */
+function unlike(passed: readonly PassedOn[]): readonly PassedOn[] {
+  const kept = new PlaceTree<PassedOn>();
+  return passed.filter((lent) => {
+    if (kept.at(lent.place).some(({ callee, param }) => callee === lent.callee && param === lent.param)) return false;
+    kept.add(lent.place, lent);
+    return true;
+  });
 }

@@ -6,7 +6,7 @@
 // leaves a labelled block. Every other callback is a call.
 
 import type { HirExpr, HirFnDef, HirIntrinsicExpr, HirStmt } from "../hir/nodes.ts";
-import { unreachedStmts } from "../hir/verify-flow.ts";
+import { unreachedCode } from "../hir/verify-flow.ts";
 import { walkFn, walkStmt } from "../hir/visit.ts";
 import { rv } from "../mir/construct.ts";
 import type { Place } from "../mir/nodes.ts";
@@ -81,7 +81,7 @@ export function expandInline(cx: FnCx, def: HirFnDef, args: readonly Arg[], into
   const { f } = cx;
   const last = def.body.stmts.at(-1);
   const before = last?.kind === "return" ? def.body.stmts.slice(0, -1) : def.body.stmts;
-  cx.leaveOut(unreachedStmts(cx.shared.types, def.body.stmts));
+  cx.leaveOut(unreachedCode(cx.shared.types, def.body.stmts));
   f.scope(() => {
     for (const [i, { local }] of def.params.entries()) bindParam(cx, def, local, args[i] ?? bug("an inline lambda has more parameters than arguments"));
     const body = (label: LabelId | null): void =>

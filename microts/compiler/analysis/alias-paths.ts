@@ -242,12 +242,38 @@ function sameShape(a: Path, b: Path, indices: (a: Index, b: Index) => boolean): 
 export function hashPath({ root, steps, deep }: Path, withOffsets = true): number {
   let hash = root.id * 2 + (deep ? 1 : 0);
   for (const step of steps) {
-    hash = (Math.imul(hash, 31) + step.kind.length) | 0;
-    if (step.kind === "field") hash = (Math.imul(hash, 31) + step.name.length * 256 + step.name.charCodeAt(0)) | 0;
-    else if (step.kind === "tupleField") hash = (Math.imul(hash, 31) + step.index) | 0;
+    hash = withStep(hash, step);
+    if (step.kind === "tupleField") hash = (Math.imul(hash, 31) + step.index) | 0;
     else if (step.kind === "elem") for (const t of step.index) hash = (Math.imul(hash, 31) + t.base * 64 + (withOffsets ? t.lo : 0)) | 0;
   }
   return hash;
+}
+
+/**
+ * From the number of a path to that of the path with one more step. It leaves out positions,
+ * and a part of a tuple is an element, so that a path and what stands for it have one number.
+ */
+export function withStep(hash: number, step: Step): number {
+  switch (step.kind) {
+    case "field": {
+      let out = (Math.imul(hash, 31) + 1) | 0;
+      for (let i = 0; i < step.name.length; i++) out = (Math.imul(out, 31) + step.name.charCodeAt(i)) | 0;
+      return out;
+    }
+    case "elem":
+    case "tupleField":
+      return (Math.imul(hash, 31) + 2) | 0;
+    case "keyed":
+      return (Math.imul(hash, 31) + 3) | 0;
+    case "capture":
+      return (Math.imul(hash, 31) + 7 + step.local) | 0;
+    case "length":
+      return (Math.imul(hash, 31) + 4) | 0;
+    case "presence":
+      return (Math.imul(hash, 31) + 5) | 0;
+    default:
+      return unreachable(step, "step");
+  }
 }
 
 export function samePath(a: Path, b: Path): boolean {

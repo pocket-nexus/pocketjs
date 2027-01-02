@@ -41,6 +41,7 @@ import { describeNode, unsupported } from "./unsupported.ts";
 
 /** The value of an expression: a constant, or a `read` of a place that holds it until the next write there. */
 export function lowerExpr(cx: FnCx, expr: HirExpr): Operand {
+  if (cx.isLeftOut(expr)) return unreachedValue(cx, expr);
   switch (expr.kind) {
     case "literal":
       return lowerLiteral(cx, expr);
@@ -104,10 +105,21 @@ export function lowerExpr(cx: FnCx, expr: HirExpr): Operand {
 }
 
 /**
+ * Stands for an expression that no path leads to: the one before it does not complete. The
+ * local is never read.
+ */
+export function unreachedValue(cx: FnCx, expr: HirExpr): Operand {
+  const ty = cx.ty(expr);
+  cx.f.trap("unreachable");
+  return ty === cx.shared.types.unit ? cx.f.unit() : op.read(cx.slot(ty));
+}
+
+/**
  * Evaluates an expression and stores its value. The place is evaluated before the value,
  * and is written once, after everything the expression evaluates.
  */
 export function lowerInto(cx: FnCx, expr: HirExpr, into: Place): void {
+  if (cx.isLeftOut(expr)) return cx.f.trap("unreachable");
   if (isControl(expr)) return lowerControlInto(cx, expr, into);
   if (expr.kind === "seq") {
     for (const stmt of expr.stmts) lowerStmt(cx, stmt);
@@ -122,6 +134,7 @@ export function lowerInto(cx: FnCx, expr: HirExpr, into: Place): void {
 
 /** Evaluates an expression whose value is not used. */
 export function lowerEffect(cx: FnCx, expr: HirExpr): void {
+  if (cx.isLeftOut(expr)) return cx.f.trap("unreachable");
   switch (expr.kind) {
     case "logical":
     case "cond":

@@ -21,6 +21,7 @@ import { Body } from "./interp-body.ts";
 import { parseCanonText } from "./interp-canon-parse.ts";
 import { canonText } from "./interp-canon.ts";
 import { type InterpHost, type InterpOptions, Machine } from "./interp-machine.ts";
+import { DEFAULT_STEP_LIMIT, spendText, StepBudget } from "./interp-steps.ts";
 import { MirTrap } from "./interp-trap.ts";
 import { SINGLETON_SLOT } from "./interp-types.ts";
 import type { Value } from "./interp-value.ts";
@@ -40,6 +41,7 @@ export interface TypedValue {
 export class Interpreter {
   private readonly machine: Machine;
   private readonly body: Body;
+  private readonly stepLimit: number;
 
   constructor(
     private readonly program: MirProgram,
@@ -49,6 +51,7 @@ export class Interpreter {
   ) {
     this.machine = new Machine(program, types, host, options);
     this.body = new Body(this.machine);
+    this.stepLimit = options.stepLimit ?? DEFAULT_STEP_LIMIT;
   }
 
   /** Runs the module initialisers. Instances of singleton units exist before; their cells have no value yet. */
@@ -82,8 +85,17 @@ export class Interpreter {
     return { value: this.machine.load(this.machine.cellOf(cell, SINGLETON_SLOT)), ty: this.program.cells.get(cell).ty };
   }
 
-  /** The canonical text, as in testing/canon.ts. A function or another value that is not data has none: CompilerBug. */
+  /** The steps of the last call. */
+  get steps(): number {
+    return this.machine.steps.used;
+  }
+
+  /**
+   * The canonical text, as in testing/canon.ts. A function or another value that is not data
+   * has none: CompilerBug. A text that is longer than the step limit is a MirTrap.
+   */
   text({ value, ty }: TypedValue): string {
+    spendText(value, new StepBudget(this.stepLimit));
     return canonText(value, ty, this.machine.types);
   }
 
@@ -99,7 +111,8 @@ export class Interpreter {
 
   /** Adds the running statement to an error. */
   private explain(e: unknown): unknown {
-    // The engine has less stack than the depth limit allows: nested blocks use it too.
+    // The engine has less stack than the depth limit allows: the limit was set higher, or the
+    // recursion goes through the comparisons of sorts, which are calls of the engine too.
     const caught = e instanceof RangeError && isStackOverflow(e) ? new MirTrap("recursion-limit", "the recursion is too deep for the interpreter") : e;
     if (caught instanceof MirTrap) this.machine.locateTrap(caught);
     if (!(caught instanceof CompilerBug)) return caught;

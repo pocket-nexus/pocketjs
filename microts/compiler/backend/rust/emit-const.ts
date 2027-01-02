@@ -21,6 +21,11 @@ import { RUNTIME } from "./runtime-abi.ts";
  */
 export type NumberForm = "typed" | "free" | "receiver";
 
+/** A text of the program. Half of a surrogate pair, which UTF-8 cannot hold, is U+FFFD, as in the texts a running program makes. */
+export function textExpr(text: string) {
+  return lit.str(text.toWellFormed());
+}
+
 /** A scalar constant as an owned value. */
 export function constExpr(cx: EmitContext, value: MirConst, id: TyId, form: NumberForm): Expr {
   switch (value.kind) {
@@ -36,7 +41,7 @@ export function constExpr(cx: EmitContext, value: MirConst, id: TyId, form: Numb
     }
     case "str":
       cx.prelude.add("String");
-      return value.value === "" ? call("String::new") : call("String::from", lit.str(value.value));
+      return value.value === "" ? call("String::new") : call("String::from", textExpr(value.value));
     case "unit":
     case "singleton":
       return unit;
@@ -73,7 +78,7 @@ export function constPattern(cx: EmitContext, value: MirConst, id: TyId): PatCon
     case "int":
       return intExpr(cx, value.value, id, "typed");
     case "str":
-      return lit.str(value.value);
+      return textExpr(value.value);
     case "enum":
       return path(enumVariant(cx, id, value.variant));
     case "float":
@@ -104,7 +109,7 @@ export function staticDef(cx: EmitContext, { id, name, ty, value }: MirStatic, a
   if (kind.kind === "array" && tree.kind === "aggregate") {
     return staticItem(rustName, boundType(cx, ty, "ref"), ref(array(...tree.items.map((item) => treeExpr(cx, item, kind.elem, name)))));
   }
-  if (kind.kind === "str" && tree.kind === "scalar" && tree.value.kind === "str") return staticItem(rustName, boundType(cx, ty, "ref"), lit.str(tree.value.value));
+  if (kind.kind === "str" && tree.kind === "scalar" && tree.value.kind === "str") return staticItem(rustName, boundType(cx, ty, "ref"), textExpr(tree.value.value));
   return staticItem(rustName, valueType(cx, ty), treeExpr(cx, tree, ty, name));
 }
 

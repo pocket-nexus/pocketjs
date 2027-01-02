@@ -2,7 +2,7 @@
 // where a match can cut a pair of halves.
 
 import { ANY_EDGE, type Edge, firstEdge, lastEdge, visitWithEdges } from "./edges.ts";
-import { canBeEmpty, itemsOf, type Matcher, type ResolvedPattern, type SetMatcher } from "./matcher.ts";
+import { canBeEmpty, itemsOf, type Matcher, type ResolvedPattern, type SetMatcher, walk } from "./matcher.ts";
 import { type CharSet, complement, HALVES, has, HIGH_HALVES, isDisjoint, isSubset, LOW_HALVES, MAX_UNIT } from "./sets.ts";
 
 export interface GroupFact {
@@ -156,12 +156,21 @@ const OUTSIDE_PAIRS: Edge = { set: complement(HIGH_HALVES, MAX_UNIT), bound: tru
  * It tries the first half before the second. When the pattern starts with an unbounded run over
  * a set with every half, a match from the second half on is a match from the first on as well.
  * The run must not prefer to be empty: after an empty match the search moves on by one half.
+ * And no reference may name a group that starts with the run: with the first half in front, it
+ * compares with another text.
  */
 function startsOutsidePairs(root: Matcher): boolean {
   if (isAnchored(root)) return true;
+  const opened = new Set<number>();
   let [item] = itemsOf(root);
-  while (item?.kind === "group") [item] = itemsOf(item.body);
+  while (item?.kind === "group") {
+    opened.add(item.index);
+    [item] = itemsOf(item.body);
+  }
+  let compared = false;
+  walk(root, (node) => (compared ||= node.kind === "reference" && node.groups.some((index) => opened.has(index))));
   return (
+    !compared &&
     item?.kind === "repeat" && item.max === Infinity && item.min <= 1 && (!item.lazy || item.min === 1) &&
     item.body.kind === "set" && isSubset(HALVES, item.body.set)
   );

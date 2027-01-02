@@ -55,6 +55,7 @@ pub mod canon;
 pub mod coll;
 pub mod host;
 mod index;
+pub mod json;
 pub mod math;
 pub mod num;
 pub mod seq;

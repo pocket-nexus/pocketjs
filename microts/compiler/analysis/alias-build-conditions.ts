@@ -5,7 +5,8 @@ import type { HirCompareOp, HirExpr } from "../hir/nodes.ts";
 import { unreachable } from "../support/assert.ts";
 import type { LocalId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
-import { consume, indexValue, presentElement } from "./alias-build-exprs.ts";
+import { consume } from "./alias-build-exprs.ts";
+import { indexValue, presentElement } from "./alias-build-positions.ts";
 import type { Builder } from "./alias-build.ts";
 import type { Bound, BoundOp, Op } from "./alias-ops.ts";
 

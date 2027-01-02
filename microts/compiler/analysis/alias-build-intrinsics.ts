@@ -7,7 +7,8 @@ import { bug } from "../support/assert.ts";
 import type { LocalId, TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
 import { type CallbackArg, callWith } from "./alias-build-calls.ts";
-import { consume, copyElements, copyOf, elementOf, held, indexValue, initialise, lowerExpr, lowerWhile, mayWrite, positionNow } from "./alias-build-exprs.ts";
+import { consume, copyElements, copyOf, elementOf, held, initialise, lowerExpr, lowerWhile, mayWrite } from "./alias-build-exprs.ts";
+import { elementNow, positionNow } from "./alias-build-positions.ts";
 import type { Builder, Elements } from "./alias-build.ts";
 import type { Edit, IndexExpr, Ref } from "./alias-ops.ts";
 
@@ -27,7 +28,7 @@ export function lowerIntrinsic(b: Builder, expr: HirIntrinsicExpr): Ref | null {
     case "arr.at": {
       const array = lowerWhile(b, arg(0), [arg(1)]);
       consume(b, arg(1));
-      const element: Ref = { ...elementOf(array, fromEitherEnd(b, arg(1), indexValue(b, arg(1)))), exprs: [expr.id], lifted: isLifted(b, expr) };
+      const element: Ref = { ...elementOf(array, fromEitherEnd(b, arg(1), elementNow(b, arg(1)))), exprs: [expr.id], lifted: isLifted(b, expr) };
       if (b.holdsObjects(expr.ty)) return element;
       b.emit({ kind: "read", span, place: element });
       return null;
@@ -181,7 +182,7 @@ function fromEitherEnd(b: Builder, expr: HirExpr, position: IndexExpr): IndexExp
 
 /** The position an argument gives; unknown when another argument can change what it is made of. */
 function positionOf(b: Builder, position: HirExpr, args: readonly HirExpr[]): IndexExpr {
-  return args.some((other) => other !== position && mayWrite(other)) ? SOMEWHERE : indexValue(b, position);
+  return args.some((other) => other !== position && mayWrite(other)) ? SOMEWHERE : elementNow(b, position);
 }
 
 // ------------------------------------------------------------------------------------

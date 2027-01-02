@@ -15,7 +15,7 @@ import { buildBody } from "./alias-build.ts";
 import { type Demotion, judge, type Verdict } from "./alias-check.ts";
 import { isValueArgument } from "./alias-calls.ts";
 import type { Context, FnInfo, WriteRecord } from "./alias-context.ts";
-import { type FnResult, runFunction } from "./alias-flow.ts";
+import { type FnResult, pairsAfterRun, runFunction } from "./alias-flow.ts";
 import { liveness } from "./alias-liveness.ts";
 import { findModuleNames, type ModuleName, type RefusedName, runsAfter } from "./alias-modules.ts";
 import { type Path, PathSpace, type Root } from "./alias-paths.ts";
@@ -235,7 +235,7 @@ class Solver {
       }
     }
     if (this.outdated.size > 0) return this.forgetLasting(entered);
-    const added = [...entered].flatMap((id) => this.addLasting(this.solved.get(id)?.result ?? null));
+    const added = this.followLasting(this.addLasting([...entered].flatMap((id) => this.solved.get(id)?.result.exit?.dups ?? [])), entered);
     for (const id of entered) if (this.fns.has(id) && added.some((dup) => this.concerns(id, dup))) this.outdated.add(id);
   }
 
@@ -282,15 +282,29 @@ class Solver {
    * The calls of the host form a loop over the functions it can call: the pairs at the end of
    * one call are there at the start of the next. Gives the pairs that say more than before.
    */
-  private addLasting(result: FnResult | null): readonly Dup[] {
-    const added: Dup[] = [];
+  private addLasting(ends: readonly Dup[]): readonly Dup[] {
     const lasts = ({ kind }: Root): boolean => kind === "global" || kind === "cell" || kind === "opaque";
-    for (const { a, b, cause } of result?.exit?.dups ?? []) {
-      if (!lasts(a.root) || !lasts(b.root)) continue;
-      const dup: Dup = { a: exportPath(a, NOTHING), b: exportPath(b, NOTHING), cause, when: null };
-      if (this.lasting.add(dup)) added.push(dup);
+    return ends.flatMap(({ a, b, cause }) => (lasts(a.root) && lasts(b.root) ? (this.lasting.add({ a: exportPath(a, NOTHING), b: exportPath(b, NOTHING), cause, when: null }) ?? []) : []));
+  }
+
+  /**
+   * Finds what becomes of the new pairs in further calls of the host. An object that moves one
+   * array on in each call reaches the last of n arrays after n calls, and n analyses with all
+   * pairs would take time that grows with the fourth power of n. What a call makes of a pair
+   * hardly depends on the other pairs, so each call is analysed with those of the one before.
+   * Nothing rests on that: the round that follows has all pairs, and goes on when it finds more.
+   */
+  private followLasting(first: readonly Dup[], entered: ReadonlySet<DefId>): readonly Dup[] {
+    const all = [...first];
+    for (let added = first; added.length > 0; all.push(...added)) {
+      const ends = [...entered].flatMap((id) => {
+        const fn = this.fns.get(id);
+        const own = added.filter((dup) => this.concerns(id, dup));
+        return fn === undefined || own.length === 0 ? [] : pairsAfterRun(this.context, fn, own);
+      });
+      added = this.addLasting(ends);
     }
-    return added;
+    return all;
   }
 
   private summarise({ fn, result, verdict }: Solved): Summary {

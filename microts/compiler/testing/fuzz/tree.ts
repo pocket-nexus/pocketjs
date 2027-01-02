@@ -22,8 +22,6 @@ export interface Stmt {
 export interface Block {
   readonly kind: "block";
   readonly stmts: readonly Stmt[];
-  /** The body of a loop or of a function: the guest counts each run of it. */
-  readonly counted: boolean;
 }
 
 export interface Item {
@@ -38,14 +36,7 @@ export interface List {
   readonly items: readonly Item[];
 }
 
-/** Text that the guest gets in another form, for the differences between the languages. */
-export interface Variant {
-  readonly kind: "variant";
-  readonly source: string;
-  readonly guest: string;
-}
-
-export type Part = string | Expr | Block | List | Variant;
+export type Part = string | Expr | Block | List;
 
 export interface Program {
   readonly seed: number;
@@ -60,39 +51,33 @@ export interface Program {
 
 export const expr = (ty: string, ...parts: readonly Part[]): Expr => ({ kind: "expr", ty, parts });
 export const stmt = (...parts: readonly Part[]): Stmt => ({ kind: "stmt", parts });
-export const block = (stmts: readonly Stmt[], counted = false): Block => ({ kind: "block", stmts, counted });
-export const variant = (source: string, guest: string): Variant => ({ kind: "variant", source, guest });
+export const block = (stmts: readonly Stmt[]): Block => ({ kind: "block", stmts });
 export const item = (tag: string | null, ...parts: readonly Part[]): Item => ({ tag, parts });
 export const list = (items: readonly Item[], separator = ", "): List => ({ kind: "list", separator, items });
 /** A list whose members can be removed one by one. */
 export const exprs = (items: readonly Expr[]): List => list(items.map((node) => item(null, node)));
 
-/** The two texts of one program: the module the compiler gets, and the script the guest runs. */
-export type Form = "source" | "guest";
-
-export function printProgram(program: Program, form: Form): string {
-  return `${program.stmts.map((node) => printParts(node.parts, form, "")).join("\n")}\n`;
+/** The text of the module. */
+export function printProgram(program: Program): string {
+  return `${program.stmts.map((node) => print(node)).join("\n")}\n`;
 }
 
-export const print = (node: Expr | Stmt, form: Form = "source"): string => printParts(node.parts, form, "");
+export const print = (node: Expr | Stmt): string => printParts(node.parts, "");
 
-function printParts(parts: readonly Part[], form: Form, indent: string): string {
-  return parts.map((part) => printPart(part, form, indent)).join("");
+function printParts(parts: readonly Part[], indent: string): string {
+  return parts.map((part) => printPart(part, indent)).join("");
 }
 
-function printPart(part: Part, form: Form, indent: string): string {
+function printPart(part: Part, indent: string): string {
   if (typeof part === "string") return part;
   switch (part.kind) {
     case "expr":
-      return printParts(part.parts, form, indent);
+      return printParts(part.parts, indent);
     case "list":
-      return part.items.map(({ parts }) => printParts(parts, form, indent)).join(part.separator);
-    case "variant":
-      return form === "guest" ? part.guest : part.source;
+      return part.items.map(({ parts }) => printParts(parts, indent)).join(part.separator);
     case "block": {
       const inner = `${indent}  `;
-      const lines = part.stmts.map(({ parts }) => `${inner}${printParts(parts, form, inner)}\n`);
-      if (part.counted && form === "guest") lines.unshift(`${inner}$tick();\n`);
+      const lines = part.stmts.map(({ parts }) => `${inner}${printParts(parts, inner)}\n`);
       return lines.length === 0 ? "{}" : `{\n${lines.join("")}${indent}}`;
     }
     default:
@@ -110,8 +95,6 @@ export function sizeOf(program: Program): number {
         return 1 + size(part.parts);
       case "list":
         return part.items.reduce((sum, { parts }) => sum + 1 + size(parts), 0);
-      case "variant":
-        return 0;
       case "block":
         return part.stmts.reduce((sum, { parts }) => sum + 1 + size(parts), 0);
       default:

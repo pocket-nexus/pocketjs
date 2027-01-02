@@ -7,10 +7,9 @@
 import { unreachable } from "../../support/assert.ts";
 import type { FnId, MirLocalId } from "../../support/ids.ts";
 import { PlaceLiveness, type QueryWithout } from "../../mir/dataflow-live.ts";
-import type { MirBlock, MirStmt, Place } from "../../mir/nodes.ts";
+import type { MatchArm, MatchBind, MirBlock, MirStmt, Place } from "../../mir/nodes.ts";
+import type { PassedOn } from "../../mir/part-uses.ts";
 import { placesOverlap } from "../../mir/place.ts";
-import { PlaceTree } from "../../mir/place-tree.ts";
-import { bindsOf } from "../../mir/visit.ts";
 import { type Access, accessesOf, calleeOf, handedCaps, storageModel } from "./access.ts";
 import { Aliases, type PartOf, type Storage } from "./alias.ts";
 import { type Body, capMode, isDowncast, type OwnershipContext, rootLocal } from "./context.ts";
@@ -42,20 +41,26 @@ interface WayOut {
   readonly given: Storage & { readonly written: Place };
 }
 
+/** The references an access goes through that are in use until the statement ends. */
+interface Ending {
+  /** The position of the operand the access comes from. */
+  readonly operand: number | null;
+  readonly loans: readonly Loan[];
+}
+
 /** The moment the value leaves: once the statement has its operands, or at the start of a block. */
-export type Moment = { readonly kind: "after"; readonly stmt: MirStmt } | { readonly kind: "entry"; readonly stmt: MirStmt; readonly block: MirBlock };
+export type Moment = { readonly kind: "after"; readonly stmt: MirStmt } | { readonly kind: "entry"; readonly stmt: Extract<MirStmt, { readonly kind: "match" }>; readonly block: MirBlock };
 
 export class Flow {
   readonly aliases: Aliases;
   private readonly accessed = new Map<MirStmt, NearAccesses>();
   private readonly given = new Map<MirStmt, Map<number, Giving | null>>();
-  private readonly ending = new Map<MirStmt, readonly Loan[]>();
+  private readonly ending = new Map<MirStmt, readonly Ending[]>();
   private readonly borrowed = new Map<Place, Place>();
   private places: Layout | null = null;
   private references: Lending | null = null;
   private liveness: PlaceLiveness | null = null;
   private livenessOfOwners: PlaceLiveness | null = null;
-  private stores: PlaceTree<Access> | null = null;
   private located: ReadonlyMap<MirLocalId, readonly Located[]> | null = null;
 
   /** What needs the whole body is computed when it is asked for. */
@@ -90,9 +95,14 @@ export class Flow {
     return this.effects.of(fn);
   }
 
-  /** What a function does to the place it is lent for the parameter. */
-  lentTo(fn: FnId, param: number, place: Place): Pick<StateEffect, "writes" | "touches"> {
-    return { writes: this.effects.written(fn, param, place), touches: this.effects.used(fn, param, place) };
+  /** A call of the function changes the place, which is in the state of the application. */
+  writesState(fn: FnId, place: Place): boolean {
+    return this.effects.writesState(fn, place);
+  }
+
+  /** What a function does to a place that may share storage with the one it is lent. Null: it does not use it. */
+  lentTo(lent: PassedOn, place: Place): "writes" | "reads" | null {
+    return this.effects.writesLent(lent, place) ? "writes" : this.effects.usesLent(lent, place) ? "reads" : null;
   }
 
   /** The places may share storage. */
@@ -220,11 +230,11 @@ export class Flow {
 
   private writes(stmt: MirStmt, named: Storage): boolean {
     const callee = calleeOf(stmt);
-    if (callee !== null && this.effects.of(callee).writes.some((written) => placesOverlap(written, named.place))) return true;
+    if (callee !== null && this.effects.writesState(callee, named.place)) return true;
     return this.accessesNear(stmt, named).some(({ storage, effect, creates, held: lent, lentTo }) => {
       if (effect === "update" && lentTo !== null) {
         const met = this.aliases.meet(storage, named);
-        return met !== null && this.effects.written(lentTo.callee, lentTo.param, met[0]).some((written) => placesOverlap(written, met[1]));
+        return met !== null && this.effects.writesLent({ place: met[0], callee: lentTo.callee, param: lentTo.param }, met[1]);
       }
       // A reference for a call is written by it, one that is bound by its own uses.
       const writes = effect === "write" || (effect === "update" && (lent || creates.length === 0));
@@ -248,14 +258,14 @@ export class Flow {
   }
 
   private findWay(place: Place, moment: Moment, ignore: MirLocalId | null, index: number): Giving | null {
-    const way = this.waysOut(place, moment, ignore, index).find(({ given }) => this.keeping(moment, given, ignore).length === 0);
+    const way = this.waysOut(place, moment, ignore, index).find(({ given }) => this.keeping(moment, given, ignore, index).length === 0);
     return way === undefined ? null : { how: way.how, place: way.given.written };
   }
 
   /** The references that alone keep the value from leaving its place. Empty when it can leave, and when it could not without them. */
   keepers(place: Place, stmt: MirStmt, index: number): readonly Loan[] {
     const moment: Moment = { kind: "after", stmt };
-    const [first, ...others] = this.waysOut(place, moment, null, index).map(({ given }) => this.keeping(moment, given, null));
+    const [first, ...others] = this.waysOut(place, moment, null, index).map(({ given }) => this.keeping(moment, given, null, index));
     return first === undefined || others.some((keeping) => keeping.length === 0) ? [] : first;
   }
 
@@ -265,7 +275,7 @@ export class Flow {
     const { base, proj } = given.place;
     const isOwn = base.kind === "local" && this.body.fn.locals.get(base.local).binding === "value" && !proj.some((step) => step.kind === "index" || isDowncast(step));
     if (!isOwn || !this.placeLiveness.afterValue(stmt, given.place) || this.isNeededBeside(stmt, given, index)) return false;
-    return this.keeping({ kind: "after", stmt }, { place: given.place, via: [], below: [], bound: [] }, null).length === 0;
+    return this.keeping({ kind: "after", stmt }, { place: given.place, via: [], below: [], bound: [] }, null, index).length === 0;
   }
 
   /** How the value could leave a place no reference borrows, the best way first. */
@@ -277,7 +287,8 @@ export class Flow {
     if (stored.base.kind === "local" && this.aliases.isBoundLater(stored.base.local)) return [];
     const tagged = downcastOf(stored);
     const liveness = ignore === null ? this.placeLiveness : this.ownerLiveness;
-    const isDead = (part: Place) => !(moment.kind === "after" ? liveness.afterValue(stmt, part, ignore) : liveness.entry(moment.block, part, ignore));
+    const without = ignore === null ? [] : [ignore];
+    const isDead = (part: Place) => !(moment.kind === "after" ? liveness.afterValue(stmt, part, without) : liveness.entry(moment.block, part, without));
     if (!isDead(stored) || this.isNeededBeside(stmt, written, index)) return [];
 
     const { locals } = this.body.fn;
@@ -285,8 +296,9 @@ export class Flow {
     const isOwn = base.kind === "local" && locals.get(base.local).binding === "value";
     const direct = { written: stored, place: stored, via: [], below: [], bound: [] };
     const ways: WayOut[] = [];
-    // A value without one of its parts has no variant any more: the whole is not used again, and no part is stored back.
-    const keepsTag = tagged !== null && (moment.kind === "after" ? !isDead(tagged) : this.writesPart(tagged));
+    // A value without one of its parts has no variant any more: the whole is not used again, and no part is stored
+    // back. The fields an arm binds come out of the variant together.
+    const keepsTag = tagged !== null && (moment.kind === "after" ? !isDead(tagged) : this.armsOpening(moment).some(({ body, binds }) => liveness.entry(body, tagged, localsOf(binds))));
     if (isOwn && !stored.proj.some(({ kind }) => kind === "index") && !keepsTag) ways.push({ how: "move", given: direct });
     if (!this.cx.defaultable(stored.ty) || !(isOwn || this.isExclusive(stored))) return ways;
     // A reference that is exclusive anyway reaches the place without a second name for it.
@@ -295,16 +307,12 @@ export class Flow {
     return ways;
   }
 
-  private writesPart(tagged: Place): boolean {
-    this.stores ??= this.findStores();
-    return this.stores.overlapping(tagged).some(({ storage: { place } }) => place.proj.length > tagged.proj.length);
-  }
-
-  /** What the body writes, moves and lends for writing. */
-  private findStores(): PlaceTree<Access> {
-    const stores = new PlaceTree<Access>();
-    for (const stmt of this.layout.statements) for (const access of this.accesses(stmt)) if (access.exclusive && access.effect !== "read") stores.add(access.storage.place, access);
-    return stores;
+  /**
+   * The arms at the start of which the variant a payload leaves is open. What the match looks
+   * at can be inside that variant: then it is opened before the match, for every arm.
+   */
+  private armsOpening({ stmt, block }: Extract<Moment, { readonly kind: "entry" }>): readonly MatchArm[] {
+    return downcastOf(this.aliases.resolve(stmt.scrutinee).place) === null ? stmt.arms.filter(({ body }) => body === block) : stmt.arms;
   }
 
   private isExclusive({ base }: Place): boolean {
@@ -343,12 +351,13 @@ export class Flow {
   /**
    * The live references that borrow the place, other than the ones it is reached through.
    * Values leave their places after the statement has read its copies: see modes.ts. What
-   * it lends or reaches through an exclusive reference comes later.
+   * it lends or reaches through an exclusive reference comes later. The operand with the
+   * position `index` is the value itself: it names `given` from then on.
    */
-  private keeping(moment: Moment, given: Storage, ignore: MirLocalId | null): readonly Loan[] {
+  private keeping(moment: Moment, given: Storage, ignore: MirLocalId | null, index: number): readonly Loan[] {
     const { stmt } = moment;
     const live = moment.kind === "after" ? this.lending.at(stmt) : this.lending.atEntry(moment.block, stmt);
-    const loans = [...live, ...this.endingAt(stmt), ...this.lending.around(stmt)];
+    const loans = [...live, ...this.endingAt(stmt).flatMap(({ operand, loans }) => (operand === index ? [] : loans)), ...this.lending.around(stmt)];
     this.cx.work.count(loans.length);
     return loans.filter(({ local, storage }) => {
       // What was derived from the new owner refers to it afterwards.
@@ -357,11 +366,12 @@ export class Flow {
     });
   }
 
-  private endingAt(stmt: MirStmt): readonly Loan[] {
+  private endingAt(stmt: MirStmt): readonly Ending[] {
     let ending = this.ending.get(stmt);
     if (ending === undefined) {
       const isShared = (local: MirLocalId) => this.body.fn.locals.get(local).binding === "ref";
-      ending = this.lending.through(this.accesses(stmt).filter(({ held, storage: { via } }) => held || !via.every(isShared)), stmt);
+      const late = this.accesses(stmt).filter(({ held, storage: { via } }) => held || !via.every(isShared));
+      ending = late.map((access) => ({ operand: access.use?.index ?? null, loans: this.lending.through([access], stmt) }));
       this.ending.set(stmt, ending);
     }
     return ending;
@@ -394,7 +404,7 @@ export class Flow {
   /** What each reference, item of a loop and bind of an arm takes its value from. */
   private owners(): readonly QueryWithout[] {
     const queries: QueryWithout[] = [];
-    const add = (place: Place, without: MirLocalId) => {
+    const add = (place: Place, ...without: readonly MirLocalId[]) => {
       const { place: stored } = this.aliases.resolve(place);
       queries.push({ place: stored, without });
       const tagged = downcastOf(stored);
@@ -403,7 +413,11 @@ export class Flow {
     for (const stmt of this.layout.statements) {
       if (stmt.kind === "let" && stmt.value?.kind === "ref") add(stmt.value.place, stmt.local);
       if (stmt.kind === "forEach" && stmt.source.kind !== "const") add(stmt.source.place, stmt.item);
-      if (stmt.kind === "match") for (const { local } of bindsOf(stmt)) if (this.aliases.isAlias(local)) add(this.aliases.declared(local), local);
+      if (stmt.kind !== "match") continue;
+      for (const { binds } of stmt.arms) {
+        for (const { local } of binds) if (this.aliases.isAlias(local)) for (const place of [this.aliases.declared(local), stmt.scrutinee]) add(place, local);
+        add(stmt.scrutinee, ...localsOf(binds));
+      }
     }
     return queries;
   }
@@ -412,4 +426,8 @@ export class Flow {
     const { cx, body, effects } = this;
     return new PlaceLiveness(body.fn, body.block, storageModel(body, effects, (stmt) => this.accesses(stmt)), queries, without, cx.work);
   }
+}
+
+function localsOf(binds: readonly MatchBind[]): readonly MirLocalId[] {
+  return binds.map(({ local }) => local);
 }

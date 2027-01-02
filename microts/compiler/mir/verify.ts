@@ -38,32 +38,37 @@ import { forEachStmt } from "./walk.ts";
 export { capModeCovers, requiredCaps } from "./verify-caps.ts";
 export { definiteInit, type InitFacts, type LocalUse } from "./verify-init.ts";
 export { coversEveryValue, type VariantTables } from "./verify-match.ts";
-export { type IssueSeverity, MIR_RULES, type MirIssue, type MirRule, type VerifyOptions } from "./verify-report.ts";
+export { type IssueSeverity, MIR_RULES, type MirIssue, type MirRule, type VerifyOptions, type VerifyStatistics } from "./verify-report.ts";
 export { RT_RESULT_RULES, RT_STATICS, type RtRule, type RtTyping } from "./verify-rt.ts";
 
 /** Every issue of the program, those of the tables first. An empty list means the program is well formed. */
 export function verifyMir(program: MirProgram, types: TypeInterner, options: VerifyOptions = {}): MirIssue[] {
   const cx = new VerifyContext(program, types, options);
+  checkProgram(cx);
+  if (options.statistics !== undefined) options.statistics.visited = cx.calls.visited;
+  return cx.issues;
+}
+
+function checkProgram(cx: VerifyContext): void {
   checkShared(cx);
-  if (cx.has("shared-node")) return cx.issues;
+  if (cx.has("shared-node")) return;
   checkIds(cx);
-  if (cx.has("table-id")) return cx.issues;
+  if (cx.has("table-id")) return;
   checkReferences(cx);
-  if (cx.has("dangling-id")) return cx.issues;
+  if (cx.has("dangling-id")) return;
   checkTypeIds(cx);
-  if (cx.has("dangling-id")) return cx.issues;
+  if (cx.has("dangling-id")) return;
   checkTypes(cx);
-  if (cx.has("dangling-id")) return cx.issues;
+  if (cx.has("dangling-id")) return;
   checkTables(cx);
   checkTablePhase(cx);
   const typed = !cx.has("type-layout");
-  for (const fn of program.fns) {
+  for (const fn of cx.program.fns) {
     checkFnPhase(cx, fn);
     checkRetRef(cx, fn);
     if (typed) checkBody(cx, fn);
     if (cx.capabilities) checkCapabilities(cx, fn);
   }
-  return cx.issues;
 }
 
 function checkBody(cx: VerifyContext, fn: MirFn): void {

@@ -284,7 +284,7 @@ class Parser {
       }
       const flag = cursor.isNext("i") ? "ignoreCase" : cursor.isNext("m") ? "multiline" : cursor.isNext("s") ? "dotAll" : undefined;
       if (flag === undefined) {
-        cursor.fail("`(?` starts `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!`, `(?<name>` or the flags i, m and s, as in `(?i:`", start, "escape the parenthesis to match it: `\\(`");
+        cursor.failNext("`(?` starts `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!`, `(?<name>` or the flags i, m and s, as in `(?i:`", start, "escape the parenthesis to match it: `\\(`");
       }
       if (modifiers[flag] !== undefined) cursor.fail("a flag stands twice in this group", start);
       modifiers[flag] = on;
@@ -332,10 +332,10 @@ class Parser {
   /** In a name, pairs of halves and `\u{…}` are read as with the flag u, whatever the flags are. */
   private takeNameChar(start: number): number {
     const cursor: Cursor = this.cursor;
-    if (cursor.peek() < 0) cursor.fail("the name of this group has no closing `>`", start);
+    if (cursor.peek() < 0) cursor.failNext("the name of this group has no closing `>`", start);
     if (cursor.take("\\")) {
       const point = cursor.take("u") ? takeUnicodeEscape(cursor, true, start) : undefined;
-      return point ?? cursor.fail("an escape in the name of a group is `\\uXXXX` or `\\u{…}`", start);
+      return point ?? cursor.failNext("an escape in the name of a group is `\\uXXXX` or `\\u{…}`", start, undefined, cursor.countHex(4));
     }
     const unit = cursor.peek();
     const point = joinHalves(unit, cursor.peek(1));
@@ -354,7 +354,11 @@ class Parser {
     const operator = cursor.position;
     const counts = this.takeCounts();
     if (counts === undefined) {
-      if (cursor.points && cursor.isNext("{")) cursor.fail("with the flag u or v, a lone `{` is an error", operator, "write `\\{` for the character");
+      if (cursor.points && cursor.isNext("{")) {
+        let counted = 1;
+        while (isDigit(cursor.peek(counted)) || cursor.peek(counted) === 0x2c) counted++;
+        cursor.failNext("with the flag u or v, a lone `{` is an error", operator, "write `\\{` for the character", counted);
+      }
       return term.node;
     }
     if (!term.repeatable) cursor.fail("what stands before this quantifier cannot be repeated", operator);

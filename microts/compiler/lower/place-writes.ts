@@ -15,12 +15,19 @@
  * a parameter, a captured variable or a module-level binding is no slot that is read through
  * another one. They can lead to different parts of one array (`AliasFacts.sharesArray`), which
  * matters to code that holds whole elements.
+ *
+ * Many loops reach the same functions, so what one function writes is found once for all
+ * questions: `FunctionWrites` lists the locations outside the function that it writes, and the
+ * functions it calls, and a question goes over those lists. A lambda sees the variables
+ * around it, so its body is scanned with the code that runs it.
  */
 
+import type { PlaceRoot, PlaceStep } from "../analysis/alias-facts.ts";
 import { INTRINSICS } from "../hir/intrinsics.ts";
 import { type HirBlock, type HirCallExpr, type HirExpr, type HirFieldExpr, type HirFnDef, type HirIntrinsicExpr, type HirStmt, isCoreExpr } from "../hir/nodes.ts";
 import { changesAbsence, type HirVisitor, walkBlock, walkExpr, walkFn } from "../hir/visit.ts";
 import type { PlaceBase } from "../mir/nodes.ts";
+import { unreachable } from "../support/assert.ts";
 import type { DefId, LocalId } from "../support/ids.ts";
 import { type Target, target } from "./binding.ts";
 import type { FnCx } from "./context.ts";
@@ -40,10 +47,16 @@ type Named = AccessPath | "own" | "unknown";
 /** The variables of one function of the scanned code. */
 interface Scope {
   readonly names: Map<LocalId, Named>;
-  /** The function around a lambda; null for a function that sees none of the variables of its caller. */
+  /** The code around a lambda. */
   readonly parent: Scope | null;
   /** Whether the variables of the function under construction are visible. */
   readonly inside: boolean;
+}
+
+/** What a function that is no lambda does to storage it does not own. */
+export interface FunctionWrites {
+  readonly writes: readonly (AccessPath | "unknown")[];
+  readonly calls: ReadonlySet<DefId>;
 }
 
 /** What is evaluated. */
@@ -58,11 +71,37 @@ export interface Code {
 
 /** Whether evaluating the code can write the location, a part of it or an object around it. */
 export function canWrite(cx: FnCx, { exprs = [], block, own, holdsElements = false }: Code, at: Target): boolean {
-  const scan = new WriteScan(cx, pathOf(cx, at), holdsElements);
+  const location = pathOf(cx, at);
+  const isWritten = (named: AccessPath | "unknown"): boolean => named === "unknown" || overlaps(named, location) || (holdsElements && cx.sharesArray(named.base, location.base));
+  const scan = new WriteScan(cx, true, isWritten);
   if (own !== undefined) scan.declare(own);
   for (const expr of exprs) scan.expr(expr);
   if (block !== undefined) scan.block(block);
-  return scan.found;
+  if (scan.found) return true;
+  const reached = new Set(scan.calls);
+  // A set that grows while it is gone through: each function that is reached has its turn once.
+  for (const def of reached) {
+    const { writes, calls } = writesOf(cx, def);
+    if (writes.some(isWritten)) return true;
+    for (const callee of calls) reached.add(callee);
+  }
+  return false;
+}
+
+function writesOf(cx: FnCx, id: DefId): FunctionWrites {
+  const { functionWrites, program } = cx.shared;
+  const known = functionWrites.get(id);
+  if (known !== undefined) return known;
+  const writes: (AccessPath | "unknown")[] = [];
+  const scan = new WriteScan(cx, false, (named) => {
+    writes.push(named);
+    return named === "unknown";
+  });
+  const def = program.defs.get(id);
+  if (def.kind === "fn") scan.fn(def);
+  const found: FunctionWrites = { writes, calls: scan.calls };
+  functionWrites.set(id, found);
+  return found;
 }
 
 /** The path of a location, through the reference locals that name a part of it. */
@@ -105,9 +144,12 @@ function sameBase(a: PlaceBase, b: PlaceBase): boolean {
   return a.kind === "cell" && b.kind === "cell" && a.cell === b.cell;
 }
 
+/** Goes through code, without the functions it calls that are no lambdas. */
 class WriteScan {
+  /** `onWrite` has given the answer, and the rest does not matter. */
   found = false;
-  private scope: Scope = { names: new Map(), parent: null, inside: true };
+  readonly calls = new Set<DefId>();
+  private scope: Scope;
   private readonly visited = new Set<DefId>();
   private readonly visitor: HirVisitor = {
     enterExpr: (expr) => {
@@ -129,9 +171,12 @@ class WriteScan {
 
   constructor(
     private readonly cx: FnCx,
-    private readonly at: AccessPath,
-    private readonly holdsElements: boolean,
-  ) {}
+    /** Whether the variables of the function under construction are visible. */
+    inside: boolean,
+    private readonly onWrite: (named: AccessPath | "unknown") => boolean,
+  ) {
+    this.scope = { names: new Map(), parent: null, inside };
+  }
 
   declare(local: LocalId): void {
     this.scope.names.set(local, "own");
@@ -145,6 +190,11 @@ class WriteScan {
     walkBlock(block, this.visitor);
   }
 
+  fn(def: HirFnDef): void {
+    for (const { local } of def.params) this.declare(local);
+    walkFn(def, this.visitor);
+  }
+
   private leaveStmt(stmt: HirStmt): void {
     if (stmt.kind !== "let") return;
     const { init } = stmt;
@@ -156,8 +206,7 @@ class WriteScan {
   }
 
   private write(named: Named): void {
-    if (named === "own") return;
-    this.found ||= named === "unknown" || overlaps(named, this.at) || (this.holdsElements && this.cx.sharesArray(named.base, this.at.base));
+    if (named !== "own") this.found ||= this.onWrite(named);
   }
 
   private leave(expr: HirExpr): void {
@@ -221,16 +270,18 @@ class WriteScan {
     return def.kind === "fn" && isLambda(def) && alias.writesEnvironment(id);
   }
 
-  /** Scans the body of a function the code can run. */
+  /** A function the code can run. */
   private run(id: DefId): void {
     const def = this.cx.shared.program.defs.get(id);
-    if (def.kind !== "fn" || this.found || this.visited.has(id)) return;
+    if (def.kind !== "fn" || this.found) return;
+    if (!isLambda(def)) return void this.calls.add(id);
+    if (this.visited.has(id)) return;
     this.visited.add(id);
     const outer = this.scope;
-    this.scope = isLambda(def) ? { names: new Map(), parent: outer, inside: outer.inside } : { names: new Map(), parent: null, inside: false };
+    this.scope = { names: new Map(), parent: outer, inside: outer.inside };
     // An inline lambda has its parameters bound by the intrinsic.
-    if (isLambda(def) && this.cx.shared.closures.lambda(id).kind === "inline") for (const { local } of def.params) this.scope.names.set(local, outer.names.get(local) ?? "own");
-    else for (const { local } of def.params) this.scope.names.set(local, "own");
+    const isInline = this.cx.shared.closures.lambda(id).kind === "inline";
+    for (const { local } of def.params) this.scope.names.set(local, isInline ? (outer.names.get(local) ?? "own") : "own");
     walkFn(def, this.visitor);
     this.scope = outer;
   }
@@ -252,6 +303,13 @@ class WriteScan {
   private member({ object }: HirFieldExpr): Named {
     const at = this.path(object);
     return this.cx.shared.types.get(this.cx.ty(object)).kind === "union" ? below(at, { variant: null }) : at;
+  }
+
+  /** The object a place that a function returns starts at. */
+  private root(root: PlaceRoot, { args }: HirCallExpr): Named {
+    if (root.kind === "global") return pathOf(this.cx, target(this.cx.shared.state.global(this.cx.f, root.def)));
+    const arg = args[root.index];
+    return arg === undefined ? "unknown" : this.path(arg);
   }
 
   /** The location an expression names. A new object is storage of its own. */
@@ -287,14 +345,13 @@ class WriteScan {
       case "call": {
         const result = cx.shared.alias.callResult(expr.id);
         if (result.kind === "value") return "own";
-        if (result.root.kind === "global") return pathOf(cx, target(cx.shared.state.global(cx.f, result.root.def)));
-        const arg = expr.args[result.root.index];
-        return arg === undefined ? "unknown" : this.path(arg);
+        return result.steps.reduce(belowResult, this.root(result.root, expr));
       }
       case "intrinsic": {
         const shared = INTRINSICS[expr.op].resultAliases.find(({ via }) => via !== "elements");
         const arg = shared === undefined ? undefined : expr.args[shared.arg];
-        return arg === undefined ? "own" : this.path(arg);
+        if (shared === undefined || arg === undefined) return "own";
+        return shared.via === "element" ? below(this.path(arg), null) : this.path(arg);
       }
       default:
         return isCoreExpr(expr) ? "own" : "unknown";
@@ -304,6 +361,26 @@ class WriteScan {
 
 function below(named: Named, step: Step): Named {
   return named === "own" || named === "unknown" ? named : { base: named.base, steps: [...named.steps, step] };
+}
+
+/** One step of the place a function returns. */
+function belowResult(named: Named, step: PlaceStep): Named {
+  switch (step.kind) {
+    case "field":
+      return below(named, step.name);
+    case "elem":
+    case "keyed":
+    case "tupleField":
+      return below(named, null);
+    // The member is known by its discriminant only, so it is taken for another one than that of the location.
+    case "variant":
+      return below(named, { variant: null });
+    // The payload is stored in the option.
+    case "some":
+      return named;
+    default:
+      return unreachable(step);
+  }
 }
 
 function isLambda({ role }: HirFnDef): boolean {

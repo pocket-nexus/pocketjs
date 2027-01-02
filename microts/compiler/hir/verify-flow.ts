@@ -30,8 +30,8 @@ interface FlowEvents {
   /** `expr` reads a local on a path that gave it no value. */
   onUnset(expr: HirLocalExpr): void;
   onClause(stmt: HirSwitchStmt, clause: HirSwitchClause, completes: boolean): void;
-  /** No path leads to the statement. */
-  onUnreached(stmt: HirStmt): void;
+  /** No path leads to the statement or the expression. */
+  onUnreached(code: HirStmt | HirExpr): void;
 }
 
 const SILENT: FlowEvents = { isUnset: () => false, onUnset: () => {}, onClause: () => {}, onUnreached: () => {} };
@@ -48,11 +48,20 @@ export function completesNormally(types: TypeInterner, stmts: readonly HirStmt[]
   return new Flow(types, SILENT).stmts(stmts, NONE) !== null;
 }
 
-/** The statements no path of `completesNormally` leads to, at every depth of the list. */
-export function unreachedStmts(types: TypeInterner, stmts: readonly HirStmt[]): ReadonlySet<HirStmt> {
-  const found = new Set<HirStmt>();
-  new Flow(types, { ...SILENT, onUnreached: (stmt) => void found.add(stmt) }).stmts(stmts, NONE);
+/** The statements and expressions no path of `completesNormally` leads to, at every depth of the list. */
+export function unreachedCode(types: TypeInterner, stmts: readonly HirStmt[]): ReadonlySet<HirStmt | HirExpr> {
+  const found = new Set<HirStmt | HirExpr>();
+  new Flow(types, { ...SILENT, onUnreached: (code) => void found.add(code) }).stmts(stmts, NONE);
   return found;
+}
+
+/**
+ * The one result of a condition for which `completesNormally` takes it to go one way. Null
+ * when both are possible, and for a condition whose evaluation does not complete.
+ */
+export function decidedCondition(types: TypeInterner, cond: HirExpr): boolean | null {
+  const { holds, fails } = new Flow(types, SILENT).test(cond, NONE);
+  return (holds === null) === (fails === null) ? null : holds !== null;
 }
 
 /** Checks the paths of a function whose nodes form a tree. */
@@ -191,6 +200,7 @@ class Flow {
 
   /** The state after an expression. */
   private expr(expr: HirExpr, state: State): State {
+    if (state === null) this.events.onUnreached(expr);
     const after = this.parts(expr, state);
     return expr.ty === this.types.never ? null : after;
   }
@@ -241,7 +251,8 @@ class Flow {
   }
 
   /** The states in which a condition holds and does not hold. */
-  private test(expr: HirExpr, state: State): Branches {
+  test(expr: HirExpr, state: State): Branches {
+    if (state === null) this.events.onUnreached(expr);
     if (expr.kind === "literal" && expr.value.kind === "bool") return expr.value.value ? { holds: state, fails: null } : { holds: null, fails: state };
     if (expr.kind === "unary" && expr.op === "not") {
       const { holds, fails } = this.test(expr.operand, state);

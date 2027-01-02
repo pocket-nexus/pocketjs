@@ -3,7 +3,7 @@
 // emitted what it reads and writes.
 
 import { isIntrinsicId, intrinsicInfo } from "../hir/intrinsics.ts";
-import { type HirExpr, type HirIndexExpr, type HirLambdaExpr, type HirNarrowExpr, type HirObjectExpr, type HirOptChainExpr, isSolidExpr, isTaskExpr, isVueExpr } from "../hir/nodes.ts";
+import { type HirExpr, type HirLambdaExpr, type HirNarrowExpr, type HirObjectExpr, type HirOptChainExpr, isSolidExpr, isTaskExpr, isVueExpr } from "../hir/nodes.ts";
 import { changesAbsence, forEachChildExpr, walkExpr } from "../hir/visit.ts";
 import { bug } from "../support/assert.ts";
 import type { LocalId, TyId } from "../support/ids.ts";
@@ -13,8 +13,9 @@ import { assignment } from "./alias-build-assign.ts";
 import { lowerCall } from "./alias-build-calls.ts";
 import { choose, whenAbsent } from "./alias-build-conditions.ts";
 import { lowerIntrinsic } from "./alias-build-intrinsics.ts";
+import { elementNow, keyStep, presentElement } from "./alias-build-positions.ts";
 import type { Builder } from "./alias-build.ts";
-import type { BoundOp, Conversion, IndexExpr, Origin, Ref, RefStep } from "./alias-ops.ts";
+import type { Conversion, IndexExpr, Origin, Ref, RefStep } from "./alias-ops.ts";
 
 export function lowerExpr(b: Builder, expr: HirExpr): Ref | null {
   switch (expr.kind) {
@@ -78,7 +79,7 @@ export function lowerExpr(b: Builder, expr: HirExpr): Ref | null {
       const object = lowerWhile(b, expr.object, [expr.index]);
       consume(b, expr.index);
       const elem = b.types.elementType(b.paths.strip(expr.object.ty));
-      return below(b, expr, object, { kind: "elem", index: indexValue(b, expr.index) }, elem !== undefined && expr.ty !== elem);
+      return below(b, expr, object, { kind: "elem", index: elementNow(b, expr.index) }, elem !== undefined && expr.ty !== elem);
     }
     case "keyedField": {
       const object = lowerWhile(b, expr.object, [expr.key]);
@@ -232,20 +233,6 @@ function below(b: Builder, expr: HirExpr, object: Ref, step: RefStep, lifted = f
   return null;
 }
 
-export function keyStep(b: Builder, key: HirExpr, position: (b: Builder, key: HirExpr) => IndexExpr = indexValue): RefStep {
-  if (key.kind === "enumLit") return { kind: "field", name: String(b.types.enumDef(key.def).variants[key.variant] ?? bug("an enum literal has no variant")) };
-  return { kind: "keyed", key: position(b, key) };
-}
-
-/**
- * The array has an element at the position: it is not below 0. With `xs[i + 1]` the sum is not
- * below 0, and it has not wrapped around, since the smallest numbers are all below 0.
- */
-export function presentElement(b: Builder, { index, span }: HirIndexExpr): BoundOp | null {
-  const at = indexValue(b, index);
-  return at.kind === "affine" && at.base !== null ? { kind: "bound", span, local: at.base, bound: { kind: "least", value: -at.offset } } : null;
-}
-
 function narrowing(b: Builder, expr: HirNarrowExpr): Ref | null {
   const ref = narrowed(b, expr);
   const known = expr.how === "some" && expr.value.kind === "index" ? presentElement(b, expr.value) : null;
@@ -282,77 +269,6 @@ function memberTag(b: Builder, expr: HirNarrowExpr): LiteralValue {
   const to = b.types.get(b.paths.strip(expr.ty));
   const member = from.kind === "union" && to.kind === "object" ? b.types.unionDef(from.def).variants.find(({ shape }) => shape === to.shape) : undefined;
   return member?.tag ?? bug("a narrowing names no member of its union");
-}
-
-/** The position an integer expression stands for. Emits nothing. */
-export function indexValue(b: Builder, expr: HirExpr): IndexExpr {
-  switch (expr.kind) {
-    case "literal":
-      return expr.value.kind === "int" ? { kind: "affine", base: null, offset: Number(expr.value.value) } : { kind: "unknown" };
-    case "enumLit":
-      return { kind: "affine", base: null, offset: expr.variant };
-    case "local":
-      return b.closures.isPromoted(expr.local) || !b.isPosition(expr.ty) ? { kind: "unknown" } : { kind: "affine", base: expr.local, offset: 0 };
-    case "coerce":
-      return expr.how === "int-widen" ? indexValue(b, expr.value) : { kind: "unknown" };
-    case "binary": {
-      if (expr.op !== "add" && expr.op !== "sub") return { kind: "unknown" };
-      const left = indexValue(b, expr.left);
-      const right = indexValue(b, expr.right);
-      if (right.kind === "affine" && right.base === null) return moved(left, expr.op === "add" ? right.offset : -right.offset);
-      return expr.op === "add" && left.kind === "affine" && left.base === null ? moved(right, left.offset) : { kind: "unknown" };
-    }
-    case "intrinsic": {
-      if (expr.op === "arr.findIndex" || expr.op === "arr.findLastIndex" || expr.op === "arr.indexOf") return { kind: "least", value: -1 };
-      const [array] = expr.args;
-      const place = expr.op === "arr.length" && array !== undefined ? plainPlace(b, array) : null;
-      return place === null ? { kind: "unknown" } : { kind: "length", array: place, offset: 0 };
-    }
-    default:
-      return { kind: "unknown" };
-  }
-}
-
-/** The value an integer expression has now, for a use after code that can assign its variable. */
-export function settled(b: Builder, value: IndexExpr, { ty, span }: HirExpr): IndexExpr {
-  const now = b.temporary(ty);
-  b.emit({ kind: "setIndex", span, local: now, value });
-  return { kind: "affine", base: now, offset: 0 };
-}
-
-/** The position of an element that is used after `later` ran: a variable of it may have changed. */
-export function positionNow(b: Builder, index: HirExpr, later: HirExpr): IndexExpr {
-  const value = indexValue(b, index);
-  if ((value.kind !== "affine" && value.kind !== "length") || (value.kind === "affine" && value.base === null) || !mayWrite(later)) return value;
-  return settled(b, value, index);
-}
-
-function moved(index: IndexExpr, by: number): IndexExpr {
-  return index.kind === "affine" || index.kind === "length" ? { ...index, offset: index.offset + by } : { kind: "unknown" };
-}
-
-/** The place an expression names, when its evaluation has no effect. Emits nothing. */
-function plainPlace(b: Builder, expr: HirExpr): Ref | null {
-  const extend = (object: HirExpr, step: RefStep): Ref | null => {
-    const place = plainPlace(b, object);
-    return place === null ? null : { ...place, steps: [...place.steps, step] };
-  };
-  switch (expr.kind) {
-    case "local":
-      return b.local(expr.local);
-    case "global":
-      return b.refTo(b.paths.roots.global(expr.def));
-    case "field":
-      return extend(expr.object, { kind: "field", name: expr.name });
-    case "tupleField":
-      return extend(expr.object, { kind: "tupleField", index: expr.index });
-    case "index":
-      return extend(expr.object, { kind: "elem", index: indexValue(b, expr.index) });
-    case "narrow":
-      return expr.how === "some" || expr.how === "variant" ? plainPlace(b, expr.value) : null;
-    default:
-      return null;
-  }
 }
 
 /** `base?.rest`: a place when the rest names one, which is then absent together with the base. */

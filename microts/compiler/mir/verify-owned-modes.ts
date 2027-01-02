@@ -19,7 +19,8 @@ export function checkModes(cx: OwnedContext, names: OwnedNames): void {
     }
     forEachPlace(stmt, fn, ({ base, proj }, access) => {
       if (proj.some(({ kind }) => kind === "some" || kind === "variant" || kind === "variantField")) cx.report("owned-downcast", "a place reaches a payload that no pattern has bound", fn, stmt);
-      const binds = access === "bind" && (stmt.kind === "match" || stmt.kind === "unwrap") ? bindsOf(stmt) : [];
+      // One arm can take a part while another one writes: the access is then the stronger one.
+      const binds = (access === "bind" || access === "borrowMut") && (stmt.kind === "match" || stmt.kind === "unwrap") ? bindsOf(stmt) : [];
       const takes = binds.some(({ local }) => fn.locals.get(local).binding === "value" && !cx.isCopy(fn.locals.get(local).ty));
       if (access !== "move" && !takes) return;
       const owns = base.kind === "local" && fn.locals.get(base.local).binding === "value";

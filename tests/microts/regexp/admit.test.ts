@@ -30,9 +30,34 @@ test.each([
   ["(?<", ">a)", "(?<n>a)", ""],
   ["\\", "", "\\\\", ""],
   ["\\u{", "}", "\\u{61}", ""],
+  ["\\u00", "", "\\u0061", ""],
+  ["\\x4", "", "\\x41", ""],
+  ["\\c", "", "\\cA", ""],
+  ["\\p{", "}", "\\p{L}", ""],
+  ["(?i", ":a)", "(?i:a)", ""],
+  ["(?<n>a)\\k", "", "(?<n>a)\\k<n>", ""],
+  ["(?<\\u00", ">a)", "(?<\\u0061>a)", ""],
+  ["a{", "}", "a{2}", ""],
+  ["a{2,", "}", "a{2,3}", ""],
 ])("escaped text is refused between %p and %p and accepted between %p and %p", (before, after, goodBefore, goodAfter) => {
   expect(codes(pieces(before, { kind: "escaped" }, after), "u").map((code) => code.slice(0, 6))).toEqual(["MT2505"]);
   expect(codes(pieces(goodBefore, { kind: "escaped" }, goodAfter), "u")).toEqual([]);
+});
+
+test.each([
+  ["a{2,1}", ""], ["(?<=a)*", ""], ["a**", ""], ["a)", ""], ["[b-a]", ""], ["(?<n>a)(?<n>b)", ""], ["(?<n>a)\\k<m>", ""], ["(?i-i:a)", ""], ["(?<1", ""], ["(?<>", ""],
+  ["\\p{Nope}", "u"], ["\\2", "u"], ["{", "u"], ["}", "u"], ["\\-", "u"], ["\\u{110000}", "u"], ["\\01", "u"],
+  ["[a&&&", "v"], ["[b-a", "v"], ["[(", "v"],
+])("an error in %p keeps its code when escaped text follows, flags %p", (text, flags) => {
+  const alone = issuesOf(admitPattern(pieces(text), flags, tables));
+  const followed = issuesOf(admitPattern(pieces(text, { kind: "escaped" }), flags, tables));
+  expect(alone).toMatchObject([{ code: "MT2501" }]);
+  expect(followed).toEqual(alone);
+});
+
+test("escaped text in a class with an operation", () => {
+  expect(codes(pieces("[a&&b", ESCAPED, "]"), "v")).toEqual(["MT2505@5"]);
+  expect(codes(pieces("[a&&b]", ESCAPED), "v")).toEqual([]);
 });
 
 test("a repetition of escaped text needs a group", () => {

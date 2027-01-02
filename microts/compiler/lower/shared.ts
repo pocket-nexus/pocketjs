@@ -7,6 +7,7 @@ import type { TypeInterner } from "../types/interner.ts";
 import type { ClosureValues } from "./closures.ts";
 import type { Instances } from "./instances.ts";
 import type { ModuleState } from "./module.ts";
+import type { FunctionWrites } from "./place-writes.ts";
 import type { TypeLowering } from "./types.ts";
 
 /** The program-wide tables of one lowering. Every function under construction refers to them. */
@@ -22,6 +23,8 @@ export interface Shared {
   readonly state: ModuleState;
   readonly instances: Instances;
   readonly closureValues: ClosureValues;
+  /** Filled by `place-writes.ts` for the functions it has gone through. */
+  readonly functionWrites: Map<DefId, FunctionWrites>;
   /** A readable name of a definition with its type arguments and the functions around it. It identifies nothing. */
   nameOf(def: DefId): string;
 }

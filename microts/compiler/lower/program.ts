@@ -35,6 +35,7 @@ import { FnCx } from "./context.ts";
 import { Instances } from "./instances.ts";
 import { callFn, passedTo } from "./invoke.ts";
 import { ModuleState } from "./module.ts";
+import type { FunctionWrites } from "./place-writes.ts";
 import { settleMutability } from "./settle.ts";
 import type { Shared } from "./shared.ts";
 import { lowerBody, returned } from "./stmt.ts";
@@ -93,7 +94,7 @@ export function prepare({ mono, types, closures, alias }: LowerInput): Shared {
   });
   const nameOf = (def: DefId) => displayName(mono, types, def);
   // `Instances` and `ClosureValues` refer to the tables they are part of.
-  const tables = { program, types, closures, alias, b, tys, state, nameOf };
+  const tables = { program, types, closures, alias, b, tys, state, functionWrites: new Map<DefId, FunctionWrites>(), nameOf };
   const shared: Shared = {
     ...tables,
     get instances() {

@@ -33,6 +33,10 @@ export function unaryExpr(scope: FnScope, operands: Operands, { op, value }: Of<
 export function binaryExpr(scope: FnScope, operands: Operands, { op, left, right }: Of<"binary">): Expr {
   const ty = scope.cx.types.get(operandType(left));
   if (isInteger(ty)) return integerExpr(scope, operands, op, left, right, ty);
+  if (ty.kind === "bool" && (op === "eq" || op === "ne")) {
+    const compared = comparedWithBoolean(operands, op, left, right) ?? comparedWithBoolean(operands, op, right, left);
+    if (compared !== null) return compared;
+  }
   const plain = (rustOp: BinaryOp) => binary(operands.value(left, "free"), rustOp, operands.value(right, "free"));
   switch (op) {
     case "add":
@@ -64,6 +68,13 @@ export function binaryExpr(scope: FnScope, operands: Operands, { op, left, right
     default:
       return unreachable(op, "binary operator");
   }
+}
+
+/** A condition that is compared with a boolean is the condition or its negation. */
+function comparedWithBoolean(operands: Operands, op: "eq" | "ne", condition: Operand, constant: Operand): Expr | null {
+  if (constant.kind !== "const" || constant.value.kind !== "bool") return null;
+  const value = operands.value(condition);
+  return constant.value.value === (op === "eq") ? value : not(value);
 }
 
 /** The comparison with its operands exchanged. */

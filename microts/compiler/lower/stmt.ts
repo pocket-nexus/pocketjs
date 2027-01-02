@@ -2,14 +2,14 @@
 // lowered. Loops are in `stmt-loops.ts` and `switch` is in `stmt-switch.ts`.
 
 import type { HirBlock, HirExpr, HirLabeledStmt, HirLetStmt, HirReturnStmt, HirStmt } from "../hir/nodes.ts";
-import { unreachedStmts } from "../hir/verify-flow.ts";
+import { unreachedCode } from "../hir/verify-flow.ts";
 import { isLoopStmt } from "../hir/visit.ts";
 import { op, rv } from "../mir/construct.ts";
 import type { Operand, Rvalue } from "../mir/nodes.ts";
 import { unreachable } from "../support/assert.ts";
 import type { LocalId } from "../support/ids.ts";
 import type { FnCx } from "./context.ts";
-import { isControl } from "./expr-control.ts";
+import { isControl, lowerCondition } from "./expr-control.ts";
 import { lowerEffect, lowerExpr, lowerInto } from "./expr.ts";
 import { displayText } from "./expr-text.ts";
 import { lowerPlace } from "./place.ts";
@@ -19,7 +19,7 @@ import { lowerSwitch } from "./stmt-switch.ts";
 
 /** The body of a function, with a `return` at its end where the source has none. */
 export function lowerBody(cx: FnCx, body: HirBlock): void {
-  cx.leaveOut(unreachedStmts(cx.shared.types, body.stmts));
+  cx.leaveOut(unreachedCode(cx.shared.types, body.stmts));
   lowerBlock(cx, body);
   if (cx.returnTarget.kind !== "function" || cx.returnTarget.result.ty !== cx.shared.types.unit) return;
   const last = body.stmts.at(-1)?.kind;
@@ -68,8 +68,7 @@ function lower(cx: FnCx, stmt: HirStmt, names: readonly string[]): void {
       return;
     case "if": {
       const { else: otherwise } = stmt;
-      const cond = lowerExpr(cx, stmt.cond);
-      return f.if_(cond, () => lowerBlock(cx, stmt.then), otherwise === null ? undefined : () => lowerBlock(cx, otherwise));
+      return lowerCondition(cx, stmt.cond, () => lowerBlock(cx, stmt.then), otherwise === null ? undefined : () => lowerBlock(cx, otherwise));
     }
     case "return":
       return lowerReturn(cx, stmt);
@@ -180,13 +179,13 @@ function lowerReturn(cx: FnCx, { value }: HirReturnStmt): void {
 
 /** Returns the place an expression names. Each alternative of `?:` returns on its own. */
 function returnNamed(cx: FnCx, abi: PlaceAbi, value: HirExpr): void {
-  const { f } = cx;
   switch (value.kind) {
     case "literal":
       return returnPlace(cx, abi, value.value.kind === "none" || value.value.kind === "null" ? null : lowerPlace(cx, value));
     case "cond":
-      return f.if_(
-        lowerExpr(cx, value.cond),
+      return lowerCondition(
+        cx,
+        value.cond,
         () => returnNamed(cx, abi, value.then),
         () => returnNamed(cx, abi, value.else),
       );

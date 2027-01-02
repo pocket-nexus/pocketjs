@@ -55,7 +55,7 @@ export const Op = {
   hole: 19,
   /** counter: 0. */
   zero: 20,
-  /** counter, lazy, min, max, exit: another iteration at the next instruction, or `exit`, or a choice of both. */
+  /** counter, mode, min, max, exit: another iteration at the next instruction, or `exit`, or both; see `LoopMode`. */
   loop: 21,
   /** counter: one more. */
   enter: 22,
@@ -63,7 +63,23 @@ export const Op = {
   notEmpty: 23,
   /** register: fails when the position is the saved one. */
   moved: 24,
+  /** to: pushes a bar whose way is `to`, or a bar without a way when `to` is 0. */
+  bar: 25,
+  /** to: drops the newest bar and the choices above it, and goes to `to`. */
+  commit: 26,
+  /** to: as `commit`, and pushes a bar whose way is the next instruction at this position. */
+  again: 27,
+  /** counter, min, width: while the counter is above min, a failure comes back here `width` characters earlier. */
+  giveBack: 28,
 } as const;
+
+// The stack of the machine holds choices, bars, bottoms of lookarounds and old values of
+// registers. A failure goes back to the newest choice or bar with a way; a bar without a way is
+// passed over. `commit` and `again` keep the old values above the bar for the choices below it.
+//
+// Above each choice the machine keeps one old value per register, the oldest, and none at all
+// when the stack has no choice, bar or lookaround. So a loop that ends each iteration with
+// `commit` or `again` needs the same room for any number of iterations.
 
 /** Added to `char`, `set`, `run`, `reference` and `hole` inside a lookbehind: the text before the position. */
 export const BACKWARD = 0x80;
@@ -77,10 +93,21 @@ export const RunMode = {
   keep: 2,
 } as const;
 
+export const LoopMode = {
+  /** Pushes `exit` as a choice and runs an iteration. */
+  greedy: 0,
+  /** Pushes an iteration as a choice and goes to `exit`. */
+  lazy: 1,
+  /** Pushes a bar and runs an iteration: the way of the bar is `exit`, and below min it has none. */
+  final: 2,
+} as const;
+
 /** The bound of a count without an upper one. */
 export const NO_BOUND = 0xffff;
 export const MAX_TABLE_BYTES = 0xffff;
 export const MAX_REGISTERS = 0xff;
+/** Run-time texts of one pattern; an instruction names one with a byte. */
+export const MAX_HOLES = 0x100;
 
 // ---- sets ---------------------------------------------------------------------------
 

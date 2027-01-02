@@ -37,6 +37,8 @@ export interface RegExpNeeds {
   readonly result: "test" | "start" | "span";
   /** The groups whose positions are kept. */
   readonly groups: ReadonlySet<number>;
+  /** Some use tries every start position. With the flag y only `split` does: it ignores the flag. */
+  readonly searches: boolean;
   /** The first use for which `lastIndex` exists, or undefined when the pattern has no state. */
   readonly state: RegExpUse | undefined;
 }
@@ -80,7 +82,7 @@ export function needsOf(flags: PatternFlags, groupCount: number, uses: readonly 
         return unreachable(use, "use");
     }
   }
-  return { result, groups, state: firstUseOfState(flags, uses) };
+  return { result, groups, searches: !flags.sticky || uses.some((use) => use.kind === "split"), state: firstUseOfState(flags, uses) };
 }
 
 /**

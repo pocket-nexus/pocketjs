@@ -69,9 +69,10 @@ export class EmitContext {
     const body = write();
     this.prelude.clear();
     for (const name of outside) this.prelude.add(name);
-    forEachRoot(body, (root) => {
+    forEachRoot(body, (root, isMacro) => {
+      // A variable and a function can have the name of the macro.
       const name = PRELUDE.find((each) => each === root);
-      if (name !== undefined) this.prelude.add(name);
+      if (name !== undefined && isMacro === (name === "vec")) this.prelude.add(name);
     });
     return body;
   }

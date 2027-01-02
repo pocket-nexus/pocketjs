@@ -15,6 +15,8 @@ export interface BodyFacts {
   readonly moves: WeakSet<Expr>;
   /** Comparisons whose operands are always ordered, so that `<` is the negation of `>=`. */
   readonly ordered: WeakSet<Expr>;
+  /** Calls that give a value and do nothing else: they do not stop the program, report to the host or write. */
+  readonly plain: WeakSet<Expr>;
   readonly variables: Set<string>;
   /** Those without a name in the source. */
   readonly temporaries: Set<string>;
@@ -43,14 +45,20 @@ export type Use =
 export interface Access {
   readonly path: readonly (string | number)[];
   readonly use: Use;
+  /** The reference local the place is reached through, for a place that is used because the local is. */
+  readonly via?: string;
 }
 
 export interface Effects {
   readonly accesses: readonly Access[];
   /** A function runs that can stop the program or report to the host. */
   readonly calls: boolean;
+  /** An element is looked up, which stops the program outside the array. */
+  readonly stops: boolean;
   /** A place changes. An exclusive reference alone changes nothing. */
   readonly stores: boolean;
+  /** A place that is not a variable of the function changes: the change is there after the program has stopped. */
+  readonly leaks: boolean;
   /** Control can leave the statement. */
   readonly jumps: boolean;
   /** Blocks that run or may run after the parts above, without their own effects. */
@@ -93,7 +101,9 @@ const REPORTING: ReadonlySet<string> = new Set(["log", "random", "now"]);
 export class Evaluation {
   private accesses: Access[] = [];
   private calls = false;
+  private stops = false;
   private stores = false;
+  private leaks = false;
   private jumps = false;
   private nested: (Block | Expr)[] = [];
   /** Above zero inside the right side of `&&` and `||`, which may not run. */
@@ -106,7 +116,7 @@ export class Evaluation {
   ) {}
 
   effects(): Effects {
-    return { accesses: [...this.accesses], calls: this.calls, stores: this.stores, jumps: this.jumps, nested: [...this.nested] };
+    return { accesses: [...this.accesses], calls: this.calls, stops: this.stops, stores: this.stores, leaks: this.leaks, jumps: this.jumps, nested: [...this.nested] };
   }
 
   /** The parts of a statement that run once and first. Its blocks are recorded and not entered. */
@@ -175,11 +185,10 @@ export class Evaluation {
       }
       case "assign":
         this.visit(expr.value, expr.op === "=" ? WHOLE : VALUE);
-        this.stores = true;
-        return this.visit(expr.place, WRITTEN);
+        return this.written(expr.place);
       case "call": {
         for (const arg of expr.args) this.visit(arg, { ...VALUE, typed: typesOperands(expr.callee) ?? at.typed });
-        this.calls = true;
+        if (!this.facts.plain.has(expr) && !isConstructor(expr.callee)) this.calls = true;
         return;
       }
       case "methodCall":
@@ -255,7 +264,8 @@ export class Evaluation {
   private arms(scrutinee: Expr, patterns: readonly Pattern[]): void {
     const modes = new Set(patterns.flatMap(bindingModes));
     const isLent = scrutinee.kind === "ref";
-    this.visit(scrutinee, modes.has("exclusive") ? WRITTEN : modes.has("move") && !isLent ? { ...VALUE, use: "move" } : LENT);
+    // A pattern without names reads which variant it is, and holds nothing.
+    this.visit(scrutinee, modes.has("exclusive") ? WRITTEN : modes.has("move") && !isLent ? { ...VALUE, use: "move" } : modes.size === 0 ? VALUE : LENT);
   }
 
   /**
@@ -266,11 +276,24 @@ export class Evaluation {
     const writes = WRITING.has(name);
     this.visit(receiver, { ...VALUE, use: TAKING.has(name) ? "copy" : writes && isElement(receiver) ? "exclusive" : "shared" });
     for (const arg of args) this.visit(arg, VALUE);
-    if (writes) {
-      this.stores = true;
-      this.visit(receiver, WRITTEN);
-    }
+    if (writes) this.written(receiver);
     if (REPORTING.has(name)) this.calls = true;
+  }
+
+  private lookedUp(indices: readonly Expr[]): void {
+    for (const index of indices) {
+      this.visit(index, VALUE);
+      this.stops = true;
+    }
+  }
+
+  /** The place is found before it changes. */
+  private written(place: Expr): void {
+    const { variables, shared, exclusive } = this.facts;
+    const root = rootOf(place);
+    this.visit(place, WRITTEN);
+    this.stores = true;
+    if (root === null || !variables.has(root) || shared.has(root) || exclusive.has(root)) this.leaks = true;
   }
 
   /** A place: its index operands are evaluated, then it is used. */
@@ -295,7 +318,7 @@ export class Evaluation {
     if (name === null) {
       // A path of more segments is a constant. Any other root is a value the place is a part of.
       if (root.kind !== "path") this.visit(root, { use: at.use === "copy" ? "shared" : at.use, whole: false, typed: false });
-      for (const index of indices) this.visit(index, VALUE);
+      this.lookedUp(indices);
       return;
     }
     const use = at.use !== "copy" ? at.use : this.facts.moves.has(expr) ? "move" : !projected && this.facts.exclusive.has(name) ? "exclusive" : "copy";
@@ -303,8 +326,36 @@ export class Evaluation {
     const access: Access = { path: [name, ...path], use };
     // The array is borrowed before the index is evaluated.
     if (indices.length > 0) this.accesses.push(use === "exclusive" ? access : { ...access, use: "shared" });
-    for (const index of indices) this.visit(index, VALUE);
-    this.accesses.push(access, ...(this.facts.origins.get(name) ?? []));
+    this.lookedUp(indices);
+    this.accesses.push(access, ...(this.facts.origins.get(name) ?? []).map((origin): Access => ({ ...origin, via: name })));
+  }
+}
+
+/** The functions of the prelude that make a value. */
+const CONSTRUCTORS: Readonly<Record<string, ReadonlySet<string>>> = {
+  String: new Set(["new", "from"]),
+  Vec: new Set(["new", "with_capacity"]),
+  Box: new Set(["new"]),
+};
+
+function isConstructor(callee: Expr): boolean {
+  if (callee.kind !== "path") return false;
+  const [type, name, ...more] = callee.path.segments;
+  if (type === undefined || name === undefined) return type?.name === "Some";
+  return more.length === 0 && (CONSTRUCTORS[type.name]?.has(name.name) ?? false);
+}
+
+/** The variable a place is a part of. */
+function rootOf(place: Expr): string | null {
+  switch (place.kind) {
+    case "field":
+    case "tupleField":
+    case "index":
+      return rootOf(place.object);
+    case "unary":
+      return place.op === "*" ? rootOf(place.expr) : null;
+    default:
+      return variableOf(place);
   }
 }
 
@@ -423,17 +474,26 @@ function bindingModes(pattern: Pattern): readonly BindingMode[] {
 
 const isRead = (use: Use): boolean => use === "copy" || use === "shared";
 
-/** Whether two accesses have one result in either order. */
+/**
+ * Whether two accesses have one result in either order. Of two uses of one reference, the
+ * paths below it decide, which are accesses of their own.
+ */
 export function independent(a: Access, b: Access): boolean {
+  if (a.via !== undefined && a.via === b.via) return true;
   if (isRead(a.use) && isRead(b.use)) return true;
   const length = Math.min(a.path.length, b.path.length);
   for (let i = 0; i < length; i++) if (a.path[i] !== b.path[i]) return true;
   return false;
 }
 
-/** Whether two evaluations can change places. Calls keep their order: each can stop the program or report to the host. */
+/**
+ * Whether two evaluations can change places. Calls keep their order: each can stop the
+ * program or report to the host. An element is not looked up on the other side of a call, or
+ * of a write that is seen after the program has stopped there.
+ */
 export function commute(a: Effects, b: Effects): boolean {
   if (a.jumps || b.jumps || a.nested.length > 0 || b.nested.length > 0) return false;
   if ((a.calls && (b.calls || b.stores)) || (b.calls && a.stores)) return false;
+  if ((a.stops && (b.calls || b.leaks)) || (b.stops && (a.calls || a.leaks))) return false;
   return a.accesses.every((x) => b.accesses.every((y) => independent(x, y)));
 }

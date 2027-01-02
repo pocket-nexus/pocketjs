@@ -62,9 +62,9 @@ export type NameStyle = "snake" | "camel";
 
 /**
  * Hands out identifiers that are unique within one Rust namespace: the first request for
- * a name gets it unchanged, later ones get `_2`, `_3`, … in request order. In camel case
- * the number follows the name directly, except after a digit: `Row2`, `V1_2`, and `Self2`
- * after `Self_`.
+ * a name gets it unchanged, later ones get `_2`, `_3`, … in request order, which becomes
+ * `self_2` after `self_`. In camel case the number follows the name directly, except after
+ * a digit: `Row2`, `V1_2`, and `Self2` after `Self_`.
  */
 export class NameScope {
   /** Without `r#`: `r#row` and `row` are one identifier. */
@@ -85,13 +85,18 @@ export class NameScope {
       return wanted;
     }
     let suffix = this.nextSuffix.get(base) ?? 2;
-    const stem = this.style === "snake" ? `${base}_` : camelStem(base);
+    const stem = this.style === "snake" ? snakeStem(base) : camelStem(base);
     while (this.used.has(`${stem}${suffix}`)) suffix++;
     this.nextSuffix.set(base, suffix + 1);
     const name = `${stem}${suffix}`;
     this.used.add(name);
     return name;
   }
+}
+
+/** One underscore parts the number from the name: rustc takes two for a name in another case. */
+function snakeStem(name: string): string {
+  return name.endsWith("_") ? name : `${name}_`;
 }
 
 /** What a number can follow: `Self_` loses the underscore that made it an identifier. */

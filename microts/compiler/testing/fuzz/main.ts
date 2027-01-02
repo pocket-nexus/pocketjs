@@ -7,11 +7,12 @@
 //     [--shrink <n>]                 programs to reduce for each cause; default 3
 //     [--budget <ms>]                time to reduce one program; default by the kind of the defect
 //     [--skip <class>]...            classes of defects that are counted and not reduced
-//     [--timeout <ms>]               time for one program; default 10000
+//     [--timeout <ms>]               time for each stage of one program; default 10000
 //     [--force <names>]...           also compile each program with these forms forced (../force-args.ts)
 //     [--force-random <seed> <count>]   the same with sets of forms drawn at random
 //     [--rejected <n>]               also reduce every n-th rejected program, and list the shapes
-//   bun microts/compiler/testing/fuzz/main.ts --file program.ts [--stage …] [--force …]   judges one program
+//     [--seeded <stage>:<kind>:<text>]   puts a defect into a stage, to test the fuzzer (seeded.ts)
+//   bun microts/compiler/testing/fuzz/main.ts --file program.ts [--stage …] [--force …] [--timeout …]   judges one program
 //   bun microts/compiler/testing/fuzz/main.ts --print <seed> [--profile …]    prints a program
 //
 // Programs are judged one after another in one child process. The exit code is 1 when there
@@ -24,12 +25,14 @@ import { type ForceSet, forceText } from "../../driver/force.ts";
 import { takeForceArgs } from "../force-args.ts";
 import { Filed, judgeFor, reduce } from "./filed.ts";
 import { type Job, jobOf, jobOfSource } from "./job.ts";
-import { Judge } from "./judge.ts";
+import { Judge, type JudgeOptions } from "./judge.ts";
 import { NativeJudge } from "./native-batch.ts";
 import type { Stage, Verdict } from "./oracle.ts";
 import { type Profile, profileNamed } from "./profiles.ts";
 import { randomProgram } from "./program.ts";
-import { causeOf, isDefect, shapeOf, STAGES } from "./report.ts";
+import { causeOf, isDefect, shapeOf } from "./report.ts";
+import { parseSeeded, type Seeded } from "./seeded.ts";
+import { STAGES } from "./stages.ts";
 import { printProgram } from "./tree.ts";
 
 const BATCH = 100;
@@ -47,6 +50,7 @@ interface Options {
   readonly skip: readonly string[];
   readonly timeoutMs: number;
   readonly force: readonly ForceSet[];
+  readonly seeded: Seeded | null;
 }
 
 export async function main(given: readonly string[]): Promise<number> {
@@ -66,6 +70,7 @@ export async function main(given: readonly string[]): Promise<number> {
       timeout: { type: "string", default: String(TIMEOUT_MS) },
       file: { type: "string" },
       print: { type: "string" },
+      seeded: { type: "string" },
     },
   });
   const stage = STAGES.find((name) => name === values.stage);
@@ -73,10 +78,12 @@ export async function main(given: readonly string[]): Promise<number> {
   const profile = values.profile === undefined ? undefined : profileNamed(values.profile);
   if (values.profile !== undefined && profile === undefined) throw new Error(`no profile "${values.profile}"`);
   if (values.print !== undefined) {
-    console.log(printProgram(randomProgram(integer(values.print), profile), "source"));
+    console.log(printProgram(randomProgram(integer(values.print), profile)));
     return 0;
   }
-  if (values.file !== undefined) return judgeFile(values.file, stage, force);
+  const timeoutMs = integer(values.timeout);
+  const seeded = values.seeded === undefined ? null : parseSeeded(values.seeded, STAGES);
+  if (values.file !== undefined) return judgeFile(values.file, { stage, timeoutMs, force, seeded });
   return fuzz({
     seed: integer(values.seed),
     count: integer(values.count),
@@ -87,8 +94,9 @@ export async function main(given: readonly string[]): Promise<number> {
     budgetMs: values.budget === undefined ? undefined : integer(values.budget),
     rejected: integer(values.rejected),
     skip: values.skip,
-    timeoutMs: integer(values.timeout),
+    timeoutMs,
     force,
+    seeded,
   });
 }
 
@@ -98,8 +106,8 @@ function integer(text: string): number {
   return value;
 }
 
-async function judgeFile(path: string, stage: Stage, force: readonly ForceSet[]): Promise<number> {
-  using judge = new Judge({ stage, timeoutMs: TIMEOUT_MS, force });
+async function judgeFile(path: string, options: JudgeOptions): Promise<number> {
+  using judge = new Judge(options);
   const [verdict] = await verdictsOf(judge, [jobOfSource(readFileSync(path, "utf8"))]);
   if (verdict === undefined) throw new Error("the program got no verdict");
   console.log(causeOf(verdict));
@@ -114,12 +122,12 @@ async function verdictsOf(judge: Judge, jobs: readonly Job[]): Promise<readonly 
 }
 
 async function fuzz(options: Options): Promise<number> {
-  const { seed: first, count, stage, profile, out, force, budgetMs } = options;
-  using judge = new Judge({ stage, timeoutMs: options.timeoutMs, force });
+  const { seed: first, count, stage, profile, out, force, budgetMs, timeoutMs, seeded } = options;
+  using judge = new Judge({ stage, timeoutMs, force, seeded });
   const causes = new Map<string, number>();
   const reduced = new Map<string, number>();
   const shapes = new Map<string, Shape>();
-  const filed = new Filed(out);
+  const filed = new Filed(out, { ...(timeoutMs === TIMEOUT_MS ? {} : { timeoutMs }), ...(seeded === null ? {} : { seeded }) });
   const list: string[] = [];
   let defects = 0;
   let rejections = 0;
@@ -145,7 +153,7 @@ async function fuzz(options: Options): Promise<number> {
         console.log(await filed.add(program, verdict, await reduce(program, verdict, judging, budgetMs), judging));
       } else if (verdict.kind === "rejected" && options.rejected > 0 && rejections++ % options.rejected === 0) {
         const small = await reduce(program, verdict, judge, budgetMs);
-        const source = printProgram(small, "source");
+        const source = printProgram(small);
         const shape = `${verdict.code}\n${shapeOf(source)}`;
         const entry = shapes.get(shape);
         if (entry === undefined) {

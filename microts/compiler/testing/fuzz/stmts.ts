@@ -36,11 +36,11 @@ export function statements(cx: Context, count: number): Stmt[] {
 export function functionBody(cx: Context, ret: Ty, count: number): Block {
   const stmts = statements(cx, count);
   if (ret.kind !== "unit") stmts.push(stmt("return ", value(cx, ret, 1), ";"));
-  return block(stmts, true);
+  return block(stmts);
 }
 
 const nestedBlock = (cx: Context, count: number): Block => cx.nested(() => block(statements(cx, count)));
-const loopBlock = (cx: Context, count: number): Block => cx.inLoop(() => block(statements(cx, count), true));
+const loopBlock = (cx: Context, count: number): Block => cx.inLoop(() => block(statements(cx, count)));
 
 function statement(cx: Context, kind: StmtKind): Stmt[] | null {
   const { choices } = cx;
@@ -341,7 +341,7 @@ function forOf(cx: Context): Stmt[] | null {
   return cx.inLoop(() => {
     const name = cx.name(prefixOf(elem));
     cx.declare(name, elem);
-    return [stmt(`for (const ${name} of `, array, ") ", block(statements(cx, choices.between(1, 3)), true))];
+    return [stmt(`for (const ${name} of `, array, ") ", block(statements(cx, choices.between(1, 3))))];
   });
 }
 
@@ -352,7 +352,7 @@ function forIndex(cx: Context): Stmt[] {
     return cx.inLoop(() => {
       const name = cx.name("k");
       cx.declare(name, I32, { isIndex: true });
-      return [stmt(`for (const ${name} of [0, 1]) `, block(statements(cx, choices.between(1, 3)), true))];
+      return [stmt(`for (const ${name} of [0, 1]) `, block(statements(cx, choices.between(1, 3))))];
     });
   }
   const found = choices.chance(50) ? anyArray(cx) : null;
@@ -360,7 +360,7 @@ function forIndex(cx: Context): Stmt[] {
   return cx.inLoop(() => {
     const name = cx.name("i");
     cx.declare(name, I32, { isIndex: true });
-    return [stmt(`for (let ${name}: i32 = 0; ${name} < `, end, `; ${name}++) `, block(statements(cx, choices.between(1, 3)), true))];
+    return [stmt(`for (let ${name}: i32 = 0; ${name} < `, end, `; ${name}++) `, block(statements(cx, choices.between(1, 3))))];
   });
 }
 
@@ -376,7 +376,7 @@ function takeAll(cx: Context): Stmt[] | null {
     const name = cx.name(prefixOf(elem));
     cx.declare(name, elem);
     const first = stmt(`const ${name} = `, taken, ";");
-    return [stmt("while (", array, ".length > 0) ", block([first, ...statements(cx, choices.between(1, 2))], true))];
+    return [stmt("while (", array, ".length > 0) ", block([first, ...statements(cx, choices.between(1, 2))]))];
   });
 }
 

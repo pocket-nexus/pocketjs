@@ -16,16 +16,19 @@
  * and last:
  * 8. returns.ts      results that are references
  *    branches.ts     values that are copied on one path or another and only read after it
+ *    bindings.ts     exclusive references that nothing writes through, made shared
  */
 
 import { computeEffects } from "../../analysis/effects.ts";
 import type { MirProgram } from "../../mir/nodes.ts";
+import type { FnId } from "../../support/ids.ts";
 import { advancePhase, expectPhase } from "../lower-tasks.ts";
 import type { PassContext } from "../pass-context.ts";
 import { compactLocals } from "../simplify-locals.ts";
 import { readAhead } from "./ahead.ts";
+import { weakenReferences } from "./bindings.ts";
 import { lendPerPath } from "./branches.ts";
-import { separateArguments } from "./calls.ts";
+import { separateArguments, Separations } from "./calls.ts";
 import { bodyOf, OwnershipContext, PASS } from "./context.ts";
 import { markMutable } from "./edit.ts";
 import { CallEffects } from "./effects.ts";
@@ -48,6 +51,8 @@ export interface OwnershipStatistics {
    * it takes is in proportion to them, and they to the size of the program.
    */
   readonly steps: number;
+  /** For each function with a body, how often its arguments were separated and its references resolved. */
+  readonly rounds: ReadonlyMap<FnId, number>;
 }
 
 export function assignOwnership(program: MirProgram, { types }: PassContext): OwnershipStatistics {
@@ -66,6 +71,7 @@ export function assignOwnership(program: MirProgram, { types }: PassContext): Ow
     if (body !== null) normalise(cx, body, effects);
   }
   chooseParams(cx, effects);
+  const rounds = new Map<FnId, number>();
   // The iteration reaches the functions that are added while it runs.
   for (const fn of program.fns) {
     const body = bodyOf(fn);
@@ -74,8 +80,16 @@ export function assignOwnership(program: MirProgram, { types }: PassContext): Ow
     takeOwnership(cx, body, flows);
     readAhead(cx, body, flows);
     // Two arguments that were parts of one reference are apart no more once they name their places.
-    do separateArguments(cx, body, flows, specialiser, projector);
-    while (resolveReferences(cx, flows) || releaseValues(cx, flows));
+    // A round that is followed by another one has taken a reference away. `separateArguments` adds
+    // some for a call as long as the call has lost none, so the number of rounds is at most
+    // that of the references, loops, binds and calls in the body, and one.
+    const separations = new Separations();
+    let count = 0;
+    do {
+      separateArguments(cx, body, flows, separations, specialiser, projector);
+      count++;
+    } while (resolveReferences(cx, flows) || releaseValues(cx, flows));
+    rounds.set(fn.id, count);
     chooseModes(cx, body, flows);
     unwrapPayloads(cx, body);
   }
@@ -87,10 +101,12 @@ export function assignOwnership(program: MirProgram, { types }: PassContext): Ow
     if (body !== null) lendPerPath(cx, body, effects);
   }
   for (const fn of program.fns) {
+    const body = bodyOf(fn);
+    if (body !== null) weakenReferences(cx, body);
     markMutable(fn);
     program.fns.set(fn.id, compactLocals(fn));
   }
   computeEffects(program);
   advancePhase(program, "owned", PASS);
-  return { steps: cx.work.steps };
+  return { steps: cx.work.steps, rounds };
 }

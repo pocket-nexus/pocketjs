@@ -12,7 +12,7 @@ export function pick<T>(draw: Draw, from: readonly T[]): T {
 }
 
 const TEXT_CHARS = ["a", "b", "c", "a", "b", "A", "B", "1", " ", "-", "_", ",", "\n", "\r", "\u2028", "é", "É", "k", "K", "\u212a", "s", "ſ", "ß", "中", "😀", "😁", "𐐀", "𐐨", "\u00a0", "ǆ", "ǅ", "Σ", "σ", "ς", "İ", "ı", "i"];
-const LITERALS = ["a", "b", "c", "A", "1", " ", "a", "b", "-", ",", "_", "é", "k", "s", "ß", "σ", "😀", "𐐀", "\\.", "\\/", "\\n", "\\t", "\\x41", "\\u0061", "\\u00e9"];
+const LITERALS = ["a", "b", "c", "A", "1", " ", "a", "b", "-", ",", "_", "é", "k", "s", "ß", "σ", "😀", "𐐀", "\\.", "\\/", "\\n", "\\t", "\\x41", "\\u0061", "\\u00e9", "\\ud83d", "\\ude00", "[\\udc00-\\udfff]"];
 
 /** Options of one generated pattern. */
 export interface Shape {
@@ -111,7 +111,7 @@ export class PatternGenerator {
     const sets = this.shape.flags.includes("v");
     if (this.draw(3) === 0) return pick(this.draw, ["\\d", "\\D", "\\s", "\\S", "\\w", "\\W", ".", ".", "[^]", "[]"]);
     if (points && this.draw(5) === 0) return pick(this.draw, ["\\p{Lu}", "\\P{Lu}", "\\p{L}", "\\p{ASCII}", "\\P{L}", "\\p{Script=Greek}"]);
-    if (sets && this.draw(3) === 0) return pick(this.draw, ["[\\w--[a-c]]", "[[a-z]&&[^b]]", "[\\p{L}--\\p{Lu}]", "[[\\w\\s]&&\\S]", "[[^a]--[A-Z]]", "[\\q{a|b}1]"]);
+    if (sets && this.draw(3) === 0) return pick(this.draw, ["[\\w--[a-c]]", "[[a-z]&&[^b]]", "[\\p{L}--\\p{Lu}]", "[[\\w\\s]&&\\S]", "[[^a]--[A-Z]]", "[\\q{a|b}1]", "[[a-c&&b]\\d]", "[\\d[[a-c]&&b]]", "[\\d[a&&[a-c]]]", "[[^\\w]--[A-Z]]"]);
     const items = ["a", "b", "a-c", "A-Z", "\\s", "\\w", "\\W", "é", "1-3", "\\n", "😀", "k", "ß", "\\d", "\\S", "𐐀", "à-ÿ", "\\-", "\\ud83d", "ς"];
     if (points) items.push("\\u{1F600}-\\u{1F610}", "\\u{10400}");
     let text = this.draw(3) === 0 ? "[^" : "[";

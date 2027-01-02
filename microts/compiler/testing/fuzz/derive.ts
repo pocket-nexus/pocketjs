@@ -4,14 +4,11 @@ import type { Context } from "./context.ts";
 import { named, value } from "./exprs.ts";
 import { index, place, predicate, signedIndex } from "./places.ts";
 import { functionBody } from "./stmts.ts";
-import { type Expr, expr, type Part, variant } from "./tree.ts";
+import { type Expr, expr } from "./tree.ts";
 import { arrayOf, isAggregate, type Ty, text } from "./types.ts";
 
 type ArrayTy = Extract<Ty, { readonly kind: "array" }>;
 type OptionTy = Extract<Ty, { readonly kind: "option" }>;
-
-/** The guest stops when the array has a hole or is too long for a small program. */
-const dense = (ty: Ty, ...parts: readonly Part[]): Expr => expr(text(ty), variant("", "$dense("), ...parts, variant("", ")"));
 
 export function deriveArray(cx: Context, ty: ArrayTy, nesting: number): Expr | null {
   const { choices } = cx;
@@ -31,18 +28,18 @@ export function deriveArray(cx: Context, ty: ArrayTy, nesting: number): Expr | n
   ]);
   if (kind === "generate") {
     const count = choices.between(1, 3);
-    return dense(ty, `Array.from({ length: ${count} }, `, callback(cx, [], elem, nesting, true), ")");
+    return expr(text(ty), `Array.from({ length: ${count} }, `, callback(cx, [], elem, nesting, true), ")");
   }
   if (kind === "map") {
     const sources = cx.pool.flatMap(([type, weight]) => (type.kind === "array" ? [[type, weight] as const] : []));
     if (sources.length === 0) return null;
     const source = choices.weighted(sources);
     const from = place(cx, source);
-    return from === null ? null : dense(ty, from.expr, ".map(", callback(cx, [source.elem], elem, nesting, true), ")");
+    return from === null ? null : expr(text(ty), from.expr, ".map(", callback(cx, [source.elem], elem, nesting, true), ")");
   }
   if (kind === "flat") {
     const from = place(cx, arrayOf(ty));
-    return from === null ? null : dense(ty, from.expr, ".flat()");
+    return from === null ? null : expr(text(ty), from.expr, ".flat()");
   }
   const array = place(cx, ty)?.expr;
   if (array === undefined) return null;
@@ -52,10 +49,10 @@ export function deriveArray(cx: Context, ty: ArrayTy, nesting: number): Expr | n
     case "slice":
       return expr(text(ty), array, `.slice(${choices.pick(["", "1", "0, 1", "0, 2", "-1"])})`);
     case "concat":
-      return dense(ty, array, ".concat(", place(cx, ty)?.expr ?? array, ")");
+      return expr(text(ty), array, ".concat(", place(cx, ty)?.expr ?? array, ")");
     case "append": {
       const added = value(cx, elem, nesting + 1);
-      return choices.chance(70) ? dense(ty, "[...", array, ", ", added, "]") : dense(ty, "[", added, ", ...", array, "]");
+      return choices.chance(70) ? expr(text(ty), "[...", array, ", ", added, "]") : expr(text(ty), "[", added, ", ...", array, "]");
     }
     case "reversed":
       return expr(text(ty), array, ".toReversed()");

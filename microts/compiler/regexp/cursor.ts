@@ -55,13 +55,13 @@ export class Cursor {
   }
 
   expect(expected: string, message: string, start = this.position): void {
-    if (!this.take(expected)) this.fail(message, start);
+    if (!this.take(expected)) this.failNext(message, start);
   }
 
   /** Reads one character as the text contains it. */
   takeChar(): number {
     const unit = this.peek();
-    if (unit < 0) this.fail("the pattern ends where a character is expected");
+    if (unit < 0) this.failNext("the pattern ends where a character is expected");
     this.position++;
     if (!this.points) return unit;
     const point = joinHalves(unit, this.peek());
@@ -79,6 +79,13 @@ export class Cursor {
     }
     this.position += count;
     return value;
+  }
+
+  /** How many hexadecimal digits come next, up to `most`. */
+  countHex(most: number): number {
+    let count = 0;
+    while (count < most && hexDigit(this.peek(count)) !== undefined) count++;
+    return count;
   }
 
   /** Reads the hole at this offset, when there is one, and returns its index. */
@@ -101,9 +108,24 @@ export class Cursor {
     return { start, end: this.position };
   }
 
-  /** Reports a syntax error from `start` up to the next unit, at least one unit wide. */
+  /** Reports a syntax error in the text read so far: from `start` up to the next unit, at least one unit wide. */
   fail(message: string, start = this.position, help?: string): never {
     this.refuse("MT2501", message, start, help);
+  }
+
+  /**
+   * Reports that the unit `ahead` places after the next one is not what the grammar needs there.
+   * When a hole stands in its place, the hole is the error.
+   */
+  failNext(message: string, start = this.position, help?: string, ahead = 0): never {
+    if (this.peek(ahead) !== HOLE) this.fail(message, start, help);
+    throw new PatternError({
+      code: "MT2505",
+      severity: "error",
+      range: this.markFrom(start),
+      message: "run-time text stands where the pattern needs a part of its own syntax",
+      help: "put the escaped text where a character can stand, outside classes, counts, escapes and group names",
+    });
   }
 
   /**
@@ -115,18 +137,11 @@ export class Cursor {
   }
 
   private refuse(code: "MT2501" | "MT2503", message: string, start: number, help: string | undefined): never {
-    const end = Math.min(Math.max(this.position, start + 1), this.text.length);
-    const range = { start: Math.min(start, this.text.length), end };
-    if (this.peek() === HOLE) {
-      throw new PatternError({
-        code: "MT2505",
-        severity: "error",
-        range,
-        message: "run-time text stands where the pattern needs a part of its own syntax",
-        help: "put the escaped text where a character can stand, outside classes, counts, escapes and group names",
-      });
-    }
-    throw new PatternError({ code, severity: "error", range, message, ...(help !== undefined ? { help } : {}) });
+    throw new PatternError({ code, severity: "error", range: this.markFrom(start), message, ...(help !== undefined ? { help } : {}) });
+  }
+
+  private markFrom(start: number): TextRange {
+    return { start: Math.min(start, this.text.length), end: Math.min(Math.max(this.position, start + 1), this.text.length) };
   }
 }
 

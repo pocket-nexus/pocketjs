@@ -37,7 +37,7 @@ describe("verdicts", () => {
 });
 
 describe("the guest", () => {
-  const run = (body: string): GuestOutcome => runGuest({ source: "", guest: `function case_a() { ${body} }`, cases: ["case_a"] });
+  const run = (body: string): GuestOutcome => runGuest({ guest: `function case_a() { ${body} }`, cases: ["case_a"] });
 
   test("traps where native code does", () => {
     expect(run("$some([][0]);")).toMatchObject({ kind: "observed", lines: ["trap case_a"], isTrap: true });
@@ -46,9 +46,23 @@ describe("the guest", () => {
   });
 
   test("leaves out programs outside of the language", () => {
-    expect(run("return $dense([1, , 2]);")).toEqual({ kind: "excluded", reason: "hole" });
-    expect(run("while (true) $tick();")).toEqual({ kind: "excluded", reason: "no end" });
-    expect(run("const p = { q: null }; p.q = p; return p;")).toEqual({ kind: "excluded", reason: "cycle" });
+    expect(run("return $made([1, , 2]);")).toMatchObject({ kind: "excluded", reason: "hole" });
+    expect(run("while (true) $tick();")).toMatchObject({ kind: "excluded", reason: "no end" });
+    expect(run("const p = { q: null }; p.q = p; return p;")).toMatchObject({ kind: "excluded", reason: "cycle" });
+    expect(run("return () => 1;")).toMatchObject({ kind: "excluded", reason: "no text" });
+  });
+
+  test("a run that takes all memory or the whole stack has no end", () => {
+    const grown = ["let xs = [1]; for (;;) xs = $made(xs.concat(xs));", 'let s = "a"; for (;;) $made(s += s);', 'let s = "a"; for (;;) s += s;', "const f = () => 1 + f(); return f();"];
+    for (const body of grown) expect(run(body)).toMatchObject({ kind: "excluded", reason: "no end" });
+    // An error of the program with the same class is a trap.
+    expect(run('return "a".repeat(-1);')).toMatchObject({ lines: ["trap case_a"] });
+  });
+
+  test("calls nothing behind the function that traps", () => {
+    const guest = "function case_a() { return 1; } function case_b() { $some(undefined); } function case_c() { for (;;) $tick(); }";
+    expect(runGuest({ guest, cases: ["case_a", "case_b", "case_c"] })).toMatchObject({ kind: "observed", lines: ["result case_a 1", "trap case_b"], cases: ["case_a", "case_b"] });
+    expect(runGuest({ guest: `$some(undefined); ${guest}`, cases: ["case_a"] })).toMatchObject({ lines: ["trap init"], cases: [] });
   });
 
   test("keeps the logs before a trap", () => {
@@ -83,10 +97,10 @@ describe("the shrinker", () => {
   test("keeps what the verdict needs and nothing else", async () => {
     const words = [".reverse()", ".splice(", " of "];
     for (const word of words) {
-      const program = Array.from({ length: 200 }, (_, seed) => randomProgram(seed)).find((one) => printProgram(one, "source").includes(word));
+      const program = Array.from({ length: 200 }, (_, seed) => randomProgram(seed)).find((one) => printProgram(one).includes(word));
       if (program === undefined) throw new Error(`no program has ${word}`);
       const small = await shrink(program, judgeOf(word), (verdict) => verdict.kind === "rejected", { budgetMs: 20_000 });
-      const source = printProgram(small, "source");
+      const source = printProgram(small);
       expect(source).toContain(word);
       expect(source.trim().split("\n").length).toBeLessThan(6);
       // A case function that is removed is not called.

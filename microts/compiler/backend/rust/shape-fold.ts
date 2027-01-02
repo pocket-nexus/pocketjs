@@ -73,18 +73,22 @@ export class Folding {
     if (isBlockLike(init) && !whole) return false;
     if (!isEmpty(before) && !commute(own, before)) return false;
     const isReference = ty?.kind === "ref";
-    if (isPlace(init) && !isReference) return use === "copy" || (use !== "exclusive" && this.keepsPlace(own, effects));
+    if (isPlace(init) && !isReference) return use === "copy" || (use !== "exclusive" && this.keepsPlace(own, effects) && !this.keepsReference(line));
     if (use === "copy" && !projected) return true;
     if (use === "exclusive" && !isReference) return false;
     // A value that is lent lives to the end of the statement, and a reference the statement keeps would outlive it.
     return isReference || !this.keepsReference(line);
   }
 
-  /** Nothing in the statement, its blocks included, changes the place that is now looked at and was copied before. */
+  /**
+   * Nothing in the statement, its blocks included, changes the place that is now looked at
+   * and was copied before. Where an exclusive reference leads to it, the reference is now
+   * used until the end of the statement, and nothing else may look at what it names.
+   */
   private keepsPlace(own: Effects, effects: Effects): boolean {
     const all = new Evaluation(this.facts);
     for (const part of effects.nested) all.inside(part);
-    return [...effects.accesses, ...all.effects().accesses].every((access) => own.accesses.every(({ path }) => independent({ path, use: "shared" }, access)));
+    return [...effects.accesses, ...all.effects().accesses].every((access) => own.accesses.every((looked) => independent(looked.via !== undefined && looked.use === "exclusive" ? looked : { ...looked, use: "shared" }, access)));
   }
 
   private keepsReference(line: Line): boolean {
@@ -109,7 +113,7 @@ export class Folding {
 
   /** What is known of an expression holds for the one that replaces it. */
   private carry(from: Expr, to: Expr): Expr {
-    for (const facts of [this.facts.moves, this.facts.ordered]) if (facts.has(from)) facts.add(to);
+    for (const facts of [this.facts.moves, this.facts.ordered, this.facts.plain]) if (facts.has(from)) facts.add(to);
     return to;
   }
 }
@@ -159,10 +163,10 @@ function mentions(expr: Expr, name: string): number {
   return count;
 }
 
-const isEmpty = ({ accesses, calls, stores, jumps, nested }: Effects): boolean => accesses.length === 0 && !calls && !stores && !jumps && nested.length === 0;
+const isEmpty = ({ accesses, calls, stops, stores, jumps, nested }: Effects): boolean => accesses.length === 0 && !calls && !stops && !stores && !jumps && nested.length === 0;
 
 /** A place, which a position can look at where the temporary held a copy. */
-function isPlace(expr: Expr): boolean {
+export function isPlace(expr: Expr): boolean {
   switch (expr.kind) {
     case "path":
       return true;

@@ -83,6 +83,8 @@ function savedParts(cx: OwnershipContext, { fn, block }: Body, flow: Flow): Read
       const given = flow.give(operand.place, { kind: "after", stmt }, { index });
       if (given !== null) leaves(given.place);
     }
+    const value = rvalueOf(stmt);
+    if (value?.kind === "take") leaves(value.place);
     // The payload leaves with the match, and the elements with the loop.
     if (stmt.kind === "match" && bindsOf(stmt).some(({ local }) => isOwned(local))) leaves(stmt.scrutinee);
     if (stmt.kind === "forEach" && stmt.source.kind !== "const" && isOwned(stmt.item)) leaves(stmt.source.place);

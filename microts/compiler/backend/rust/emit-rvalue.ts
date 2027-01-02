@@ -12,9 +12,34 @@ import { tupleValue } from "./emit-const.ts";
 import { binaryExpr, castExpr, unaryExpr } from "./emit-operator.ts";
 import { type Operands, samePlace } from "./emit-place.ts";
 import type { FnScope } from "./emit-scope.ts";
+import { forEachCall } from "./rust-walk.ts";
 import { RUNTIME, RUNTIME_ABI, type RtSite } from "./runtime-abi.ts";
 
 type Of<K extends Rvalue["kind"]> = Extract<Rvalue, { readonly kind: K }>;
+
+/** An operation that gives a value and does nothing else. */
+function isPlain(value: Rvalue): boolean {
+  switch (value.kind) {
+    case "rt":
+      return rtOpInfo(value.op).pure;
+    case "use":
+    case "unary":
+    case "binary":
+    case "cast":
+    case "aggregate":
+    case "array":
+    case "ref":
+    case "clone":
+      return true;
+    case "call":
+    case "take":
+    case "replace":
+    case "await":
+      return false;
+    default:
+      return unreachable(value, "rvalue");
+  }
+}
 
 /** Statements besides `let`, `assign` and `eval` do not contain an rvalue. */
 export class Rvalues {
@@ -24,6 +49,13 @@ export class Rvalues {
   ) {}
 
   expr(value: Rvalue): Expr {
+    const expr = this.written(value);
+    // The operands are places and constants, so each call below is a part of the operation.
+    if (isPlain(value)) forEachCall(expr, (call) => void this.scope.facts.plain.add(call));
+    return expr;
+  }
+
+  private written(value: Rvalue): Expr {
     const { scope, operands } = this;
     const { cx } = scope;
     switch (value.kind) {

@@ -66,6 +66,7 @@ function definedBy(op: Op): LocalId | null {
     case "bind":
     case "hold":
     case "setIndex":
+    case "snapshot":
     case "arg":
       return op.local;
     case "edit":
@@ -117,6 +118,7 @@ function forEachUse(op: Op, use: (local: LocalId) => void): void {
     case "present":
       return use(op.local);
     case "read":
+    case "snapshot":
     case "hold":
       return ref(op.place);
     case "copy":
@@ -129,6 +131,7 @@ function forEachUse(op: Op, use: (local: LocalId) => void): void {
       return ref(op.src);
     case "store":
       ref(op.src);
+      if (op.number !== undefined) index(op.number);
       return op.dst.steps.length === 0 && !op.fill ? steps(op.dst) : ref(op.dst);
     case "setIndex":
       return index(op.value);

@@ -48,7 +48,7 @@ export interface PatternReport {
   readonly table?: {
     readonly bytes: number;
     readonly features: readonly Feature[];
-    /** The repetition that can take exponential time. */
+    /** The repetition with more ways to match one text than the limit of retries. */
     readonly ambiguous: string | undefined;
     /** The repetition that is too large for the test. */
     readonly notTested: string | undefined;
@@ -85,7 +85,7 @@ function reportPattern({ pattern, span, uses, ownedMatches }: PatternEntry, opti
   const { resolved, flags } = pattern;
   const { syntax } = resolved;
   const needs = needsOf(syntax.flags, syntax.groups.length, uses);
-  const form = chooseForm(resolved, { ...options, groups: needs.groups });
+  const form = chooseForm(resolved, { ...options, groups: needs.groups, searches: needs.searches });
   const reason: FormReason = form.kind === "refused" ? { text: form.issue.message } : form.reason;
   const part = (range: TextRange): string => textOf(pattern, range);
   const common = {
@@ -154,8 +154,8 @@ export function printRegExpReport(report: RegExpReport, sources: SourceMap): str
       }
       if (table !== undefined) {
         out.line(`table: ${table.bytes} bytes; features: ${table.features.length === 0 ? "none" : table.features.join(", ")}`);
-        if (table.ambiguous !== undefined) out.line(`warning: ${table.ambiguous} can match one text in exponentially many ways`);
-        if (table.notTested !== undefined) out.line(`note: ${table.notTested} is too large for the ambiguity test`);
+        if (table.ambiguous !== undefined) out.line(`warning: ${table.ambiguous} can match one text in more ways than the limit of retries`);
+        if (table.notTested !== undefined) out.line(`warning: ${table.notTested} is too large for the ambiguity test`);
       }
       out.line(`result: ${pattern.result}; groups kept: ${pattern.groups.length === 0 ? "none" : pattern.groups.join(", ")} of ${pattern.groupCount}`);
       if (pattern.state !== undefined) out.line(`state: lastIndex, for ${pattern.state}`);

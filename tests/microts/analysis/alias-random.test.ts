@@ -1,8 +1,9 @@
 // The alias analysis against JavaScript. Random programs (`alias-programs.ts`) are analysed;
 // those it accepts run twice, as JavaScript and with every name an independent value or a
 // place as the facts say (`alias-machine.ts`), and give the same numbers. This file lowers
-// eight modules of twenty programs each, and five with records that contain records of their
-// own type (`alias-tree-programs.ts`), so it takes several seconds.
+// eight modules of twenty programs each, five with records that contain records of their
+// own type (`alias-tree-programs.ts`) and eight with positions in fields (`alias-slot-programs.ts`),
+// so it takes several seconds.
 
 import { expect, test } from "bun:test";
 import { lowerSource } from "../frontend/lower/kit.ts";
@@ -10,6 +11,7 @@ import { analyseLowered } from "./alias-kit.ts";
 import { Machine } from "./alias-machine.ts";
 import { Stopped } from "./alias-machine-values.ts";
 import { type RandomModule, randomModule } from "./alias-programs.ts";
+import { randomSlotModule } from "./alias-slot-programs.ts";
 import { randomTreeModule } from "./alias-tree-programs.ts";
 
 const PROGRAMS = 20;
@@ -71,3 +73,5 @@ function expectEqual(count: number, make: (seed: number, count: number) => Rando
 test("an accepted program gives the results of JavaScript", () => expectEqual(8, randomModule, 40), 60_000);
 
 test("so does a program over records that contain records of their own type", () => expectEqual(5, randomTreeModule, 15), 60_000);
+
+test("so does a program whose positions are integers in fields", () => expectEqual(8, randomSlotModule, 25), 60_000);

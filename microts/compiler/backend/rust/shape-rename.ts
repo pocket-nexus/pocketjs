@@ -47,7 +47,8 @@ export class Renaming {
     if (isNamed && isWritten && (isOwned || facts.mutable.has(target))) return false;
     const keepsTarget = isLast && declared >= 0 && facts.temporaries.has(source) && !facts.temporaries.has(target);
     const [from, to] = keepsTarget ? [source, target] : [target, source];
-    this.rename(lines, keepsTarget ? declared : at + 1, from, to);
+    // What the declaration itself names is not the variable it declares.
+    this.rename(lines, keepsTarget ? declared + 1 : at + 1, from, to);
     if (declared >= 0) lines[declared] = declaration(lines[declared], to, isWritten);
     if (isWritten) facts.mutable.add(to);
     this.uses.set(to, (this.uses.get(source) ?? 0) + (this.uses.get(target) ?? 0) - 1);
@@ -55,10 +56,11 @@ export class Renaming {
     return true;
   }
 
-  /** Whether `source` can be written as long as `target` is used, whose lines begin at `start`. */
+  /** Whether `source` can be written as long as `target`, or a reference to it, is used. The lines begin at `start`. */
   private changes(lines: readonly Line[], start: number, source: string, target: string): boolean {
     const evaluation = new Evaluation(this.facts);
-    const end = lines.findLastIndex((line) => mentions(line, target));
+    const holders = [...this.facts.origins].filter(([, accesses]) => accesses.some(({ path: [root] }) => root === target)).map(([name]) => name);
+    const end = lines.findLastIndex((line) => [target, ...holders].some((name) => mentions(line, name)));
     for (const [i, line] of lines.slice(start, end + 1).entries()) {
       const expr = line.kind === "tail" ? line.expr : line.stmt.kind === "expr" ? line.stmt.expr : null;
       // The last statement writes the variable after it has read the other one.
@@ -78,7 +80,7 @@ export class Renaming {
     const { facts } = this;
     const map: Mapper = (expr) => {
       const next = variableOf(expr) === from ? path(to) : mapParts(expr, map);
-      if (next !== expr) for (const known of [facts.moves, facts.ordered]) if (known.has(expr)) known.add(next);
+      if (next !== expr) for (const known of [facts.moves, facts.ordered, facts.plain]) if (known.has(expr)) known.add(next);
       return next;
     };
     for (let i = start; i < lines.length; i++) {

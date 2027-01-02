@@ -2,6 +2,7 @@
 // and gives an absent value on removal.
 
 import { bug } from "../../support/assert.ts";
+import { MOST_ELEMENTS } from "../interp-steps.ts";
 import { trap } from "../interp-trap.ts";
 import { expectIndex, expectItems, expectText, expectValue, isTagged, optional, sameValueZero, seq, UNIT, type Value, valuesEqual } from "../interp-value.ts";
 import { assertCapacity, assertFits } from "./capacity.ts";
@@ -32,9 +33,8 @@ const write = (run: (target: Value[], args: readonly Value[], use: RtUse) => voi
     return UNIT;
   });
 
-const LONGEST = 2 ** 26;
 function filled(count: number, value: Value): readonly Value[] {
-  if (count > LONGEST) return trap("runtime", `an array of ${count} elements does not fit in memory`);
+  if (count > MOST_ELEMENTS) return trap("runtime", `an array of ${count} elements does not fit in memory`);
   return Array.from({ length: Math.max(0, count) }, () => value);
 }
 

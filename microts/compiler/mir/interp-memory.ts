@@ -117,11 +117,11 @@ export function readAt(at: Location): Value {
   return value;
 }
 
-/** Replaces the value at a location by rebuilding the values around it. */
-export function writeAt(at: Location, value: Value): void {
+/** Replaces the value at a location by rebuilding the values around it. `pass` counts the elements of each array that is copied. */
+export function writeAt(at: Location, value: Value, pass: (elements: number) => void): void {
   const { root, path } = at;
   if (root instanceof UnitInstance) return bug(`a value is written over ${describeLocation(at)}`);
-  root.value = path.length === 0 ? value : withPart(root.value ?? uninitialised(root), path, 0, value);
+  root.value = path.length === 0 ? value : withPart(root.value ?? uninitialised(root), path, 0, value, pass);
 }
 
 function uninitialised(slot: Slot): never {
@@ -162,17 +162,20 @@ function wrongVariant(expected: string, found: string): never {
   return trap("assert-variant", `the value is the variant "${found}", not "${expected}"`);
 }
 
-function withPart(outer: Value, path: readonly Step[], at: number, value: Value): Value {
+function withPart(outer: Value, path: readonly Step[], at: number, value: Value, pass: (elements: number) => void): Value {
   const step = path[at];
   if (step === undefined) return value;
-  const part = withPart(partOf(outer, step), path, at + 1, value);
+  const part = withPart(partOf(outer, step), path, at + 1, value, pass);
   switch (step.kind) {
     case "field": {
       const { fields } = expectValue(outer, "struct");
       return { kind: "struct", fields: new Map(fields).set(step.name, part) };
     }
-    case "elem":
-      return seq(expectValue(outer, "seq").items.with(step.index, part));
+    case "elem": {
+      const { items } = expectValue(outer, "seq");
+      pass(items.length);
+      return seq(items.with(step.index, part));
+    }
     case "variant":
       return { kind: "union", variant: step.name, member: part };
     case "variantField": {

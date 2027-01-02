@@ -13,15 +13,16 @@ import { PlanMatcher } from "./plan-matcher.ts";
 import { TableMachine } from "./table-machine.ts";
 
 test.each([1, 2, 3, 4])("matches agree with the guest, seed %p", (seed) => {
-  const { differences, cases, directCases, tableCases, limited } = compareMatches(seed, 700, 8);
+  const { differences, cases, directCases, tableCases, plannedCases, limited } = compareMatches(seed, 700, 8);
   expect(differences).toEqual([]);
   expect(cases).toBeGreaterThan(3000);
   expect(directCases).toBeGreaterThan(cases / 3);
+  expect(plannedCases).toBeGreaterThan(directCases * 0.9);
   expect(tableCases + limited).toBeGreaterThan(cases * 0.9);
 });
 
 test("run-time text agrees with the escaped text on the guest", () => {
-  const { differences, cases } = compareHoles(1, 1000, 6);
+  const { differences, cases } = compareHoles(1, 1400, 6);
   expect(differences).toEqual([]);
   expect(cases).toBeGreaterThan(2000);
 });
@@ -56,10 +57,10 @@ test.each([
 
 test("a table with a run that keeps its characters differs", () => {
   const { root } = patternOf(/^a*ab/).resolved;
-  const table = encodeTable(root, 0, false);
+  const table = encodeTable(root, false);
   if (table.kind === "tooLarge") throw new Error(table.limit);
   const match = (bytes: Uint8Array): string => {
-    const found = new TableMachine(bytes, { equal: caseEquality(false), maxRetries: 1000 }).match("aab", 0, 0, new Set());
+    const found = new TableMachine(bytes, { equal: caseEquality(false), maxRetries: 1000 }).match("aab", 0, 0, []);
     return found === "limit" ? found : shown(found);
   };
   expect(match(table.bytes)).toBe("0..3");

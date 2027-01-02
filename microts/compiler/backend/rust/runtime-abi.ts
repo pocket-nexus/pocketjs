@@ -394,7 +394,8 @@ function textParts(site: RtSite, from: number): readonly TextPart[] {
 function constantText(operand: Operand, types: TypeInterner): string | null {
   if (operand.kind !== "const") return null;
   const { value } = operand;
-  if (value.kind === "str") return value.value;
+  // Two halves of a pair do not become one character when two texts are joined.
+  if (value.kind === "str") return value.value.toWellFormed();
   if (value.kind === "int" || value.kind === "bool") return String(value.value);
   if (value.kind !== "float") return null;
   // The shortest text of an `f32` is not that of the `f64` with its value.

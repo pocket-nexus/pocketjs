@@ -4,6 +4,7 @@ import { unreachable } from "../support/assert.ts";
 import type { DefId, LocalId } from "../support/ids.ts";
 import type { Context } from "./alias-context.ts";
 import type { ArgOp, CallInfo } from "./alias-ops.ts";
+import { causeAt } from "./alias-pairs.ts";
 import type { Root } from "./alias-paths.ts";
 import type { State } from "./alias-state.ts";
 import type { Summary } from "./alias-summary.ts";
@@ -137,7 +138,7 @@ export function passArgument(run: Transfer, state: State, op: ArgOp): void {
     return;
   }
   state.aliases.delete(local);
-  run.assign(state, run.slotOf(local), isKept(run.context, op) ? src : { ...src, exprs: [] }, { span, origin: "passed", local: null, width: false, inside: null });
+  run.assign(state, run.slotOf(local), isKept(run.context, op) ? src : { ...src, exprs: [] }, causeAt(span, "passed"));
 }
 
 /** The callee neither writes the argument nor returns a part of it. */

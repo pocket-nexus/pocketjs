@@ -6,6 +6,8 @@ import type { TypeInterner } from "../types/interner.ts";
 import { isPlaceOnly } from "../types/ty.ts";
 import type { MirFn, MirProgram, MirStmt } from "./nodes.ts";
 import { printStmt } from "./print.ts";
+import { rtOpInfo } from "./rtops.ts";
+import { CallTouches } from "./verify-reach.ts";
 import { sumFieldTypes } from "./verify-report.ts";
 
 /** Each rule says what a program in the phase "owned" keeps to. The names are stable: tests and messages use them. */
@@ -33,12 +35,15 @@ export interface OwnedIssue {
 
 export class OwnedContext {
   readonly issues: OwnedIssue[] = [];
+  /** What the functions of the program touch. */
+  readonly calls: CallTouches;
   private readonly facts: TypeFacts;
 
   constructor(
     readonly program: MirProgram,
     readonly types: TypeInterner,
   ) {
+    this.calls = new CallTouches(program, rtOpInfo);
     this.facts = new TypeFacts(types, OWNED_REPR, { fields: (id) => sumFieldTypes(program, id) });
   }
 

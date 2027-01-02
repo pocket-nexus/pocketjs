@@ -120,3 +120,30 @@ test("throw is a trap with the message of the error", () => {
   expect(() => call("never", "-5")).toThrow("n is -5");
   expectMir(text, `// CHECK-LABEL: fn @check(\n// CHECK: trap throw "negative"`);
 });
+
+test("only the side a condition of `true` and `false` selects has code", () => {
+  const { text } = agree(
+    `
+    export function decided(n: i32): i32 { const a = false ? n++ : n * 2; const b = true ? a + 1 : n++; return a * 100 + b * 10 + n; }
+    export function operands(n: i32): string { const a = false && n++ > 0; const b = true || n++ > 0; return \`\${a} \${b} \${n > 0 && false ? n++ : n}\`; }
+    export function returns(n: i32): i32 { if (true) { return n; } }
+    export function otherwise(n: i32): i32 { if (false) { n++; } else { return n; } }
+    `,
+    ["decided", "operands", "returns", "otherwise"].flatMap((fn) => each(fn, "3", "-2")),
+  );
+  for (const fn of ["decided", "returns", "otherwise"]) {
+    const body = text.slice(text.indexOf(`fn @${fn}(`)).split("\n}")[0];
+    expect(body).not.toMatch(/\bif\b|trap/);
+  }
+});
+
+test("what follows a call that does not return is not run", () => {
+  agree(
+    `
+    function fail(why: string): never { throw new RangeError(why); }
+    function id(n: i32): i32 { return n; }
+    export function behind(n: i32): i32 { return n > 0 ? n : id(fail("low")) + n++; }
+    `,
+    each("behind", "3", "1"),
+  );
+});

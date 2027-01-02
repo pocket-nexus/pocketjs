@@ -98,6 +98,7 @@ export function elementIndex(paths: PathSpace, state: State, array: Path, index:
       return atLeast(index.value);
     case "eitherEnd":
       return fromEitherEnd(elementIndex(paths, state, array, index.position));
+    case "computed":
     case "unknown":
       return UNKNOWN;
     default:

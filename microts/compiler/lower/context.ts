@@ -57,7 +57,7 @@ export class FnCx {
   /** The scopes of the source around the statement that is lowered. */
   private readonly scopes: Scope[] = [];
   private readonly early = new Map<LocalId, Place>();
-  private readonly leftOut = new Set<HirStmt>();
+  private readonly leftOut = new Set<HirStmt | HirExpr>();
   private jumps: readonly JumpTarget[] = [];
   private returns: ReturnTarget;
 
@@ -153,14 +153,14 @@ export class FnCx {
     return this.early.get(local) ?? null;
   }
 
-  // Statements that never run
+  // Code that never runs
 
-  leaveOut(stmts: Iterable<HirStmt>): void {
-    for (const stmt of stmts) this.leftOut.add(stmt);
+  leaveOut(codes: Iterable<HirStmt | HirExpr>): void {
+    for (const code of codes) this.leftOut.add(code);
   }
 
-  isLeftOut(stmt: HirStmt): boolean {
-    return this.leftOut.has(stmt);
+  isLeftOut(code: HirStmt | HirExpr): boolean {
+    return this.leftOut.has(code);
   }
 
   /** Null for a variable whose declaration the lowering has not reached. */

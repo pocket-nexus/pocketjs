@@ -26,7 +26,7 @@ export function issuesOf(admission: Admission): readonly PatternIssue[] {
 
 /** The form when the program reads every group, or the groups given. */
 export function formOf(pattern: AdmittedPattern, options: Partial<FormOptions> = {}): FormResult {
-  return chooseForm(pattern.resolved, { groups: new Set(pattern.facts.groups.map((group) => group.index)), ...options });
+  return chooseForm(pattern.resolved, { groups: new Set(pattern.facts.groups.map((group) => group.index)), searches: !pattern.flags.includes("y"), ...options });
 }
 
 /** Pieces from a template: a string is constant text. */

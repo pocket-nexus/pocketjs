@@ -51,13 +51,13 @@ const fieldsText = (cx: Context, owner: string, fields: readonly Field[]): reado
 export function showFunctions(cx: Context): Stmt[] {
   const { records, classes, unions } = cx.universe;
   const head = (name: string): string => `function show${name}(v: ${name}): string `;
-  const plain = [...records, ...classes].map(([name, fields]) => stmt(head(name), block([stmt("return ", ...fieldsText(cx, name, fields), ";")], true)));
+  const plain = [...records, ...classes].map(([name, fields]) => stmt(head(name), block([stmt("return ", ...fieldsText(cx, name, fields), ";")])));
   const tagged = [...unions].map(([name, members]) => {
     const branches = members.map(({ tag, fields }, i) => {
       const result = ["return ", ...fieldsText(cx, `${name}.${tag}`, fields), ` + "${tag}";`];
       return i === members.length - 1 ? stmt(...result) : stmt(`if (v.kind === "${tag}") `, ...result);
     });
-    return stmt(head(name), block(branches, true));
+    return stmt(head(name), block(branches));
   });
   return [...plain, ...tagged];
 }

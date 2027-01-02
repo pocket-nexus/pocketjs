@@ -3,25 +3,37 @@
 
 import { fileURLToPath } from "node:url";
 import type { ForceName, ForceSet } from "../../driver/force.ts";
+import { bug } from "../../support/assert.ts";
 import type { Job } from "./job.ts";
-import { isCompared, type Stage, type Verdict, withForced } from "./oracle.ts";
+import { type Activity, isCompared, NO_END, type Stage, type Verdict, withForced } from "./oracle.ts";
+import type { Seeded } from "./seeded.ts";
 
 export type Request =
-  | { readonly kind: "load"; readonly jobs: readonly Job[]; readonly stage: Stage }
+  | { readonly kind: "load"; readonly jobs: readonly Job[]; readonly stage: Stage; readonly seeded: Seeded | null }
   /** `force`: the forms the compiler is forced to. */
   | { readonly kind: "judge"; readonly index: number; readonly force: readonly ForceName[] };
-export type Response = { readonly kind: "loaded" } | { readonly kind: "judged"; readonly verdict: Verdict };
+/** One line of the child. It writes "entered" before each activity, so the last one is what it does when it gives no answer. */
+export type Response =
+  | { readonly kind: "loaded" }
+  | { readonly kind: "entered"; readonly activity: Activity }
+  | { readonly kind: "judged"; readonly verdict: Verdict };
 
 export interface JudgeOptions {
   readonly stage: Stage;
-  /** Time for one compilation of one program and its runs. */
+  /** Time for each activity of one judgement: the run on the guest, or a stage. */
   readonly timeoutMs: number;
   /**
    * Each program without a defect is compiled and judged again for each set. The first
    * difference is its verdict.
    */
   readonly force?: readonly ForceSet[];
+  readonly seeded?: Seeded | null;
 }
+
+/** How a request ended: with an answer, or during an activity. */
+type Ending =
+  | { readonly kind: "answer"; readonly response: Exclude<Response, { readonly kind: "entered" }> }
+  | { readonly kind: "expired" | "exited"; readonly during: Activity | null; readonly detail: string };
 
 const CHILD = fileURLToPath(new URL("./judge-child.ts", import.meta.url));
 /** Batches after which the child is replaced. */
@@ -39,22 +51,38 @@ export class Judge implements Disposable {
 
   constructor(readonly options: JudgeOptions) {}
 
-  /** The verdicts in the order of the jobs. The caller may stop early. `timeoutMs` and `sets` replace those of the options. */
-  async *run(jobs: readonly Job[], timeoutMs = this.options.timeoutMs, sets = this.options.force ?? []): AsyncGenerator<Verdict> {
+  /**
+   * The verdicts in the order of the jobs. The caller may stop early. `shorterMs` and `sets`
+   * replace the time and the sets of the options. With a time of its own the caller looks for
+   * programs that are likely to hang, and no such answer is asked for twice.
+   */
+  async *run(jobs: readonly Job[], shorterMs?: number, sets = this.options.force ?? []): AsyncGenerator<Verdict> {
+    const timeoutMs = shorterMs ?? this.options.timeoutMs;
+    const isConfirmed = shorterMs === undefined;
     const { stage } = this.options;
     if (this.batches++ >= MOST_BATCHES) this.stop();
     // The child has the jobs from `first` on. After a job without an answer a new child gets the rest.
     let first: number | null = null;
-    const answer = async (index: number, force: readonly ForceName[]): Promise<Verdict> => {
+    const ask = async (index: number, force: readonly ForceName[]): Promise<Ending> => {
       if (first === null) {
-        const loaded = await this.request({ kind: "load", jobs: jobs.slice(index), stage }, LOAD_TIMEOUT_MS);
-        if (loaded === null) throw new Error("the judging process did not load its programs");
+        const loaded = await this.request({ kind: "load", jobs: jobs.slice(index), stage, seeded: this.options.seeded ?? null }, LOAD_TIMEOUT_MS);
+        if (loaded.kind !== "answer") throw new Error(`the judging process did not load its programs: ${loaded.detail}`);
         first = index;
       }
-      const response = await this.request({ kind: "judge", index: index - first, force }, timeoutMs);
-      if (response?.kind === "judged") return response.verdict;
-      first = null;
-      return { kind: "defect", class: "hang", stage: "built", detail: `no answer within ${timeoutMs} ms` };
+      const ending = await this.request({ kind: "judge", index: index - first, force }, timeoutMs);
+      if (ending.kind !== "answer") first = null;
+      return ending;
+    };
+    const answer = async (index: number, force: readonly ForceName[]): Promise<Verdict> => {
+      let ending = await ask(index, force);
+      // A process can end or stall for a cause of its own, such as its memory
+      // or an error of the engine, so a program without an answer gets a second process.
+      if (isConfirmed && ending.kind !== "answer" && ending.during !== "guest") ending = await ask(index, force);
+      if (ending.kind === "answer") return ending.response.kind === "judged" ? ending.response.verdict : bug("the judging process answers another request");
+      const { kind, during, detail } = ending;
+      // A run on the guest that takes too long, or that ends the process for its memory.
+      if (during === "guest") return NO_END;
+      return { kind: "defect", class: kind === "expired" ? "hang" : "crash", stage: during ?? "built", detail };
     };
     for (const index of jobs.keys()) {
       let verdict = await answer(index, []);
@@ -82,25 +110,29 @@ export class Judge implements Disposable {
     this.batches = 0;
   }
 
-  /** Null: no answer within the time. The child is then stopped. */
-  private async request(request: Request, timeoutMs: number): Promise<Response | null> {
+  /** `timeoutMs` counts from the request, and again from each activity. A child that does not answer is stopped. */
+  private async request(request: Request, timeoutMs: number): Promise<Ending> {
     const { process: child, lines } = (this.child ??= start());
     child.stdin.write(`${JSON.stringify(request)}\n`);
     await child.stdin.flush();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), timeoutMs)));
-    const line = await Promise.race([lines.next(), expired]);
-    clearTimeout(timer);
-    if (line === null) {
-      this.stop();
-      return null;
+    for (let during: Activity | null = null; ; ) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const expired = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), timeoutMs)));
+      const line = await Promise.race([lines.next(), expired]);
+      clearTimeout(timer);
+      if (line === null) {
+        this.stop();
+        return { kind: "expired", during, detail: `no answer within ${timeoutMs} ms` };
+      }
+      if (line.done === true) {
+        this.stop();
+        await child.exited;
+        return { kind: "exited", during, detail: `the compiling process ended with ${child.signalCode === null ? `the code ${child.exitCode}` : `the signal ${child.signalCode}`}` };
+      }
+      const response: Response = JSON.parse(line.value);
+      if (response.kind !== "entered") return { kind: "answer", response };
+      during = response.activity;
     }
-    if (line.done === true) {
-      this.child = null;
-      throw new Error(`the judging process ended with the code ${await child.exited}`);
-    }
-    const response: Response = JSON.parse(line.value);
-    return response;
   }
 }
 

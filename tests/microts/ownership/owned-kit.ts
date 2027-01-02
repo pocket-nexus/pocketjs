@@ -6,6 +6,7 @@ import { MAIN as M } from "./state.ts";
 
 const HEADER = `mir phase=owned dialect=solid
 struct Item { name: str, n: i32 }
+sum Job task-state { Run { item: Item }, Done { last: Item } }
 cap %main unit main
 unit main {
   kind module

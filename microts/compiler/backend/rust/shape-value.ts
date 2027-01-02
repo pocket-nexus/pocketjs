@@ -111,24 +111,12 @@ export class Values {
     const truth = truthOf(first);
     const otherwise = truthOf(second);
     if (truth === null && otherwise === null) return expr;
-    const test = this.test(cond);
+    const test = testOf(cond);
     if (test === null) return expr;
     if (truth !== null && otherwise !== null) return truth === otherwise ? expr : truth ? test : this.negated(test);
     if (truth !== null) return isBlockLike(second) ? expr : truth ? binary(test, "||", second) : binary(this.negated(test), "&&", second);
     if (isBlockLike(first)) return expr;
     return otherwise === true ? binary(this.negated(test), "||", first) : binary(test, "&&", first);
-  }
-
-  /** A condition as a value. Null for a pattern that binds a part. */
-  test(cond: Cond): Expr | null {
-    if (cond.kind !== "letCond") return cond;
-    const { pat, expr } = cond;
-    const option = (name: string) => method(expr.kind === "ref" || (expr.kind === "unary" && expr.op === "*") ? expr.expr : expr, name);
-    if (pat.kind === "path" && pat.path.segments.length === 1) return option("is_none");
-    if (pat.kind === "tupleStruct" && pat.elems.every((elem) => elem.kind === "wildcard")) {
-      return pat.path.segments.length === 1 ? option("is_some") : matches(expr, pat);
-    }
-    return pat.kind === "path" || (pat.kind === "struct" && pat.fields.length === 0) ? matches(expr, pat) : null;
   }
 
   negated(expr: Expr): Expr {
@@ -154,6 +142,18 @@ export class Values {
   }
 }
 
+/** A condition as a value. Null for a pattern that binds a part. */
+export function testOf(cond: Cond): Expr | null {
+  if (cond.kind !== "letCond") return cond;
+  const { pat, expr } = cond;
+  const option = (name: string) => method(expr.kind === "ref" || (expr.kind === "unary" && expr.op === "*") ? expr.expr : expr, name);
+  if (pat.kind === "path" && pat.path.segments.length === 1) return option("is_none");
+  if (pat.kind === "tupleStruct" && pat.elems.every((elem) => elem.kind === "wildcard")) {
+    return pat.path.segments.length === 1 ? option("is_some") : matches(expr, pat);
+  }
+  return pat.kind === "path" || (pat.kind === "struct" && pat.fields.length === 0) ? matches(expr, pat) : null;
+}
+
 const OPPOSITE: Partial<Record<BinaryOp, BinaryOp>> = { "==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">" };
 
 /** The value of a block without statements. */
@@ -177,7 +177,7 @@ export function present({ cond, then, orElse }: IfExpr): Expr | null {
   if (variableOf(given) !== part.name) return null;
   const value = cond.expr.kind === "unary" && cond.expr.op === "*" ? cond.expr.expr : cond.expr;
   if (variableOf(other) === "None") return method(value, "flatten");
-  if (other.kind === "call" && isPath(other.callee, "String", "new")) return method(value, "unwrap_or_default");
+  if (other.kind === "call" && (isPath(other.callee, "String", "new") || isPath(other.callee, "Vec", "new"))) return method(value, "unwrap_or_default");
   return isNumber(other) ? method(value, "unwrap_or", other) : null;
 }
 

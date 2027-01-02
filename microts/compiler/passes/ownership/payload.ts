@@ -98,16 +98,21 @@ function bindingFor(cx: OwnershipContext, { fn }: Pick<Body, "fn">, stmt: MirStm
       return "value";
     case "write":
     case "readWrite":
-    case "borrowMut":
       return "mut";
-    case "bind": {
-      const binds = stmt.kind === "match" || stmt.kind === "unwrap" ? bindsOf(stmt) : [];
-      const moves = binds.some(({ local }) => fn.locals.get(local).binding === "value" && !cx.copyable(fn.locals.get(local).ty));
-      return moves ? "value" : "ref";
-    }
+    // What one arm binds can move while another arm writes: a payload that is owned serves both.
+    case "borrowMut":
+      return movesPart(cx, { fn }, stmt) ? "value" : "mut";
+    case "bind":
+      return movesPart(cx, { fn }, stmt) ? "value" : "ref";
     default:
       return unreachable(access, "place access");
   }
+}
+
+/** A bind of the statement takes a part that is no bitwise copy. */
+function movesPart(cx: OwnershipContext, { fn }: Pick<Body, "fn">, stmt: MirStmt): boolean {
+  const binds = stmt.kind === "match" || stmt.kind === "unwrap" ? bindsOf(stmt) : [];
+  return binds.some(({ local }) => fn.locals.get(local).binding === "value" && !cx.copyable(fn.locals.get(local).ty));
 }
 
 function enclosing(cx: OwnershipContext, { fn }: Pick<Body, "fn">, part: Place): Place {

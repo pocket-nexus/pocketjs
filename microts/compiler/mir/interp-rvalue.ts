@@ -10,10 +10,11 @@ import { applyBinary, applyUnary, convertNumber } from "./interp-num.ts";
 import type { Location } from "./interp-memory.ts";
 import { rtImpl } from "./interp-rt/index.ts";
 import type { RtUse } from "./interp-rt/op.ts";
+import { countPure, countUpdate, sizeOf } from "./interp-steps.ts";
 import { expectNumeric, expectValue, seq, some, type Value } from "./interp-value.ts";
 import type { MirBinaryOp, Operand, Rvalue } from "./nodes.ts";
 import { operandType } from "./place.ts";
-import { rtParamMode } from "./rtops.ts";
+import { type RtOp, rtParamMode } from "./rtops.ts";
 
 type Of<K extends Rvalue["kind"]> = Extract<Rvalue, { readonly kind: K }>;
 
@@ -69,13 +70,17 @@ export class Rvalues {
       case "aggregate":
         return this.aggregate(frame, rvalue);
       case "array":
+        machine.steps.spend(rvalue.items.length);
         return seq(rvalue.items.map((item) => machine.value(frame, item)));
       case "rt":
         return this.rt(frame, rvalue);
       case "await":
         return laterWave(`a wait for "${rvalue.wait.kind}"`, "task");
-      case "take":
-        return machine.exchange(machine.locate(frame, rvalue.place), machine.types.defaultOf(rvalue.place.ty));
+      case "take": {
+        const empty = machine.types.defaultOf(rvalue.place.ty);
+        machine.steps.spend(sizeOf(empty));
+        return machine.exchange(machine.locate(frame, rvalue.place), empty);
+      }
       case "replace": {
         const at = machine.locate(frame, rvalue.place);
         return machine.exchange(at, machine.value(frame, rvalue.value));
@@ -165,19 +170,20 @@ export class Rvalues {
     }
     for (const at of references) machine.ownership?.use(at.via, at);
     const use: RtUse = { types: machine.types, host: machine.host, args: args.map(operandType), ty };
-    const result = this.perform(impl, target, values, use);
+    const result = this.perform(op, impl, target, values, use);
     machine.closeScope(frame, height);
     return result;
   }
 
-  private perform(impl: Exclude<ReturnType<typeof rtImpl>, { readonly kind: "later" }>, target: Location | null, values: readonly Value[], use: RtUse): Value {
+  private perform(op: RtOp, impl: Exclude<ReturnType<typeof rtImpl>, { readonly kind: "later" }>, target: Location | null, values: readonly Value[], use: RtUse): Value {
     const { machine } = this;
     switch (impl.kind) {
       case "pure":
-        return impl.run(values, use);
+        return countPure(op, values, machine.steps, () => impl.run(values, use));
       case "update": {
         if (target === null) return bug("an operation that changes its first operand has none");
-        const { value, result } = impl.run(machine.load(target), values, use);
+        const before = machine.load(target);
+        const { value, result } = countUpdate(op, before, values, machine.steps, () => impl.run(before, values, use));
         machine.store(target, value);
         return result;
       }

@@ -18,6 +18,7 @@
  */
 
 import type { HirBlock, HirDoWhileStmt, HirExpr, HirForOfStmt, HirForStmt, HirStmt, HirWhileStmt } from "../hir/nodes.ts";
+import { decidedCondition } from "../hir/verify-flow.ts";
 import { walkBlock } from "../hir/visit.ts";
 import { op, proj, rv } from "../mir/construct.ts";
 import type { Operand } from "../mir/nodes.ts";
@@ -40,6 +41,7 @@ export function lowerLoop(cx: FnCx, stmt: LoopStmt, names: readonly string[]): v
   const { f } = cx;
   switch (stmt.kind) {
     case "while":
+      if (decidedCondition(cx.shared.types, stmt.cond) === false) return lowerEffect(cx, stmt.cond);
       return f.loop((label) => {
         leaveUnless(cx, stmt.cond, label);
         round(cx, stmt.body, names, label);
@@ -52,10 +54,11 @@ export function lowerLoop(cx: FnCx, stmt: LoopStmt, names: readonly string[]): v
     case "for":
       return f.scope(() => {
         for (const init of stmt.init) lowerStmt(cx, init);
+        if (stmt.cond !== null && decidedCondition(cx.shared.types, stmt.cond) === false) return lowerEffect(cx, stmt.cond);
         f.loop((label) => {
           if (stmt.cond !== null) leaveUnless(cx, stmt.cond, label);
           round(cx, stmt.body, names, label);
-          if (stmt.step !== null) lowerEffect(cx, stmt.step);
+          if (stmt.step !== null && !cx.isLeftOut(stmt.step)) lowerEffect(cx, stmt.step);
         });
       });
     case "forOf":
@@ -66,8 +69,14 @@ export function lowerLoop(cx: FnCx, stmt: LoopStmt, names: readonly string[]): v
 }
 
 function leaveUnless(cx: FnCx, cond: HirExpr, label: LabelId): void {
-  if (cond.kind === "literal" && cond.value.kind === "bool" && cond.value.value) return;
+  // No round comes to the condition of a `do`.
+  if (cx.isLeftOut(cond)) return;
   const { f } = cx;
+  const decided = decidedCondition(cx.shared.types, cond);
+  if (decided !== null) {
+    lowerEffect(cx, cond);
+    return decided ? undefined : f.break_(label);
+  }
   f.if_(not(cx, lowerExpr(cx, cond)), () => f.break_(label));
 }
 

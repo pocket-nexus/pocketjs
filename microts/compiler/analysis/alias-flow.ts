@@ -26,7 +26,19 @@ export interface FnResult {
 }
 
 export function runFunction(context: Context, fn: FnInfo, entry: readonly Dup[]): FnResult {
-  const { blocks, exit } = fn.body;
+  const starts = statesFrom(context, fn, entry);
+  const last = replay(context, fn, starts, null);
+  return { starts, exit: starts.get(fn.body.exit) ?? null, returned: last.run.returned, needsPin: last.run.sawPlace && last.run.returned.kind === "value", sink: last.sink };
+}
+
+/** The pairs at the end of the function when those of `entry` exist at its start. */
+export function pairsAfterRun(context: Context, fn: FnInfo, entry: readonly Dup[]): readonly Dup[] {
+  return statesFrom(context, fn, entry).get(fn.body.exit)?.dups ?? [];
+}
+
+/** The state at the start of every block that can be reached. */
+function statesFrom(context: Context, fn: FnInfo, entry: readonly Dup[]): ReadonlyMap<number, State> {
+  const { blocks } = fn.body;
   const before = reverse(fromAdjacency(blocks.map(({ successors }) => successors)));
   const order = reversePostorder(fn);
   const starts = new Map<number, State>();
@@ -78,9 +90,7 @@ export function runFunction(context: Context, fn: FnInfo, entry: readonly Dup[])
     ends.set(block, state);
     for (const successor of successors) outdated.add(places.get(successor) ?? bug("a successor is not in the order"));
   }
-
-  const last = replay(context, fn, starts, null);
-  return { starts, exit: starts.get(exit) ?? null, returned: last.run.returned, needsPin: last.run.sawPlace && last.run.returned.kind === "value", sink: last.sink };
+  return starts;
 }
 
 /** What one operation did, with the state before it. */

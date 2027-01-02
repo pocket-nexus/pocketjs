@@ -38,8 +38,13 @@ test.each([
   [/[\uD800-\uDBFF]/, ["[\\uD800-\\uDBFF]"]],
   [/[\uDC00-\uDFFF]/, ["[\\uDC00-\\uDFFF]"]],
   [/[\uD800-\uDFFF]/u, ["[\\uD800-\\uDFFF]"]],
+  // With u the two are never one character.
+  [/[\uD800-\uDBFF][\uDC00-\uDFFF]/u, ["[\\uD800-\\uDBFF]", "[\\uDC00-\\uDFFF]"]],
   [/[\uE000-\uFFFF]/, ["[\\uE000-\\uFFFF]"]],
   [/[\uD800-\uDBFF][a\uDC00-\uDFFF]/, ["[\\uD800-\\uDBFF]", "[a\\uDC00-\\uDFFF]"]],
+  // Between two iterations the class stands beside itself.
+  [/(?:[\uD800-\uDBFF])+[\uDC00-\uDFFF]/, ["[\\uD800-\\uDBFF]"]],
+  [/[\uD800-\uDBFF](?:[\uDC00-\uDFFF])+/, ["[\\uDC00-\\uDFFF]"]],
   // These do not, or name a whole character by its halves.
   [/[\uD800-\uDBFF][\uDC00-\uDFFF]/, []],
   [/(?:\ud83d[\ude00-\ude4f])+/, []],
@@ -67,4 +72,25 @@ test("a piece that can be half of a character", () => {
   expect(cutIssue(patternOf(/(?:)/).facts, "between")).toMatchObject({ code: "MT2509" });
   // A search finds the first half first, and the run takes both.
   expect(cutIssue(patternOf(/[^,]+/).facts, 0)).toBeUndefined();
+});
+
+// Each pattern cuts a character of the text on the guest, in the whole match (0) or in a group.
+test.each([
+  // The run prefers to be empty, so the search goes on at the second half.
+  [/[^]*?[\udc00-\udfff]*/, 0, "\u{1f600}"],
+  // The lookahead ends inside the pair.
+  [/(?=(\ud83d))\ud83d\ude00a/, 1, "\u{1f600}a"],
+  // The reference compares with a group that starts with the run.
+  [/([^]+)\1[^]*/, 0, "\u{1f600}\u{1fa00}\u{1fa01}"],
+  [/((?:[^]+))-?\1[^]*/, 0, "\u{1f600}\u{1fa00}\u{1fa01}"],
+  [/(?<n>[^]+)\k<n>[^]*/, 0, "\u{1f600}\u{1fa00}\u{1fa01}"],
+] as const)("%p can cut a character in piece %p", (literal, piece, input) => {
+  const found = [...input.matchAll(new RegExp(literal, "g"))].map((match) => match[piece]);
+  expect(found.some((text) => text !== undefined && !text.isWellFormed())).toBe(true);
+  expect(cutIssue(patternOf(literal).facts, piece)).toMatchObject({ code: "MT2509" });
+});
+
+test("a reference to a group after the leading run leaves the start of the match whole", () => {
+  expect(cutIssue(patternOf(/[^,]+,(a)\1;/).facts, 0)).toBeUndefined();
+  expect(cutIssue(patternOf(/([^,]+),(a)\2;/).facts, 0)).toBeUndefined();
 });

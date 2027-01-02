@@ -4,7 +4,7 @@
 
 import { unreachable } from "../../support/assert.ts";
 import type { LabelId } from "../../support/ids.ts";
-import type { MirBlock, MirStmt, Operand, Rvalue } from "../../mir/nodes.ts";
+import type { MirBlock, MirConst, MirStmt, Operand, Rvalue } from "../../mir/nodes.ts";
 import { rtOpInfo } from "../../mir/rtops.ts";
 import { coversEveryValue } from "../../mir/verify-match.ts";
 import { bindsOf, forEachStmt, lateBindingOf } from "../../mir/walk.ts";
@@ -213,7 +213,7 @@ export class Body {
     const covers = (arms: Of<"match">["arms"]) => coversEveryValue({ arms, scrutinee: stmt.scrutinee }, { types: cx.types, nominal: cx.program.types });
     const specific = stmt.arms.filter(({ pattern }) => pattern.kind !== "default");
     // rustc warns about a default no value reaches.
-    const arms = specific.length < stmt.arms.length && covers(specific) ? specific : stmt.arms;
+    const arms = withoutRepeatedTexts(specific.length < stmt.arms.length && covers(specific) ? specific : stmt.arms);
     const patterns = new Patterns(scope, this.operands, stmt.scrutinee, bindsOf(stmt));
     const bodyOf = ({ pattern, binds, body }: (typeof arms)[number]) => this.block(body, position, patterns.unboxed(pattern, binds));
 
@@ -343,6 +343,22 @@ export class Body {
     target.named = true;
     return this.scope.label(label);
   }
+}
+
+/** Texts that differ in halves of surrogate pairs alone are one text of the output, and the first arm takes it. */
+function withoutRepeatedTexts(arms: Of<"match">["arms"]): Of<"match">["arms"] {
+  const texts = new Set<string>();
+  const isFirst = (value: MirConst): boolean => {
+    if (value.kind !== "str") return true;
+    const text = value.value.toWellFormed();
+    return !texts.has(text) && texts.add(text).size > 0;
+  };
+  return arms.flatMap((each) => {
+    const { pattern } = each;
+    if (pattern.kind !== "const") return [each];
+    const values = pattern.values.filter(isFirst);
+    return values.length === 0 ? [] : [{ ...each, pattern: { ...pattern, values } }];
+  });
 }
 
 /** A block of a value alone is that value. */

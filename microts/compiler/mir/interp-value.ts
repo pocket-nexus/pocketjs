@@ -121,9 +121,10 @@ export function describeValue(value: Value): string {
 
 /**
  * Structural equality, the operation `val.equals`. NaN differs from NaN and -0 equals 0.
- * Both operands have one type.
+ * Both operands have one type. `visit` is called for each pair of parts that is compared.
  */
-export function valuesEqual(a: Value, b: Value): boolean {
+export function valuesEqual(a: Value, b: Value, visit: () => void = ignore): boolean {
+  visit();
   if (typeof a !== "object") return typeof a === typeof b ? a === b : mismatch(a, b);
   switch (a.kind) {
     case "unit":
@@ -131,26 +132,26 @@ export function valuesEqual(a: Value, b: Value): boolean {
     case "none":
       return isTagged(b, "none") || (isTagged(b, "some") ? false : mismatch(a, b));
     case "some":
-      return isTagged(b, "some") ? valuesEqual(a.value, b.value) : isTagged(b, "none") ? false : mismatch(a, b);
+      return isTagged(b, "some") ? valuesEqual(a.value, b.value, visit) : isTagged(b, "none") ? false : mismatch(a, b);
     case "enum":
       return a.variant === expectValue(b, "enum").variant;
     case "seq": {
       const other = expectItems(b);
       // The lengths are equal where the elements are compared.
-      return a.items.length === other.length && a.items.every((item, i) => valuesEqual(item, other[i] as Value));
+      return a.items.length === other.length && a.items.every((item, i) => valuesEqual(item, other[i] as Value, visit));
     }
     case "struct":
-      return fieldsEqual(a.fields, expectValue(b, "struct").fields);
+      return fieldsEqual(a.fields, expectValue(b, "struct").fields, visit);
     case "union": {
       const other = expectValue(b, "union");
-      return a.variant === other.variant && valuesEqual(a.member, other.member);
+      return a.variant === other.variant && valuesEqual(a.member, other.member, visit);
     }
     case "sum": {
       const other = expectValue(b, "sum");
-      return a.variant === other.variant && fieldsEqual(a.fields, other.fields);
+      return a.variant === other.variant && fieldsEqual(a.fields, other.fields, visit);
     }
     case "newtype":
-      return valuesEqual(a.value, expectValue(b, "newtype").value);
+      return valuesEqual(a.value, expectValue(b, "newtype").value, visit);
     case "unitref": {
       const other = expectValue(b, "unitref");
       return a.unit === other.unit && a.slot === other.slot;
@@ -161,16 +162,18 @@ export function valuesEqual(a: Value, b: Value): boolean {
 }
 
 /** The comparison of `Array.prototype.includes`: NaN is found, as an element or as the value of an option. */
-export function sameValueZero(a: Value, b: Value): boolean {
+export function sameValueZero(a: Value, b: Value, visit: () => void = ignore): boolean {
   if (typeof a === "number" && typeof b === "number") return a === b || (Number.isNaN(a) && Number.isNaN(b));
-  if (isTagged(a, "some") && isTagged(b, "some")) return sameValueZero(a.value, b.value);
-  return valuesEqual(a, b);
+  if (isTagged(a, "some") && isTagged(b, "some")) return sameValueZero(a.value, b.value, visit);
+  return valuesEqual(a, b, visit);
 }
 
-function fieldsEqual(a: ReadonlyMap<string, Value>, b: ReadonlyMap<string, Value>): boolean {
+function ignore(): void {}
+
+function fieldsEqual(a: ReadonlyMap<string, Value>, b: ReadonlyMap<string, Value>, visit: () => void): boolean {
   for (const [name, value] of a) {
     const other = b.get(name) ?? bug(`a comparison with a value that has no field "${name}"`);
-    if (!valuesEqual(value, other)) return false;
+    if (!valuesEqual(value, other, visit)) return false;
   }
   return true;
 }

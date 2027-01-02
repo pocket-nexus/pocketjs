@@ -4,6 +4,7 @@
 // JavaScript does not evaluate it, and a nested operator writes the same destination.
 
 import type { HirCondExpr, HirExpr, HirLogicalExpr, HirOptChainExpr } from "../hir/nodes.ts";
+import { decidedCondition } from "../hir/verify-flow.ts";
 import { rv } from "../mir/construct.ts";
 import type { Place } from "../mir/nodes.ts";
 import { unreachable } from "../support/assert.ts";
@@ -23,14 +24,13 @@ export function isControl(expr: HirExpr): expr is ControlExpr {
 /** Evaluates the operator. `into` has the type of the node; null when the value is not used. */
 export function lowerControlInto(cx: FnCx, expr: ControlExpr, into: Place | null): void {
   switch (expr.kind) {
-    case "cond": {
-      const cond = lowerExpr(cx, expr.cond);
-      return cx.f.if_(
-        cond,
+    case "cond":
+      return lowerCondition(
+        cx,
+        expr.cond,
         () => store(cx, expr.then, into),
         () => store(cx, expr.else, into),
       );
-    }
     case "logical":
       return logical(cx, expr, into);
     case "optChain":
@@ -40,20 +40,32 @@ export function lowerControlInto(cx: FnCx, expr: ControlExpr, into: Place | null
   }
 }
 
+/**
+ * Evaluates the condition and runs one of the two alternatives. Where the condition is built
+ * from `true` and `false` so that it goes one way only, the other alternative is left out: the
+ * paths of the output are those on which the checks of the program rest.
+ */
+export function lowerCondition(cx: FnCx, cond: HirExpr, then: () => void, otherwise?: () => void): void {
+  const { f } = cx;
+  const decided = decidedCondition(cx.shared.types, cond);
+  if (decided === null) return f.if_(lowerExpr(cx, cond), then, otherwise);
+  lowerEffect(cx, cond);
+  const taken = decided ? then : otherwise;
+  if (taken !== undefined) f.scope(taken);
+}
+
 function logical(cx: FnCx, { op: operator, left, right }: HirLogicalExpr, into: Place | null): void {
   const { f } = cx;
   switch (operator) {
-    case "and": {
-      const first = lowerExpr(cx, left);
-      return f.if_(first, () => store(cx, right, into), into === null ? undefined : () => f.assign(into, rv.use(f.bool(false))));
-    }
+    case "and":
+      return lowerCondition(cx, left, () => store(cx, right, into), into === null ? undefined : () => f.assign(into, rv.use(f.bool(false))));
     case "or": {
-      const first = lowerExpr(cx, left);
-      if (into === null) return f.if_(not(cx, first), () => lowerEffect(cx, right));
-      return f.if_(
-        first,
-        () => f.assign(into, rv.use(f.bool(true))),
-        () => lowerInto(cx, right, into),
+      if (into === null && decidedCondition(cx.shared.types, left) === null) return f.if_(not(cx, lowerExpr(cx, left)), () => lowerEffect(cx, right));
+      return lowerCondition(
+        cx,
+        left,
+        () => (into === null ? undefined : f.assign(into, rv.use(f.bool(true)))),
+        () => store(cx, right, into),
       );
     }
     case "coalesce": {

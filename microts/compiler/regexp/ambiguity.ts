@@ -1,77 +1,98 @@
-// Finds repetitions that can match one text in exponentially many ways. On a text that fails
-// in the end, a backtracking machine tries all of them.
+// Finds repetitions that can match one text in so many ways that a backtracking machine, which
+// tries all of them on a text that fails in the end, passes the limit of retries.
 //
-// The test is the one for finite automata: the characters of the repeated part are the states,
-// and the repetition is ambiguous when two different paths lead from one state back to itself
-// over the same text. It holds on the graph of pairs of states: such a pair of paths is a cycle
-// through a pair (q, q) that also passes a pair of two different states, or an edge that exists
-// twice. Assertions and references count as empty, so a repetition that only its assertions
-// make unambiguous is reported as well. The result is a warning and changes no code.
+// The first test is the one for finite automata: the repeated part is ambiguous when two
+// different paths lead from one of its states back to itself over the same text. Without such a
+// pair of paths the number of ways does not grow with the iterations. With one, a repetition
+// without a bound has exponentially many ways. A bounded one has as many as its count, the ways
+// of its body and the repetitions around it make together: they are counted on a text that
+// repeats the one of the two paths.
+//
+// Assertions and references count as empty, so a repetition that only its assertions make
+// unambiguous is reported as well. The result is a warning and changes no code.
 
-import { unreachable } from "../support/assert.ts";
-import { fromAdjacency, stronglyConnectedComponents } from "../support/graph.ts";
-import { cannotFail } from "./direct.ts";
+import { Automaton, Budget, OutOfBudget, type Ways } from "./automaton.ts";
+import { cannotFail, type DirectPlan } from "./direct.ts";
 import { canBeEmpty, childrenOf, type Matcher, type RepeatMatcher, walk } from "./matcher.ts";
-import { type CharSet, isDisjoint } from "./sets.ts";
+import { PairGraph, type Pump } from "./pair-graph.ts";
 
 export type Ambiguity =
   | { readonly kind: "none" }
+  /** More ways to match one text than the limit of retries. */
   | { readonly kind: "exponential"; readonly node: RepeatMatcher }
-  /** A repetition has too many states for the test. */
+  /** The test of the pattern spent `MAX_WORK` at this repetition. */
   | { readonly kind: "unknown"; readonly node: RepeatMatcher };
 
-/** States of one repetition. The pair graph has the square of it as nodes. */
-const MAX_STATES = 400;
-const MAX_PAIR_EDGES = 2_000_000;
+/** The units that the test of one pattern can spend: see `Budget`. */
+const MAX_WORK = 3_000_000;
+/** The length of the text on which the ways of a bounded repetition are counted. */
+const TEXT_LENGTH = 128;
 
-/** `maxRetries` is the limit of the target: fewer ways than that are no reason for a warning. */
-export function findAmbiguity(root: Matcher, maxRetries: number): Ambiguity {
-  const finder = new Finder(Math.log2(maxRetries));
-  finder.visit(root, true);
+/** `plan` is the direct plan of `root`, when it has one; then a table keeps its decisions as well. */
+export function findAmbiguity(root: Matcher, maxRetries: number, plan?: DirectPlan): Ambiguity {
+  // With a plan no iteration keeps a second way: whatever ways exist, one is tried.
+  if (plan !== undefined) return { kind: "none" };
+  const finder = new Finder(maxRetries);
+  finder.visit(root, true, undefined);
   return finder.result;
 }
 
 class Finder {
   result: Ambiguity = { kind: "none" };
-  /** A bounded repetition with more iterations has more ways than the limit when each has two. */
-  private readonly manyIterations: number;
+  private readonly budget = new Budget(MAX_WORK);
+  private readonly maxRetries: number;
 
-  constructor(manyIterations: number) {
-    this.manyIterations = manyIterations;
+  constructor(maxRetries: number) {
+    this.maxRetries = maxRetries;
   }
 
-  /** Inner repetitions first, so that the result names the smallest one. `sure`: what follows cannot fail. */
-  visit(node: Matcher, sure: boolean): void {
+  /**
+   * Inner repetitions first, so that the result names the smallest one. `sure`: what follows
+   * cannot fail. `around`: the outermost repetition whose iterations a failure here tries again.
+   */
+  visit(node: Matcher, sure: boolean, around: RepeatMatcher | undefined): void {
     switch (node.kind) {
       case "sequence": {
         let rest = sure;
         for (const item of node.items.toReversed()) {
-          this.visit(item, rest);
+          this.visit(item, rest, around);
           rest &&= cannotFail(item);
         }
         return;
       }
       case "look":
         // A lookaround is left at its first success.
-        return this.visit(node.body, true);
+        return this.visit(node.body, true, undefined);
       case "repeat":
-        this.visit(node.body, false);
-        if (this.result.kind === "exponential" || sure || node.max <= this.manyIterations) return;
-        return this.test(node);
+        this.visit(node.body, false, sure ? undefined : (around ?? node));
+        if (this.result.kind !== "none" || sure || node.max === 1) return;
+        return this.test(node, around ?? node);
       default:
-        for (const child of childrenOf(node)) this.visit(child, sure);
+        for (const child of childrenOf(node)) this.visit(child, sure, around);
     }
   }
 
-  private test(node: RepeatMatcher): void {
-    // Up to the least count, each iteration can be empty or not.
-    if (node.min > this.manyIterations && canBeEmpty(node.body) && readsText(node.body)) {
-      this.result = { kind: "exponential", node };
-      return;
+  private test(node: RepeatMatcher, context: RepeatMatcher): void {
+    try {
+      if (this.hasTooManyWays(node, context)) this.result = { kind: "exponential", node };
+    } catch (error) {
+      if (!(error instanceof OutOfBudget)) throw error;
+      this.result = { kind: "unknown", node };
     }
-    const answer = new Automaton(this.manyIterations).isAmbiguous(node);
-    if (answer === true) this.result = { kind: "exponential", node };
-    else if (answer === undefined && this.result.kind === "none") this.result = { kind: "unknown", node };
+  }
+
+  private hasTooManyWays(node: RepeatMatcher, context: RepeatMatcher): boolean {
+    const { budget } = this;
+    const graph = new PairGraph(new Automaton(node.body, true, TEXT_LENGTH, budget), budget);
+    let pumps = graph.ambiguousPumps();
+    if (pumps.length > 0 && node.max === Infinity) return true;
+    if (pumps.length === 0) {
+      // Up to the least count, each iteration can be empty or not.
+      if (node.min <= 1 || !canBeEmpty(node.body) || !readsText(node.body)) return false;
+      pumps = graph.pumps();
+    }
+    const automaton = new Automaton(context, false, TEXT_LENGTH, budget);
+    return pumps.some((pump) => countWays(automaton, pump, this.maxRetries) > this.maxRetries);
   }
 }
 
@@ -82,123 +103,44 @@ function readsText(node: Matcher): boolean {
 }
 
 /**
- * The states in which a part can start and end, each as often as there are ways to it, and the
- * number of ways through the part without a state: 0, 1, or 2 for more than one.
+ * The retries of a search that fails on a text which leads to the start of the pump and then
+ * repeats it: one for each way to match each start of the text. Stops above `limit`.
  */
-interface Part {
-  readonly first: readonly number[];
-  readonly last: readonly number[];
-  readonly empty: number;
+function countWays(automaton: Automaton, { from, chars }: Pump, limit: number): number {
+  let ways: Ways | undefined;
+  let total = 0;
+  const read = (char: number): void => {
+    ways = automaton.reading(ways === undefined ? automaton.start : automaton.after(ways), char);
+    for (const count of ways.values()) total += count;
+  };
+  for (const char of textTo(automaton, from)) read(char);
+  for (let length = 0; length < TEXT_LENGTH && total <= limit && ways?.size !== 0; length++) read(chars[length % chars.length] ?? 0);
+  return total;
 }
-const EMPTY_PART: Part = { first: [], last: [], empty: 1 };
 
-class TooLarge extends Error {}
-
-class Automaton {
-  private readonly sets: CharSet[] = [];
-  /** The next states, with the number of ways to take the step. */
-  private readonly next: Map<number, number>[] = [];
-  private readonly manyIterations: number;
-
-  constructor(manyIterations: number) {
-    this.manyIterations = manyIterations;
-  }
-
-  /** Undefined when the automaton is too large. */
-  isAmbiguous(node: RepeatMatcher): boolean | undefined {
-    try {
-      this.loop(this.part(node.body));
-      return this.hasTwoPaths();
-    } catch (error) {
-      if (error instanceof TooLarge) return undefined;
-      throw error;
+/** A shortest text whose last character is read by a copy of `goal`. */
+function textTo(automaton: Automaton, goal: Matcher): readonly number[] {
+  const before = new Map<number, number | undefined>();
+  const seen = new Set<Ways>();
+  const queue: number[] = [];
+  const enter = (to: Ways, from: number | undefined): void => {
+    if (seen.has(to)) return;
+    seen.add(to);
+    for (const state of to.keys()) {
+      if (before.has(state)) continue;
+      before.set(state, from);
+      queue.push(state);
     }
-  }
-
-  private part(node: Matcher): Part {
-    switch (node.kind) {
-      case "set": {
-        if (this.sets.length >= MAX_STATES) throw new TooLarge();
-        const state = this.sets.push(node.set) - 1;
-        this.next.push(new Map());
-        return { first: [state], last: [state], empty: 0 };
-      }
-      case "sequence":
-        return node.items.reduce((part, item) => this.join(part, this.part(item)), EMPTY_PART);
-      case "choice": {
-        const arms = node.arms.map((arm) => this.part(arm));
-        return { first: arms.flatMap((arm) => arm.first), last: arms.flatMap((arm) => arm.last), empty: Math.min(2, arms.reduce((ways, arm) => ways + arm.empty, 0)) };
-      }
-      case "group":
-        return this.part(node.body);
-      case "repeat": {
-        // Above the least count an empty iteration fails, and the only way on is to stop.
-        if (node.max > this.manyIterations && node.min !== node.max) {
-          const body = this.part(node.body);
-          this.loop(body);
-          return { ...body, empty: node.min === 0 ? 1 : body.empty };
-        }
-        let part = EMPTY_PART;
-        for (let count = node.max - 1; count >= 0; count--) {
-          const body = this.part(node.body);
-          part = count < node.min ? this.join(body, part) : { ...this.join({ ...body, empty: 0 }, part), empty: 1 };
-        }
-        return part;
-      }
-      case "look":
-      case "textStart":
-      case "lineStart":
-      case "textEnd":
-      case "lineEnd":
-      case "wordBoundary":
-      case "reference":
-      case "hole":
-        return EMPTY_PART;
-      default:
-        return unreachable(node, "matcher");
+  };
+  enter(automaton.start, undefined);
+  for (const state of queue) {
+    if (automaton.states[state] !== goal) {
+      for (const { to } of automaton.next[state] ?? []) enter(to, state);
+      continue;
     }
+    const text: number[] = [];
+    for (let at: number | undefined = state; at !== undefined; at = before.get(at)) text.push(automaton.states[at]?.set[0] ?? 0);
+    return text.reverse();
   }
-
-  private loop(part: Part): void {
-    this.link(part.last, part.first);
-  }
-
-  private join(a: Part, b: Part): Part {
-    this.link(a.last, b.first);
-    const times = (states: readonly number[], ways: number): readonly number[] => (ways === 0 ? [] : ways === 1 ? states : [...states, ...states]);
-    return { first: [...a.first, ...times(b.first, a.empty)], last: [...times(a.last, b.empty), ...b.last], empty: Math.min(2, a.empty * b.empty) };
-  }
-
-  private link(from: readonly number[], to: readonly number[]): void {
-    for (const state of from) for (const next of to) this.next[state]?.set(next, (this.next[state]?.get(next) ?? 0) + 1);
-  }
-
-  private hasTwoPaths(): boolean {
-    const size = this.sets.length;
-    const pairs: number[][] = Array.from({ length: size * size }, () => []);
-    const doubled: (readonly [from: number, to: number])[] = [];
-    let edges = 0;
-    for (let a = 0; a < size; a++) {
-      for (let b = a; b < size; b++) {
-        for (const [nextA, ways] of this.next[a] ?? []) {
-          for (const nextB of this.next[b]?.keys() ?? []) {
-            if (isDisjoint(this.sets[nextA] ?? [], this.sets[nextB] ?? [])) continue;
-            if (++edges > MAX_PAIR_EDGES) throw new TooLarge();
-            const to = Math.min(nextA, nextB) * size + Math.max(nextA, nextB);
-            pairs[a * size + b]?.push(to);
-            if (a === b && nextA === nextB && ways > 1) doubled.push([a * size + b, to]);
-          }
-        }
-      }
-    }
-    const isSame = (pair: number): boolean => Math.floor(pair / size) === pair % size;
-    const component = new Map<number, number>();
-    const components = stronglyConnectedComponents(fromAdjacency(pairs));
-    for (const [index, { nodes, cyclic }] of components.entries()) {
-      if (!cyclic) continue;
-      if (nodes.some(isSame) && !nodes.every(isSame)) return true;
-      for (const pair of nodes) component.set(pair, index);
-    }
-    return doubled.some(([from, to]) => component.has(from) && component.get(from) === component.get(to));
-  }
+  return [];
 }

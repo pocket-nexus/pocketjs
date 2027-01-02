@@ -15,7 +15,7 @@ import type { CallInfo, CallOp } from "./alias-ops.ts";
 import { contains, isExactPath, isStrict, type Path, PathPairs, PathTable, relate, type Root, type Tail } from "./alias-paths.ts";
 import { stepsBelow } from "./alias-resolve.ts";
 import { sharedNames } from "./alias-sharing.ts";
-import type { Cause, Dup, Share } from "./alias-pairs.ts";
+import { type Cause, causeAt, type Dup, following, type Share } from "./alias-pairs.ts";
 import type { Alias, Found, State } from "./alias-state.ts";
 import type { Effect, Summary, SummaryWrite } from "./alias-summary.ts";
 import type { Transfer } from "./alias-transfer.ts";
@@ -31,7 +31,14 @@ interface Edge {
   readonly a: Path;
   readonly b: Path;
   readonly past: boolean;
+  readonly from: Origins;
   readonly cause: Cause;
+}
+
+/** The function that knows both sides of an edge, and its name for the second one. */
+interface Origins {
+  readonly def: DefId;
+  readonly root: Root;
 }
 
 /** A pair after the call. `a` is a name the callee made; `b` can be one that the caller had before. */
@@ -58,7 +65,7 @@ export function applyCall(run: Transfer, state: State, op: CallOp): void {
 
   // What the callee found is named before it changes anything; what it leaves, by positions
   // that hold after all its changes of arrays. An integer variable it assigns is a part of either.
-  const edges = withAlternatives(run, state, call, targets.flatMap(({ summary, names }) => summary.dups.flatMap((dup) => translateDup(names, dup, span))));
+  const edges = withAlternatives(run, state, call, targets.flatMap(({ def, summary, names }) => summary.dups.flatMap((dup) => translateDup(def, names, dup, span))));
   const made = pairsAfter(run, state, edges, targets.flatMap(({ summary }) => summary.writes));
   const results = targets.flatMap((target) => placeOfResult(run, state, call, target) ?? []);
   const demanded = targets.flatMap((target) => target.summary.demands.flatMap((demand) => (demand.path.root.kind === "old" ? [] : { target, demand, place: target.names.place(demand.path) })));
@@ -99,11 +106,11 @@ export function applyCall(run: Transfer, state: State, op: CallOp): void {
     if (path === null) return;
     if (isPlace) return void state.aliases.set(call.result, { ...result, path });
     // The value form of a place function reads the place: the result is one more name of the object there.
-    const cause: Cause = { span, origin: "returned", local: null, width: false, inside: null };
+    const cause = causeAt(span, "returned");
     const shares = run.namesOf(state, path);
     state.addDup(run.slotOf(call.result), path, cause);
-    state.addShares(run.slotOf(call.result), shares, ({ width }) => ({ ...cause, width }));
-    state.addInner(run.slotOf(call.result), shares, ({ width }) => ({ ...cause, width }));
+    state.addShares(run.slotOf(call.result), shares, (own) => following(cause, own));
+    state.addInner(run.slotOf(call.result), shares, (own) => following(cause, own));
   });
   state.limitPairs();
   // The objects the callee wrote through another name hold an old value where its last name of them is.
@@ -135,7 +142,9 @@ function isEntangled(state: State, slot: Path, targets: readonly Target[]): bool
 /**
  * The pairs that exist after the call. The callee knows the pairs it made but not that the
  * objects it found had other names: an object that it took from the place `b` is also the
- * object of every name `b` had before the call, and of whatever it took from those.
+ * object of every name `b` had before the call, and of whatever it took from those. It also
+ * takes two of its own variables for disjoint: what it took from `b` through one of them is
+ * what it took from `b` through another one.
  */
 function pairsAfter(run: Transfer, state: State, edges: readonly Edge[], writes: readonly SummaryWrite[]): readonly Made[] {
   const { paths } = run;
@@ -149,18 +158,20 @@ function pairsAfter(run: Transfer, state: State, edges: readonly Edge[], writes:
   const add = (a: Path, b: Path, cause: Cause): void => void (after.add(a, b) && out.push({ a, b, found: "after", cause }));
   // Many names the callee made are of one object of the caller, whose names are looked up once.
   const names = new PathTable<readonly Share[]>();
-  for (const { a, b, cause } of taken) {
+  const addSecond = (slot: Path, other: Path, second: Edge, cause: Cause): void => {
+    const relation = relate(second.b, other);
+    if (relation === null) return;
+    if (relation.above !== null) add(slot, paths.extend(second.a, inside(relation.above)), cause);
+    else if (relation.below !== null) add(paths.extend(slot, inside(relation.below)), second.a, cause);
+  };
+  for (const { a, b, from, cause } of taken) {
+    for (const second of byRoot.get(b.root) ?? []) if (second.from.def === from.def && second.from.root.id < from.root.id) addSecond(a, b, second, cause);
     for (const { at, other, cause: own } of names.of(b, () => run.namesOf(state, b))) {
-      const made: Cause = { ...cause, width: cause.width || own.width };
+      const made = following(cause, own);
       const slot = paths.extend(a, inside(at));
       if (!before.add(slot, other)) continue;
       out.push({ a: slot, b: other, found: "before", cause: made });
-      for (const second of byRoot.get(other.root) ?? []) {
-        const relation = relate(second.b, other);
-        if (relation === null) continue;
-        if (relation.above !== null) add(slot, paths.extend(second.a, inside(relation.above)), made);
-        else if (relation.below !== null) add(paths.extend(slot, inside(relation.below)), second.a, made);
-      }
+      for (const second of byRoot.get(other.root) ?? []) addSecond(slot, other, second, made);
     }
   }
   return out;
@@ -180,12 +191,12 @@ function usedDuring(call: CallInfo): ReadonlySet<LocalId> {
   return new Set(all.filter((local) => local !== null));
 }
 
-function translateDup(names: Translation, { a, b, cause: made }: Dup, span: Span): readonly Edge[] {
+function translateDup(def: DefId, names: Translation, { a, b, cause: made }: Dup, span: Span): readonly Edge[] {
   const [slot, source] = a.root.kind === "old" ? [b, a] : [a, b];
   const left = names.place(slot);
   const right = names.place(source);
   if (left === null || right === null) return [];
-  return [{ a: left.path, b: right.path, past: source.root.kind === "old", cause: { ...made, span, local: null, inside: made.inside ?? made.span } }];
+  return [{ a: left.path, b: right.path, past: source.root.kind === "old", from: { def, root: source.root }, cause: { ...made, span, local: null, inside: made.inside ?? made.span } }];
 }
 
 /**
@@ -219,7 +230,7 @@ function applyWrite(run: Transfer, state: State, names: Translation, { path, eff
   if (effect === "append") return run.change(state, slot, { kind: "grow", most: Infinity });
   if (effect === "move") return run.change(state, slot, { kind: "permute" });
   if (slot.root.kind === "local" && slot.steps.length === 0) run.setIndex(state, slot.root.local, UNKNOWN, null);
-  state.forgetLengths(slot);
+  state.forgetNumbers(slot);
   // The slot can be one of any array below a deep path.
   if (slot.deep) run.change(state, slot, { kind: "grow", most: Infinity });
   const last = slot.steps.at(-1);

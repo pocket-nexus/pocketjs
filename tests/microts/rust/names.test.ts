@@ -79,6 +79,11 @@ test("NameScope numbers repeated names in request order", () => {
   expect(() => scope.unique("type")).toThrow("not a Rust identifier");
 });
 
+test("NameScope puts one underscore before the number, also after a name that ends with one", () => {
+  const scope = new NameScope();
+  expect(["self_", "self_", "self_2", "self_"].map((name) => scope.unique(name))).toEqual(["self_", "self_2", "self_2_2", "self_3"]);
+});
+
 test("NameScope treats the raw and the plain spelling as one identifier", () => {
   const scope = new NameScope();
   expect(["row", "r#row", "r#col", "col"].map((name) => scope.unique(name))).toEqual(["row", "row_2", "r#col", "col_2"]);

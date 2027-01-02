@@ -11,13 +11,12 @@ export type InterpOutcome =
   | { readonly kind: "no end" }
   | { readonly kind: "crashed"; readonly error: Error };
 
-/** For a program that ends in JavaScript. */
-export const MOST_STEPS = 2_000_000;
 /**
- * For a program that does not end there, which is expected not to end here either. It can add to an array
- * in each turn, so a step takes longer and longer.
+ * The steps for a program that took `ticks` on the guest. Both count what is made and what
+ * is gone through; a body that runs once is one tick and a step for each statement in it and
+ * in the code that stands for its expressions.
  */
-export const FEW_STEPS = 50_000;
+export const stepsFor = (ticks: number): number => 100_000 + 40 * ticks;
 
 export function runInterp(mir: MirProgram, types: TypeInterner, cases: readonly string[], stepLimit: number): InterpOutcome {
   const lines: string[] = [];

@@ -108,7 +108,7 @@ describe.skipIf(cargoPath() === undefined)("a form that the emitter reads, in th
       const printed = print.mock.calls.flat().join("\n");
       expect(printed).toContain("crash at native --force dyn.tree: CompilerBug: seeded in emit");
       expect(status).toBe(1);
-      const report = await Bun.file(`${out}/front-fuzz-crash-1.md`).text();
+      const report = await Bun.file(`${out}/back-fuzz-crash-1.md`).text();
       expect(report).toContain("--stage native --force dyn.tree\n");
       expect(report).toContain("and not reduced.");
     } finally {

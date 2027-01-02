@@ -7,7 +7,7 @@ import { jobOf } from "./job.ts";
 import type { Judge } from "./judge.ts";
 import { NativeJudge } from "./native-batch.ts";
 import type { Verdict } from "./oracle.ts";
-import { causeOf, type DefectVerdict, isDefect, reportText, shapeOf } from "./report.ts";
+import { causeOf, type DefectVerdict, isDefect, REPORT_PREFIXES, type Report, reportPrefix, reportText, shapeOf } from "./report.ts";
 import { type Judging, shrink } from "./shrink.ts";
 import { type Program, printProgram } from "./tree.ts";
 
@@ -21,7 +21,8 @@ const BUDGET_MS = { native: 240_000, hang: 100_000, other: 60_000 } as const;
  * needs builds: one with the choices of the compiler, and one with the forced forms of the verdict.
  */
 export function judgeFor(verdict: Verdict, judge: Judge): Judging {
-  if (verdict.kind !== "defect" || verdict.stage !== "native") return judge;
+  // A hang is one of the emitter, which the judge runs.
+  if (verdict.kind !== "defect" || verdict.stage !== "native" || verdict.class === "hang") return judge;
   return new NativeJudge(judge, (judge.options.force ?? []).filter((force) => forceText(force) === verdict.force));
 }
 
@@ -39,42 +40,47 @@ export async function reduce(program: Program, verdict: Verdict, judge: Judging,
 export class Filed {
   private readonly shapes = new Set<string>();
 
-  constructor(private readonly directory: string | null) {
+  /** `options`: those of the command that found the defects, which the command of a report repeats. */
+  constructor(
+    private readonly directory: string | null,
+    private readonly options: Pick<Report, "timeoutMs" | "seeded"> = {},
+  ) {
     if (directory === null || !existsSync(directory)) return;
-    for (const name of readdirSync(directory)) if (name.startsWith("front-fuzz-") && name.endsWith(".ts")) this.shapes.add(shapeOf(readFileSync(join(directory, name), "utf8")));
+    for (const name of readdirSync(directory)) if (name.endsWith(".ts") && REPORT_PREFIXES.some((prefix) => name.startsWith(prefix))) this.shapes.add(shapeOf(readFileSync(join(directory, name), "utf8")));
   }
 
   /**
    * Files the smaller program when it shows the cause of the verdict in a run of its own, else
-   * the program that was found. Returns what to print.
+   * the program that was found. Returns what to print. A hang is run again with the time of the
+   * command, which is longer than that of a step of the reduction.
    */
   async add(found: Program, verdict: DefectVerdict, smaller: Program, judge: Judging): Promise<string> {
-    const again = await first(judge.run([jobOf(smaller)], hangMsOf(verdict)));
+    const again = await first(judge.run([jobOf(smaller)]));
     const isSame = again !== undefined && isDefect(again) && causeOf(again) === causeOf(verdict);
     const shown = isSame ? { program: smaller, verdict: again } : { program: found, verdict };
     const note = isSame ? "" : "  the reduced program does not show the defect when it runs again, so the program is filed as it was found\n";
-    return note + this.file(shown.program, shown.verdict, printProgram(found, "source"));
+    return note + this.file(shown.program, shown.verdict, printProgram(found));
   }
 
   private file(program: Program, verdict: DefectVerdict, found: string): string {
-    const source = printProgram(program, "source");
+    const source = printProgram(program);
     const shape = shapeOf(source);
     if (this.shapes.has(shape)) return "  a program of this shape is reported";
     this.shapes.add(shape);
     if (this.directory === null) return `${source}\n${verdict.detail}`;
-    const name = this.free(verdict.class);
+    const name = this.free(`${reportPrefix(verdict.stage)}${verdict.class}`);
     const file = join(this.directory, `${name}.ts`);
     writeFileSync(file, source);
     const { seed, profile } = program;
     writeFileSync(
       join(this.directory, `${name}.md`),
-      reportText({ class: verdict.class, source, verdict, seed, profile, isReduced: source !== found, file: relative(process.cwd(), file) }),
+      reportText({ class: verdict.class, source, verdict, seed, profile, isReduced: source !== found, file: relative(process.cwd(), file), ...this.options }),
     );
     return `  reported in ${join(this.directory, name)}.md`;
   }
 
   private free(name: string): string {
-    for (let n = 1; ; n++) if (this.directory === null || !existsSync(join(this.directory, `front-fuzz-${name}-${n}.md`))) return `front-fuzz-${name}-${n}`;
+    for (let n = 1; ; n++) if (this.directory === null || !existsSync(join(this.directory, `${name}-${n}.md`))) return `${name}-${n}`;
   }
 }
 

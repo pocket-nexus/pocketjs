@@ -55,8 +55,6 @@ export function applyEdits(program: Program, edits: readonly Edit[]): Program {
         return { ...part, stmts: part.stmts.flatMap(ofStmt) };
       case "list":
         return { ...part, items: part.items.filter((item) => !removedItems.has(item) && (item.tag === null || !removedTags.has(item.tag))).map((item) => ({ ...item, parts: item.parts.map(ofPart) })) };
-      case "variant":
-        return part;
       default:
         return unreachable(part, "part");
     }
@@ -94,8 +92,6 @@ function visit(parts: readonly Part[], visitor: Visitor, { isTop = false, blocks
         if (!blocks) break;
         visitor.block?.(part.stmts);
         for (const node of part.stmts) visit(node.parts, visitor, { isTop: true });
-        break;
-      case "variant":
         break;
       default:
         unreachable(part, "part");

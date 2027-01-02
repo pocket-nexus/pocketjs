@@ -6,7 +6,7 @@
 // and their number would grow with the third power of the number of types that contain each
 // other.
 
-import { mergePaths, type Path, type PathSpace, sameSkeleton, standsFor, type Step } from "./alias-paths.ts";
+import { mergePaths, type Path, type PathSpace, sameSkeleton, standsFor, withStep } from "./alias-paths.ts";
 
 /**
  * From this number of entries on, the paths of a list pass two objects of types that contain
@@ -77,12 +77,4 @@ class Cover<T extends Entry> {
   private at(key: number): readonly { entry: T; readonly position: number }[] {
     return this.places.get(key) ?? [];
   }
-}
-
-function withStep(key: number, step: Step): number {
-  const name = step.kind === "field" ? step.name : "";
-  const detail = step.kind === "tupleField" ? step.index : step.kind === "capture" ? step.local : name.length;
-  let hash = (Math.imul(key, 31) + step.kind.length * 64 + detail) | 0;
-  for (let i = 0; i < name.length; i++) hash = (Math.imul(hash, 31) + name.charCodeAt(i)) | 0;
-  return hash;
 }

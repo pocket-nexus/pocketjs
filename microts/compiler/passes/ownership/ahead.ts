@@ -10,7 +10,7 @@
 import type { MirLocalId } from "../../support/ids.ts";
 import { op, rv } from "../../mir/construct.ts";
 import { samePlace } from "../../mir/dataflow-places.ts";
-import type { MirStmt, Operand, Place } from "../../mir/nodes.ts";
+import type { MirStmt, Operand, Place, Rvalue } from "../../mir/nodes.ts";
 import { rvalueOf } from "../../mir/visit.ts";
 import { type Body, localPlace, type OwnershipContext, rootLocal } from "./context.ts";
 import { insertBefore, type Let, letValue } from "./edit.ts";
@@ -97,15 +97,26 @@ function scopeOf({ body, layout }: Flow, from: Position, local: MirLocalId): num
   return at.parent?.last ?? layout.statements.length;
 }
 
+interface Held {
+  readonly place: Place;
+  /** What is asked about the place. Null for the value it has. */
+  readonly size: Size | null;
+  readonly value: Let;
+}
+
+/** The length or the capacity of an array. The program can ask for one of them in two types. */
+type Size = Extract<Rvalue, { readonly kind: "rt" }>;
+
 /** Each part once, in a local that takes its place. */
 function readInto(cx: OwnershipContext, { fn }: Body, parts: readonly Part[], { span }: MirStmt): readonly MirStmt[] {
-  const held: { readonly part: Part; readonly value: Let }[] = [];
-  const holder = (part: Part): Operand => {
-    let known = held.find((other) => (other.part.index === null) === (part.index === null) && samePlace(other.part.place, part.place));
+  const held: Held[] = [];
+  const holder = ({ stmt, place, index }: Part): Operand => {
+    const asked = index === null ? rvalueOf(stmt) : null;
+    const size = asked?.kind === "rt" ? asked : null;
+    let known = held.find((other) => other.size?.op === size?.op && other.size?.ty === size?.ty && samePlace(other.place, place));
     if (known === undefined) {
-      const length = part.index === null ? rvalueOf(part.stmt) : null;
-      const value = length?.kind === "rt" ? letValue(fn, "length", length.ty, rv.rt(length.op, [op.read(part.place)], length.ty), span) : letValue(fn, "part", part.place.ty, rv.use(op.read(part.place)), span);
-      held.push((known = { part, value }));
+      const value = size === null ? letValue(fn, "part", place.ty, rv.use(op.read(place)), span) : letValue(fn, "length", size.ty, rv.rt(size.op, [op.read(place)], size.ty), span);
+      held.push((known = { place, size, value }));
     }
     return op.read(localPlace(fn, known.value.local));
   };

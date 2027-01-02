@@ -13,7 +13,8 @@ import type { Mark } from "./alias-marks.ts";
 import { baseOf, type ModuleName } from "./alias-modules.ts";
 import type { Block, Body, IndexExpr, Op, Ref, RefStep } from "./alias-ops.ts";
 import type { PathSpace, Root } from "./alias-paths.ts";
-import { indexValue, lowerExpr } from "./alias-build-exprs.ts";
+import { lowerExpr } from "./alias-build-exprs.ts";
+import { indexValue, valueNow } from "./alias-build-positions.ts";
 import type { ClosureFacts } from "./closure-facts.ts";
 
 /** `isMarked`: the graph gets the marks of `alias-marks.ts`. */
@@ -263,9 +264,10 @@ export class Builder {
       const src = lowerExpr(this, init);
       return this.emit(src === null ? { kind: "fresh", span, local } : { kind: "bind", span, local, src });
     }
-    const value = this.isPosition(ty) ? indexValue(this, init) : null;
     lowerExpr(this, init);
-    if (value !== null) this.emit({ kind: "setIndex", span, local, value });
+    if (!this.isPosition(ty)) return;
+    const value = valueNow(this, init);
+    this.emit(this.closures.isPromoted(local) ? { kind: "store", span, dst: this.local(local), src: null, origin: "initialised", scalar: true, fill: false, init: true, number: value } : { kind: "setIndex", span, local, value });
   }
 
   setIndex(local: LocalId, value: IndexExpr, span: Span): void {

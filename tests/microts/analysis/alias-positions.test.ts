@@ -118,6 +118,9 @@ describe("what a condition says about a position", () => {
 
   test("a position that is not negative is removed by a splice", () => {
     for (const test of ["i < 0", "!(i >= 0)", "0 > i", "i <= -1", "i < 1", "i !== 3", "i < 0 || i >= xs.length"]) expect([test, removal(test)]).toEqual([test, []]);
+  });
+
+  test("a position that can be negative names an element that stays", () => {
     for (const test of ["i > 0", "i < -1", "i === 0", "i + 1 <= 0", "i >= xs.length"]) expect([test, removal(test).length]).toEqual([test, 1]);
   });
 

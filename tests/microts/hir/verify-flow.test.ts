@@ -1,8 +1,10 @@
-// `completesNormally`: whether control can reach the end of a list of statements.
+// `completesNormally`: whether control can reach the end of a list of statements. With
+// `decidedCondition` and `unreachedCode`: what the lowering leaves out by the same paths.
 
 import { expect, test } from "bun:test";
 import type { HirExpr, HirStmt } from "../../../microts/compiler/hir/nodes.ts";
 import { completesNormally } from "../../../microts/compiler/hir/verify.ts";
+import { decidedCondition, unreachedCode } from "../../../microts/compiler/hir/verify-flow.ts";
 import { type FnKit, Kit, SPAN } from "./kit.ts";
 
 /** Whether the body that `build` writes completes. */
@@ -45,3 +47,34 @@ for (const [what, expected, build] of cases) {
     expect(completes(build)).toBe(expected);
   });
 }
+
+test("a condition of `true` and `false` is decided", () => {
+  const k = new Kit("solid");
+  k.module("m").fn("subject", {}, (f) => {
+    const [yes, no, open] = [k.b.bool(true, SPAN), k.b.bool(false, SPAN), k.local(f.var("open", k.b.bool(true, SPAN)))];
+    const not = (operand: HirExpr): HirExpr => k.not(operand);
+    const logical = (op: "and" | "or", left: HirExpr, right: HirExpr): HirExpr => k.b.expr("logical", { op, left, right }, k.t.bool, SPAN);
+    const decided: readonly (readonly [HirExpr, boolean | null])[] = [
+      [yes, true],
+      [not(yes), false],
+      [open, null],
+      [logical("and", open, no), false],
+      [logical("or", open, yes), true],
+      [logical("and", yes, open), null],
+      [logical("or", not(no), open), true],
+    ];
+    expect(decided.map(([cond]) => decidedCondition(k.t, cond))).toEqual(decided.map(([, expected]) => expected));
+  });
+});
+
+test("the operand of a decided condition, and what follows a jump, are not reached", () => {
+  const k = new Kit("solid");
+  k.module("m").fn("subject", {}, (f) => {
+    const [left, right] = [k.i32(1), k.i32(2)];
+    const choice = k.cond(k.b.bool(false, SPAN), left, right);
+    const after = k.b.stmt("expr", { expr: k.i32(3) }, SPAN);
+    const { stmts } = f.block(() => (f.do(choice), f.return(), f.add(after)));
+    const found = unreachedCode(k.t, stmts);
+    expect([left, right, choice, after].map((code) => found.has(code))).toEqual([true, false, false, true]);
+  });
+});

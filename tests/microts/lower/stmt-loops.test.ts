@@ -117,6 +117,45 @@ test("for…of over an array the body changes reads the length before every roun
   );
 });
 
+test("a write through the place a call returns is a write of the array it is in", () => {
+  const { text } = agree(
+    `
+    interface P { x: i32 } interface Row { a: { ps: P[] }; b: P[] }
+    class C { ps: P[] = [{ x: 1 }, { x: 2 }, { x: 3 }]; qs: P[] = [{ x: 4 }]; at(i: i32): P { return this.ps[i]!; } other(): P { return this.qs[0]!; } }
+    const kept: { ps: P[] } = { ps: [{ x: 1 }, { x: 2 }] };
+    function last(c: C): P { return c.ps[2]!; }
+    function second(): P { return kept.ps[1]!; }
+    export function method(): i32[] { const c = new C(); const out: i32[] = []; for (const p of c.ps) { c.at(2).x += 5; out.push(p.x); } return out; }
+    export function unused(): i32 { const c = new C(); for (const _ of c.ps) last(c).x += 5; return c.ps[2]!.x; }
+    export function global(): i32[] { const out: i32[] = []; for (const p of kept.ps) { second().x += 5; out.push(p.x); } return out; }
+    export function element(): i32[] { const rows: Row[] = [{ a: { ps: [{ x: 1 }, { x: 2 }] }, b: [] }]; const out: i32[] = []; for (const p of rows[0]!.a.ps) { rows.at(0)!.a.ps[1]!.x = 9; out.push(p.x); } return out; }
+    export function apart(): i32[] { const c = new C(); const out: i32[] = []; for (const p of c.ps) { c.other().x += p.x; out.push(c.qs[0]!.x); } return out; }
+    `,
+    [["method"], ["unused"], ["global"], ["element"], ["apart"]],
+  );
+  expectMir(text, `// CHECK-LABEL: fn @apart(\n// CHECK: for`);
+});
+
+test("a write in a function the body reaches through others is a write of the array", () => {
+  const { text } = agree(
+    `
+    let list: i32[] = [1, 2, 3]; let others: i32[] = []; let calls: i32 = 0;
+    function grow(): void { if (list.length < 5) list.push(0); }
+    function even(n: i32): void { calls++; if (n > 0) odd(n - 1); else grow(); }
+    function odd(n: i32): void { if (n > 0) even(n - 1); }
+    function each(n: i32, f: (n: i32) => void): void { if (n > 0) { f(n); each(n - 1, f); } }
+    function note(n: i32): void { others.push(n); [n].forEach((k) => { calls += k; }); }
+    export function twice(): i32[] { list = [1, 2, 3]; let n: i32 = 0; for (const x of list) { n += x; even(2); } for (const x of list) { n += x; odd(1); } return [n, list.length]; }
+    export function lambda(): i32[] { list = [1, 2]; const out: i32[] = []; for (const x of list) { out.push(x); each(2, () => grow()); } return out; }
+    export function local(): i32[] { const xs: i32[] = [1, 2]; const out: i32[] = []; for (const x of xs) { out.push(x); each(x, (n) => { if (xs.length < 4) xs.push(n); }); } return out; }
+    export function untouched(): i32[] { list = [1, 2, 3]; others = []; for (const x of list) note(x); return [...others, calls]; }
+    `,
+    [["twice"], ["lambda"], ["local"], ["untouched"]],
+  );
+  // The functions are gone through once: an answer for one array is none for another one.
+  expectMir(text, `// CHECK-LABEL: fn @untouched(\n// CHECK: for`);
+});
+
 test("for…of over a string goes by code points", () => {
   agree(
     `
@@ -151,4 +190,18 @@ test("a loop that returns the element as a place gives its index", () => {
   );
   expectMir(text, `// CHECK-LABEL: fn @find(\n// CHECK: -> i32?\n// CHECK: some`);
   expect(text).toContain("pIndex");
+});
+
+test("parts of a loop that no round reaches", () => {
+  const { text } = agree(
+    `
+    function id(n: i32): i32 { return n; }
+    export function step(n: i32): i32 { for (let i = n; ; id(i++)) { return i; } }
+    export function condition(n: i32): i32 { do { return n; } while (id(n++) > 0); }
+    export function none(n: i32): i32 { for (; false; id(n++)) n++; while (false) id(n++); return n; }
+    export function pass(n: i32): i32 { do { n++; if (n > 3) continue; n += 10; } while (false); return n; }
+    `,
+    ["step", "condition", "none", "pass"].flatMap((fn) => ["0", "3"].map((n): Call => [fn, n])),
+  );
+  expect(text.slice(text.indexOf("fn @none(")).split("\n}")[0]).not.toMatch(/\bloop\b/);
 });

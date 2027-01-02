@@ -19,7 +19,7 @@ import { convert } from "./coerce-convert.ts";
 import { testPresent, testVariants } from "./coerce-narrow.ts";
 import type { FnCx } from "./context.ts";
 import { lowerAssign } from "./expr-assign.ts";
-import { lowerExpr } from "./expr.ts";
+import { lowerExpr, unreachedValue } from "./expr.ts";
 import { lowerIntrinsicPlace } from "./intrinsics.ts";
 import { lowerChainPlace } from "./place-chain.ts";
 import { lowerStmt } from "./stmt.ts";
@@ -64,6 +64,7 @@ export function placeFor(cx: FnCx, expr: HirExpr, use: PlaceUse): PlaceRef {
 }
 
 function locate(cx: FnCx, expr: HirExpr, use: PlaceUse): PlaceRef {
+  if (cx.isLeftOut(expr)) return refOf(cx, operandValue(unreachedValue(cx, expr)));
   switch (expr.kind) {
     case "local": {
       const binding = cx.lookup(expr.local);

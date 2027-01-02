@@ -156,15 +156,15 @@ function effectOf(access: PlaceAccess): StorageEffect {
   }
 }
 
-/** Asks about a place as if what happens through the reference local did not happen. */
+/** Asks about a place as if what happens through the reference locals did not happen. */
 export interface QueryWithout {
   readonly place: Place;
-  readonly without: MirLocalId;
+  readonly without: readonly MirLocalId[];
 }
 
 interface Entry {
   readonly place: Place;
-  readonly without: MirLocalId | null;
+  readonly without: readonly MirLocalId[];
   readonly index: number;
 }
 
@@ -209,7 +209,7 @@ export class PlaceLiveness {
     without: readonly QueryWithout[] = [],
     private readonly work?: WorkCounter,
   ) {
-    for (const place of queries) this.add(place, null);
+    for (const place of queries) this.add(place, []);
     for (const query of without) this.add(query.place, query.without);
     this.outliving = new BitTree(this.table.length);
     for (const { place, index } of this.table) if (model.outlives(place)) this.outliving.set(index);
@@ -232,7 +232,7 @@ export class PlaceLiveness {
   }
 
   /** After the statement has evaluated its operands and its value, and before it stores. */
-  afterValue(stmt: MirStmt, place: Place, without: MirLocalId | null = null): boolean {
+  afterValue(stmt: MirStmt, place: Place, without: readonly MirLocalId[] = []): boolean {
     const entry = this.find(place, without);
     let live = this.result.within(stmt).has(entry.index);
     for (const access of this.storesOf(stmt)) live = afterStore(access, entry) ?? live;
@@ -241,10 +241,10 @@ export class PlaceLiveness {
 
   /** Between the own part of a statement and its blocks. */
   within(stmt: MirStmt, place: Place): boolean {
-    return this.result.within(stmt).has(this.find(place, null).index);
+    return this.result.within(stmt).has(this.find(place, []).index);
   }
 
-  entry(block: MirBlock, place: Place, without: MirLocalId | null = null): boolean {
+  entry(block: MirBlock, place: Place, without: readonly MirLocalId[] = []): boolean {
     return this.result.entry(block).has(this.find(place, without).index);
   }
 
@@ -254,24 +254,24 @@ export class PlaceLiveness {
     return stores;
   }
 
-  private find(place: Place, without: MirLocalId | null): Entry {
+  private find(place: Place, without: readonly MirLocalId[]): Entry {
     return this.known(place, without) ?? bug("the liveness of a place that was not asked for");
   }
 
-  private known(place: Place, without: MirLocalId | null): Entry | undefined {
-    return this.tree.at(place).find((entry) => entry.without === without);
+  private known(place: Place, without: readonly MirLocalId[]): Entry | undefined {
+    return this.tree.at(place).find((entry) => entry.without.length === without.length && entry.without.every((local, i) => local === without[i]));
   }
 
   /** Adds the place and what it becomes when the locals in it are forgotten. */
-  private add(place: Place, without: MirLocalId | null): Entry {
+  private add(place: Place, without: readonly MirLocalId[]): Entry {
     const known = this.known(place, without);
     if (known !== undefined) return known;
     const entry = { place, without, index: this.table.length };
     this.table.push(entry);
     this.tree.add(place, entry);
-    if (without !== null) {
-      const others = this.leftOut.get(without);
-      if (others === undefined) this.leftOut.set(without, [entry]);
+    for (const local of without) {
+      const others = this.leftOut.get(local);
+      if (others === undefined) this.leftOut.set(local, [entry]);
       else others.push(entry);
     }
     for (const local of new Set(indexLocals(place))) {
@@ -329,7 +329,7 @@ export class PlaceLiveness {
   /** The local has another value before this point. */
   private forget(local: MirLocalId, state: BitTree, via: readonly MirLocalId[] | undefined): void {
     for (const { index, general } of this.byLocal.get(local) ?? []) {
-      if (isLeftOut(via, this.table[index]?.without ?? null)) continue;
+      if (isLeftOut(via, this.table[index]?.without ?? [])) continue;
       if (state.has(general)) state.set(index);
       else state.clear(index);
     }
@@ -351,6 +351,6 @@ function afterStore({ place: written, via }: StorageAccess, { place, without }: 
   return place.proj.length < written.proj.length && placesOverlap(place, written) ? true : null;
 }
 
-function isLeftOut(via: readonly MirLocalId[] | undefined, without: MirLocalId | null): boolean {
-  return without !== null && via?.includes(without) === true;
+function isLeftOut(via: readonly MirLocalId[] | undefined, without: readonly MirLocalId[]): boolean {
+  return without.some((local) => via?.includes(local) === true);
 }

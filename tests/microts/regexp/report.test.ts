@@ -42,7 +42,7 @@ const PRINTED: readonly string[] = [
   'main.ts:2:3  /^(?:\\w+\\s?)*$/',
   '    form: table; this repetition and what follows it can start with one character, inside a part that is entered again: \\w+',
   '    table: 34 bytes; features: giveBack',
-  '    warning: (?:\\w+\\s?)* can match one text in exponentially many ways',
+  '    warning: (?:\\w+\\s?)* can match one text in more ways than the limit of retries',
   '    result: test; groups kept: none of 0',
   'main.ts:2:5  /^${…}\\u000a/i',
   '    form: table; run-time text is part of the pattern: ${…}',

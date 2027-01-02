@@ -5,6 +5,7 @@
 //! integer wraps; `f64` to `f32` rounds to nearest. The guest converts to `usize` as to
 //! `u32`, which is `x as u32 as usize` on a target with 64-bit addresses.
 
+pub(crate) mod decimal;
 mod parse;
 
 pub use parse::{from_string, parse_float, parse_int};

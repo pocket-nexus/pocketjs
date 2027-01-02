@@ -16,7 +16,7 @@ const global = [...aliases.program.defs].find((def) => def.kind === "global" && 
 if (global === undefined) throw new Error("the program has no variable");
 const root = rootPath(paths.roots.global(global.id));
 const span: Span = global.span;
-const cause: Cause = { span, origin: "stored", local: null, width: false, inside: null };
+const cause: Cause = { span, origin: "stored", local: null, width: false, inside: null, isComputed: false };
 
 const field = (name: string): Step => ({ kind: "field", name });
 const at = (position: number | null): Step => ({ kind: "elem", index: position === null ? UNKNOWN : indexOf(term(ORIGIN, position)) });

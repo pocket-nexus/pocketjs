@@ -241,7 +241,7 @@ export function storagePath(place: Place): readonly Projection[] {
   return [{ kind: "unit", instance: base.instance }, { kind: "cell", cell: base.cell }, ...proj];
 }
 
-function basesOverlap(a: PlaceBase, b: PlaceBase): boolean {
+export function basesOverlap(a: PlaceBase, b: PlaceBase): boolean {
   switch (a.kind) {
     case "local":
       return b.kind === "local" && a.local === b.local;

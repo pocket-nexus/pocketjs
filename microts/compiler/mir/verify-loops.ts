@@ -5,7 +5,6 @@
 
 import type { MirLocalId } from "../support/ids.ts";
 import type { MirBlock, MirFn, MirStmt, Place } from "./nodes.ts";
-import { placesOverlap } from "./place.ts";
 import { Referents, type Touch, touchesOf } from "./verify-reach.ts";
 import { calleesOf } from "./verify-refs.ts";
 import type { VerifyContext } from "./verify-report.ts";
@@ -54,11 +53,10 @@ function reachedIn(
     const value = rvalueOf(stmt);
     const called = array.base.kind === "local" || array.base.kind === "static" || value === null ? [] : calleesOf(value);
     const meets = (touch: Touch) => {
-      if (!counts(touch)) return false;
-      const target = referents.resolve(touch.place, elements);
-      return target !== null && placesOverlap(target, array);
+      const target = counts(touch) ? referents.ofTouch(touch, elements) : null;
+      return target !== null && cx.calls.meets(target, array);
     };
-    const reaches = (isLentWhole ? touchesOf(cx.program, fn, stmt, cx.rtInfo) : cx.calls.at(fn, stmt)).some(meets) || called.some((callee) => cx.calls.of(callee).some((touch) => counts(touch) && placesOverlap(touch.place, array)));
+    const reaches = (isLentWhole ? touchesOf(cx.program, fn, stmt, cx.rtInfo) : cx.calls.at(fn, stmt)).some(meets) || called.some((callee) => cx.calls.of(callee).some((touch) => counts(touch) && cx.calls.meets(touch, array)));
     if (reaches) found.push(stmt);
   });
   return found;

@@ -5,7 +5,8 @@ import { changesAbsence } from "../hir/visit.ts";
 import { unreachable } from "../support/assert.ts";
 import type { DefId, ExprId, LocalId, TyId } from "../support/ids.ts";
 import type { Span } from "../support/span.ts";
-import { indexValue, lowerExpr, settled } from "./alias-build-exprs.ts";
+import { lowerExpr } from "./alias-build-exprs.ts";
+import { settled, valueNow } from "./alias-build-positions.ts";
 import type { Builder } from "./alias-build.ts";
 import type { ArgOp, CallInfo, IndexExpr, Ref } from "./alias-ops.ts";
 import type { Callee, CallbackCallee, StaticTarget } from "./closure-facts.ts";
@@ -36,7 +37,7 @@ export function lowerCall(b: Builder, expr: HirCallExpr): Ref | null {
  * variable in it, and the parameter keeps the value the argument had.
  */
 function givenPosition(b: Builder, arg: HirExpr): IndexExpr {
-  const value = indexValue(b, arg);
+  const value = valueNow(b, arg);
   return value.kind === "affine" && value.base !== null && b.isAssigned(value.base) ? settled(b, value, arg) : value;
 }
 

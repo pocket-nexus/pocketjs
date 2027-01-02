@@ -9,7 +9,7 @@ import { constsEqual } from "../../mir/place.ts";
 import { expectKind } from "../../types/ty.ts";
 import type { Expr } from "./ast.ts";
 import { call, cast, deref, field, index, lit, path, ref, refMut, ty as rust } from "./build.ts";
-import { constExpr, isLentStatic, type NumberForm } from "./emit-const.ts";
+import { constExpr, isLentStatic, type NumberForm, textExpr } from "./emit-const.ts";
 import type { FnScope } from "./emit-scope.ts";
 import { RUNTIME } from "./runtime-abi.ts";
 
@@ -54,7 +54,7 @@ export class Operands {
   lent(operand: Operand): Expr {
     switch (operand.kind) {
       case "const":
-        return operand.value.kind === "str" ? lit.str(operand.value.value) : ref(constExpr(this.scope.cx, operand.value, operand.ty, "free"));
+        return operand.value.kind === "str" ? textExpr(operand.value.value) : ref(constExpr(this.scope.cx, operand.value, operand.ty, "free"));
       case "copy":
       case "move":
       case "borrow":
