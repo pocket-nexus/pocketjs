@@ -1,0 +1,243 @@
+// Arrays: elements are lent, taken and replaced in place.
+mir phase=owned dialect=solid
+
+struct Row { name: str, scores: [i32], next: i32? }
+
+export fn case_push_pop = @case_push_pop
+export fn case_take = @case_take
+export fn case_replace = @case_replace
+export fn case_self_operand = @case_self_operand
+export fn case_nested = @case_nested
+export fn case_each = @case_each
+export fn case_consume = @case_consume
+export fn case_each_mut = @case_each_mut
+export fn case_sort = @case_sort
+export fn case_sort_records = @case_sort_records
+export fn case_windows = @case_windows
+export fn case_fixed = @case_fixed
+export fn case_equal = @case_equal
+export fn case_empty = @case_empty
+export fn case_indices = @case_indices
+export fn case_fill = @case_fill
+export fn case_flat = @case_flat
+
+entry init=@init
+fn @init() -> unit role=entry {}
+
+fn @row(_0:name: &str, _1:score: i32) -> Row role=function {
+  let _2: str = clone[borrowed-source](&_0)
+  let _3: [i32] = array<i32>[copy _1, 2i32]
+  let _4: Row = make struct Row { name = move _2, scores = move _3, next = none:i32? }
+  return move _4
+}
+
+// OBSERVED: result case_push_pop [[4,5],3]
+fn @case_push_pop() -> ([i32], i32?) role=function {
+  let mut _0:xs: [i32] = array<i32>[1i32, 2i32]
+  eval rt seq.push(&mut _0, 3i32) : unit
+  let _1:last: i32? = rt seq.pop(&mut _0) : i32?
+  eval rt seq.clear(&mut _0) : unit
+  eval rt seq.push(&mut _0, 5i32) : unit
+  eval rt seq.insert(&mut _0, 0i32, 4i32) : unit
+  let _2: ([i32], i32?) = make tuple ([i32], i32?) { move _0, copy _1 }
+  return move _2
+}
+
+// OBSERVED: result case_take [["a","b"],[]]
+fn @case_take() -> [[str]] role=function {
+  let mut _0:groups: [[str]] = array<[str]>[]
+  let _1:names: [str] = array<str>["a", "b"]
+  eval rt seq.push(&mut _0, move _1) : unit
+  let _2:taken: [str] = take _0[0i32]
+  eval rt seq.unshift(&mut _0, move _2) : unit
+  return move _0
+}
+
+// OBSERVED: result case_replace ["new","old"]
+fn @case_replace() -> [str] role=function {
+  let mut _0:names: [str] = array<str>["old"]
+  let _1:before: str = replace _0[0i32] with "new"
+  eval rt seq.push(&mut _0, move _1) : unit
+  return move _0
+}
+
+// Elements of the array an operation writes are read before it.
+// OBSERVED: result case_self_operand [7,8,7,2,0]
+fn @case_self_operand() -> [i32] role=function {
+  let mut _0:xs: [i32] = array<i32>[7i32, 8i32]
+  let _4:head: i32 = copy _0[0i32]
+  eval rt seq.push(&mut _0, copy _4) : unit
+  eval rt seq.push(&mut _0, 2i32) : unit
+  let _1:n: i32 = rt seq.length(&_0) : i32
+  let _5:second: i32 = copy _0[1i32]
+  let _2:old: i32 = replace _0[3i32] with copy _5
+  _0[3i32] = copy _2
+  let _3: i32 = sub copy _1, 4i32
+  eval rt seq.push(&mut _0, copy _3) : unit
+  return move _0
+}
+
+// OBSERVED: result case_nested {name:"n",next:1,scores:[10,2,3]}
+fn @case_nested() -> Row role=function {
+  let _0: Row = call @row("n", 1i32)
+  let mut _1:rows: [Row] = array<Row>[move _0]
+  let _2:row: &mut Row = ref mut _1[0i32]
+  eval rt seq.push(&mut _2.scores, 3i32) : unit
+  _2.next = make some i32? { copy _2.scores[0i32] }
+  _2.scores[0i32] = mul copy _2.scores[0i32], 10i32
+  let _3: Row? = rt seq.pop(&mut _1) : Row?
+  unwrap some (_4: Row) = _3 else trap assert-present
+  return move _4
+}
+
+// OBSERVED: result case_each "0a1b2c"
+fn @case_each() -> str role=function labels=1 {
+  let _0:xs: [str] = array<str>["a", "b", "c"]
+  let mut _1:out: str = ""
+  for 'l0 _2:x: &str, _3:i: i32 in each &_0 {
+    eval rt text.append(&mut _1, &_3, &_2) : unit
+  }
+  return move _1
+}
+
+fn @case_consume() -> [str] role=function labels=2 {
+  let _0:xs: [str] = array<str>["a", "b", "c"]
+  let _1:ns: [i32] = array<i32>[3i32, 4i32]
+  let mut _2:out: [str] = rt seq.withCapacity(5i32) : [str]
+  for 'l0 _3:x: str, _4:i: usize in each move _0 {
+    let _5: bool = eq copy _4, 1usize
+    if copy _5 {
+      continue 'l0
+    }
+    eval rt seq.push(&mut _2, move _3) : unit
+  }
+  for 'l1 _6:n: i32 in each &_1 {
+    let _7: str = rt text.format(&_6) : str
+    eval rt seq.push(&mut _2, move _7) : unit
+  }
+  return move _2
+}
+
+// OBSERVED: result case_each_mut [{name:"a!",scores:[10,2]},{name:"b!",scores:[11,2]}]
+fn @case_each_mut() -> [Row] role=function labels=1 {
+  let _0: Row = call @row("a", 1i32)
+  let _1: Row = call @row("b", 2i32)
+  let mut _2:rows: [Row] = array<Row>[move _0, move _1]
+  for 'l0 _3:row: &mut Row, _4:i: i32 in each &mut _2 {
+    eval rt text.append(&mut _3.name, "!") : unit
+    _3.scores[0i32] = add copy _4, 10i32
+  }
+  return move _2
+}
+
+// OBSERVED: result case_sort [1,2,3,9]
+fn @case_sort() -> [i32] role=function {
+  let mut _0:xs: [i32] = array<i32>[3i32, 1i32, 9i32, 2i32]
+  sortBy _0 (_1:a: &i32, _2:b: &i32) -> _3:order: i32 {
+    _3 = sub copy _1, copy _2
+  }
+  return move _0
+}
+
+// A comparison with a branch, which keeps equal elements in their order.
+fn @case_sort_records() -> [str] role=function labels=1 {
+  let _0: Row = call @row("c", 1i32)
+  let _1: Row = call @row("a", 2i32)
+  let _2: Row = call @row("b", 1i32)
+  let mut _3:rows: [Row] = array<Row>[move _0, move _1, move _2]
+  sortBy _3 (_4:a: &Row, _5:b: &Row) -> _6:order: i32 {
+    let _7:same: bool = eq copy _4.scores[0i32], copy _5.scores[0i32]
+    if copy _7 {
+      _6 = 0i32
+    } else {
+      _6 = sub copy _5.scores[0i32], copy _4.scores[0i32]
+    }
+  }
+  let mut _8:names: [str] = array<str>[]
+  for 'l0 _9:row: &Row in each &_3 {
+    let _10: str = clone[collect-from-borrow](&_9.name)
+    eval rt seq.push(&mut _8, move _10) : unit
+  }
+  return move _8
+}
+
+// A copy from one array to another, with an element that is left out.
+// OBSERVED: result case_windows [[1,2,3,4,5],[0,1,0,3,0]]
+fn @case_windows() -> [[i32]] role=function {
+  let _0:xs: [i32] = array<i32>[1i32, 2i32, 3i32, 4i32, 5i32]
+  let _3:skip: i32? = make some i32? { 2i32 }
+  let mut _1:ys: [i32] = rt seq.filled(5i32, 0i32) : [i32]
+  eval rt seq.copyRange(&mut _1, 1i32, &_0, 0i32, 3i32, &_3) : unit
+  let _2: [[i32]] = array<[i32]>[move _0, move _1]
+  return move _2
+}
+
+// OBSERVED: result case_fixed [7,5,[0,5,0]]
+fn @case_fixed() -> (i32, i32, [i32; 3]) role=function labels=1 {
+  let mut _0:grid: [i32; 3] = make fixed [i32; 3] { 1i32, 2i32, 4i32 }
+  let mut _1:sum: i32 = 0i32
+  for 'l0 _2:n: i32 in each &_0 {
+    _1 = add copy _1, copy _2
+  }
+  _0 = make fixed [i32; 3] { 0i32, 0i32, 0i32 }
+  _0[1i32] = 5i32
+  let _3: (i32, i32, [i32; 3]) = make tuple (i32, i32, [i32; 3]) { copy _1, copy _0[1i32], copy _0 }
+  return move _3
+}
+
+// OBSERVED: result case_equal [true,false,true,1,-1]
+fn @case_equal() -> (bool, bool, bool, i32, i32) role=function {
+  let _0: Row = call @row("a", 1i32)
+  let _1: Row = call @row("a", 1i32)
+  let _2: Row = call @row("a", 2i32)
+  let _3:same: bool = rt val.equals(&_0, &_1) : bool
+  let _4:other: bool = rt val.equals(&_0, &_2) : bool
+  let _5:names: [str] = array<str>["x", "y"]
+  let _6:has: bool = rt seq.includes(&_5, "y") : bool
+  let _7:at: i32 = rt seq.indexOf(&_5, "y") : i32
+  let _8:absent: i32 = rt seq.indexOf(&_5, "z") : i32
+  let _9: (bool, bool, bool, i32, i32) = make tuple (bool, bool, bool, i32, i32) { copy _3, copy _4, copy _6, copy _7, copy _8 }
+  return copy _9
+}
+
+fn @case_empty() -> (i32?, Row?, [str]) role=function {
+  let mut _0:xs: [i32] = array<i32>[]
+  let _1:x: i32? = rt seq.shift(&mut _0) : i32?
+  let mut _2:rows: [Row] = array<Row>[]
+  let _3:row: Row? = rt seq.removeAt(&mut _2, 3i32) : Row?
+  let _4: [str] = rt seq.withCapacity(0i32) : [str]
+  let _5: (i32?, Row?, [str]) = make tuple (i32?, Row?, [str]) { copy _1, move _3, move _4 }
+  return move _5
+}
+
+fn @at(_0:xs: &[i32], _1:i: i64, _2:j: u8) -> i32 role=function {
+  let _3: i32 = add copy _0[copy _1], copy _0[copy _2]
+  return copy _3
+}
+
+// Indices of other types than `i32`.
+// OBSERVED: result case_indices 50
+fn @case_indices() -> i32 role=function {
+  let _0:xs: [i32] = array<i32>[10i32, 20i32, 30i32]
+  let _1: i32 = call @at(&_0, 1i64, 2u8)
+  return copy _1
+}
+
+// OBSERVED: result case_fill [["-","-"],[0,7,7,0]]
+fn @case_fill() -> ([str], [i32]) role=function {
+  let _0:lines: [str] = rt seq.filled(2i32, "-") : [str]
+  let mut _1:xs: [i32] = rt seq.filled(4i32, 0i32) : [i32]
+  let _2:seven: i32 = add 3i32, 4i32
+  eval rt seq.fillRange(&mut _1, 1i32, 3i32, &_2) : unit
+  let _3: ([str], [i32]) = make tuple ([str], [i32]) { move _0, move _1 }
+  return move _3
+}
+
+// OBSERVED: result case_flat ["a","b"]
+fn @case_flat() -> [str] role=function {
+  let _0: [str] = array<str>["a"]
+  let _1: [str] = array<str>["b"]
+  let _2:groups: [[str]] = array<[str]>[move _0, move _1]
+  let _3: [str] = rt seq.flat(&_2) : [str]
+  return move _3
+}

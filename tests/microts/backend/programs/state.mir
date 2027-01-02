@@ -1,0 +1,197 @@
+// Module state behind capabilities, in two units; functions get the state they use.
+mir phase=owned dialect=solid
+
+struct Job { name: str, size: i32 }
+struct Limits { low: i32, high: i32, label: bool }
+
+cap %main unit main
+cap %log unit log
+cap %host host
+
+unit main {
+  kind module
+  storage singleton
+  cap %main
+  cells queue, heading, count
+  setup @main.setup
+  dispose @main.dispose
+}
+unit log {
+  kind module
+  storage singleton
+  cap %log
+  cells entries
+  setup @log.setup
+  dispose @log.dispose
+}
+
+cell queue: [Job] unit main kind plain
+cell heading: str? unit main kind plain
+cell count: i32 unit main kind plain
+cell entries: [str] unit log kind plain
+
+static LIMITS: [i32] = const [10, 20]
+static GREETING: str = const "hi"
+static RANGE: Limits = const [2, 7, true]
+static TABLE: [i32; 3] = const [4, 5, 6]
+
+export state queue = queue
+export state heading = heading
+export state count = count writable
+export state entries = entries
+export fn case_add = @case_add
+export fn case_bump = @case_bump
+export fn case_rename = @case_rename
+export fn case_largest = @case_largest
+export fn case_drain = @case_drain
+export fn case_statics = @case_statics
+export fn case_host = @case_host
+export fn case_fail = @case_fail
+export fn case_after = @case_after
+
+entry init=@init
+
+fn @main.setup() -> unitref<main> role=unit-setup caps=[%main exclusive] {
+  cap(%main).unit(singleton<main>).cell(queue) = array<Job>[]
+  cap(%main).unit(singleton<main>).cell(heading) = none:str?
+  cap(%main).unit(singleton<main>).cell(count) = 1i32
+  return singleton<main>
+}
+fn @main.dispose(_0:self: unitref<main>) -> unit role=unit-dispose {}
+fn @log.setup() -> unitref<log> role=unit-setup caps=[%log exclusive] {
+  cap(%log).unit(singleton<log>).cell(entries) = array<str>[]
+  return singleton<log>
+}
+fn @log.dispose(_0:self: unitref<log>) -> unit role=unit-dispose {}
+
+// OBSERVED: log init "ready 1"
+fn @init() -> unit role=entry caps=[%main exclusive, %log exclusive, %host exclusive] {
+  eval call @main.setup()
+  eval call @log.setup()
+  eval rt host.log("ready ", &cap(%main).unit(singleton<main>).cell(count)) : unit
+}
+
+fn @note(_0:text: str) -> unit role=function caps=[%log exclusive, %host exclusive] {
+  eval rt host.log(&_0) : unit
+  eval rt seq.push(&mut cap(%log).unit(singleton<log>).cell(entries), move _0) : unit
+}
+
+fn @add(_0:name: str, _1:size: i32) -> unit role=function caps=[%main exclusive, %log exclusive, %host exclusive] {
+  let _2: str = rt text.format("add ", &_0, " ", &_1) : str
+  eval call @note(move _2)
+  let _3: Job = make struct Job { name = move _0, size = copy _1 }
+  eval rt seq.push(&mut cap(%main).unit(singleton<main>).cell(queue), move _3) : unit
+}
+
+// OBSERVED: log case_add "add b 2"
+// OBSERVED: result case_add undefined
+// OBSERVED: probe case_add queue [{name:"b",size:2},{name:"a",size:1}]
+// OBSERVED: probe case_add count 1
+fn @case_add() -> unit role=function caps=[%main exclusive, %log exclusive, %host exclusive] {
+  eval call @add("b", 2i32)
+  eval call @add("a", 1i32)
+}
+
+fn @increase(_0:target: &mut i32, _1:by: i32) -> i32 role=function {
+  let _2:before: i32 = copy _0
+  _0 = add copy _0, copy _1
+  return copy _2
+}
+
+fn @raise(_0:by: i32) -> i32 role=function caps=[%main exclusive] {
+  let _1: i32 = call @increase(&mut cap(%main).unit(singleton<main>).cell(count), copy _0)
+  return copy _1
+}
+
+// An argument that is written lies inside the state; an operand reads the state the callee writes.
+// OBSERVED: result case_bump 1
+// OBSERVED: probe case_bump queue [{name:"b",size:22},{name:"a",size:1}]
+// OBSERVED: probe case_bump count 4
+fn @case_bump() -> i32 role=function caps=[%main exclusive] {
+  let _0: i32 = call @raise(copy cap(%main).unit(singleton<main>).cell(count))
+  let _1:queue: &mut [Job] = ref mut cap(%main).unit(singleton<main>).cell(queue)
+  eval call @increase(&mut _1[0i32].size, 20i32)
+  eval call @increase(&mut cap(%main).unit(singleton<main>).cell(count), 2i32)
+  return copy _0
+}
+
+fn @rename(_0:text: str) -> str? role=function caps=[%main exclusive] {
+  let _1: str? = make some str? { move _0 }
+  let _2:old: str? = replace cap(%main).unit(singleton<main>).cell(heading) with move _1
+  return move _2
+}
+
+fn @case_rename() -> [str?] role=function caps=[%main exclusive] {
+  let _0: str? = call @rename("one")
+  let _1: str? = call @rename("two")
+  let _2: [str?] = array<str?>[move _0, move _1]
+  return move _2
+}
+
+fn @largest(_0:jobs: &[Job]) -> Job role=function retref=param(_0) labels=1 {
+  let mut _1:best: i32 = 0i32
+  let _2:n: i32 = rt seq.length(&_0) : i32
+  for 'l0 _3:i: i32 in range(1i32, copy _2) {
+    let _4: bool = gt copy _0[copy _3].size, copy _0[copy _1].size
+    if copy _4 {
+      _1 = copy _3
+    }
+  }
+  return &_0[copy _1]
+}
+
+fn @jobs() -> [Job] role=function retref=cap(%main) caps=[%main shared] {
+  return &cap(%main).unit(singleton<main>).cell(queue)
+}
+
+// OBSERVED: result case_largest "b"
+fn @case_largest() -> str role=function caps=[%main shared] {
+  let _0:jobs: &[Job] = call @jobs()
+  let _1:job: &Job = call @largest(&_0)
+  let _2: str = clone[borrowed-source](&_1.name)
+  return move _2
+}
+
+// OBSERVED: result case_drain [{name:"a",size:1},{name:"b",size:22}]
+// OBSERVED: probe case_drain queue []
+fn @case_drain() -> [Job] role=function caps=[%main exclusive] {
+  let mut _0:all: [Job] = take cap(%main).unit(singleton<main>).cell(queue)
+  sortBy _0 (_1:a: &Job, _2:b: &Job) -> _3:order: i32 {
+    _3 = sub copy _1.size, copy _2.size
+  }
+  return move _0
+}
+
+// OBSERVED: result case_statics ["hi 7",30,5]
+fn @case_statics() -> (str, i32, i32) role=function labels=1 {
+  let _0: str = rt text.format(&static(GREETING), " ", &static(RANGE).high) : str
+  let mut _1:sum: i32 = 0i32
+  for 'l0 _2:n: i32 in each &static(LIMITS) {
+    _1 = add copy _1, copy _2
+  }
+  let _3:i: i32 = sub copy _1, 29i32
+  let _4: (str, i32, i32) = make tuple (str, i32, i32) { move _0, copy _1, copy static(TABLE)[copy _3] }
+  return move _4
+}
+
+fn @case_host() -> (f64, f64, bool) role=function caps=[%host exclusive] {
+  let _0:a: f64 = rt host.random() : f64
+  let _1:b: f64 = rt host.random() : f64
+  let _2:now: f64 = rt host.now() : f64
+  let _3:same: bool = eq copy _2, 0.0f64
+  let _4: (f64, f64, bool) = make tuple (f64, f64, bool) { copy _0, copy _1, copy _3 }
+  return copy _4
+}
+
+// What was written before a trap stays.
+// OBSERVED: trap case_fail "no more: 9"
+fn @case_fail() -> i32 role=function caps=[%main exclusive] {
+  cap(%main).unit(singleton<main>).cell(count) = 9i32
+  let _0: str = rt text.format("no more: ", &cap(%main).unit(singleton<main>).cell(count)) : str
+  trap throw &_0
+}
+
+// OBSERVED: result case_after 9
+fn @case_after() -> i32 role=function caps=[%main shared] {
+  return copy cap(%main).unit(singleton<main>).cell(count)
+}

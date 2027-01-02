@@ -1,0 +1,3 @@
+{
+  "class-interface": "MT2004: a class instance becomes a value of an interface with methods, which needs dispatch over the implementing classes"
+}

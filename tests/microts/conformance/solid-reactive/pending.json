@@ -1,0 +1,12 @@
+{
+  "aggregate-mutate-in-place": "a write below a value read from a signal is not implemented",
+  "root-dispose": "createRoot is not implemented",
+  "root-dispose-in-effect": "createRoot is not implemented",
+  "root-dispose-pending": "createRoot is not implemented",
+  "root-effect-order": "createRoot is not implemented",
+  "root-first-run": "createRoot is not implemented",
+  "root-first-run-writes": "createRoot is not implemented",
+  "root-nested": "createRoot is not implemented",
+  "root-setup-in-handler": "createRoot is not implemented",
+  "root-setup-writes": "createRoot is not implemented"
+}

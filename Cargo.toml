@@ -33,6 +33,7 @@ members = [
     "engine/pocket3d/crates/pocket-web-wgpu",
     "engine/core",
     "engine/microts-runtime",
+    "engine/microts-next",
     "engine/mod",
     "engine/sim",
     "engine/text",

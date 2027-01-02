@@ -1,0 +1,180 @@
+// Loops, labels and the ways a program stops.
+mir phase=owned dialect=solid
+
+export fn case_ranges = @case_ranges
+export fn case_labels = @case_labels
+export fn case_block = @case_block
+export fn case_while = @case_while
+export fn case_late_init = @case_late_init
+export fn case_swap = @case_swap
+export fn case_index = @case_index
+export fn case_negative_index = @case_negative_index
+export fn case_wide_index = @case_wide_index
+export fn case_unread_index = @case_unread_index
+export fn case_absent = @case_absent
+export fn case_never = @case_never
+export fn case_end = @case_end
+
+entry init=@init
+fn @init() -> unit role=entry {}
+
+// OBSERVED: result case_ranges [0,1,2,7,6,5]
+fn @case_ranges() -> [i32] role=function labels=3 {
+  let mut _0:out: [i32] = array<i32>[]
+  for 'l0 _1:i: i32 in range(0i32, 3i32) {
+    eval rt seq.push(&mut _0, copy _1) : unit
+  }
+  let _2:low: i32 = add 2i32, 3i32
+  for 'l1 _3:i: i32 in reverse range(copy _2, 8i32) {
+    eval rt seq.push(&mut _0, copy _3) : unit
+  }
+  for 'l2 _4:i: i32 in range(copy _2, 1i32) {
+    eval rt seq.push(&mut _0, copy _4) : unit
+  }
+  return move _0
+}
+
+// OBSERVED: result case_labels "0:0 1:0 1:1 "
+fn @case_labels() -> str role=function labels=2 {
+  let mut _0:out: str = ""
+  for 'l0 _1:i: i32 in range(0i32, 5i32) {
+    for 'l1 _2:j: i32 in range(0i32, 5i32) {
+      let _3: bool = gt copy _2, copy _1
+      if copy _3 {
+        continue 'l0
+      }
+      let _4:stop: bool = eq copy _1, 2i32
+      if copy _4 {
+        break 'l0
+      }
+      eval rt text.append(&mut _0, &_1, ":", &_2, " ") : unit
+    }
+  }
+  return move _0
+}
+
+fn @classify(_0:n: i32) -> str role=function labels=1 {
+  let mut _1:out: str = "small"
+  block 'l0 {
+    let _2: bool = lt copy _0, 10i32
+    if copy _2 {
+      break 'l0
+    }
+    _1 = "large"
+  }
+  return move _1
+}
+
+fn @case_block() -> [str] role=function {
+  let _0: str = call @classify(3i32)
+  let _1: str = call @classify(30i32)
+  let _2: [str] = array<str>[move _0, move _1]
+  return move _2
+}
+
+// OBSERVED: result case_while 111
+fn @case_while() -> i32 role=function labels=1 {
+  let mut _0:n: i32 = 27i32
+  let mut _1:steps: i32 = 0i32
+  loop 'l0 {
+    let _2: bool = eq copy _0, 1i32
+    if copy _2 {
+      break 'l0
+    }
+    let _3:odd: i32 = bitAnd copy _0, 1i32
+    let _4: bool = eq copy _3, 1i32
+    if copy _4 {
+      let _5: i32 = mul copy _0, 3i32
+      _0 = add copy _5, 1i32
+    } else {
+      _0 = rt num.idiv(copy _0, 2i32) : i32
+    }
+    _1 = add copy _1, 1i32
+  }
+  return copy _1
+}
+
+fn @late(_0:flag: bool) -> str role=function {
+  let _1:text: str
+  if copy _0 {
+    _1 = "yes"
+  } else {
+    _1 = "no"
+  }
+  return move _1
+}
+
+fn @case_late_init() -> [str] role=function {
+  let _0: str = call @late(true)
+  let _1: str = call @late(false)
+  let _2: [str] = array<str>[move _0, move _1]
+  return move _2
+}
+
+fn @swap(_0:a: &mut str, _1:b: &mut str) -> unit role=function {
+  let _2:kept: str = take _0
+  _0 = replace _1 with move _2
+}
+
+// OBSERVED: result case_swap ["b","a"]
+fn @case_swap() -> [str] role=function {
+  let mut _0:a: str = "a"
+  let mut _1:b: str = "b"
+  eval call @swap(&mut _0, &mut _1)
+  let _2: [str] = array<str>[move _0, move _1]
+  return move _2
+}
+
+fn @pick(_0:xs: &[i32], _1:i: i32) -> i32 role=function {
+  return copy _0[copy _1]
+}
+
+fn @case_index() -> i32 role=function {
+  let _0:xs: [i32] = array<i32>[1i32]
+  let _1: i32 = call @pick(&_0, 1i32)
+  return copy _1
+}
+
+fn @case_negative_index() -> i32 role=function {
+  let _0:xs: [i32] = array<i32>[1i32]
+  let _1: i32 = call @pick(&_0, -1i32)
+  return copy _1
+}
+
+// The low 32 bits of the index are a position in the array.
+fn @case_wide_index() -> i32 role=function {
+  let _0:xs: [i32] = array<i32>[1i32]
+  let _1:i: i64 = mul 4294967296i64, 1i64
+  return copy _0[copy _1]
+}
+
+// An element that nobody uses is read all the same.
+fn @case_unread_index() -> i32 role=function {
+  let _0:xs: [i32] = array<i32>[1i32]
+  let _1:i: i32 = add 3i32, 4i32
+  eval copy _0[copy _1]
+  return 0i32
+}
+
+// OBSERVED: trap case_absent "the asserted value is absent"
+fn @case_absent() -> str role=function {
+  let _0:absent: str? = none:str?
+  unwrap some (_1:text: str) = _0 else trap assert-present
+  return move _1
+}
+
+fn @stop() -> never role=function {
+  trap throw "stopped"
+}
+
+// OBSERVED: trap case_never "stopped"
+fn @case_never() -> never role=function {
+  eval call @stop()
+  trap unreachable
+}
+
+// OBSERVED: result case_end 5
+fn @case_end() -> i32 role=function {
+  let _0:a: i32 = add 2i32, 3i32
+  return copy _0
+}

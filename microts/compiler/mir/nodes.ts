@@ -1,0 +1,1001 @@
+/**
+ * MIR: the whole program after instantiation, shape analysis and closure analysis.
+ *
+ * - Monomorphic: no type parameters. First-order: no `fn` or `cell` types; a value that
+ *   may denote one of several functions or cells has a generated sum type (`SumDef`)
+ *   and is called or dereferenced through a generated `match`. The shapes MIR types
+ *   refer to are interned again with first-order field types.
+ * - Bodies are structured (blocks, `if`, `match`, loops with labels) and three-address:
+ *   an operand is a constant or a place.
+ * - State is explicit. Every cell belongs to a unit; code reaches a cell through the
+ *   reference of the unit instance that holds it. A function lists the capabilities
+ *   (disjoint parts of the application state) it uses.
+ * - Aliasing is explicit. A local that names part of another value, and a parameter
+ *   through which the callee changes the caller's value, is a reference binding from
+ *   the first phase on.
+ * - The program moves through phases. Each pass rewrites in place and advances
+ *   `MirProgram.phase`; each node below says in which phases it may appear.
+ *
+ * Types are `TyId`s of the program's `TypeInterner`. Four kinds exist only here:
+ * `sum(SumId)`, `unitref(UnitId)` (the reference of one instance of a unit definition),
+ * `instance` (the reference of an instance of any unit, for the dispatch functions of
+ * `MirEntry`) and `unitdata(UnitId)` (the storage of one instance; the type of a place,
+ * never of a value).
+ *
+ * Every function runs inside a batch: the entry functions open one, and notification
+ * never runs a reaction before the batch that contains the write ends.
+ */
+
+import type {
+  CapId,
+  CellId,
+  DefId,
+  EnumId,
+  FnId,
+  HandlerId,
+  IdMap,
+  IndexVec,
+  LabelId,
+  MirLocalId,
+  ModuleId,
+  NoteId,
+  NewtypeId,
+  ReactionId,
+  ShapeId,
+  StaticId,
+  SumId,
+  TaskDefId,
+  TyId,
+  UnionId,
+  UnitId,
+} from "../support/ids.ts";
+import type { Span } from "../support/span.ts";
+import type { Dialect } from "../hir/nodes.ts";
+import type { RtOp } from "./rtops.ts";
+
+// ------------------------------------------------------------------------------------
+// Phases
+// ------------------------------------------------------------------------------------
+
+/**
+ * built            output of `lower/*`: cells are places, reactions and tasks are tables,
+ *                  view operations are `view.*` runtime operations on abstract nodes.
+ * tasks-lowered    no async function and no `await`: each task is a state sum and a resume function.
+ * view-lowered     node storage and handler registration are decided; binding reactions are final.
+ * reactive-lowered no `cell` place base and no reaction table entry without a dispatch arm:
+ *                  tracking, notification, refresh and scheduling are explicit operations.
+ * repr-selected    every string location has its representation; constant aggregates are statics.
+ * owned            every operand has a mode and every binding is final; `clone` is explicit;
+ *                  variant payloads are reached through bound locals only.
+ */
+export type MirPhase = "built" | "tasks-lowered" | "view-lowered" | "reactive-lowered" | "repr-selected" | "owned";
+
+export const MIR_PHASES: readonly MirPhase[] = ["built", "tasks-lowered", "view-lowered", "reactive-lowered", "repr-selected", "owned"];
+
+export function phaseAtLeast(phase: MirPhase, floor: MirPhase): boolean {
+  return MIR_PHASES.indexOf(phase) >= MIR_PHASES.indexOf(floor);
+}
+
+// ------------------------------------------------------------------------------------
+// Program
+// ------------------------------------------------------------------------------------
+
+export interface MirProgram {
+  phase: MirPhase;
+  readonly dialect: Dialect;
+  readonly types: NominalTypes;
+  readonly caps: IndexVec<CapId, CapDef>;
+  readonly units: IndexVec<UnitId, UnitDef>;
+  readonly cells: IndexVec<CellId, CellDef>;
+  readonly reactions: IndexVec<ReactionId, ReactionDef>;
+  readonly tasks: IndexVec<TaskDefId, TaskDef>;
+  readonly handlers: IndexVec<HandlerId, HandlerDef>;
+  /** A pass that removes functions puts a new table here: the ids are positions. */
+  fns: IndexVec<FnId, MirFn>;
+  readonly statics: IndexVec<StaticId, MirStatic>;
+  readonly externs: ExternModule[];
+  readonly exports: HostExport[];
+  entry: MirEntry;
+}
+
+/**
+ * The functions the generated `App` calls. A pass that generates one fills its slot.
+ * The dispatch functions take the instance as a value of type `instance` and convert
+ * it to the `unitref` of the unit that owns the reaction, handler or task.
+ */
+export interface MirEntry {
+  /** Runs the module initialisers in order and, for an application, mounts the root unit. */
+  init: FnId;
+  /** Disposes the root unit; null for a headless program. */
+  unmount: FnId | null;
+  /** `(reaction: u32, instance) → unit`: runs one reaction. Generated by the reactive lowering. */
+  runReaction: FnId | null;
+  /** `(handler: u32, instance, event) → unit`, where `event` has the "input-event" sum type. Generated by the view lowering. */
+  runHandler: FnId | null;
+  /** `(task: u32, instance) → unit`: resumes one task. Generated by the task lowering. */
+  resumeTask: FnId | null;
+}
+
+// ------------------------------------------------------------------------------------
+// Nominal types
+// ------------------------------------------------------------------------------------
+
+/** The named types of the output. Built by shape analysis; passes add sums. */
+export interface NominalTypes {
+  readonly structs: IdMap<ShapeId, StructDef>;
+  readonly enums: IdMap<EnumId, EnumLayout>;
+  readonly unions: IdMap<UnionId, UnionLayout>;
+  readonly newtypes: IdMap<NewtypeId, NewtypeLayout>;
+  readonly sums: IndexVec<SumId, SumDef>;
+}
+
+export interface StructField {
+  readonly name: string;
+  /** The type of the stored value: an optional property is an `option`. */
+  readonly ty: TyId;
+  /**
+   * The field is the back edge of a recursive shape and is stored behind a box. For a
+   * field of type `option(T)` the box is inside the option, so an absent value
+   * allocates nothing. Every cycle of inline storage has at least one boxed field.
+   */
+  readonly boxed: boolean;
+}
+
+export interface StructDef {
+  readonly shape: ShapeId;
+  readonly name: string;
+  /** Declaration order of the first declaration of the shape. */
+  readonly fields: readonly StructField[];
+}
+
+export interface EnumLayout {
+  readonly def: EnumId;
+  readonly name: string;
+  /** One name per variant of the `EnumDef`, in its order. */
+  readonly variantNames: readonly string[];
+}
+
+export interface UnionLayout {
+  readonly def: UnionId;
+  readonly name: string;
+  /** One per variant of the `UnionDef`, in its order. The payload of a variant is the struct of its shape. */
+  readonly variantNames: readonly string[];
+}
+
+export interface NewtypeLayout {
+  readonly def: NewtypeId;
+  readonly name: string;
+}
+
+export type SumOrigin =
+  /** The functions one function-typed location may hold. */
+  | "closure-set"
+  /** The cells one cell-typed location may refer to. */
+  | "cell-set"
+  /** The suspension points of one async function with the locals live across each. */
+  | "task-state"
+  /** The payload of an input event; one variant per event kind of the host vocabulary. */
+  | "input-event";
+
+export interface SumField {
+  readonly name: string;
+  readonly ty: TyId;
+  /** The field holds, directly or through other sums, a value of its own sum and is stored behind a box. */
+  readonly boxed: boolean;
+}
+
+export interface SumVariant {
+  readonly name: string;
+  readonly fields: readonly SumField[];
+}
+
+/**
+ * A sum type the compiler generates. A field of a variant is reached by the place
+ * projection `variantField`. A closure that refers to itself does not store itself:
+ * the reference denotes the environment that is running.
+ */
+export interface SumDef {
+  readonly id: SumId;
+  readonly name: string;
+  readonly origin: SumOrigin;
+  readonly variants: readonly SumVariant[];
+}
+
+// ------------------------------------------------------------------------------------
+// Capabilities
+// ------------------------------------------------------------------------------------
+
+/**
+ * A capability is one disjoint part of the application state: a top-level field of the
+ * generated `App`. A function receives exactly the capabilities it uses.
+ */
+export type CapKind =
+  /** The storage of every instance of one unit definition. */
+  | { readonly kind: "unit"; readonly unit: UnitId }
+  /** The UI core. */
+  | { readonly kind: "ui" }
+  /** Scheduler state: the queues, the running reaction, task waits. */
+  | { readonly kind: "sched" }
+  /** Host commands, the clock and input state. */
+  | { readonly kind: "host" }
+  /** The application's implementation of one extern module. */
+  | { readonly kind: "extern"; readonly module: ModuleId };
+
+export interface CapDef {
+  readonly id: CapId;
+  readonly name: string;
+  readonly kind: CapKind;
+}
+
+export type CapMode = "shared" | "exclusive";
+
+export interface CapUse {
+  cap: CapId;
+  mode: CapMode;
+}
+
+// ------------------------------------------------------------------------------------
+// Units, cells, reactions
+// ------------------------------------------------------------------------------------
+
+export type UnitKind =
+  /** The module-level state of one module; one instance for the life of the program. */
+  | "module"
+  /** One component instance. */
+  | "component"
+  /** One branch of a conditional region. */
+  | "branch"
+  /** One row of a list region. */
+  | "row"
+  /** The content a parent gives to one slot outlet, or function children called by a child. */
+  | "slot";
+
+/** How many instances of a unit definition can be live at once, and so how they are stored. */
+export type UnitStorage =
+  /** At most one. A unit reference carries no data. */
+  | { readonly kind: "singleton" }
+  /** At most `capacity`, known at compile time. A unit reference is a small index. */
+  | { readonly kind: "pool"; readonly capacity: number }
+  /** Unbounded: the unit is below a list region. A unit reference is a slab index. */
+  | { readonly kind: "arena" };
+
+export type ChildVia = "child" | "branch" | "row" | "slot";
+
+/** A place where instances of a child unit definition are created. */
+export interface ChildSite {
+  readonly unit: UnitId;
+  readonly via: ChildVia;
+  /** The region reaction that mounts and disposes the children; null for a child that lives as long as its parent. */
+  readonly controller: ReactionId | null;
+}
+
+/**
+ * One unit definition. A component used at several places is one definition, and a
+ * component may contain itself.
+ *
+ * Scope: the code of a branch, a row or slot content refers to the state of the unit
+ * whose source text contains it, its lexical unit. An instance keeps the reference of
+ * its lexical instance in the `link` cell. A component has no lexical unit; what it
+ * receives from its parent arrives as values: props, which may be closures that carry
+ * the parent's reference.
+ *
+ * Every function a unit owns except `setup` takes the unit's own reference and loads
+ * what else it needs through links.
+ */
+export interface UnitDef {
+  readonly id: UnitId;
+  readonly name: string;
+  readonly kind: UnitKind;
+  /** The unit whose source text contains this one; null for a module and a component. */
+  readonly lexical: UnitId | null;
+  /** The cell of kind "link"; null when `lexical` is null or a singleton, whose reference is a constant. */
+  readonly link: CellId | null;
+  readonly storage: UnitStorage;
+  readonly cap: CapId;
+  readonly origin: { readonly def: DefId | null; readonly span: Span };
+  /** Storage slots of one instance, in creation order. */
+  readonly cells: CellId[];
+  /** Reactions one instance owns, in creation order. */
+  readonly reactions: ReactionId[];
+  readonly tasks: TaskDefId[];
+  readonly children: ChildSite[];
+  /**
+   * `(lexical reference, arguments…) → unitref`, without the first parameter when
+   * `lexical` is null: allocates an instance, initialises its cells, creates its nodes
+   * and reactions.
+   */
+  setup: FnId;
+  /** `(unitref) → unit`: runs cleanups, disposes children, removes nodes, frees the instance. */
+  dispose: FnId;
+}
+
+export type CellEquals =
+  /** `===` on the stored value; an aggregate compares unequal to every other value. */
+  | { readonly kind: "identity" }
+  | { readonly kind: "never" }
+  /** `(previous, next) → bool`. */
+  | { readonly kind: "fn"; readonly fn: FnId };
+
+export type CellKind =
+  /** Solid signal. */
+  | { readonly kind: "signal"; readonly equals: CellEquals }
+  /** Vue `ref` (`deep`) or `shallowRef`. */
+  | { readonly kind: "ref"; readonly deep: boolean }
+  /** Vue `reactive` (`deep`) or `shallowReactive`. */
+  | { readonly kind: "reactive"; readonly deep: boolean }
+  /** Solid memo: the cached value of the reaction that computes it. */
+  | { readonly kind: "memo"; readonly reaction: ReactionId; readonly equals: CellEquals }
+  /** Vue computed: the cached value of the reaction that computes it. */
+  | { readonly kind: "computed"; readonly reaction: ReactionId }
+  /** Not reactive: a module-level binding, a captured mutable local, a value a unit keeps. */
+  | { readonly kind: "plain" }
+  /** A prop stored by value in the child. */
+  | { readonly kind: "prop" }
+  /** The handle of a UI node the unit refers to after setup. */
+  | { readonly kind: "node" }
+  /** The reference of the lexical instance; its type is the `unitref` of `UnitDef.lexical`. Written by `setup` only. */
+  | { readonly kind: "link" }
+  /**
+   * The item of a row. "lent": the row stores no value, and the cell denotes the element
+   * at the row's position of the list its region iterates. "owned": the row stores its
+   * own value, which the region writes when the list changes.
+   */
+  | { readonly kind: "rowItem"; readonly storage: "lent" | "owned" }
+  /**
+   * What one reaction keeps between runs: its queue state and, when its dependencies
+   * are dynamic, the mask of the keys its last run read. From "reactive-lowered" on.
+   */
+  | { readonly kind: "reactionState"; readonly reaction: ReactionId };
+
+export interface CellDef {
+  readonly id: CellId;
+  readonly name: string;
+  readonly unit: UnitId;
+  readonly ty: TyId;
+  readonly kind: CellKind;
+  readonly span: Span;
+}
+
+export type DepStep =
+  | { readonly kind: "field"; readonly name: string }
+  /** Any element of an array. Positions are not told apart: a write to one element reaches the readers of every element. */
+  | { readonly kind: "elem" }
+  /** The length of an array: read by `length` and by iteration, written by every operation that adds or removes elements. */
+  | { readonly kind: "length" };
+
+/** Where the instance that holds the cell is, seen from the instance that owns the reaction. */
+export type DepVia =
+  /** The same instance. */
+  | { readonly kind: "self" }
+  /** The lexical ancestor `levels` links up; at least 1. */
+  | { readonly kind: "up"; readonly levels: number }
+  /** The one instance of a singleton unit. */
+  | { readonly kind: "singleton" }
+  /**
+   * An instance known only at run time: the cell is reached through a reference held
+   * in a value (a closure environment, a cell-set sum). The dependency is an edge the
+   * runtime records when the read happens.
+   */
+  | { readonly kind: "dynamic" };
+
+/**
+ * What a reaction depends on or changes: a cell of an instance and a path below its
+ * content. Two keys of one cell and instance overlap when one path is a prefix of the other.
+ */
+export interface DepKey {
+  readonly cell: CellId;
+  readonly via: DepVia;
+  readonly path: readonly DepStep[];
+}
+
+export type ReactionRole =
+  /** Computes the value of a memo or computed cell. */
+  | "memo"
+  /** Keeps one group of view bindings up to date. */
+  | "render"
+  /** A user effect or watcher. */
+  | "effect"
+  /** Mounts and disposes the units of a conditional or list region. */
+  | "region";
+
+export type SolidReactionInfo = {
+  readonly dialect: "solid";
+  /** When the first run happens: during setup, or after the enclosing setup completes. */
+  readonly firstRun: "immediate" | "after-setup";
+  /** `on(deps, …)`: the tracked keys are exactly `mayRead`; reads in the body are not tracked. */
+  readonly explicitDeps: boolean;
+  /** `on(…, { defer: true })`: the body does not run until a dependency changes. */
+  readonly defer: boolean;
+};
+
+export type VueReactionInfo = {
+  readonly dialect: "vue";
+  readonly flush: "pre" | "post" | "sync";
+  /** `watch` sources: the tracked keys are exactly `mayRead`. */
+  readonly explicitDeps: boolean;
+  readonly immediate: boolean;
+  readonly once: boolean;
+};
+
+export interface ReactionDef {
+  readonly id: ReactionId;
+  readonly name: string;
+  readonly unit: UnitId;
+  readonly role: ReactionRole;
+  /** `(unitref) → unit`; the body of a memo returns the value. */
+  body: FnId;
+  /**
+   * For the role "memo", from "reactive-lowered" on: `(unitref) → unit`, which runs the
+   * body when the cell is out of date and stores the result. A read of the cell is
+   * preceded by a call of it.
+   */
+  refresh: FnId | null;
+  /** Every key a run may read, in a fixed order. The position of a key is its bit in the dependency mask. */
+  mayRead: DepKey[];
+  mayWrite: DepKey[];
+  /** False when every run reads all of `mayRead`: no mask is stored and no tracking code is emitted. */
+  dynamicDeps: boolean;
+  readonly info: SolidReactionInfo | VueReactionInfo;
+  readonly span: Span;
+}
+
+/** One async function of one unit. At most one task of a definition is live per unit instance. */
+export interface TaskDef {
+  readonly id: TaskDefId;
+  readonly name: string;
+  readonly unit: UnitId;
+  /** The async function. After the task lowering it is the start function: it initialises the state and runs the first segment. */
+  fn: FnId;
+  /** Set by the task lowering: the state sum, the cell that stores it, and `(unitref) → unit` that advances it. */
+  state: SumId | null;
+  cell: CellId | null;
+  resume: FnId | null;
+  readonly result: TyId;
+}
+
+/** An input handler: an event of an `ActionHandler`, `AxisHandler`, `MotionHandler` or a `View` press. */
+export interface HandlerDef {
+  readonly id: HandlerId;
+  readonly name: string;
+  readonly unit: UnitId;
+  /** `(unitref, payload…) → unit`. */
+  readonly fn: FnId;
+  readonly source: "action" | "axis" | "motion" | "press";
+  readonly event: string;
+  readonly span: Span;
+}
+
+// ------------------------------------------------------------------------------------
+// Statics, externs, exports
+// ------------------------------------------------------------------------------------
+
+export type ConstTree =
+  | { readonly kind: "scalar"; readonly value: MirConst }
+  /**
+   * The parts of a value of the static's type, in order:
+   * - a struct, tuple, fixed array, array or capacity buffer: `variant` is null and the
+   *   items are the fields or elements;
+   * - a union: `variant` names the member and the one item is the member's struct;
+   * - a sum: `variant` names the variant and the items are its fields;
+   * - a present option: `variant` is "some" and the one item is the value (an absent
+   *   option is the scalar `none`);
+   * - a newtype: `variant` is null and the one item is the value.
+   */
+  | { readonly kind: "aggregate"; readonly variant: string | null; readonly items: readonly ConstTree[] };
+
+export type StaticValue =
+  | { readonly kind: "const"; readonly value: ConstTree }
+  /** The bytes of a file named by `embedBytes`; the path is relative to the application root. */
+  | { readonly kind: "bytes"; readonly path: string };
+
+export interface MirStatic {
+  readonly id: StaticId;
+  readonly name: string;
+  readonly ty: TyId;
+  readonly value: StaticValue;
+}
+
+/** An extern module: the backend emits a trait with one method per function. */
+export interface ExternModule {
+  readonly module: ModuleId;
+  readonly name: string;
+  readonly cap: CapId;
+  /** Functions with a null body and the role "extern". */
+  readonly fns: FnId[];
+}
+
+/** What the host can reach by name: the `exports` of the entry module. */
+export type HostExport =
+  | { readonly kind: "state"; readonly name: string; readonly cell: CellId; readonly writable: boolean }
+  | { readonly kind: "fn"; readonly name: string; readonly fn: FnId };
+
+// ------------------------------------------------------------------------------------
+// Functions
+// ------------------------------------------------------------------------------------
+
+export type MirFnRole =
+  | "function"
+  /** The code of one lambda instance; its leading parameters are the captured values. */
+  | "closure"
+  /** The `match` that calls the members of one closure set. */
+  | "dispatch"
+  | "module-init"
+  | "unit-setup"
+  | "unit-dispose"
+  | "reaction"
+  /** `ReactionDef.refresh`. */
+  | "refresh"
+  | "handler"
+  | "task-start"
+  | "task-resume"
+  /** A function of `MirEntry`. */
+  | "entry"
+  /** Implemented by the application; `body` is null. */
+  | "extern";
+
+/**
+ * How a local, parameter or loop variable holds its value.
+ * - "value": it holds a value of its own.
+ * - "ref": it names a place, which is not written through it.
+ * - "mut": it names a place; a write to the local or below it is a write to that place.
+ * A use of a reference binding denotes the referent.
+ *
+ * From "built" on, "ref" and "mut" carry the aliasing of the source program: a `mut`
+ * parameter is an object the callee changes for its caller, and a `ref` or `mut` local
+ * is a second name for part of another value. Before the phase "owned" a reference
+ * local carries no exclusivity: it is another name for the place, whose index operands
+ * were evaluated when it was declared, and the place may be read and written below
+ * through other names while the local is live. What the alias analysis has excluded is
+ * a write at the place itself or above it.
+ *
+ * The ownership pass keeps a reference local where the borrow rules of the output
+ * language hold for its live range and substitutes the place at each use where they do
+ * not. It turns a "value" parameter or local that is only read into "ref" where that
+ * saves a copy. In the phase "owned" every remaining reference binding is a reference
+ * of the output language.
+ *
+ * In the phase "owned" a "ref" local may be declared without a value. An assignment of a
+ * `ref` rvalue that is not mutable to the whole local then binds it: the local names that
+ * place from there on, and nothing is stored in what it names. Every path from the
+ * declaration to a use passes a binding, and the last one on the path says what the local
+ * names: a later binding ends the earlier one, also where it names a part of what the local
+ * named. What a binding names outlives every use it reaches, and nothing writes, moves or
+ * exclusively borrows it while the local is in use and the binding reaches that point. Before the phase "owned" a
+ * reference has one place from its declaration on, because the ownership pass puts the
+ * place where the reference was. A "mut" local is declared with its place in every phase.
+ */
+export type Binding = "value" | "ref" | "mut";
+
+export interface MirLocal {
+  name: string;
+  ty: TyId;
+  /**
+   * Assigned after its initialisation, or mutated in place. False for a reference
+   * binding: an assignment to the local is a write to the place it names, or, for a "ref"
+   * local declared without a value, a binding: see `Binding`.
+   */
+  mutable: boolean;
+  binding: Binding;
+  span: Span;
+  /**
+   * A parameter of a function that only calls reach, in the phase "owned". Its type is an option and its binding "ref"
+   * or "mut". It holds nothing, or a reference to the payload: the option itself is no
+   * storage, as in `Option<&T>` and `Option<&mut T>`. The argument is a place of the type of
+   * the payload, a place of the option type, whose payload is lent when it is there, or the
+   * constant `none`. The body matches it, unwraps it or lends it on to another such
+   * parameter, each of which leaves it usable.
+   */
+  optional?: true;
+}
+
+/** Where the reference a function returns points. */
+export type RetRef =
+  /** Into the referent of a `ref` parameter. */
+  | { readonly kind: "param"; readonly local: MirLocalId }
+  /** Into the storage of a capability the function holds. */
+  | { readonly kind: "cap"; readonly cap: CapId };
+
+export interface MirFn {
+  readonly id: FnId;
+  name: string;
+  readonly role: MirFnRole;
+  readonly origin: { readonly def: DefId | null; readonly span: Span };
+  /** Suspends at `await`. False for every function with a body from the phase "tasks-lowered" on; an extern function keeps it. */
+  async: boolean;
+  /** Filled by the effect analysis and kept up to date by every pass that changes a body. */
+  caps: CapUse[];
+  /** Locals that are parameters, in order. A parameter's `binding` is its passing mode. */
+  params: MirLocalId[];
+  ret: TyId;
+  /**
+   * Null: the function returns a value. Otherwise it returns a shared reference to a
+   * place of type `ret`, and a `let` that receives the result declares a "ref" local.
+   * Set by the ownership pass alone.
+   */
+  retRef: RetRef | null;
+  readonly locals: IndexVec<MirLocalId, MirLocal>;
+  /** The number of `LabelId`s issued in this function. */
+  labelCount: number;
+  /** Null exactly for the role "extern". */
+  body: MirBlock | null;
+}
+
+// ------------------------------------------------------------------------------------
+// Places and operands
+// ------------------------------------------------------------------------------------
+
+/**
+ * How a `cell` place base touches the cell.
+ * - "tracked": a read records the dependency of the running reaction and brings a memo
+ *   or computed up to date first. A write applies the equality rule of the cell's kind
+ *   and notifies.
+ * - "untracked": a read brings a memo or computed up to date and records nothing. A
+ *   write is as for "tracked".
+ * - "raw": storage only. No dependency, no refresh, no comparison, no notification:
+ *   initialisation in `setup`, a memo body reading its previous value, and a write that
+ *   is followed by an explicit `cell.notify`.
+ */
+export type CellAccessMode = "tracked" | "untracked" | "raw";
+
+export type PlaceBase =
+  | { readonly kind: "local"; readonly local: MirLocalId }
+  /**
+   * The content of a cell of one unit instance. `instance` has the type `unitref` of
+   * the cell's unit and is a constant or an unprojected local. Phases before
+   * "reactive-lowered" only.
+   */
+  | { readonly kind: "cell"; readonly cell: CellId; readonly instance: Operand; readonly access: CellAccessMode }
+  /** The storage behind a capability. From "reactive-lowered" on, followed by `unit` and `cell` projections. */
+  | { readonly kind: "cap"; readonly cap: CapId }
+  | { readonly kind: "static"; readonly static: StaticId };
+
+/**
+ * `variant`, `variantField` and `some` are downcasts: valid where control flow has
+ * established the variant, and a trap otherwise. In the phase "owned" no place contains
+ * one: a `match` arm or an `unwrap` binds the payload to a local.
+ *
+ * The operand of `index` and `unit` is a constant or an unprojected local, so a place
+ * has no evaluation order of its own.
+ */
+export type Projection =
+  | { readonly kind: "field"; readonly name: string }
+  | { readonly kind: "tupleField"; readonly index: number }
+  /** An element of an array, fixed array or capacity buffer. An index outside it is a trap. */
+  | { readonly kind: "index"; readonly index: Operand }
+  /** The payload of one member of a union; its type is the member's object type. */
+  | { readonly kind: "variant"; readonly name: string }
+  /** One field of one variant of a sum. */
+  | { readonly kind: "variantField"; readonly variant: string; readonly field: string }
+  /** The value of a present option. */
+  | { readonly kind: "some" }
+  /** The value inside a newtype. */
+  | { readonly kind: "inner" }
+  /** One instance of the unit whose storage the preceding capability is; its type is `unitdata`. */
+  | { readonly kind: "unit"; readonly instance: Operand }
+  /** The slot of one cell in a unit instance. */
+  | { readonly kind: "cell"; readonly cell: CellId };
+
+export interface Place {
+  base: PlaceBase;
+  proj: Projection[];
+  /**
+   * The type of the place after every projection. The verifier recomputes it. A place
+   * does not end at a `cap` base; one that ends at a `unit` projection has a `unitdata`
+   * type and is used only to declare a reference local.
+   */
+  ty: TyId;
+  /**
+   * The first `depth` projections lead to the object that the note has. Phase "built" only,
+   * in a program that was lowered with notes. Absent: nothing is said.
+   */
+  of?: NotedObject;
+}
+
+/**
+ * Notes are annotations for the identity check of the interpreter (interp-identity.ts). In
+ * JavaScript an expression that names an object evaluates to the object, and what the
+ * program does with the value later is done to that object. MIR goes to the place again at
+ * each use, which is the same only while the place holds that object: this is what the alias
+ * analysis has shown. Where MIR has no name for the object between the evaluation and the
+ * use, the lowering writes a statement "note" at the evaluation and the mark `Place.of` at
+ * each use, so that the interpreter can test it.
+ *
+ * The lowering writes notes only when it is asked to. They change nothing that a program
+ * computes, and a program that is lowered without them has no trace of them. They exist in
+ * the phase "built" alone, and the first pass after it drops them.
+ */
+export interface NotedObject {
+  readonly note: NoteId;
+  readonly depth: number;
+}
+
+/**
+ * What JavaScript makes where MIR makes a value: a note on the rvalues "use", "aggregate"
+ * and "rt". Absent: a "use" gives the object that is at the place, and the other two make one.
+ */
+export type Makes =
+  /** A new array with the elements of the one that is read, as `[...xs]`. */
+  | { readonly kind: "array" }
+  /** New objects at every depth, as `copy(x)`. An operation that fills an array stores one such copy at each position. */
+  | { readonly kind: "deep" }
+  /** Nothing: the value is the object of the note in a type of its own, as after a conversion to a type with fewer properties. */
+  | { readonly kind: "same"; readonly note: NoteId }
+  /** Nothing: the array of the note has the elements of the value from here on, as after a sort. */
+  | { readonly kind: "content"; readonly note: NoteId };
+
+export type MirConst =
+  | { readonly kind: "bool"; readonly value: boolean }
+  | { readonly kind: "int"; readonly value: bigint }
+  | { readonly kind: "float"; readonly value: number }
+  | { readonly kind: "str"; readonly value: string }
+  | { readonly kind: "unit" }
+  /** The absent value of an option type. */
+  | { readonly kind: "none" }
+  /** A variant of an enum type, by index. */
+  | { readonly kind: "enum"; readonly variant: number }
+  /** The reference of a singleton unit. */
+  | { readonly kind: "singleton" };
+
+export type Operand =
+  | { readonly kind: "const"; readonly value: MirConst; readonly ty: TyId }
+  /**
+   * The value of a place, with no mode yet. Phases before "owned" only. As the argument
+   * for a `mut` parameter or a `mut` operand of a runtime operation it denotes the
+   * place itself.
+   */
+  | { readonly kind: "read"; readonly place: Place }
+  /**
+   * The modes below exist in the phase "owned" only. Within one statement a `copy` or
+   * `move` operand yields its value before a `borrow` or `borrowMut` operand of the same
+   * statement takes effect, so `push(borrowMut xs, copy xs[0])` is well formed.
+   */
+  | { readonly kind: "copy"; readonly place: Place }
+  /**
+   * Takes the value out of the place; the place is not read again before it is written.
+   * The place is rooted at a "value" local: what a capability or a reference binding
+   * holds leaves it through `take` or `replace`.
+   */
+  | { readonly kind: "move"; readonly place: Place }
+  | { readonly kind: "borrow"; readonly place: Place }
+  | { readonly kind: "borrowMut"; readonly place: Place };
+
+// ------------------------------------------------------------------------------------
+// Rvalues
+// ------------------------------------------------------------------------------------
+
+/** `neg` on an integer wraps: the negation of the minimum is the minimum. */
+export type MirUnaryOp = "not" | "neg" | "bitNot";
+
+/**
+ * Operands have one scalar type. Integer `add`, `sub`, `mul` wrap. `div` and `rem` take
+ * floats; integer division is a runtime operation. Shifts take the count modulo the
+ * bit width. Comparisons take scalars and enums; strings and aggregates compare through
+ * runtime operations.
+ */
+export type MirBinaryOp =
+  | "add" | "sub" | "mul" | "div" | "rem"
+  | "bitAnd" | "bitOr" | "bitXor" | "shl" | "shr" | "ushr"
+  | "eq" | "ne" | "lt" | "le" | "gt" | "ge";
+
+/** Why the ownership pass copied a value that is not bitwise copyable. */
+export type CloneReason =
+  /** The source is used again after a use that needs ownership. */
+  | "live-after-consume"
+  /** The source is a reference binding, a cell or a static, and the use needs ownership. */
+  | "borrowed-source"
+  /** An argument overlaps a place the same call takes exclusively. */
+  | "call-overlap"
+  /** The source is defined outside a loop and consumed inside it. */
+  | "loop-carried"
+  /** An owned collection is built from the elements of a borrowed one. */
+  | "collect-from-borrow"
+  /** The value of a cell is kept while the cell may be written. */
+  | "cell-snapshot"
+  /** A row keeps its own item (`rowItem` with the storage "owned"). */
+  | "row-item";
+
+export type AggregateKind =
+  | { readonly kind: "struct" }
+  /** A member of a union; the single field is the member's struct. */
+  | { readonly kind: "union"; readonly variant: string }
+  | { readonly kind: "sum"; readonly variant: string }
+  | { readonly kind: "tuple" }
+  | { readonly kind: "fixed" }
+  | { readonly kind: "some" }
+  | { readonly kind: "newtype" };
+
+export interface AggregateField {
+  /** The field name for a struct or sum variant; null for positional kinds. */
+  readonly name: string | null;
+  readonly value: Operand;
+}
+
+/** What an async function waits for at an `await`. */
+export type MirWait =
+  | { readonly kind: "frames"; readonly count: Operand }
+  | { readonly kind: "after"; readonly ms: Operand }
+  /** `fn(args…) → bool`, tested at each frame boundary. */
+  | { readonly kind: "until"; readonly fn: FnId; readonly args: readonly Operand[] }
+  /** A task value. Cancelling the awaited task cancels the awaiter. */
+  | { readonly kind: "task"; readonly task: Operand }
+  /** A task value; the result says whether it completed or was cancelled. */
+  | { readonly kind: "join"; readonly task: Operand }
+  | { readonly kind: "all"; readonly members: readonly MirWait[] }
+  | { readonly kind: "any"; readonly members: readonly MirWait[] }
+  /** The end of the current flush (`nextTick`). */
+  | { readonly kind: "flush" }
+  /** The end of an animation a runtime operation started; the result says how it ended. */
+  | { readonly kind: "animation"; readonly animation: Operand }
+  /** The reply to a request a function of an extern module started. */
+  | { readonly kind: "request"; readonly request: Operand };
+
+/** A compile-time argument of a runtime operation. */
+export type RtStatic =
+  | { readonly kind: "cell"; readonly cell: CellId }
+  | { readonly kind: "reaction"; readonly reaction: ReactionId }
+  | { readonly kind: "unit"; readonly unit: UnitId }
+  | { readonly kind: "task"; readonly task: TaskDefId }
+  | { readonly kind: "handler"; readonly handler: HandlerId }
+  | { readonly kind: "fn"; readonly fn: FnId }
+  | { readonly kind: "static"; readonly static: StaticId }
+  | { readonly kind: "name"; readonly value: string }
+  | { readonly kind: "int"; readonly value: number };
+
+export type Rvalue =
+  | { readonly kind: "use"; readonly value: Operand; readonly makes?: Makes }
+  | { readonly kind: "unary"; readonly op: MirUnaryOp; readonly value: Operand }
+  | { readonly kind: "binary"; readonly op: MirBinaryOp; readonly left: Operand; readonly right: Operand }
+  /**
+   * A numeric conversion to `to`: integer to integer wraps, float to integer truncates
+   * and saturates, enum to integer gives the variant's value.
+   */
+  | { readonly kind: "cast"; readonly value: Operand; readonly to: TyId }
+  | { readonly kind: "aggregate"; readonly ty: TyId; readonly how: AggregateKind; readonly fields: readonly AggregateField[]; readonly makes?: Makes }
+  /** A new array of type `array(elem)`. */
+  | { readonly kind: "array"; readonly elem: TyId; readonly items: readonly Operand[] }
+  /**
+   * A call. The callee's capabilities are passed implicitly; the caller must hold each
+   * in a sufficient mode. The argument for a `mut` parameter is a place, and a cell
+   * passed that way notifies once, after the call returns.
+   */
+  | { readonly kind: "call"; readonly fn: FnId; readonly args: readonly Operand[] }
+  /**
+   * A runtime operation with the result type `ty`. `mir/rtops.ts` gives its operand
+   * modes, its capabilities and the phases it may appear in. `tyArgs` are the types a
+   * generic operation is applied at where the operands and the result do not determine
+   * them (the element type of an empty array); it is empty otherwise. Lengths, positions
+   * and character codes are `i32` operands.
+   */
+  | { readonly kind: "rt"; readonly op: RtOp; readonly tyArgs: readonly TyId[]; readonly statics: readonly RtStatic[]; readonly args: readonly Operand[]; readonly ty: TyId; readonly makes?: Makes }
+  /** Suspends until the wait settles; yields its result. Async functions before "tasks-lowered" only. */
+  | { readonly kind: "await"; readonly wait: MirWait }
+  /** A reference to a place: the value of the `let` that declares a "ref" or "mut" local, or of the `assign` that binds a "ref" local. */
+  | { readonly kind: "ref"; readonly place: Place; readonly mutable: boolean }
+  /** Yields the value of the place and leaves the default value of its type there. The type has a default. */
+  | { readonly kind: "take"; readonly place: Place }
+  /** Stores `value` in the place and yields what the place held. */
+  | { readonly kind: "replace"; readonly place: Place; readonly value: Operand }
+  /** A deep copy of a value that is not bitwise copyable. Phase "owned" only; created by the ownership pass alone. */
+  | { readonly kind: "clone"; readonly value: Operand; readonly reason: CloneReason };
+
+// ------------------------------------------------------------------------------------
+// Statements
+// ------------------------------------------------------------------------------------
+
+export interface MirBlock {
+  stmts: MirStmt[];
+}
+
+export type MatchPattern =
+  /** A member of a union or a variant of a sum. */
+  | { readonly kind: "variant"; readonly name: string }
+  | { readonly kind: "some" }
+  | { readonly kind: "none" }
+  /** Any of the constants: integers, strings, booleans, enum variants. Not floats: a `switch` over floats is a chain of `if`. */
+  | { readonly kind: "const"; readonly values: readonly MirConst[] }
+  | { readonly kind: "default" };
+
+/**
+ * A local that receives part of the matched value: the payload of `some`, the struct
+ * of a union member (`field` null), or one field of a sum variant. The local's
+ * `binding` says whether it takes the part or refers to it.
+ */
+export interface MatchBind {
+  readonly field: string | null;
+  readonly local: MirLocalId;
+}
+
+export interface MatchArm {
+  readonly pattern: MatchPattern;
+  /** Empty before the phase "owned", where the body reaches the payload through downcast projections. */
+  binds: MatchBind[];
+  body: MirBlock;
+}
+
+export type TrapReason =
+  /** Control reached a point the type checker's flow analysis excludes. */
+  | "unreachable"
+  /** A `!` assertion met an absent value. */
+  | "assert-present"
+  /** An `as` assertion met a value outside the target type. */
+  | "assert-variant"
+  /** A type predicate stated a type that the value does not have. */
+  | "narrowing-mismatch"
+  /** A write to an array at an index beyond its length. */
+  | "index-out-of-range"
+  /** Recursion deeper than the configured limit. */
+  | "recursion-limit"
+  /** A `throw` statement. */
+  | "throw";
+
+export type MirStmt =
+  /**
+   * Declares a local, with or without a value. A local is declared once, before every
+   * use. A "ref" or "mut" local is declared with a `ref` rvalue, or with a `call` of a
+   * function that returns a reference. In the phase "owned" a "ref" local without a value
+   * is bound by an `assign` on each path: see `Binding`.
+   */
+  | { readonly kind: "let"; readonly local: MirLocalId; value: Rvalue | null; readonly span: Span }
+  /**
+   * Evaluates the rvalue, then stores it. A store to a cell that notifies does so after
+   * the store. The place is evaluated first, which reads no state: see `Projection`.
+   * With a `ref` rvalue it stores nothing and binds the "ref" local `place` is: see `Binding`.
+   */
+  | { readonly kind: "assign"; place: Place; value: Rvalue; readonly span: Span }
+  /** Evaluates for effect. */
+  | { readonly kind: "eval"; value: Rvalue; readonly span: Span }
+  | { readonly kind: "if"; cond: Operand; then: MirBlock; else: MirBlock | null; readonly span: Span }
+  /**
+   * Tests a place. Arms are tried in order. When `exhaustive`, the arms cover every
+   * value of the scrutinee's type and the verifier checks it; otherwise execution
+   * continues after the statement when no arm matches.
+   */
+  | { readonly kind: "match"; scrutinee: Place; arms: MatchArm[]; readonly exhaustive: boolean; readonly span: Span }
+  /**
+   * Binds the payload of a place that control flow has established to match
+   * `pattern` (`variant` or `some`); a trap when it does not. Phase "owned" only: it
+   * replaces the downcast projections of the uses it dominates.
+   */
+  | { readonly kind: "unwrap"; place: Place; readonly pattern: MatchPattern; binds: MatchBind[]; readonly trap: TrapReason; readonly span: Span }
+  | { readonly kind: "loop"; readonly label: LabelId; body: MirBlock; readonly span: Span }
+  /**
+   * `local` takes each integer from `from` up to, not including, `to`; downwards when
+   * `reverse`. The bounds are evaluated once, before the first iteration. The body
+   * does not assign `local`, and `local` is not used after the loop.
+   */
+  | { readonly kind: "forRange"; readonly label: LabelId; readonly local: MirLocalId; from: Operand; to: Operand; readonly reverse: boolean; body: MirBlock; readonly span: Span }
+  /**
+   * `item` takes each element of the array `source` holds, and `index` its position.
+   * The body does not add or remove elements of the source, and writes its elements
+   * only through a "mut" `item`; a source loop that does otherwise is lowered to an
+   * index loop that reads the length at each iteration. The item's `binding` and the
+   * mode of `source` say whether the loop lends, copies or gives out the elements. A
+   * cell iterated with a "mut" item notifies once, when the loop is left.
+   */
+  | { readonly kind: "forEach"; readonly label: LabelId; readonly item: MirLocalId; readonly index: MirLocalId | null; source: Operand; body: MirBlock; readonly span: Span }
+  /**
+   * Sorts the array at `target` in place; the sort is stable. For each comparison the
+   * body runs with the "ref" locals `a` and `b` naming two elements and assigns
+   * `result`, a number: negative when `a` sorts first, positive when `b` does. The
+   * body does not touch `target`.
+   */
+  | { readonly kind: "sortBy"; target: Place; readonly a: MirLocalId; readonly b: MirLocalId; readonly result: MirLocalId; body: MirBlock; readonly span: Span }
+  /** A block that `break` can leave. */
+  | { readonly kind: "block"; readonly label: LabelId | null; body: MirBlock; readonly span: Span }
+  | { readonly kind: "break"; readonly label: LabelId; readonly span: Span }
+  | { readonly kind: "continue"; readonly label: LabelId; readonly span: Span }
+  | { readonly kind: "return"; value: Operand | null; readonly span: Span }
+  /** Stops the program. `message` is a string operand for the reason "throw" and null otherwise. */
+  | { readonly kind: "trap"; readonly reason: TrapReason; message: Operand | null; readonly span: Span }
+  /**
+   * The source has the object at `place` in its hands from here on; a place with the mark
+   * `of` the note starts at that object. Each run of the statement replaces what the note
+   * has. A note belongs to the activation that runs it. A `shared` one belongs to the
+   * program: the object that a constant of a module names, and the one whose position a
+   * function returns. Phase "built" only: see `NotedObject`.
+   */
+  | { readonly kind: "note"; readonly id: NoteId; readonly shared: boolean; place: Place; readonly span: Span };
+
+export type MirStmtKind = MirStmt["kind"];
+export type RvalueKind = Rvalue["kind"];
+export type OperandKind = Operand["kind"];

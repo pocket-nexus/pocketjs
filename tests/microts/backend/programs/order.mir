@@ -1,0 +1,210 @@
+// What the nesting of expressions may not change: the order of calls, a value that is read
+// before a write, a comparison of numbers that have no order, and the variable a loop or a
+// branch gives its value.
+mir phase=owned dialect=solid
+
+cap %host host
+
+export fn case_calls = @case_calls
+export fn case_read_before_write = @case_read_before_write
+export fn case_read_before_call = @case_read_before_call
+export fn case_sum_read_before_call = @case_sum_read_before_call
+export fn case_bits_read_before_call = @case_bits_read_before_call
+export fn case_length_before_push = @case_length_before_push
+export fn case_element_of_the_receiver = @case_element_of_the_receiver
+export fn case_second_name = @case_second_name
+export fn case_no_order = @case_no_order
+export fn case_either = @case_either
+export fn case_labelled = @case_labelled
+export fn case_loop_test = @case_loop_test
+export fn case_lent_value = @case_lent_value
+
+entry init=@init
+fn @init() -> unit role=entry {}
+
+fn @note(_0:text: &str, _1:value: i32) -> i32 role=function caps=[%host exclusive] {
+  eval rt host.log(&_0) : unit
+  return copy _1
+}
+
+fn @bump(_0:xs: &mut [i32]) -> i32 role=function {
+  _0[0i32] = add copy _0[0i32], 1i32
+  return copy _0[0i32]
+}
+
+// OBSERVED: log case_calls "a"
+// OBSERVED: log case_calls "b"
+// OBSERVED: result case_calls 3
+fn @case_calls() -> i32 role=function caps=[%host exclusive] {
+  let _0: i32 = call @note("a", 2i32)
+  let _1: i32 = call @note("b", 5i32)
+  let _2: i32 = sub copy _1, copy _0
+  return copy _2
+}
+
+// OBSERVED: result case_read_before_write [1,5]
+fn @case_read_before_write() -> [i32] role=function {
+  let mut _0:xs: [i32] = array<i32>[1i32, 2i32]
+  let _1: i32 = copy _0[0i32]
+  _0[0i32] = 5i32
+  let _2: [i32] = array<i32>[copy _1, copy _0[0i32]]
+  return move _2
+}
+
+// OBSERVED: result case_read_before_call [1,2,2]
+fn @case_read_before_call() -> [i32] role=function {
+  let mut _0:xs: [i32] = array<i32>[1i32]
+  let _1: i32 = copy _0[0i32]
+  let _2: i32 = call @bump(&mut _0)
+  let _3: i32 = copy _0[0i32]
+  let _4: [i32] = array<i32>[copy _1, copy _2, copy _3]
+  return move _4
+}
+
+fn @scale(_0:xs: &mut [f64]) -> f64 role=function {
+  _0[0i32] = mul copy _0[0i32], 10.0f64
+  return 0.5f64
+}
+
+// `xs[0] += …` evaluates the value before it reads the place.
+// OBSERVED: result case_sum_read_before_call [1.5]
+fn @case_sum_read_before_call() -> [f64] role=function {
+  let mut _0:xs: [f64] = array<f64>[1.0f64]
+  let _1: f64 = copy _0[0i32]
+  let _2: f64 = call @scale(&mut _0)
+  _0[0i32] = add copy _1, copy _2
+  return move _0
+}
+
+// OBSERVED: result case_bits_read_before_call [3]
+fn @case_bits_read_before_call() -> [i32] role=function {
+  let mut _0:xs: [i32] = array<i32>[1i32]
+  let _1: i32 = copy _0[0i32]
+  let _2: i32 = call @bump(&mut _0)
+  _0[0i32] = bitXor copy _1, copy _2
+  return move _0
+}
+
+// OBSERVED: result case_length_before_push [1,2]
+fn @case_length_before_push() -> [i32] role=function {
+  let mut _0:xs: [i32] = array<i32>[7i32]
+  let _1: i32 = rt seq.length(&_0) : i32
+  eval rt seq.push(&mut _0, 8i32) : unit
+  let _2: i32 = rt seq.length(&_0) : i32
+  let _3: [i32] = array<i32>[copy _1, copy _2]
+  return move _3
+}
+
+// OBSERVED: result case_element_of_the_receiver [[3],[2,2]]
+fn @case_element_of_the_receiver() -> [[i32]] role=function {
+  let _0: [i32] = array<i32>[3i32]
+  let _1: [i32] = array<i32>[2i32]
+  let mut _2:rows: [[i32]] = array<[i32]>[move _0, move _1]
+  let _3: i32 = copy _2[1i32][0i32]
+  let _4: i32 = rt seq.length(&_2[0i32]) : i32
+  eval rt seq.push(&mut _2[copy _4], copy _3) : unit
+  return move _2
+}
+
+// OBSERVED: result case_second_name [3,4,5]
+fn @case_second_name() -> [i32] role=function {
+  let mut _0:n: i32 = 3i32
+  let _1:before: i32 = copy _0
+  _0 = add copy _0, 1i32
+  let _2: i32 = copy _0
+  let mut _3:next: i32 = copy _0
+  _3 = add copy _3, 1i32
+  let _4: [i32] = array<i32>[copy _1, copy _2, copy _3]
+  return move _4
+}
+
+fn @below(_0:a: f64, _1:b: f64) -> str role=function {
+  let _2: bool = lt copy _0, copy _1
+  let _3: bool = not copy _2
+  if copy _3 {
+    return "not below"
+  }
+  return "below"
+}
+
+// OBSERVED: result case_no_order ["below","not below","not below"]
+fn @case_no_order() -> [str] role=function {
+  let _0:nan: f64 = div 0.0f64, 0.0f64
+  let _1: str = call @below(1.0f64, 2.0f64)
+  let _2: str = call @below(copy _0, 1.0f64)
+  let _3: str = call @below(1.0f64, copy _0)
+  let _4: [str] = array<str>[move _1, move _2, move _3]
+  return move _4
+}
+
+fn @tested(_0:text: &str, _1:value: bool) -> bool role=function caps=[%host exclusive] {
+  eval rt host.log(&_0) : unit
+  return copy _1
+}
+
+// OBSERVED: log case_either "left"
+// OBSERVED: result case_either true
+fn @case_either() -> bool role=function caps=[%host exclusive] {
+  let _0: bool = call @tested("left", true)
+  let mut _1: bool
+  if copy _0 {
+    _1 = true
+  } else {
+    _1 = call @tested("right", false)
+  }
+  return copy _1
+}
+
+fn @rank(_0:n: i32) -> str role=function labels=1 {
+  let mut _1:out: str
+  block 'l0 {
+    let _2: bool = lt copy _0, 0i32
+    if copy _2 {
+      _1 = "negative"
+      break 'l0
+    }
+    let _3: bool = eq copy _0, 0i32
+    if copy _3 {
+      _1 = "zero"
+      break 'l0
+    }
+    _1 = "positive"
+  }
+  return move _1
+}
+
+// OBSERVED: result case_labelled ["negative","zero","positive"]
+fn @case_labelled() -> [str] role=function {
+  let _0: str = call @rank(-1i32)
+  let _1: str = call @rank(0i32)
+  let _2: str = call @rank(1i32)
+  let _3: [str] = array<str>[move _0, move _1, move _2]
+  return move _3
+}
+
+// OBSERVED: result case_loop_test [3,6]
+fn @case_loop_test() -> [i32] role=function labels=1 {
+  let mut _0:xs: [i32] = array<i32>[1i32]
+  let mut _1:sum: i32 = 0i32
+  loop 'l0 {
+    let _2: i32 = call @bump(&mut _0)
+    let _3: bool = gt copy _2, 3i32
+    if copy _3 {
+      break 'l0
+    }
+    _1 = add copy _1, copy _2
+  }
+  let _4: i32 = copy _0[0i32]
+  let _5: i32 = sub copy _4, 1i32
+  let _6: i32 = add copy _1, 1i32
+  let _7: [i32] = array<i32>[copy _5, copy _6]
+  return move _7
+}
+
+// OBSERVED: result case_lent_value 3
+fn @case_lent_value() -> i32 role=function {
+  let _0: str = rt text.format("a", 1i32, "b") : str
+  let _1:text: &str = ref _0
+  let _2: i32 = rt text.length(&_1) : i32
+  return copy _2
+}

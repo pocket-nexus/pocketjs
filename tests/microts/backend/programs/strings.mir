@@ -1,0 +1,117 @@
+// Strings are owned or lent, and are copied where the program says so.
+mir phase=owned dialect=solid
+
+export fn case_format = @case_format
+export fn case_append = @case_append
+export fn case_many = @case_many
+export fn case_wide = @case_wide
+export fn case_search = @case_search
+export fn case_units = @case_units
+export fn case_split = @case_split
+export fn case_numbers = @case_numbers
+export fn case_clone = @case_clone
+export fn case_order = @case_order
+
+entry init=@init
+fn @init() -> unit role=entry {}
+
+fn @greet(_0:name: &str, _1:age: i32) -> str role=function {
+  let _2: str = rt text.format("Hello ", &_0, ", ", &_1, "!") : str
+  return move _2
+}
+
+// OBSERVED: result case_format "Hello Ada \"x\", -36!"
+fn @case_format() -> str role=function {
+  let _0: str = call @greet("Ada \"x\"", -36i32)
+  return move _0
+}
+
+// OBSERVED: result case_append "ab1.5true\n{}"
+fn @case_append() -> str role=function {
+  let mut _0:out: str = "a"
+  let _1:f: f64 = div 3.0f64, 2.0f64
+  let _2:b: bool = lt 1i32, 2i32
+  eval rt text.append(&mut _0, "b", &_1, &_2, "\n{}") : unit
+  return move _0
+}
+
+// More parts than the runtime formats in one tuple.
+fn @case_many() -> str role=function {
+  let _0:x: i32 = add 1i32, 1i32
+  let _1: str = rt text.format(&_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0, ",", &_0) : str
+  return move _1
+}
+
+// A tuple with more elements than the runtime has a tuple for is a struct, which has a text of its own.
+// OBSERVED: result case_wide "0,b,,3,4,5,6,7,8,9,10,11,12"
+fn @case_wide() -> str role=function {
+  let _0: i32? = none:i32?
+  let _1: (i32, str, i32?, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) = make tuple (i32, str, i32?, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) { 0i32, "b", copy _0, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32, 10i32, 11i32, 12i32 }
+  let _2: [(i32, str, i32?, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)] = array<(i32, str, i32?, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)>[move _1]
+  let _3: str = rt seq.join(&_2, ";") : str
+  return move _3
+}
+
+fn @case_search() -> (i32, i32, bool, bool, str, str) role=function {
+  let _0:text: str = rt text.repeat("abc", 3i32) : str
+  let _1: i32 = rt text.indexOf(&_0, "c", 3i32) : i32
+  let _2: i32 = rt text.lastIndexOf(&_0, "a", 100i32) : i32
+  let _3: bool = rt text.includes(&_0, "cab", 0i32) : bool
+  let _4: bool = rt text.startsWith(&_0, "bc", 1i32) : bool
+  let _5: str = rt text.slice(&_0, -4i32, 100i32) : str
+  let _6: str = rt text.replaceAll(&_0, "b", "-") : str
+  let _7: (i32, i32, bool, bool, str, str) = make tuple (i32, i32, bool, bool, str, str) { copy _1, copy _2, copy _3, copy _4, move _5, move _6 }
+  return move _7
+}
+
+// Lengths and positions count UTF-16 code units.
+fn @case_units() -> (i32, i32, i32?, str, i32) role=function {
+  let _0:text: str = rt text.format("é😀", "z") : str
+  let _1: i32 = rt text.length(&_0) : i32
+  let _2: i32 = rt text.charCodeAt(&_0, 1i32) : i32
+  let _3: i32? = rt text.codePointAt(&_0, 1i32) : i32?
+  let _4: str = rt text.charAt(&_0, 3i32) : str
+  let _5: i32 = rt text.codePointCount(&_0) : i32
+  let _6: (i32, i32, i32?, str, i32) = make tuple (i32, i32, i32?, str, i32) { copy _1, copy _2, copy _3, move _4, copy _5 }
+  return move _6
+}
+
+// OBSERVED: result case_split ["x","y","","z"]
+fn @case_split() -> [str] role=function {
+  let _0: [str] = rt text.split("x,y,,z", ",") : [str]
+  let _1:joined: str = rt seq.join(&_0, ",") : str
+  let _2: [str] = rt text.split(&_1, ",") : [str]
+  return move _2
+}
+
+fn @case_numbers() -> [str] role=function {
+  let _0:third: f64 = div 1.0f64, 3.0f64
+  let _1:single: f32 = div 1.0f32, 3.0f32
+  let _2:big: i64 = mul 9000000000i64, 1000000i64
+  let _3: str = rt text.format(&_0, " ", 1e21f64) : str
+  let _4: str = rt text.format(&_1, " ", 0.1f32) : str
+  let _5: str = rt text.format(&_2) : str
+  let _6: str = rt text.toFixed(copy _0, 3i32) : str
+  let _7: str = rt text.fromIntRadix(255i32, 16i32) : str
+  let _8: [str] = array<str>[move _3, move _4, move _5, move _6, move _7]
+  return move _8
+}
+
+// OBSERVED: result case_clone ["one!","one"]
+fn @case_clone() -> [str] role=function {
+  let mut _0:first: str = "one"
+  let _1:kept: str = clone[live-after-consume](&_0)
+  eval rt text.append(&mut _0, "!") : unit
+  let _2: [str] = array<str>[move _0, move _1]
+  return move _2
+}
+
+fn @case_order() -> [bool] role=function {
+  let _0:a: str = "apple"
+  let _1:b: str = rt text.toLowerCase("APPLE") : str
+  let _2: i32 = rt text.compare(&_0, "b") : i32
+  let _3: bool = lt copy _2, 0i32
+  let _4: bool = rt text.eq(&_0, &_1) : bool
+  let _5: [bool] = array<bool>[copy _3, copy _4]
+  return move _5
+}

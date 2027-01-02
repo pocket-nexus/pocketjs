@@ -1,0 +1,57 @@
+mir phase=built dialect=solid
+
+sum OnVisitListenerFn closure-set {}
+
+cap %Visits unit Visits
+
+unit Visits {
+  kind module
+  storage singleton
+  cap %Visits
+  cells visitors, last
+  setup @Visits.setup
+  dispose @Visits.dispose
+  def 0
+}
+
+cell visitors: [str] unit Visits kind plain
+cell last: str unit Visits kind plain
+
+export fn visit = @visit
+export state visitors = visitors writable
+export state last = last writable
+
+entry init=@init
+
+fn @Visits.setup() -> unitref<Visits> role=unit-setup {
+  return singleton<Visits>
+}
+
+fn @Visits.dispose(_0:self: unitref<Visits>) -> unit role=unit-dispose {
+  return
+}
+
+fn @visits.init() -> unit role=module-init caps=[%Visits exclusive] def=0 {
+  let _0: [str] = array<str>[]
+  cell(visitors @ singleton<Visits>, raw) = read _0
+  cell(last @ singleton<Visits>, raw) = ""
+  return
+}
+
+fn @init() -> unit role=entry caps=[%Visits exclusive] {
+  eval call @Visits.setup()
+  eval call @visits.init()
+  return
+}
+
+fn @visit(_0:name: str) -> i32 role=function caps=[%Visits exclusive] def=3 {
+  eval rt seq.push(read cell(visitors @ singleton<Visits>, raw), read _0) : unit
+  cell(last @ singleton<Visits>, raw) = read _0
+  let _1: i32 = call @"count<string>"(read cell(visitors @ singleton<Visits>, raw))
+  return read _1
+}
+
+fn @"count<string>"(_0:values: [str]) -> i32 role=function def=4 {
+  let _1: i32 = rt seq.length(read _0) : i32
+  return read _1
+}

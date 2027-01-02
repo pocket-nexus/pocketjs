@@ -1,0 +1,28 @@
+solid program, headless "visits"
+
+source module "visits" {
+  export visit = visit@3
+  export onVisit = onVisit@5
+  export visitors = visitors@1
+  export last = last@2
+  init init@0
+  module-init init@0(): void {
+    init visitors@1 = []
+    init last@2 = ""
+  }
+  export let visitors@1: string[]
+  export let last@2: string
+  export function visit@3(let name#0: string): i32 {
+    arr.push(visitors@1, name#0)
+    last@2 = name#0
+    return count@4(visitors@1)
+  }
+  function count@4(let values#1: string[]): i32 {
+    return arr.length(values#1)
+  }
+  export function onVisit@5(let listener#2: (a: string) => void): void {
+    for (visitor#3: string of visitors@1) {
+      listener#2(visitor#3)
+    }
+  }
+}

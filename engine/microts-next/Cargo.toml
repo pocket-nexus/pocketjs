@@ -1,0 +1,31 @@
+[package]
+name = "microts-next"
+edition.workspace = true
+description = "Runtime library of programs compiled by MicroTS"
+# The library is unpublished until it replaces the `microts` package.
+publish = false
+
+version.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "microts"
+
+[dependencies]
+libm = "0.2"
+# "small" computes the powers of five of the formatter from a short table. It saves 9 KB
+# of flash on thumbv8m.
+ryu-js = { version = "1.0.3", default-features = false, features = ["small"] }
+heapless = "0.8"
+
+[target.'cfg(not(target_has_atomic = "32"))'.dependencies]
+heapless = { version = "0.8", features = ["portable-atomic"] }
+portable-atomic = { version = "1.3", default-features = false, features = ["require-cas"] }
+
+[features]
+default = []
+# The canonical observation text of the conformance harness (module `canon`).
+canon = []
+critical-section = ["portable-atomic/critical-section"]

@@ -1,0 +1,13 @@
+entry visits.ts (headless)
+framework solid
+tickHz 60
+theme none
+target.name "host"
+target.doubleFpu true
+target.stackBytes not stated
+target.jsonDepth 64
+target.stackArrayBytes 64
+target.regexpRetries 1000000
+target.regexpStackBytes 4096
+regexpForm auto
+lints.numbers.double allow
