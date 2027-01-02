@@ -19,6 +19,7 @@ export const PROGRAMS: readonly ProgramEntry[] = [
   { id: "psp", profile: "psp", directory: "psp", generic: { directory: "psp/runtime", profile: "psp-runtime" } },
   { id: "vita", profile: "vita", directory: "vita", generic: { directory: "vita/runtime", profile: "vita" } },
   { id: "3ds", profile: "3ds-runtime", directory: "3ds", generic: { directory: "3ds", profile: "3ds-runtime" } },
+  { id: "dsi", profile: "nintendo-dsi", directory: "dsi", generic: { directory: "dsi", profile: "nintendo-dsi" } },
   { id: "ps3", profile: "ps3-runtime", directory: "ps3", generic: { directory: "ps3", profile: "ps3-runtime" } },
   { id: "web-app", profile: "web-app", directory: "web" },
   { id: "macos-widget", profile: "macos-widget", directory: "macos-widget" },
